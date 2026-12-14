@@ -1,11 +1,15 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { forgetFeedbackCollections } from "../../packages/broker/src/services/merge-tracking.js";
 import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
 import { drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { createTaskSessionItems, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
+
+// The deployed sweep keeps, in this process, a collection of feedback that found nothing; every test here starts without one.
+beforeEach(() => { forgetFeedbackCollections(); });
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa", B = "org_bbbbbbbbbbbbbbbbbbbb";
 

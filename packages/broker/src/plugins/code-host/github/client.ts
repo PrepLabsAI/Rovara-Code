@@ -6,7 +6,8 @@ import { DeploymentEnvironmentSchema, githubGrantedPermissions, type GithubPermi
 import type { RepositoryAccess, RepositoryCredential } from "../../../repository-access.js";
 import type { ReadBudget as GithubMergeReadBudget } from "@agentx/contracts"; // L7a: the port's read allowance, not an aws/ module (same shape)
 import { isAllowedLogAddress, logTail, readLogEnd } from "../../../github-job-log.js";
-import { instrumentGithubFetch, markGithubFetchInstrumented } from "./request-context.js";
+import { forgetRowReads, githubRequestContext, instrumentGithubFetch, markGithubFetchInstrumented, rowReadsOf } from "./request-context.js";
+import { BoundedMemo, ConditionalReads, TRACKING_READ_PARALLEL, inParallel, valueOf } from "./tracking-memo.js";
 import { checkAgentTokenPermissions, type GitHubAgentTokenPermissions } from "../../../agents/github-agent-tools.js";
 import {
   mergeRequiredChecks, parseMergeableState, parseRepositoryPermission, parseReview, parseRollupContext, requestedReviewerCount, requestedReviewerIds, requiredChecksFromProtection, requiredChecksFromRules, rulesetsNotOffered, statusRecord,
@@ -373,6 +374,18 @@ interface ReadTokenEntry { token: Promise<string>; at: number; value?: string }
 const readTokenFresh = (entry: ReadTokenEntry, now: number): boolean => now >= entry.at && now - entry.at < READ_TOKEN_REUSE_MS;
 /** What a tracking pass's reads ask for: the pull request, its reviews, the head's checks and statuses, the base branch and the workflow files, all at read. */
 const STATUS_TOKEN_PERMISSIONS = { contents: "read", pull_requests: "read", checks: "read", statuses: "read" } as const;
+/**
+ * ONE read-only token for everything a tracking row reads of a repository: the pull request, its reviews, comments and threads (issues), the checks and statuses, the base branch and the commits. A row used to mint one token
+ * for each of three permission sets, then more for the identity and the observation (beta 2026-12-14: five or six mints of 200 ms a row, in a row of thirty requests). Every permission is read, the token is for one repository,
+ * it is kept in memory for the reuse time only, and `installed()` still checks the org's binding before every use.
+ */
+const TRACKING_READ_PERMISSIONS = { contents: "read", pull_requests: "read", issues: "read", checks: "read", statuses: "read" } as const;
+/** The same for an installation that has not accepted the checks and statuses access yet: the checks are then said to be unavailable. */
+const TRACKING_READ_PERMISSIONS_BASIC = { contents: "read", pull_requests: "read", issues: "read" } as const;
+/** How long a row may use what it read of a pull request earlier in the same row: a row takes seconds, and a write forgets it. */
+const ROW_READ_MAX_MS = 30_000;
+/** How long what the base branch requires (protection and rulesets) is kept for the rows of a repository: it is settings, not state, and each row of a repository asked it again. Only a tracking sweep uses it. */
+const BASE_FACTS_KEEP_MS = 3 * 60_000;
 /** TE-E0: the reads of check runs and commit statuses alone. */
 const CHECK_READ_PERMISSIONS = { checks: "read", statuses: "read" } as const;
 /** PR-SYNC-1: the base branch read (`branches/{branch}` needs contents, like the pull request status read's) with its checks and statuses. */
@@ -462,7 +475,7 @@ export class GitHubAppCredentialProvider {
     throw error;
   }
 
-  private readonly readTokens = new Map<string, ReadTokenEntry>();
+  private readTokens = new Map<string, ReadTokenEntry>();
   private slug: string | undefined;
   /** The bounded provider of each tracking pass's budget, so one pass's reads share one installation lookup. */
   private readonly passProviders = new WeakMap<GithubMergeReadBudget, GitHubAppCredentialProvider>();
@@ -475,7 +488,15 @@ export class GitHubAppCredentialProvider {
    * check, a token is only kept for `TRACKING_TOKEN_REUSE_MS` (GitHub's last an hour), a mint that GitHub refuses with 404 forgets the installation, and a token GitHub answers 401 to (revoked: the App was uninstalled
    * or suspended) is forgotten at once. The key is the installation id (GitHub's ids are global, one account each), the repository and the permission set: a token is never used for another repository or other permissions.
    */
-  private readonly trackingShare = { installations: new Map<string, Promise<{ id: number; login: string }>>(), tokens: new Map<string, TrackingTokenEntry>() };
+  private trackingShare = {
+    installations: new Map<string, Promise<{ id: number; login: string }>>(), tokens: new Map<string, TrackingTokenEntry>(),
+    /** The last 200 answer of each GET a tracking row makes and its ETag: a 304 (not counted against the rate limit) means the kept answer is current. */
+    conditional: new ConditionalReads(),
+    /** What cannot change for its key: a commit's tree, the workflow files at a commit. */
+    immutable: new BoundedMemo<unknown>(4_000),
+    /** What changes rarely and is the same for every row of a repository: what its base branch requires. */
+    settings: new BoundedMemo<unknown>(1_000, BASE_FACTS_KEEP_MS),
+  };
 
   constructor(private readonly options: GitHubAppCredentialProviderOptions) {
     if (typeof options.appId === "string" && !GITHUB_APP_ID.test(options.appId)) throw new Error("GitHub App ID must be numeric");
@@ -487,10 +508,12 @@ export class GitHubAppCredentialProvider {
     // A reused read token GitHub no longer takes (401) is forgotten now, not used again until the reuse time ends (as the tracking tokens are, `boundedProvider`).
     this.fetchImplementation = markGithubFetchInstrumented((async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const response = await instrumented(input, init);
-      if (response.status === 401) this.forgetReadToken(init?.headers);
+      if (response.status === 401) { this.forgetReadToken(init?.headers); this.forgetTrackingToken(init?.headers); }
       return response;
     }));
     this.now = options.now ?? Date.now;
+    // The installation of an owner is the same fact for the singleton's reads and for every bounded provider (`boundedProvider` shares the same map).
+    this.installations = this.trackingShare.installations;
   }
 
   async resolve(
@@ -593,7 +616,15 @@ export class GitHubAppCredentialProvider {
     const parsed = parseGitHubRepository(repositoryUrl);
     const expectedFullName = `${parsed.owner}/${parsed.name}`;
     const installed = await this.installed(parsed, scope);
-    const token = await this.readTokenFor(installed, scope);
+    // Inside a tracking sweep (a request context) the identity is kept for the repository's other rows for a few minutes (`BASE_FACTS_KEEP_MS`) and read with the row's one token: every row of a repository asked it again
+    // (a repository's id and name never change; its default branch and visibility rarely do). Every other caller asks GitHub.
+    const swept = githubRequestContext() !== undefined;
+    const identityKey = `identity|${String(installed.installationId)}|${installed.owner.toLowerCase()}/${installed.name.toLowerCase()}`;
+    if (swept) {
+      const known = this.trackingShare.settings.get(identityKey, this.now()) as GitHubRepositoryIdentity | undefined;
+      if (known !== undefined) return { ...known };
+    }
+    const token = swept ? (await this.trackingReadToken(installed, scope)).token : await this.readTokenFor(installed, scope);
     const response = await this.fetchImplementation(
       `https://api.github.com/repos/${encodeURIComponent(installed.owner)}/${encodeURIComponent(installed.name)}`,
       { headers: githubHeaders(token), signal: AbortSignal.timeout(5_000), redirect: "error" },
@@ -615,7 +646,9 @@ export class GitHubAppCredentialProvider {
       : visibility === "private" && record.private ? true
       : visibility === "public" && !record.private ? false
       : undefined;
-    return { repositoryId: record.id as number, fullName: record.full_name, ...(typeof record.default_branch === "string" ? { defaultBranch: record.default_branch } : {}), ...(privateFlag === undefined ? {} : { private: privateFlag }) };
+    const identity: GitHubRepositoryIdentity = { repositoryId: record.id as number, fullName: record.full_name, ...(typeof record.default_branch === "string" ? { defaultBranch: record.default_branch } : {}), ...(privateFlag === undefined ? {} : { private: privateFlag }) };
+    if (swept) this.trackingShare.settings.set(identityKey, { ...identity }, this.now());
+    return identity;
   }
 
   async issueCredentials(
@@ -842,14 +875,16 @@ export class GitHubAppCredentialProvider {
         .filter((signal): signal is AbortSignal => signal instanceof AbortSignal);
       const response = await this.fetchImplementation(input, { ...init, signal: AbortSignal.any(signals) });
       // A kept token GitHub no longer takes (revoked when the App is uninstalled or suspended) is forgotten now, not used again until the reuse time ends.
-      if (response.status === 401) this.forgetTrackingToken(init?.headers);
+      if (response.status === 401) { this.forgetTrackingToken(init?.headers); this.forgetReadToken(init?.headers); }
       const retryAt = mergeRateLimitRetryAt(response, this.now());
       if (retryAt !== undefined) throw new GithubMergeRateLimitError(retryAt);
       return response;
     }) as typeof fetch;
     const bounded = new GitHubAppCredentialProvider({ ...this.options, fetchImplementation: markGithubFetchInstrumented(boundedFetch), now: this.now });
+    bounded.trackingShare = this.trackingShare;
     bounded.installations = this.trackingShare.installations;
     bounded.tokenCache = this.trackingShare.tokens;
+    bounded.readTokens = this.readTokens;
     return bounded;
   }
 
@@ -872,17 +907,13 @@ export class GitHubAppCredentialProvider {
       }
       throw error;
     }
-    const token = await scoped.createInstallationToken(installed, { contents: "read", pull_requests: "read" }, tokenScope);
-    const before = await scoped.getPullRequestWithToken(installed, number, token);
-    assertMergePullRequestIdentity(before, number);
-    const headTreeSha = await scoped.getCommitTreeWithToken(installed, before.headCommit, token);
-    const after = await scoped.getPullRequestWithToken(installed, number, token);
-    assertMergePullRequestIdentity(after, number);
-    if (before.number !== after.number || before.url !== after.url || before.headCommit !== after.headCommit
-      || before.state !== after.state || before.mergeCommit !== after.mergeCommit) {
-      throw agentXError("RUNTIME_UNAVAILABLE", "GitHub merge observation changed during the read");
-    }
-    return { ...after, headTreeSha };
+    const { token } = await scoped.trackingReadToken(installed, tokenScope);
+    // One read of the pull request (the row's own, when its status read just made one: seconds old, nothing written since), and the tree of ITS head commit, which is a fact of that commit and cannot move. The pull request's
+    // state, head and merge commit come in one answer, so there is nothing to read twice to be sure they belong together.
+    const pulled = await scoped.getPullRequestWithToken(installed, number, token, "row");
+    assertMergePullRequestIdentity(pulled, number);
+    const headTreeSha = await scoped.getCommitTreeWithToken(installed, pulled.headCommit, token);
+    return { ...pulled, headTreeSha };
   }
 
   /** The two immutable revisions used for file types. The compare answer supplies the merge base. */
@@ -951,11 +982,38 @@ export class GitHubAppCredentialProvider {
     return provider;
   }
 
-  private async trackingJson(url: string, token: string, init: { method?: string; body?: unknown; rateLimit?: boolean; maxBytes?: number } = {}): Promise<{ status: number; body: unknown; tooLarge?: true }> {
-    const response = await this.fetchImplementation(url, {
+  /**
+   * A GET that asks GitHub only whether its last answer still holds (`If-None-Match`): GitHub's 304 is not counted against the rate limit, and the kept answer is then exactly what a fresh read would give. `installationId` names the
+   * installation the answer was read through, so it is never kept or served across installations. The token is not part of the key (it changes every hour; the answer does not).
+   */
+  private async conditionalFetch(installationId: number, url: string, init: RequestInit): Promise<Response> {
+    const kept = this.trackingShare.conditional;
+    const key = `${String(installationId)}|${url}`;
+    const known = kept.get(key);
+    const response = await this.fetchImplementation(url, known === undefined ? init : { ...init, headers: { ...(init.headers as Record<string, string>), "if-none-match": known.etag } });
+    if (response.status === 304 && known !== undefined) {
+      await response.body?.cancel().catch(() => undefined);
+      return new Response(known.body, { status: 200, headers: { ...(known.link === null ? {} : { link: known.link }), ...(known.contentType === null ? {} : { "content-type": known.contentType }), "x-rovara-not-modified": "1" } });
+    }
+    const etag = response.headers.get("etag");
+    if (response.status === 200 && etag !== null && etag !== "") {
+      const text = await response.text();
+      kept.set(key, { etag, body: text, link: response.headers.get("link"), contentType: response.headers.get("content-type") });
+      return new Response(text, { status: 200, headers: response.headers });
+    }
+    // Anything but a 200 with an ETag leaves nothing kept for the address: it is asked in full next time.
+    if (response.status !== 304) kept.forget(key);
+    return response;
+  }
+
+  private async trackingJson(url: string, token: string, init: { method?: string; body?: unknown; rateLimit?: boolean; maxBytes?: number; conditional?: number } = {}): Promise<{ status: number; body: unknown; tooLarge?: true }> {
+    const request: RequestInit = {
       method: init.method ?? "GET", headers: githubHeaders(token), redirect: "error", signal: AbortSignal.timeout(8_000),
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    });
+    };
+    const response = init.conditional !== undefined && init.maxBytes === undefined && (init.method ?? "GET") === "GET" ? await this.conditionalFetch(init.conditional, url, request) : await this.fetchImplementation(url, request);
+    // A write to the pull request (asking for reviewers, a comment) makes what the row kept of it out of date; a Check Run is not part of the pull request.
+    if ((init.method ?? "GET") !== "GET" && !url.includes("/check-runs")) forgetRowReads();
     let body: unknown;
     let tooLarge = false;
     try {
@@ -987,63 +1045,91 @@ export class GitHubAppCredentialProvider {
     const repository = await provider.installed(parseGitHubRepository(repositoryUrl), scope);
     // The checks and statuses permissions are new to the App: an installation that has not accepted them refuses the token. Then everything else is still read, with a token
     // that asks for less, and the checks are said to be unavailable (never passing).
-    let token: string;
-    let checksUnavailable = false;
-    try {
-      token = await provider.createInstallationToken(repository, STATUS_TOKEN_PERMISSIONS, scope);
-    } catch (error) {
-      if (!isAgentXError(error) || (error.code !== "GITHUB_NOT_CONNECTED" && error.code !== "RUNTIME_UNAVAILABLE")) throw error;
-      token = await provider.createInstallationToken(repository, BASIC_TOKEN_PERMISSIONS, scope);
-      checksUnavailable = true;
-    }
+    const read = await provider.trackingReadToken(repository, scope);
+    const token = read.token;
+    let checksUnavailable = read.checksUnavailable;
+    // A sweep's read (it has a budget) may use what the row read a moment ago and what the repository's other rows read of its base branch; a Merge press (no budget) always asks GitHub.
+    const sweep = budget !== undefined;
     const root = `https://api.github.com/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
-    const pulled = await provider.trackingJson(pullRequestUrl(repository, number), token);
-    if (pulled.status !== 200) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub pull request lookup failed with HTTP ${pulled.status}`);
-    const raw = statusRecord(pulled.body);
+    const raw = await provider.readPullRaw(repository, number, token, "row");
     const details = parsePullRequestDetails(raw, repository);
     if (details.number !== number || typeof raw.draft !== "boolean" || !/^[a-f0-9]{40}$/.test(details.headCommit)) {
       throw agentXError("RUNTIME_UNAVAILABLE", "GitHub returned an invalid pull request status identity");
     }
-    const reviews: PullRequestReview[] = [];
+    const mergeableState = parseMergeableState(raw.mergeable_state);
+    const baseRef = details.baseBranch.split("/").map(encodeURIComponent).join("/");
+    const wantsCompare = mergeableState !== "dirty" && mergeableState !== "behind" && mergeableState !== "unknown" && details.state === "open";
     let reviewsIncomplete = false;
-    // At most five pages of reviews: past that, what is on the pull request is not known, and no approval is read from the list.
-    for (const value of await provider.feedbackPages(`${pullRequestUrl(repository, number)}/reviews`, token, { maxPages: REVIEW_PAGES_MAX, onTruncated: () => { reviewsIncomplete = true; } })) {
+    // The reads that do not depend on each other run together (a few at a time: `TRACKING_READ_PARALLEL`), each in the order the row used to make them one after the other, and what each says is judged below in that same order.
+    const outcomes = await inParallel<unknown>(TRACKING_READ_PARALLEL, [
+      // At most five pages of reviews: past that, what is on the pull request is not known, and no approval is read from the list.
+      () => provider.feedbackPages(`${pullRequestUrl(repository, number)}/reviews`, token, { maxPages: REVIEW_PAGES_MAX, onTruncated: () => { reviewsIncomplete = true; } }, repository.installationId, "use"),
+      () => (checksUnavailable ? Promise.resolve([]) : provider.rollupChecks(token, repository, number, details.headCommit)),
+      () => (wantsCompare ? provider.trackingJson(`${root}/compare/${baseRef}...${details.headCommit}`, token, { conditional: repository.installationId }) : Promise.resolve(undefined)),
+      () => provider.baseRequirements(repository, root, baseRef, token, sweep),
+    ]);
+    const [reviewsOutcome, rollupOutcome, compareOutcome, baseOutcome] = [outcomes[0]!, outcomes[1]!, outcomes[2]!, outcomes[3]!];
+    const reviews: PullRequestReview[] = [];
+    for (const value of valueOf(reviewsOutcome) as unknown[]) {
       const review = parseReview(value);
       if (review !== undefined) reviews.push(review);
     }
     let checks: PullRequestCheck[] = [];
     if (!checksUnavailable) {
-      try {
-        checks = await provider.rollupChecks(token, repository, number, details.headCommit);
-      } catch (error) {
-        // GitHub refused or failed the list (the field, the access): the checks are unknown. A rate limit or a spent allowance is not this and goes on up.
-        if (!isAgentXError(error) || error.code !== "RUNTIME_UNAVAILABLE") throw error;
-        checksUnavailable = true;
-      }
+      if (rollupOutcome.ok) checks = rollupOutcome.value as PullRequestCheck[];
+      // GitHub refused or failed the list (the field, the access): the checks are unknown. A rate limit or a spent allowance is not this and goes on up.
+      else if (!isAgentXError(rollupOutcome.error) || rollupOutcome.error.code !== "RUNTIME_UNAVAILABLE") throw rollupOutcome.error;
+      else checksUnavailable = true;
     }
-    const mergeableState = parseMergeableState(raw.mergeable_state);
-    const baseRef = details.baseBranch.split("/").map(encodeURIComponent).join("/");
     let behindBy: number | undefined;
-    if (mergeableState !== "dirty" && mergeableState !== "behind" && mergeableState !== "unknown" && details.state === "open") {
-      const compared = await provider.trackingJson(`${root}/compare/${baseRef}...${details.headCommit}`, token);
-      if (compared.status !== 403) {
-        const count = compared.status === 200 ? statusRecord(compared.body).behind_by : undefined;
-        if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub returned an invalid comparison");
-        behindBy = count;
-      }
+    const compared = valueOf(compareOutcome) as { status: number; body: unknown } | undefined;
+    if (compared !== undefined && compared.status !== 403) {
+      const count = compared.status === 200 ? statusRecord(compared.body).behind_by : undefined;
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub returned an invalid comparison");
+      behindBy = count;
     }
-    // Workflow files: a refusal reads as "there may be some", which only delays reading "no CI".
-    const files = await provider.trackingJson(`${root}/contents/.github/workflows?ref=${details.headCommit}`, token);
-    let headHasWorkflowFiles = files.status === 403;
-    if (files.status === 200) {
-      headHasWorkflowFiles = Array.isArray(files.body) && files.body.some((entry) => typeof entry === "object" && entry !== null && typeof (entry as { name?: unknown }).name === "string" && /\.ya?ml$/iu.test((entry as { name: string }).name));
-    } else if (files.status !== 404 && files.status !== 403) {
-      throw agentXError("RUNTIME_UNAVAILABLE", `GitHub workflow files lookup failed with HTTP ${files.status}`);
+    // Workflow files: a refusal reads as "there may be some", which only delays reading "no CI". They matter only while the head has no checks at all (`headDefinesChecks`), so a sweep does not ask when it has some; the answer
+    // for a commit cannot change, so it is kept by commit.
+    const headHasWorkflowFiles = sweep && !checksUnavailable && checks.length > 0 ? true : await provider.workflowFilesAt(repository, root, details.headCommit, token);
+    const base = valueOf(baseOutcome) as { requiredChecks: RequiredCheck[]; checksUnavailable: boolean };
+    if (base.checksUnavailable) checksUnavailable = true;
+    const requiredChecks = base.requiredChecks;
+    return {
+      number: details.number, state: details.state, draft: raw.draft, headSha: details.headCommit, baseBranch: details.baseBranch, mergeableState,
+      ...(typeof raw.mergeable === "boolean" ? { mergeable: raw.mergeable } : {}),
+      ...(behindBy === undefined ? {} : { behindBy }), checks, ...(checksUnavailable ? { checksUnavailable: true as const } : {}), requiredChecks,
+      baseHasRequiredChecks: requiredChecks.length > 0 || checks.some((check) => check.required),
+      headHasWorkflowFiles, requestedReviewers: requestedReviewerCount(raw), ...(requestedReviewerIds(raw).length === 0 ? {} : { requestedReviewerIds: requestedReviewerIds(raw) }), reviews, ...(reviewsIncomplete ? { reviewsIncomplete: true as const } : {}),
+    };
+  }
+
+  /** Whether the commit holds workflow files (`.github/workflows/*.yml`), kept by commit (a commit never changes). A refusal (403) is "there may be some" and is not kept; any other answer but 200 and 404 throws. */
+  private async workflowFilesAt(repository: InstalledRepository, root: string, commit: string, token: string): Promise<boolean> {
+    const key = `workflows|${String(repository.installationId)}|${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}|${commit}`;
+    const known = this.trackingShare.immutable.get(key, this.now());
+    if (typeof known === "boolean") return known;
+    const files = await this.trackingJson(`${root}/contents/.github/workflows?ref=${commit}`, token);
+    if (files.status === 403) return true;
+    if (files.status !== 200 && files.status !== 404) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub workflow files lookup failed with HTTP ${files.status}`);
+    const has = files.status === 200 && Array.isArray(files.body) && files.body.some((entry) => typeof entry === "object" && entry !== null && typeof (entry as { name?: unknown }).name === "string" && /\.ya?ml$/iu.test((entry as { name: string }).name));
+    this.trackingShare.immutable.set(key, has, this.now());
+    return has;
+  }
+
+  /**
+   * Which checks the base requires, from classic protection and from the rulesets, taken together. A read that fails, is refused, finds no branch or does not parse leaves the required checks unknown, and unknown checks are never
+   * a pass. A sweep keeps a complete answer for `BASE_FACTS_KEEP_MS` for the repository's other rows (settings, not state); an answer that is not complete is never kept.
+   */
+  private async baseRequirements(repository: InstalledRepository, root: string, baseRef: string, token: string, keep: boolean): Promise<{ requiredChecks: RequiredCheck[]; checksUnavailable: boolean }> {
+    const key = `base|${String(repository.installationId)}|${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}|${baseRef}`;
+    if (keep) {
+      const known = this.trackingShare.settings.get(key, this.now()) as { requiredChecks: RequiredCheck[]; checksUnavailable: boolean } | undefined;
+      if (known !== undefined) return { requiredChecks: [...known.requiredChecks], checksUnavailable: known.checksUnavailable };
     }
-    // Which checks the base requires, from classic protection and from the rulesets, taken together. A read that fails, is refused, finds no branch or does not parse leaves
-    // the required checks unknown, and unknown checks are never a pass.
+    let checksUnavailable = false;
     const requiredChecks: RequiredCheck[] = [];
-    const branch = await provider.trackingJson(`${root}/branches/${baseRef}`, token);
+    const branch = await this.trackingJson(`${root}/branches/${baseRef}`, token, { conditional: repository.installationId });
+    const rules = await this.trackingJson(`${root}/rules/branches/${baseRef}`, token, { conditional: repository.installationId });
     if (branch.status === 200) {
       try {
         mergeRequiredChecks(requiredChecks, requiredChecksFromProtection(branch.body));
@@ -1053,7 +1139,6 @@ export class GitHubAppCredentialProvider {
     } else {
       checksUnavailable = true;
     }
-    const rules = await provider.trackingJson(`${root}/rules/branches/${baseRef}`, token);
     if (rules.status === 200) {
       try {
         mergeRequiredChecks(requiredChecks, requiredChecksFromRules(rules.body));
@@ -1064,13 +1149,9 @@ export class GitHubAppCredentialProvider {
       // Not "this repository has no rulesets" (a 404, or the plan refusing the rules API): the required checks are unknown.
       checksUnavailable = true;
     }
-    return {
-      number: details.number, state: details.state, draft: raw.draft, headSha: details.headCommit, baseBranch: details.baseBranch, mergeableState,
-      ...(typeof raw.mergeable === "boolean" ? { mergeable: raw.mergeable } : {}),
-      ...(behindBy === undefined ? {} : { behindBy }), checks, ...(checksUnavailable ? { checksUnavailable: true as const } : {}), requiredChecks,
-      baseHasRequiredChecks: requiredChecks.length > 0 || checks.some((check) => check.required),
-      headHasWorkflowFiles, requestedReviewers: requestedReviewerCount(raw), ...(requestedReviewerIds(raw).length === 0 ? {} : { requestedReviewerIds: requestedReviewerIds(raw) }), reviews, ...(reviewsIncomplete ? { reviewsIncomplete: true as const } : {}),
-    };
+    const answer = { requiredChecks, checksUnavailable };
+    if (keep && !checksUnavailable) this.trackingShare.settings.set(key, { requiredChecks: [...requiredChecks], checksUnavailable }, this.now());
+    return answer;
   }
 
   /** The head commit's checks and commit statuses, five pages of 100 at most (more throws: the list would be incomplete). */
@@ -1243,6 +1324,8 @@ export class GitHubAppCredentialProvider {
     if (raw.draft === false) return "already_ready";
     const data = await provider.feedbackGraphql(token, `mutation($id:ID!) { markPullRequestReadyForReview(input:{pullRequestId:$id}) { pullRequest { isDraft } } }`, { id: raw.node_id });
     const marked = statusRecord(statusRecord(data.markPullRequestReadyForReview).pullRequest);
+    // The pull request is not a draft any more: what the row kept of it is out of date.
+    forgetRowReads();
     if (marked.isDraft !== false) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub did not take the pull request out of draft");
     return "ready";
   }
@@ -1708,14 +1791,18 @@ export class GitHubAppCredentialProvider {
   /** Current authoritative feedback, including thread resolution, read with a repository-scoped token. */
   async getPullRequestFeedback(repositoryUrl: string, number: number, scope: GitHubTokenScope): Promise<GitHubPullRequestFeedback> {
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
-    const token = await this.readTokenWith(repository, { contents: "read", pull_requests: "read", issues: "read" }, scope);
+    // The tracking row's one token (`TRACKING_READ_PERMISSIONS` includes issues, which the discussion comments need).
+    const token = (await this.trackingReadToken(repository, scope)).token;
     const prUrl = pullRequestUrl(repository, number);
-    const before = await this.getPullRequestWithToken(repository, number, token);
+    const before = await this.getPullRequestWithToken(repository, number, token, "fresh");
     if (before.number !== number) throw feedbackReadError("PR scope mismatch");
     const root = prUrl.replace(/\/pulls\/\d+$/, "");
     const comments: GitHubFeedbackComment[] = [];
-    for (const [path, kind] of [[`${prUrl}/reviews`, "REVIEW"], [`${prUrl}/comments`, "REVIEW_COMMENT"], [`${root}/issues/${number}/comments`, "DISCUSSION"]] as const) {
-      for (const value of await this.feedbackPages(path, token)) {
+    // The three lists do not depend on each other and are read together; what they hold is taken in the order they always were.
+    const lists = [[`${prUrl}/reviews`, "REVIEW"], [`${prUrl}/comments`, "REVIEW_COMMENT"], [`${root}/issues/${number}/comments`, "DISCUSSION"]] as const;
+    const listed = await inParallel(TRACKING_READ_PARALLEL, lists.map(([path]) => () => this.feedbackPages(path, token, undefined, repository.installationId, "store")));
+    for (const [index, [, kind]] of lists.entries()) {
+      for (const value of valueOf(listed[index]!)) {
         const record = feedbackRecord(value);
         if (kind === "REVIEW" && record.state === "PENDING") continue;
         const parsed = parseFeedbackComment(record, repository, number, kind);
@@ -1732,6 +1819,7 @@ export class GitHubAppCredentialProvider {
       if (lastEditedAt === null) edits[id] = false;
       else if (typeof lastEditedAt === "string") edits[id] = true;
     };
+    const readReviewBindings = async (): Promise<void> => {
     do {
       const data = await this.feedbackGraphql(token, `query($owner:String!,$name:String!,$number:Int!,$cursor:String) {
         repository(owner:$owner,name:$name) { nameWithOwner pullRequest(number:$number) { number headRefOid
@@ -1757,7 +1845,10 @@ export class GitHubAppCredentialProvider {
       reviewCursor = nextFeedbackCursor(connection, reviewCursors);
     } while (reviewCursor !== null);
     if (comments.some(c => c.kind === "REVIEW" && !currentReviewIds.has(c.id))) throw feedbackReadError("review set changed during collection");
+    };
     const threads: GitHubFeedbackThread[] = [];
+    // The review bindings and the review threads are two GraphQL reads that do not depend on each other: read together.
+    const readThreads = async (): Promise<void> => {
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
     do {
@@ -1798,6 +1889,8 @@ export class GitHubAppCredentialProvider {
       }
       cursor = nextFeedbackCursor(connection, seenCursors);
     } while (cursor !== null);
+    };
+    await Promise.all([readReviewBindings(), readThreads()]);
     const assignments = new Map<string, string>();
     const threadIds = new Set<string>();
     for (const thread of threads) {
@@ -1819,11 +1912,11 @@ export class GitHubAppCredentialProvider {
       }
     }
     if ([...assignments.keys()].some(id => !commentIds.has(id))) throw feedbackReadError("thread and REST comment sets changed during collection");
-    const after = await this.getPullRequestWithToken(repository, number, token);
+    const after = await this.getPullRequestWithToken(repository, number, token, "fresh");
     if (after.number !== number || after.headCommit !== before.headCommit || after.state !== before.state) throw feedbackReadError("PR head or state changed during collection");
+    // The tree of the head commit is a fact of that commit (kept by commit), so it needs no read of the pull request after it: the pull request above is the one the comments were read around.
     const headTreeSha = await this.getCommitTreeSha(repository, after.headCommit, token);
-    const final = await this.getPullRequestWithToken(repository, number, token);
-    if (final.number !== number || final.headCommit !== after.headCommit || final.state !== after.state) throw feedbackReadError("PR head or state changed during collection");
+    const final = after;
     // The App's own comments (Rovara's "Fixed in ..." replies, Plan 6 Task 16) are not feedback: they are left out of the comments and of their threads, after every consistency check above,
     // so a reply Rovara left never starts a round of its own and is never part of a round's comment set. A slug that cannot be read leaves the comments as they are.
     const ownIds = await this.ownCommentIds(comments);
@@ -2464,9 +2557,14 @@ export class GitHubAppCredentialProvider {
 
   /** GitHub's immutable tree object identifies code content independently of publication commit metadata. */
   private async getCommitTreeSha(repository: InstalledRepository, commitSha: string, token: string): Promise<string> {
+    // A commit's tree never changes: kept by installation, repository and commit, so a row that reads a pull request again does not read the commit again.
+    const key = `tree|${String(repository.installationId)}|${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}|${commitSha}`;
+    const known = this.trackingShare.immutable.get(key, this.now());
+    if (typeof known === "string") return known;
     const value = await this.getCommitObject(repository, commitSha, token);
     const tree = feedbackRecord(value.tree);
     if (typeof tree.sha !== "string" || !/^[a-f0-9]{40}$/u.test(tree.sha)) throw feedbackReadError("invalid PR head tree identity");
+    this.trackingShare.immutable.set(key, tree.sha, this.now());
     return tree.sha;
   }
 
@@ -2480,7 +2578,30 @@ export class GitHubAppCredentialProvider {
     return feedbackRecord(await response.json());
   }
 
-  private async feedbackPages(path: string, token: string, limit?: { maxPages: number; onTruncated(): void }): Promise<unknown[]> {
+  /**
+   * All pages of a list, in order. `conditional`: the installation whose reads are asked about only (`conditionalFetch`). `row`: with a sweep row's kept reads, `"store"` always reads and keeps the list for the row's later
+   * phases, and `"use"` takes the row's own list when it has one (a write by the row forgot it).
+   */
+  private async feedbackPages(path: string, token: string, limit?: { maxPages: number; onTruncated(): void }, conditional?: number, row?: "use" | "store"): Promise<unknown[]> {
+    const kept = row === undefined ? undefined : rowReadsOf();
+    const key = `list|${path}`;
+    if (row === "use") {
+      const known = kept?.get(key) as { at: number; values: unknown[]; truncated: boolean } | undefined;
+      const at = this.now();
+      // A list read without the status read's page limit is used only when it fits it (more pages than the limit are read as the limit says: cut and said so).
+      if (known !== undefined && at >= known.at && at - known.at < ROW_READ_MAX_MS && (limit === undefined || known.values.length <= limit.maxPages * 100)) {
+        if (known.truncated) limit?.onTruncated();
+        return [...known.values];
+      }
+    }
+    let truncated = false;
+    const watched = limit === undefined ? undefined : { maxPages: limit.maxPages, onTruncated: () => { truncated = true; limit.onTruncated(); } };
+    const values = await this.readFeedbackPages(path, token, watched, conditional);
+    kept?.set(key, { at: this.now(), values: [...values], truncated });
+    return values;
+  }
+
+  private async readFeedbackPages(path: string, token: string, limit?: { maxPages: number; onTruncated(): void }, conditional?: number): Promise<unknown[]> {
     const values: unknown[] = [];
     let next: string | undefined = `${path}?per_page=100&page=1`;
     const seen = new Set<string>();
@@ -2488,7 +2609,8 @@ export class GitHubAppCredentialProvider {
     while (next) {
       if (seen.has(next)) throw feedbackReadError("pagination did not advance");
       seen.add(next);
-      const response = await this.fetchImplementation(next, { headers: githubHeaders(token), redirect: "error", signal: AbortSignal.timeout(8_000) });
+      const request: RequestInit = { headers: githubHeaders(token), redirect: "error", signal: AbortSignal.timeout(8_000) };
+      const response: Response = conditional === undefined ? await this.fetchImplementation(next, request) : await this.conditionalFetch(conditional, next, request);
       if (!response.ok) throw feedbackReadError(`comment lookup HTTP ${response.status}`);
       const page: unknown = await response.json();
       if (!Array.isArray(page)) throw feedbackReadError("invalid comment page");
@@ -2561,11 +2683,44 @@ export class GitHubAppCredentialProvider {
     }
   }
 
+  /**
+   * What GitHub says of the pull request, read once for the row that asks (`rowReadsOf`, a tracking sweep's row) and conditionally (a 304 costs no rate limit). `"row"`: the row's earlier read of it, when it has one and no write
+   * since; `"fresh"`: always asks GitHub (and keeps the answer for the row's later phases). No mode: the plain read every other caller makes.
+   */
+  private async readPullRaw(repository: InstalledRepository, number: number, token: string, mode: "row" | "fresh"): Promise<Record<string, unknown>> {
+    const kept = rowReadsOf();
+    const key = `pull|${String(repository.installationId)}|${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}#${String(number)}`;
+    if (mode === "row") {
+      const known = kept?.get(key) as { at: number; raw: Record<string, unknown> } | undefined;
+      const at = this.now();
+      if (known !== undefined && at >= known.at && at - known.at < ROW_READ_MAX_MS) return known.raw;
+    }
+    const pulled = await this.trackingJson(pullRequestUrl(repository, number), token, { conditional: repository.installationId });
+    if (pulled.status !== 200) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub pull request lookup failed with HTTP ${pulled.status}`);
+    const raw = statusRecord(pulled.body);
+    kept?.set(key, { at: this.now(), raw });
+    return raw;
+  }
+
+  /** The one read-only token a tracking row uses for a repository (`TRACKING_READ_PERMISSIONS`), and whether the installation refused the checks and statuses access (then the basic set is used and the checks are unavailable). */
+  private async trackingReadToken(repository: InstalledRepository, scope: GitHubTokenScope): Promise<{ token: string; checksUnavailable: boolean }> {
+    // Kept in the tracking share for `TRACKING_TOKEN_REUSE_MS`, by installation, repository and permission set, whichever provider (the singleton's feedback read or a phase's bounded one) asks.
+    const minted = (permissions: Record<string, "read">): Promise<string> => this.createInstallationToken(repository, permissions, scope, false, {}, false, undefined, true);
+    try {
+      return { token: await minted(TRACKING_READ_PERMISSIONS), checksUnavailable: false };
+    } catch (error) {
+      if (!isAgentXError(error) || (error.code !== "GITHUB_NOT_CONNECTED" && error.code !== "RUNTIME_UNAVAILABLE")) throw error;
+      return { token: await minted(TRACKING_READ_PERMISSIONS_BASIC), checksUnavailable: true };
+    }
+  }
+
   private async getPullRequestWithToken(
     repository: InstalledRepository,
     number: number,
     token: string,
+    mode?: "row" | "fresh",
   ): Promise<GitHubPullRequestDetails> {
+    if (mode !== undefined) return parsePullRequestDetails(await this.readPullRaw(repository, number, token, mode), repository);
     const response = await this.fetchImplementation(
       pullRequestUrl(repository, number),
       { headers: githubHeaders(token), redirect: "error", signal: AbortSignal.timeout(8_000) }, // L7a
@@ -2577,6 +2732,19 @@ export class GitHubAppCredentialProvider {
   }
 
   private async getCommitTreeWithToken(
+    repository: InstalledRepository,
+    commit: string,
+    token: string,
+  ): Promise<string> {
+    const key = `tree|${String(repository.installationId)}|${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}|${commit}`;
+    const known = this.trackingShare.immutable.get(key, this.now());
+    if (typeof known === "string") return known;
+    const treeSha = await this.readCommitTreeWithToken(repository, commit, token);
+    this.trackingShare.immutable.set(key, treeSha, this.now());
+    return treeSha;
+  }
+
+  private async readCommitTreeWithToken(
     repository: InstalledRepository,
     commit: string,
     token: string,
@@ -3120,10 +3288,12 @@ export class GitHubAppCredentialProvider {
     minting = false,
     /** Receives the expiry GitHub states for the minted token (Plug-in foundations M-7), when the caller wants it. */
     expiry?: { expiresAt?: string },
+    /** Keep the token in the tracking share (read-only tokens a tracking row uses, for the singleton provider too: `trackingReadToken`). */
+    shared = false,
   ): Promise<string> {
     const installed = "installationId" in repository ? repository : await this.installed(repository, scope);
     requirePinnedInstallation(installed, options);
-    const cache = this.tokenCache;
+    const cache = shared ? this.trackingShare.tokens : this.tokenCache;
     if (cache !== undefined && !minting) {
       const key = `${String(installed.installationId)}/${installed.name}/${JSON.stringify(Object.entries(permissions).sort())}`;
       const kept = cache.get(key), at = this.now();

@@ -1170,6 +1170,18 @@ export interface TrackingReconcileDependencies extends MergeTrackingDependencies
 }
 
 const RETRY_SOON_MS = 60_000;
+/** The failures that only say the row's own share of the pass was used up (its time, or its requests): never a fault of the pull request. */
+const ROW_SPENT: ReadonlySet<PassFailureClass> = new Set(["timeout", "budget_exhausted", "request_cap"]);
+const observedOf = (outcome: TrackOutcome | undefined): MergeRecoveryResult => ({ kind: "OBSERVED", ...(outcome?.recheckAt === undefined ? {} : { nextAt: outcome.recheckAt }) });
+/**
+ * The row's time ran out in the routine observation of an open pull request, AFTER its tracking read finished and was written (web 2026-12-14: the first read of a new pull request, the "Rovara" Check's write and then the
+ * observation used the whole slice): not a failure of the pull request. The observation stays due (`mergeObservedAt` is not moved) and runs next pass; the row keeps its answer, among it when to look again, and is not sent
+ * behind every healthy row as a failed one (it then lost its "is there CI here" recheck and waited for the overdue slot).
+ */
+function observationFailed(outcome: TrackOutcome | undefined, budget: MergeReadBudget, error: unknown, retry: (reason: PassFailureClass) => MergeRecoveryResult): MergeRecoveryResult {
+  const spent = budget.signal.aborted || ROW_SPENT.has(failureClassOf(error));
+  return outcome !== undefined && outcome.result !== "gone" && !outcome.anyNotOpen && spent ? observedOf(outcome) : retry(failureClassOf(error));
+}
 
 /**
  * What the tracking pass runs for one tracking row: the tracking read, then today's merge observation, which runs when a pull request is no longer open and otherwise at
@@ -1205,7 +1217,7 @@ export async function reconcileTrackingTask(deps: TrackingReconcileDependencies,
       await deps.store.update({ key: rowKey, ops: [change.set(["mergeObservedAt"], deps.now())], condition: when.present() }).catch(() => undefined);
     }
   } catch (error) {
-    return limited(error) ?? failure ?? retry(failureClassOf(error));
+    return limited(error) ?? failure ?? observationFailed(outcome, budget, error, retry);
   }
-  return failure ?? { kind: "OBSERVED", ...(outcome?.recheckAt === undefined ? {} : { nextAt: outcome.recheckAt }) };
+  return failure ?? observedOf(outcome);
 }

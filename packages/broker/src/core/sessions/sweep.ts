@@ -17,6 +17,20 @@ export const SESSION_SWEEP_PAGE = 100;
 export const SESSION_SWEEP_BUDGET_MS = 20_000;
 /** How long a session whose task's record did not change goes without a full refresh: what the stamp cannot see (the run's events, the cost, a steer to settle, the review and check rows) is at most this old. */
 export const SESSION_FULL_REFRESH_MS = 3 * 60_000;
+/**
+ * Idle sessions are looked at less often (beta 2026-12-14: 178 open sessions, nearly all of them old test work, every one "due" every three minutes, a pass of 8 refreshes and a cycle of 25 minutes, so the few sessions that
+ * had something new waited 30 to 63 minutes). A session that has not been active (its task's record changed, or a refresh wrote a new summary: `activeAt` on its open-list row) for `idleMs` is judged only once its last full refresh
+ * is `everyMs` old, and is not even probed before that. It is never missed meanwhile: a change of the task's record or of its tracking item refreshes the session at once (`session-refresh`, the projector), and the sweep remains the
+ * backstop at this slower pace. A row with no `activeAt` (written before this) is active.
+ */
+export const SESSION_IDLE_TIERS: ReadonlyArray<{ idleMs: number; everyMs: number }> = [{ idleMs: 6 * 3_600_000, everyMs: 60 * 60_000 }, { idleMs: 30 * 60_000, everyMs: 15 * 60_000 }];
+/** How long a session's last full refresh may be before it is due: `SESSION_FULL_REFRESH_MS` while it is active, longer once idle (`SESSION_IDLE_TIERS`). */
+export function sessionDueAgeMs(row: { activeAt?: unknown }, nowMs: number): number {
+  const activeAt = typeof row.activeAt === "string" ? Date.parse(row.activeAt) : NaN;
+  if (!Number.isFinite(activeAt) || activeAt > nowMs) return SESSION_FULL_REFRESH_MS;
+  const idle = nowMs - activeAt;
+  return SESSION_IDLE_TIERS.find((tier) => idle >= tier.idleMs)?.everyMs ?? SESSION_FULL_REFRESH_MS;
+}
 
 /**
  * `open` is how many open sessions the pass read, `deferred` how many it did not get to (the next pass starts with them), `neverSwept` how many of the open ones no pass had yet refreshed. `visited`: sessions refreshed in full.
@@ -40,7 +54,7 @@ export class PassBudgetExhausted extends Error {
 
 interface SweepOptions { budgetMs?: number; pageSize?: number; companyId?: string; maxItems?: number; hasRoom?: () => boolean }
 interface SweepRun { deps: SummaryDependencies; options: SweepOptions; now: () => Date; deadline: number; maxItems: number; scanned: number; result: SweepResult; log: (entry: Record<string, unknown>) => void }
-type Row = { pk?: unknown; sk?: unknown; orgId?: unknown; sessionId?: unknown; sweptAt?: unknown; taskId?: unknown; stamp?: unknown; fullAt?: unknown };
+type Row = { pk?: unknown; sk?: unknown; orgId?: unknown; sessionId?: unknown; sweptAt?: unknown; taskId?: unknown; stamp?: unknown; fullAt?: unknown; activeAt?: unknown };
 
 /** No further session may be looked at: out of time, out of items, or the pass's own allowance is nearly spent (`hasRoom`). */
 const outOfRoom = (run: SweepRun): boolean => run.now().getTime() >= run.deadline || run.scanned >= run.maxItems || run.options.hasRoom?.() === false;
@@ -78,13 +92,13 @@ async function stampSwept(run: SweepRun, orgId: OrgId, sessionId: SessionId): Pr
  * (`first`) are moved back before they are refreshed: when one alone costs more than the pass has, the pass's store refuses every write after it, so a stamp written afterwards would never land and every later pass would start
  * at it again and refresh nothing of its kind after it. It then counts as failed.
  */
-async function refreshListed(run: SweepRun, row: Row, first: boolean): Promise<boolean> {
+async function refreshListed(run: SweepRun, row: Row, first: boolean, active: boolean): Promise<boolean> {
   const { orgId, sessionId } = row;
   if (!ownRow(run, row)) return false;
   if (typeof orgId !== "string" || typeof sessionId !== "string") return false;
   if (first) await stampSwept(run, orgId, sessionId);
   run.result.visited += 1;
-  try { if (await refreshSessionSummary(run.deps, orgId, sessionId, { recordStamp: true }) === "updated") run.result.updated += 1; } catch (error) {
+  try { if (await refreshSessionSummary(run.deps, orgId, sessionId, { recordStamp: true, markActive: active }) === "updated") run.result.updated += 1; } catch (error) {
     const exhausted = error instanceof PassBudgetExhausted;
     if (exhausted && !first) { run.result.visited -= 1; return true; }
     run.result.failed += 1;
@@ -126,7 +140,7 @@ async function verdictsOf(run: SweepRun, rows: readonly Row[]): Promise<Map<Row,
       const same = current.length === group.length && current[index] !== undefined && current[index] === entry.row.stamp;
       if (!same) return;
       const age = nowMs - Date.parse(entry.row.fullAt as string);
-      verdicts.set(entry.row, Number.isFinite(age) && age < SESSION_FULL_REFRESH_MS ? "fresh" : "due");
+      verdicts.set(entry.row, Number.isFinite(age) && age < sessionDueAgeMs(entry.row, nowMs) ? "fresh" : "due");
     });
   }
   return verdicts;
@@ -134,6 +148,13 @@ async function verdictsOf(run: SweepRun, rows: readonly Row[]): Promise<Map<Row,
 
 /** A row the probe can judge: it names its task and keeps the stamp and the time of its last full refresh, and the fact source gives stamps. Every other row is changed (a full refresh) without a probe. */
 const probeable = (run: SweepRun, row: Row): boolean => run.deps.facts.stamps !== undefined && typeof row.taskId === "string" && typeof row.stamp === "string" && typeof row.fullAt === "string";
+
+/** An idle session (`SESSION_IDLE_TIERS`) whose last full refresh is younger than its tier's pace: there is nothing to look at yet. */
+function resting(row: Row, nowMs: number): boolean {
+  const since = Date.parse(row.fullAt as string);
+  const pace = sessionDueAgeMs(row, nowMs);
+  return Number.isFinite(since) && nowMs >= since && pace > SESSION_FULL_REFRESH_MS && nowMs - since < pace;
+}
 
 /** The minute a pass runs in: the probe window moves on by one window each minute (the job runs every minute), with no state kept between passes. */
 const PROBE_WINDOW_MS = 60_000;
@@ -146,7 +167,13 @@ const PROBE_WINDOW_MS = 60_000;
 async function classify(run: SweepRun, rows: readonly Row[]): Promise<{ changed: Set<Row>; due: Set<Row>; looked: number }> {
   const changed = new Set<Row>(), due = new Set<Row>();
   let looked = 0;
-  const stamped = rows.filter((row) => probeable(run, row)).sort((a, b) => String(a.sk).localeCompare(String(b.sk)));
+  // An idle session whose last full refresh is younger than its tier's pace is not probed (no read of its task's record): it is skipped, and looked at once that age has passed.
+  const nowMs = run.now().getTime();
+  const probed = rows.filter((row) => probeable(run, row));
+  const stamped = probed.filter((row) => !resting(row, nowMs)).sort((a, b) => String(a.sk).localeCompare(String(b.sk)));
+  const restingCount = probed.length - stamped.length;
+  looked += restingCount;
+  run.result.skipped += restingCount;
   for (const row of rows) {
     if (probeable(run, row)) continue;
     if (outOfRoom(run)) return { changed, due, looked };
@@ -193,7 +220,7 @@ export async function sweepOpenSessions(deps: SummaryDependencies & { afterSweep
   const work = [...rows.filter((row) => changed.has(row)), ...rows.filter((row) => due.has(row))];
   let reached = 0;
   for (const row of work) {
-    if (noRoomToRefresh(run) || await refreshListed(run, row, reached === 0 || reached === changed.size)) break;
+    if (noRoomToRefresh(run) || await refreshListed(run, row, reached === 0 || reached === changed.size, changed.has(row))) break;
     reached += 1;
   }
   result.due = Math.min(due.size, work.length - reached);
