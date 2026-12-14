@@ -13,7 +13,7 @@ import {
 import { reviewCheckCommand } from "../../packages/broker/src/core/build-step/prompts.js";
 import { planUnreadablePrompt } from "../../packages/broker/src/core/plan/process.js";
 import { CHECK_RUNNABLE_GUIDANCE, planChecksInstructions, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
-import { PLAN_REVISION_REQUEST, planCriticBlock, planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
+import { BROWSER_PROOF_RULE, PLAN_REVISION_REQUEST, planCriticBlock, planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
 import { answersBlock } from "../../packages/broker/src/rovara-code/understand.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { processPlanAnswer } from "../../packages/broker/src/core/plan/process.js";
@@ -68,6 +68,15 @@ describe("the plan check and the planner are told what a usable check is", () =>
     expect(prompt).toContain("whole test suite");
     expect(prompt).toContain("base commit");
     expect(prompt).toContain("Begin the text of each point about a check with \"Check <its label>:\"");
+  });
+
+  // W6, 14 Dec beta: the plan check asked for "a browser check at a 375px viewport" without saying where one could run, and the planner added Playwright, which the sandbox cannot launch.
+  it("the plan check never asks for a browser test of the plan's own, and points a visual requirement at Rovara's page checks and pictures", () => {
+    const prompt = planCritiquePrompt({ plan: "the plan" });
+    expect(prompt).toContain(BROWSER_PROOF_RULE);
+    expect(BROWSER_PROOF_RULE).toContain("never ask the plan for its own browser test, a viewport measurement or a new browser dependency");
+    expect(BROWSER_PROOF_RULE).toContain("page checks");
+    expect(BROWSER_PROOF_RULE).toContain("noCheck kind \"appearance\"");
   });
 
   it("the plan check is given the answers people already gave, so it cannot call the plan wrong for not asking again (beta 12-13)", () => {

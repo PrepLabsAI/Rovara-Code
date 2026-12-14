@@ -106,7 +106,9 @@ export const POETRY_INSTALL_SCRIPT = [
 const RECIPES: readonly Recipe[] = [
   { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages", steering: [".npmrc"],
     prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
-    install: () => [{ executable: "npm", args: ["ci", "--offline", "--no-audit", "--no-fund"] }] },
+    // No lockfile (`pinned: false`): `npm ci` refuses to run without one (EUSAGE), so every clean round of a manifest-only project failed at its install and every check, page check and picture of it read "did not run" (W6, 14 Dec).
+    // The install then resolves offline from the prefetched cache, and writes no lockfile into the clean checkout.
+    install: (pinned) => [pinned ? { executable: "npm", args: ["ci", "--offline", "--no-audit", "--no-fund"] } : { executable: "npm", args: ["install", "--offline", "--no-package-lock", "--no-audit", "--no-fund"] }] },
   { ecosystem: "yarn1", lockfiles: ["yarn.lock"], manifests: ["package.json"], data: ["yarn1"], words: "yarn packages", steering: [".npmrc", ".yarnrc"],
     prefetch: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }],
     install: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }] },

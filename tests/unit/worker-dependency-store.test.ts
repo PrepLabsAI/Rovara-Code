@@ -65,7 +65,17 @@ describe("the dependency plan and its cache key", () => {
     const planned = await plans();
     expect(planned.plans[0]).toMatchObject({ ecosystem: "npm", pinned: false });
     expect(planned.plans[0]!.prefetch[0]!.args).toEqual(["install", "--ignore-scripts", "--no-audit", "--no-fund"]);
+    // The round's offline install: `npm ci` needs a lockfile (EUSAGE without one), so a manifest-only project installs from the prefetched cache with `npm install --offline`, writing no lockfile into the clean checkout.
+    expect(planned.plans[0]!.install.map((step) => [step.executable, ...step.args])).toEqual([["npm", "install", "--offline", "--no-package-lock", "--no-audit", "--no-fund"]]);
     expect(planned.notes).toEqual(["the npm packages for this repository came from its manifest, not a lockfile, so nothing pins their versions"]);
+  });
+
+  it("with a lockfile the round's offline install is `npm ci`", async () => {
+    await put("package.json", '{"name":"x"}');
+    await put("package-lock.json", '{"lockfileVersion":3}');
+    const planned = await plans();
+    expect(planned.plans[0]).toMatchObject({ ecosystem: "npm", pinned: true });
+    expect(planned.plans[0]!.install.map((step) => [step.executable, ...step.args])).toEqual([["npm", "ci", "--offline", "--no-audit", "--no-fund"]]);
   });
 
   it("one Node package manager per repository, the others named", async () => {

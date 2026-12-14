@@ -7,7 +7,7 @@ import type { TaskInvocationDependencies } from "./run-task.js";
 import type { CheckRunners } from "./verification/checks.js";
 import type { ProofRound } from "./proof-round.js";
 import type { BrowserStageOutcome } from "./proof-pack.js";
-import { beforeOriginalRuns, gitOriginalCode, keepingAgentTree } from "./verification/original-code.js";
+import { beforeOriginalRuns, gitOriginalCode, isWorkspaceUnsafe, keepingAgentTree } from "./verification/original-code.js";
 
 export type { BrowserStageOutcome };
 
@@ -71,10 +71,35 @@ export async function saveCodingRunBrowserEvidence(input: StageBrowserEvidenceIn
     return saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
   }
   try {
+    // The round's candidate side (its clean checkout, the trusted install, its container) is made before the capture. A side that cannot be made (an install that fails, a checkout refused) used to surface only inside the capture,
+    // as "the app did not start" on both sides: the page checks read "did not run" AND the pictures were lost (W6, 14 Dec). Now the pictures are still taken as before, and the run says why the checks were not judged.
+    const notMade = await cleanRoundNotMade(round);
+    if (notMade !== undefined) {
+      if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = false;
+      await round.close().catch(() => undefined);
+      await stage.progress(codingPageChecksNotMadeSentence(notMade)).catch(() => undefined);
+      return await saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
+    }
     if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = true;
     return await saveStageBrowserEvidence({ ...stage, runners: round.runners });
   } finally {
     await round.close().catch(() => undefined);
+  }
+}
+
+/** Said when the clean round for a coding run's page checks could not be made: its reason (the round's own sentence, bounded), the pictures kept, the checks not judged. */
+export const codingPageChecksNotMadeSentence = (reason: string): string =>
+  `Rovara could not make a clean copy of the code to judge the plan's page checks (${reason.replace(/^Rovara did not run this check on a clean copy of the code: /u, "").replace(/\s+/gu, " ").trim().slice(0, 240)}), so it took the pictures in the coding run's own sandbox and did not judge the page checks there.`;
+
+/** Makes the round's candidate side now; undefined when it is ready, else why it could not be made. A fault that must stop the task (the agent's processes not confirmed stopped) is thrown. */
+async function cleanRoundNotMade(round: Pick<ProofRound, "runners">): Promise<string | undefined> {
+  if (round.runners.sandboxName === undefined) return undefined;
+  try {
+    await round.runners.sandboxName();
+    return undefined;
+  } catch (error) {
+    if (isWorkspaceUnsafe(error)) throw error;
+    return error instanceof Error ? error.message : "unknown error";
   }
 }
 
