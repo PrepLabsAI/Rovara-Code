@@ -7,7 +7,7 @@ import type { ProjectCommand } from "../../packages/contracts/src/index.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { changedTestFiles, failureVerdict, parsedOfStructured, runTestProof } from "../../packages/worker/src/verification/test-proof.js";
 import { gitOriginalCode } from "../../packages/worker/src/verification/original-code.js";
-import { inlineChangeOf, inlineTestBlocks, withInlineTestsOf, withoutInlineTests } from "../../packages/worker/src/verification/rust-inline-tests.js";
+import { InlineTestsUnsafeError, inlineChangeOf, inlineTestBlocks, withInlineTestsOf, withoutInlineTests } from "../../packages/worker/src/verification/rust-inline-tests.js";
 import { withProjectPython } from "../../packages/worker/src/verification/project-python.js";
 import { changedFilesFromHostFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import { verificationReport } from "../../packages/broker/src/core/proof/verification-report.js";
@@ -190,6 +190,8 @@ mod tests {
 }
 `;
 
+const textsOfBlocks = (text: string): string[] => inlineTestBlocks(text).map((block) => text.slice(block.start, block.end));
+
 describe("X3 Rust: inline test modules are tests", () => {
   it("finds the test module and the test functions, and not a brace in a string, a comment or a character", () => {
     const text = `fn a() { let s = "}"; let c = '}'; /* } */ // }\n}\n#[test]\nfn t() { let r = r#"}"#; }\n#[cfg(test)]\nmod tests { fn x() {} }\nfn after() {}\n`;
@@ -197,7 +199,35 @@ describe("X3 Rust: inline test modules are tests", () => {
     expect(blocks.map((block) => text.slice(block.start, block.end).split("\n")[0])).toEqual(["#[test]", "#[cfg(test)]"]);
     expect(withoutInlineTests(text)).toContain("fn after() {}");
     expect(withoutInlineTests(text)).not.toContain("mod tests");
-    expect(inlineTestBlocks("#[cfg(test)]\nmod tests;\nfn x() {}\n")).toEqual([]);
+    // An out-of-line test module is an item of its own, to its `;`.
+    expect(textsOfBlocks("#[cfg(test)]\nmod tests;\nfn x() {}\n")).toEqual(["#[cfg(test)]\nmod tests;"]);
+  });
+
+  // Review 1214: the merged file must never fail to build for a reason of its own making (the rule reads any failure to build there as "needs the change to load").
+  it("reads only code: an attribute or a brace inside a raw string, a block comment or a char is not a test, and the attributes stacked above a test go with it", () => {
+    const text = 'const SRC: &str = r#"\n#[cfg(test)]\nmod fake { }\n"#;\n/*\n#[test]\nfn nope() {}\n*/\n#[allow(dead_code)]\n#[cfg(test)] mod tests { const C: char = \'}\'; }\n#[test]\nfn sized() -> [u8; 3] { [0; 3] }\n';
+    expect(textsOfBlocks(text)).toEqual(["#[allow(dead_code)]\n#[cfg(test)] mod tests { const C: char = '}'; }", "#[test]\nfn sized() -> [u8; 3] { [0; 3] }"]);
+    expect(withoutInlineTests(text)).toContain("mod fake { }");
+    expect(withoutInlineTests(text)).not.toContain("dead_code");
+  });
+
+  it("a test item the change put inside other code is refused, not moved to the end of the file (where `Self` and `super` mean something else)", () => {
+    const original = "pub struct S;\nimpl S {\n    pub fn new() -> Self { S }\n}\n";
+    const candidate = "pub struct S;\nimpl S {\n    pub fn new() -> Self { S }\n    #[cfg(test)]\n    fn fake() -> Self { S }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let _ = super::S::fake(); }\n}\n";
+    expect(() => withInlineTestsOf(original, candidate)).toThrow(InlineTestsUnsafeError);
+    // The same nested item on both sides stays with the code, and the merge goes on.
+    const both = original.replace("    pub fn new() -> Self { S }\n", "    pub fn new() -> Self { S }\n    #[cfg(test)]\n    fn fake() -> Self { S }\n");
+    const merged = withInlineTestsOf(both, candidate);
+    expect(merged).toContain("    #[cfg(test)]\n    fn fake() -> Self { S }\n}");
+    expect(merged).toContain("fn t()");
+  });
+
+  it("a test block of the change that brings in another file is refused; a `use` the tests need goes with them", () => {
+    const original = "pub fn a() -> i32 { 1 }\n";
+    expect(() => withInlineTestsOf(original, `${original}#[cfg(test)]\nmod helpers;\n#[cfg(test)]\nmod tests { #[test] fn t() {} }\n`)).toThrow(InlineTestsUnsafeError);
+    expect(() => withInlineTestsOf(original, `${original}#[cfg(test)]\nmod tests { include!("cases.rs"); }\n`)).toThrow(InlineTestsUnsafeError);
+    expect(withInlineTestsOf(original, `${original}#[cfg(test)]\nuse std::collections::HashMap;\n#[cfg(test)]\nmod tests { #[test] fn t() { let _ = HashMap::<i32, i32>::new(); } }\n`)).toContain("#[cfg(test)]\nuse std::collections::HashMap;");
+    expect(() => withInlineTestsOf(original, `${original}#[cfg(test)]\nmod tests { fn t() { let s = "never closes; }\n`)).toThrow(InlineTestsUnsafeError);
   });
 
   it("says what the change did to a file's tests and to its code", () => {
@@ -236,6 +266,16 @@ describe("X3 Rust: inline test modules are tests", () => {
     expect(seen).not.toContain("pub fn mean(");
     // The agent's file is back exactly.
     expect(await readFile(join(made.directory, "src/lib.rs"), "utf8")).toBe(LIB_CANDIDATE);
+  });
+
+  it("a file whose tests cannot be laid over faithfully shows no original code at all (not checked), and the agent's file is untouched", async () => {
+    const unsafe = LIB_CANDIDATE.replace("pub fn add(", "pub struct S;\nimpl S {\n    #[cfg(test)]\n    fn fake() -> Self { S }\n}\npub fn add(");
+    const made = await repositoryWithCandidate({ "src/lib.rs": LIB_START }, { "src/lib.rs": unsafe });
+    cleanup.push(made.directory);
+    let ran = false;
+    await expect(gitOriginalCode([{ directory: made.directory, commit: made.startCommit, overlay: ["src/lib.rs"] }]).run(async () => { ran = true; })).rejects.toThrow(InlineTestsUnsafeError);
+    expect(ran).toBe(false);
+    expect(await readFile(join(made.directory, "src/lib.rs"), "utf8")).toBe(unsafe);
   });
 
   it("the broker counts such a file as a test added, so the pull request no longer says 'The change adds no test'", () => {

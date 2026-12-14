@@ -6,7 +6,7 @@
 //           and a report only decides what a test's own result already says (`fails-without-change.ts`): it never turns a passing check into a failing one or the reverse, and the reviewer still has to pass the test.
 //   SIDES   only the candidate's runs are recorded as head rows (the latest round of each check: a second round replaces the first). The runs on the original code go through `originalCode` below, which marks the phase, so they keep their
 //           reports by position (`lastReport`) for the comparison and never mix into the head rows.
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { COMMAND_RUNS_MAX, type CommandRun, type CommandRunReport } from "@agentx/contracts";
 import type { CheckRunners } from "./checks.js";
@@ -35,7 +35,14 @@ export interface WorkspaceReportsOptions {
 async function makeFolder(rootPath: string): Promise<string> {
   const folder = await mkdtemp(join(rootPath, WORKSPACE_REPORTS_PREFIX));
   // The sandbox's user is not necessarily the worker's: the folder is Rovara's own and lives for one command.
-  await chmod(folder, 0o777);
+  try {
+    await chmod(folder, 0o777);
+    // Git ignores it (a `git status` check of the project, or a candidate read while a command runs or after a crash, never sees it).
+    await writeFile(join(folder, ".gitignore"), "*\n");
+  } catch (error) {
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
   return folder;
 }
 
