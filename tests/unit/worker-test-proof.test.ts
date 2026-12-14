@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PROOF_RULES_VERSION, TestProofWriteSchema, type CheckEntry, type ProjectCommand } from "../../packages/contracts/src/index.js";
 import { CheckNotRunError, type CheckPlan } from "../../packages/worker/src/verification/checks.js";
 import { RunnerKillUnconfirmedError } from "../../packages/worker/src/collected-process.js";
-import { AgentFilesRestoreError, isUnconfirmedStop, ORIGINAL_CODE_REF } from "../../packages/worker/src/verification/original-code.js";
+import { AgentFilesRestoreError, gitOriginalCode, isUnconfirmedStop, ORIGINAL_CODE_REF } from "../../packages/worker/src/verification/original-code.js";
 import { runTestProof } from "../../packages/worker/src/verification/test-proof.js";
 import { FAKE_TEST_COMMAND, fakeTestRunner, git, passedEntry, repositoryWithCandidate } from "../support/test-proof-fixture.js";
 
@@ -49,10 +49,17 @@ describe("TESTPROOF", () => {
     expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change", reason: "new_code_missing_on_old" })]);
   });
 
-  it("a new test that cannot load something the change did NOT add (a name nobody wrote) is still a load failure, never proving", async () => {
+  // P3 (rules 3): the text no longer decides. The original code's own tests pass (the control run), so the new test's failure there is the change's: "fails without the change" (needs_change_to_load), which is only half of Proven (the
+  // reviewer still decides whether it checks the requirement). With the control unknown it keeps the older reading, and with the control failing it is "couldn't check".
+  it("a new test that cannot load a name on the original code: needs the change to load when the control passes, the older reading when the control could not run", async () => {
     const made = await repository({ "src/bug.ts": SOURCE_1 }, { "src/bug.ts": `${SOURCE_1}export const fixed = 2;\n`, "src/bug.test.ts": `import { ghost } from "./bug.js";\nexpect(ghost).toBe(2);\n` });
     const proof = await runTestProof(proofOptions(made));
-    expect(proof.items).toEqual([expect.objectContaining({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" })]);
+    expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change", reason: "needs_change_to_load" })]);
+    // The control cannot be made (the second run on the original code throws): the older text reading, never a better one.
+    let runs = 0;
+    const once = (repositories: Parameters<typeof gitOriginalCode>[0]) => { const real = gitOriginalCode(repositories); return { run: async <T>(work: () => Promise<T>): Promise<T> => { runs += 1; if (runs > 1) throw new Error("no second copy"); return real.run(work); } }; };
+    const unknown = await runTestProof(proofOptions(made, { originalCode: once }));
+    expect(unknown.items).toEqual([expect.objectContaining({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" })]);
   });
 
   it("a check that runs an interpreter on a changed test file is a test check (python3 tests/test_x.py), so it is compared with the original code", async () => {

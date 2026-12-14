@@ -11,6 +11,9 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *  T2. TESTPROOF measured the test FAILING on the original code (`proves_change`): an assertion that failed, or the test's own failure to find code the change added (`new_code_missing_on_old`: a test of a new function
  *      calls it, and it is not there; beta 1212). Any other load failure (`load_failure_on_old`, `test_missing_on_old`: a package that is missing, a file that does not parse, a name nobody added) never proves: a test of a
  *      brand-new component fails to load whatever it asserts. A failure TESTPROOF could not tell (`unrecognized_failure_on_old`), a timeout, a stop or no proof at all is "could not check".
+ *      Rules 3 (ONE-PROOF-PATH P3): `failed_on_old` (the runner's report shows the test ran on the original code and failed) and `needs_change_to_load` (it could not build or load there while the original code's own tests ran green,
+ *      so only the change's non-test files make it load; a changed build file was ruled out by a run with the change's build files) are `proves_change` too, and still need the review (T6). `old_code_does_not_build` (the original
+ *      code's own tests do not build or pass here, so its failure says nothing about the change) is "could not check".
  *      A test that passed on the original code too proves nothing ("it passes without the change"), except for a requirement the plan marks to KEEP (`keepsBehaviour`, the plan's "Passes today, must keep passing"): there a test
  *      that passes before and after IS the proof that behaviour is unchanged (`test_unchanged_passes_both`). BINDING: this is the one reading of TESTPROOF for a requirement a Rovara-written test carries; the table's older
  *      "the suite passed and the tests could not load there" reading no longer proves it. ONE WEAK LINK BLOCKS: the checks linked to a claim are read one by one and the claim is as proven as its weakest
@@ -44,6 +47,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_passes_without_change",
   "test_needed_new_code",
   "test_old_run_unclear",
+  "test_old_code_does_not_build",
   "test_weakened_existing",
   "test_does_not_name_requirement",
   "test_not_about_the_change",
@@ -68,6 +72,7 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_passes_without_change: "Not proven: the test also passes without the change",
   test_needed_new_code: "Not proven: on the unchanged code the test could not load, so it did not show the requirement failing",
   test_old_run_unclear: "Couldn't check: the run on the unchanged code gave no clear answer",
+  test_old_code_does_not_build: "Couldn't check: the project's own tests do not build or pass on the unchanged code here, so its failure says nothing about the change",
   test_weakened_existing: "Not proven: the change weakened an existing test",
   test_does_not_name_requirement: "Not proven: the test does not name what the requirement names",
   test_not_about_the_change: "Not proven: the test does not use the code the change touched",
@@ -395,17 +400,19 @@ function backedChecksOf(claimId: string, input: TestRequirementInput): string[] 
 }
 
 /** How one TESTPROOF item reads, weakest last (a measurement against the claim is weaker than no answer): the one reading of what the test did on the original code (T2). */
-const ITEM_ORDER = ["strong", "unclear", "needed_new_code", "passes_without_change"] as const;
+const ITEM_ORDER = ["strong", "unclear", "old_code_does_not_build", "needed_new_code", "passes_without_change"] as const;
 type ItemReading = (typeof ITEM_ORDER)[number];
 function itemReading(item: TestRequirementItem): ItemReading {
   if (item.verdict === "proves_change") return "strong";
   if (item.verdict === "could_not_run_on_old" && (item.reason === "load_failure_on_old" || item.reason === "test_missing_on_old")) return "needed_new_code";
+  if (item.verdict === "could_not_run_on_old" && item.reason === "old_code_does_not_build") return "old_code_does_not_build";
   if (item.verdict === "does_not_prove") return "passes_without_change";
   return "unclear";
 }
 const ITEM_VERDICT: Readonly<Record<Exclude<ItemReading, "strong">, Verdict>> = {
   needed_new_code: { result: "checked_not_proven", reason: "test_needed_new_code" },
   unclear: { result: "could_not_check", reason: "test_old_run_unclear" },
+  old_code_does_not_build: { result: "could_not_check", reason: "test_old_code_does_not_build" },
   passes_without_change: { result: "checked_not_proven", reason: "test_passes_without_change" },
 };
 

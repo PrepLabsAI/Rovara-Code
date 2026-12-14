@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, parsePlanDocument, testRequirementSentence, testReviewKey, type PlanDocument } from "@agentx/contracts";
+import { REVIEW_RULES_SINCE, parsePlanDocument, testRequirementSentence, testReviewKey, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { readKeptTestRules, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
@@ -78,7 +78,8 @@ describe("what beta kept: the old inputs", () => {
     expect(PLAN.claims.flatMap((claim) => claim.children ?? []).map((claim) => claim.text).join("\n")).toMatch(/does not depend on the database being reachable or configured/u);
     expect(PLAN.claims.flatMap((claim) => claim.children ?? []).map((claim) => claim.text).join("\n")).toMatch(/not entered as a context manager, so startup and init_db do not run/u);
     expect(BETA.checks).toMatchObject({ pass: true }); expect(BETA.failsForRightReason).toMatchObject({ pass: true }); expect(BETA.real).toMatchObject({ pass: true });
-    expect(fixture.keptReview.proofRules).toBe(PROOF_RULES_VERSION);
+    // Kept under the rules that need the review (2); P3 bumped the version to 3, and a proof of the earlier rules still needs the review (REVIEW_RULES_SINCE).
+    expect(fixture.keptReview.proofRules).toBe(REVIEW_RULES_SINCE);
   });
 
   // Kills: reading the old kept review back as a pass in the table (the beta result): this documents what an ALREADY KEPT review still says; the fix acts when a review is asked, not on a kept row.

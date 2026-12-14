@@ -12,6 +12,7 @@ import {
   redactText,
   type CheckEntry,
   type CheckOutcome,
+  type CommandRunReport,
   type ProjectCommand,
   type PublicationCheckResult,
 } from "@agentx/contracts";
@@ -55,6 +56,11 @@ export interface SealedRoundView {
 export interface CheckRunners {
   /** The actual planned id, after all skip guards and immediately before its command. */
   beginCheck?(checkId: string): void;
+  /**
+   * ONE-PROOF-PATH P3: the project's test runner's own structured report of the most recent project command these runners ran (the clean proof round asks for one, `runner-reports.ts`), or undefined when it ran none, or the command has
+   * no runner row. Absent: these runners never ask for one (the agent's sandbox, the local shell, a fake).
+   */
+  lastReport?(): CommandRunReport | undefined;
   /** Worker-owned reports for the most recent round; absent means the ordinary workspace reports. */
   reportRoot?(): string;
   /**
@@ -216,6 +222,16 @@ interface PlannedCheck {
  * a stop it could not confirm, makes runChecks throw RunnerKillUnconfirmedError: the caller must treat the round as failed and
  * must NOT touch the working tree afterwards.
  */
+/**
+ * The runners with each planned id a sub-plan's `runChecks` gives (`readiness:<position>`) named as the check it really is (`ids[position]`), so whatever is kept per check id (the clean round's report rows, P2) names the right check
+ * when a caller runs only some of a plan's commands again (TESTPROOF, the before reruns, a flaky rerun, the baseline scans). An id with no entry is passed on as it is.
+ */
+export function withCheckIds(runners: CheckRunners, ids: readonly string[]): CheckRunners {
+  if (runners.beginCheck === undefined) return runners;
+  const begin = runners.beginCheck.bind(runners);
+  return { ...runners, beginCheck(checkId) { const position = /^readiness:(\d+)$/u.exec(checkId); begin(position === null ? checkId : ids[Number(position[1])] ?? checkId); } };
+}
+
 export async function runChecks(
   plan: CheckPlan,
   runners: CheckRunners,
