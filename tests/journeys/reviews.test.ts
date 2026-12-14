@@ -174,8 +174,9 @@ describe("journey 14: reviews in depth", () => {
     expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
     // K1 (review): the same person through the same door with the Rovara CLI's own token (a signed-in person, not the web app's client), tick and reason included, is not the page: the web app's client comes only from the verified
     // client's registration, never from a header the caller sends (an origin, a user agent or a made-up "web app" header). Refused in the fixed words, nothing written.
+    const handler = world.handler;
     const asTool = async (body: unknown) => {
-      const response = await world.handler({ version: "2.0", rawPath: door, rawQueryString: "", headers: { authorization: await bearerFor(MAYA), origin: "https://cloud.example.com", "user-agent": "Mozilla/5.0", "x-rovara-web-app": "true", "x-rovara-client": "web-app" }, body: JSON.stringify(body), requestContext: { requestId: randomUUID(), http: { method: "POST" } } });
+      const response = await handler({ version: "2.0", rawPath: door, rawQueryString: "", headers: { authorization: await bearerFor(MAYA), origin: "https://cloud.example.com", "user-agent": "Mozilla/5.0", "x-rovara-web-app": "true", "x-rovara-client": "web-app" }, body: JSON.stringify(body), requestContext: { requestId: randomUUID(), http: { method: "POST" } } });
       return { status: response.statusCode, body: JSON.parse(response.body) as Record<string, unknown> };
     };
     const toolAsked = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" } });
