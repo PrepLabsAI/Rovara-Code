@@ -212,6 +212,9 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     }
     const parts = proofParts(workflowOf(), stamped, files)!;
     expect(proofSummaryOfParts(workflowOf(), parts, stamped, files).requirements.map((entry) => entry.status)).toEqual(["not_proven", "not_proven"]);
+    // The merge gate reads the structural flag (the rule's `review_not_asked`), never the displayed words: the record carries it on each pending requirement.
+    expect(proofSummaryOfParts(workflowOf(), parts, stamped, files).requirements.map((entry) => entry.reviewPending)).toEqual([true, true]);
+    expect(proofSummaryOfParts(workflowOf(), proofParts(workflowOf(), baseProof, files), baseProof, files).requirements.map((entry) => entry.reviewPending)).toEqual([undefined, undefined]);
     expect(proofSection(workflowOf(), stamped, undefined, files)!(0).join("\n")).not.toContain("Proven: test");
   });
 

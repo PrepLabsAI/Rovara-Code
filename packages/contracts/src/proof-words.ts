@@ -303,10 +303,13 @@ export function noResultCheckCount(proof: ProofSummary): number {
   return counts.could_not_run + counts.failing_before;
 }
 
-/** How many requirements wait on the independent review of Rovara's test ("Rovara's test is being reviewed"): a requirement not proven whose reason is the review's own "being asked" sentence. Fixed words, compared as written by the table. */
+/**
+ * How many requirements wait on the independent review of Rovara's test: a requirement not proven that carries the record's structural flag (`ProofRequirement.reviewPending`, set from the rule's reason `review_not_asked`), so a rewording of the
+ * displayed sentence never switches the merge refusal off. A record an older Code wrote has no flag: there the review's own "being asked" sentence, as that Code wrote it, still counts. The fallback can only add a refusal, never remove one.
+ */
 export function reviewPendingCount(proof: ProofSummary): number {
   const asked = TEST_REQUIREMENT_WORDS.review_not_asked;
-  return consistentProof(proof).requirements.filter((requirement) => requirement.status !== "proven" && requirement.reason?.trim().replace(/\.$/u, "") === asked).length;
+  return consistentProof(proof).requirements.filter((requirement) => requirement.status !== "proven" && (requirement.reviewPending === true || requirement.reason?.trim().replace(/\.$/u, "") === asked)).length;
 }
 
 const lines = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;

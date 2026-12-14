@@ -100,6 +100,15 @@ describe("the words and the standing: three more cases ask the one tick, a pendi
     // Once the review has landed the same proof is read as it is.
     expect(mergeProofRefusal(mergeProofStandingOf(CLEAN), {})).toBeUndefined();
   });
+
+  // Kills: pending matched from the reason's words only (a rewording of "Rovara's test is being reviewed" switched the refusal off).
+  it("the pending refusal reads the record's structural flag, not the displayed words: a reworded reason still refuses, a flag on a proven requirement never does", () => {
+    const reworded = proofOf([PROVEN, { ...PENDING, reason: "Checking: an independent reviewer is reading Rovara's test", reviewPending: true }]);
+    expect(mergeProofStandingOf(reworded)).toMatchObject({ reviewPending: 1 });
+    expect(mergeProofRefusal(mergeProofStandingOf(reworded), { acceptUnchecked: 1 })).toEqual({ kind: "pending", words: MERGE_PROOF_WORDS.reviewPending });
+    expect(mergeAskOf(reworded).state).toBe("checking");
+    expect(mergeProofStandingOf(proofOf([{ ...PROVEN, reviewPending: true }])).reviewPending).toBeUndefined();
+  });
 });
 
 describe("the merge ask table: a pending review shows \"checking\" and offers no Merge; the other gaps read Review needed", () => {
