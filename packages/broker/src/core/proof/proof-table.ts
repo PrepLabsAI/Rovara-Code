@@ -8,7 +8,7 @@
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
-import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
+import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
 import { isTestConfigPath } from "./weakening-paths.js";
@@ -595,6 +595,31 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
   return own.length > 0 && children.every((child) => textFilesOf(child) !== undefined) ? [...new Set(own)] : undefined;
 }
 
+/**
+ * An implementation-detail requirement (owner 2026-12-14): a leaf that says how the code is written, not what it does, by the SAME classifier as the plan check's `implementation-claim-test-linked` (`namesCodeStructure`). Never one
+ * about the text of a file (a comment, a docstring, a documentation line: reading the file is its proof), one that asks for a process, or any in a change with no runtime behaviour (there every requirement names a file).
+ */
+export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
+  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text) && namesCodeStructure(claim.text) && !OBSERVABLE_BEHAVIOUR.test(claim.text);
+}
+/**
+ * Words of something a person or caller sees (a return value, output, a response, a status code, a route, a mapping of inputs to outputs). `namesCodeStructure` matches any file path or "uses"/"maps" beside a code name, so
+ * "src/app.js serves GET /health" or "the charmap maps `u` to `ue`" would read as details: a leaf with these words always decides its parent (it errs toward the old roll-up, never toward Proven).
+ */
+const OBSERVABLE_BEHAVIOUR = /\b(?:returns?|returning|prints?|printing|outputs?|responds?|responding|serves?|serving|shows?|displays?|renders?|rejects?|refuses?|exits?|throws?|raises?|redirects?|sends?|emits?|gets?|receives?|becomes?|maps?\s+\S+\s+to)\b|\b[1-5]\d\d\b|\b(?:GET|POST|PUT|PATCH|DELETE)\s+\//iu;
+
+/**
+ * The parts that decide a parent (owner 2026-12-14): its behaviour parts. An implementation-detail part still reads on its own row, but it neither keeps the parent from Proven nor leaves it partly tested (a failed one still fails it:
+ * the caller reads failures from every part). A parent whose parts are ALL implementation details keeps them all unless the rule proved the parent itself: leaving them out never makes Proven a parent with no proof of its own.
+ */
+export function decidingParts<T extends { child: PlanClaim }>(parts: readonly T[], isDetail: (claim: PlanClaim) => boolean, ownProven: boolean): readonly T[] {
+  const behaviour = parts.filter((part) => !isDetail(part.child));
+  return behaviour.length === parts.length || (behaviour.length === 0 && !ownProven) ? parts : behaviour;
+}
+
+/** The parts left out of a parent's decision (`decidingParts`) that are not proven and did not fail (a failure decides the parent): their rows say they do not decide it. */
+export const leftOutNotProven = <T extends { result: ProofResult }>(parts: readonly T[], deciding: readonly T[]): T[] => parts.filter((part) => !deciding.includes(part) && part.result !== "proven" && part.result !== "failed");
+
 /** `evidenceProves` for one claim: a text-only requirement (a comment, a docstring, a documentation line) is proven by a passing check that reads a file it names, in any change; anything else keeps the rule of its change. */
 function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; staticChecks: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }> }): boolean {
   const files = textFilesOf(claim);
@@ -1137,6 +1162,17 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const doubted = new Set(input.doubtedCheckIds ?? []);
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
+  const isDetail = (claim: PlanClaim): boolean => isImplementationDetail(claim, contentOnly);
+  // The rule proved the requirement itself (not from its parts).
+  const ownProven = (claimId: string): boolean => ruleVerdicts.get(claimId)?.result === "proven";
+  // A part left out of its parent's decision says so on its own row (computed leaves first, so the row is already there).
+  const markDetails = (parts: ReadonlyArray<{ child: PlanClaim }>): void => {
+    for (const { child } of parts) {
+      const index = rows.findIndex((row) => row.claimId === child.id);
+      const row = rows[index];
+      if (row !== undefined) rows[index] = { ...row, notes: [...new Set([...(row.notes ?? []), proofNote("implementation_detail")])].slice(0, PROOF_NOTES_MAX) };
+    }
+  };
 
   // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
   const whyNotProvenOf = (claim: PlanClaim, ancestors: readonly string[], result: ProofResult, ruleSaidNo: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[]): NotProvenWhy | undefined => {
@@ -1153,7 +1189,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const own = ruleVerdicts.get(claim.id);
     const children = claim.children ?? [];
     if (children.length === 0 || own?.reason !== "test_not_among_new") return own;
-    const parts = children.map(verdictFromParts);
+    // Its behaviour parts only (`decidingParts`): an umbrella has no proof of its own, so one whose parts are all implementation details reads them all.
+    const parts = decidingParts(children.map((child) => ({ child })), isDetail, false).map((part) => verdictFromParts(part.child));
     const judged = parts.flatMap((part) => (part === undefined ? [] : [part]));
     const weakest = WEAKEST_RULE_FIRST.flatMap((result) => judged.filter((part) => part.result === result))[0];
     const read = weakest ?? (judged.length === parts.length ? judged[0] : undefined);
@@ -1225,14 +1262,18 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
         : has("passed") ? "passed" : "not_tested";
     const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed" : processBaseOf(processClaim, ruled, has("passed")) ?? ordinaryBase;
     // Some evidence is not enough to call the whole claim tested: a child that is not (fully) tested, or a linked check or scenario that did not run, leaves it partly tested.
-    const partChildren = childResults.filter((entry) => entry.result === "not_tested" || entry.result === "partly_tested");
+    // Only the behaviour parts decide (owner 2026-12-14, `decidingParts`); the parent needs its own proof when every part is an implementation detail.
+    const deciding = decidingParts(childResults, isDetail, ownProven(claim.id));
+    const partChildren = deciding.filter((entry) => entry.result === "not_tested" || entry.result === "partly_tested");
     const linkedDidNotRun = has("not_checked");
     const older: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
     const underRule = underRuleOf(older, ruled);
     // A requirement with a part that the rule kept from Proven is no better than that part, and says the part's reason.
-    const heldBack = childResults.filter((entry) => weakenedClaims.has(entry.child.id));
+    const heldBack = deciding.filter((entry) => weakenedClaims.has(entry.child.id));
     // A parent is never better than its weakest part (Fable 1213 A2): a part that is not proven (held back by the rule, or one a plain lint or suite pass only "passed") keeps the parent from Proven.
-    const result = notBetterThanPartsOf(underRule, childResults);
+    const result = notBetterThanPartsOf(underRule, deciding);
+    // A part left out that is not proven (and did not fail: a failure decides the parent) says it does not decide it.
+    markDetails(leftOutNotProven(childResults, deciding));
     const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => weakenedClaims.get(entry.child.id))));
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);

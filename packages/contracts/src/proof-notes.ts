@@ -2,11 +2,11 @@
 // should know beside it. Every lane that has a caveat (a fake answered, a service could not start, the clean proof run was not used, a prompt check could not run, a page check could not run) adds a KIND and its words HERE and
 // calls `proofNote` or `caveatNotes`; it never adds a mark, a field or a sentence of its own. Words are plain, one sentence, no trailing full stop, never check output or file text: `detail` is a short phrase from a closed set.
 
-export const PROOF_NOTE_KINDS = ["could_not_run", "matched_by_reviewer", "fake", "service_not_started", "not_clean", "prompt_check", "stand_in_sign_in", "process_not_by_test", "suite_pass_not_by_check"] as const;
+export const PROOF_NOTE_KINDS = ["could_not_run", "matched_by_reviewer", "fake", "service_not_started", "not_clean", "prompt_check", "stand_in_sign_in", "process_not_by_test", "suite_pass_not_by_check", "implementation_detail"] as const;
 export type ProofNoteKind = (typeof PROOF_NOTE_KINDS)[number];
 
-/** The kinds a CHECK can carry as a caveat (`matched_by_reviewer` belongs to the requirement's test match, not to a check). */
-export type CaveatKind = Exclude<ProofNoteKind, "matched_by_reviewer">;
+/** The kinds a CHECK can carry as a caveat (`matched_by_reviewer` belongs to the requirement's test match and `implementation_detail` to the requirement's place under its parent, not to a check). */
+export type CaveatKind = Exclude<ProofNoteKind, "matched_by_reviewer" | "implementation_detail">;
 
 /** What a check carries that a person should know when it is evidence of a requirement. `failed`: a fake- or AI-answered check failed (it never counts against a requirement another test proved). */
 export interface CheckCaveat { kind: CaveatKind; detail?: string | undefined; failed?: boolean | undefined }
@@ -36,6 +36,7 @@ export function proofNote(kind: ProofNoteKind, detail?: string, options: { faile
       return `${CHECK_WORDS[which ?? ""] ?? "a check"} couldn't run: ${oneLine(rest.join(": ").replace(/^(?:Couldn't check|Browser check)\s*[:-]\s*/iu, ""), "no reason was recorded")}`;
     }
     case "matched_by_reviewer": return "matched by the reviewer, not by test name";
+    case "implementation_detail": return "implementation detail: does not decide the parent";
     case "fake": return options.failed === true
       ? `a check against a Rovara-made fake of ${oneLine(detail, "a service")} failed; that does not count against this requirement`
       : `checked against a Rovara-made fake of ${oneLine(detail, "a service")}`;
