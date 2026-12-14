@@ -20,7 +20,7 @@
 import { approvedFixturesForDependencies, approvedFixturesOf, fakeDependencyIdsOf, recordsOf, type ApprovedFixture } from "./fixture-lookup.js";
 import {
   TestEnvDependenciesSchema, TestEnvDependencyCandidateSchema, TestEnvironmentBodySchema, formatCommandLine, projectPk, testEnvDigest,
-  type DocumentKey, type OrgId, type ProjectCommand, type ProjectProfile, type TestEnvDependency, type TestEnvDependencyCandidate, type TestEnvTaskPlan, type TestEnvironmentBody, type TransactItem, type UnitServices, type VerifiedCatalog,
+  type DocumentKey, type OrgId, type ProjectCommand, type ProjectProfile, type TestEnvDependency, type TaskDependencyPlan, type TestEnvDependencyCandidate, type TestEnvTaskPlan, type TestEnvironmentBody, type TransactItem, type UnitServices, type VerifiedCatalog,
 } from "@agentx/contracts";
 import { STARTS_ON_ITS_OWN } from "@agentx/environment";
 import { z } from "zod";
@@ -227,5 +227,45 @@ export async function withAutoServices(deps: TestEnvPlanDeps, input: { orgId: Or
     return { revision: 1, digest: testEnvDigest(body), roundBudgetMin: body.roundBudgetMin, selection: { method: "full", alwaysRun: [], fullSuiteOn: [] }, checks, dependencies: marked, autoDerived: true };
   } catch {
     return plan;
+  }
+}
+
+/** The units of one repository (their folder is the repository's own or under it), without any migration command: a Get ready run runs the repository's own checks and nothing else of the services' seeds. */
+function unitsOfRepository(placed: readonly PlacedServices[], repository: EnvironmentRepository): PlacedServices[] {
+  return placed.filter((unit) => unit.cwd === repository.path || unit.cwd.startsWith(`${repository.path}/`) || repository.path === ".").map((unit) => { const { migrate: _migrate, ...services } = unit.services; void _migrate; return { ...unit, services }; });
+}
+
+/** The facts a Get ready start reads: the profile's, or the detectors run over the default-branch files now when the profile has no read of them. */
+async function placedAtGetReady(deps: TestEnvPlanDeps, options: { detectAtStart?: DetectAtStart | undefined }, input: { orgId: OrgId; project: string; definition: { repositories: readonly unknown[] } }, repositories: readonly EnvironmentRepository[]): Promise<PlacedServices[]> {
+  const fromProfile = placedUnitsOf(await readProjectProfile(deps.store, input.orgId, input.project).catch(() => undefined), repositories);
+  if (fromProfile.read || options.detectAtStart === undefined) return fromProfile.placed;
+  return (await options.detectAtStart({ project: input.project, definition: input.definition })).map((entry) => ({ cwd: entry.path, services: entry.services }));
+}
+
+/**
+ * GET READY LOCAL AWS (12-13): the services a Get ready run's test check of each repository runs against, pinned at the run's start. Only Rovara local AWS (backing `emulated`) is carried: that is what a Get ready run starts
+ * for a repository whose own files show AWS services (the facts are the profile's, or the detectors run over the default-branch files now, exactly as a task's start reads them). Every other dependency is left out, so a
+ * repository that needs no AWS has no entry and its run is byte for byte what it was. The plan is pinned by digest from the install's catalog (`deps.serviceCatalog`; hosted: the owner starter list compiled into the release, `HOSTED_AWS_EMULATOR_DIGEST` in the install's private registry) exactly like any task's (`taskDependencyPlansOf`); a catalog that cannot pin it, a dev container
+ * and any failure give nothing. Never throws.
+ */
+export async function getReadyServicesOf(
+  deps: TestEnvPlanDeps, options: { detectAtStart?: DetectAtStart | undefined }, input: { orgId: OrgId; project: string; definition: { repositories: readonly unknown[] }; repos: readonly string[] }, env: NodeJS.ProcessEnv,
+): Promise<Array<{ repo: string; dependencies: TaskDependencyPlan[] }> | undefined> {
+  try {
+    if (!testEnvironmentEnabled(env) || !testServicesEnabled(env)) return undefined;
+    const repositories = environmentRepositoriesOf(input.definition.repositories);
+    const placed = await placedAtGetReady(deps, options, input, repositories);
+    const catalog = placed.length === 0 ? undefined : await Promise.resolve(deps.serviceCatalog?.()).catch(() => undefined);
+    if (catalog === undefined || await projectUsesDevcontainer(deps, input.orgId, input.project)) return undefined;
+    const covered: Array<{ repo: string; dependencies: TaskDependencyPlan[] }> = [];
+    for (const repository of repositories.filter((entry) => input.repos.includes(entry.name))) {
+      const own = unitsOfRepository(placed, repository);
+      const emulated = autoDependenciesOf(own, { catalog, projectId: input.project }).dependencies.filter((dependency) => dependency.backing.kind === "emulated");
+      const planned = own.length === 0 || emulated.length === 0 ? undefined : taskDependencyPlansOf({ body: derivedBodyOf(emulated), catalog, edition: "public", projectId: input.project });
+      if (planned?.ok === true && planned.dependencies.length > 0) covered.push({ repo: repository.name, dependencies: planned.dependencies });
+    }
+    return covered.length === 0 ? undefined : covered;
+  } catch {
+    return undefined;
   }
 }

@@ -12,7 +12,7 @@
 //   - the AI spends at most the run's total and at most a per-repository cap (a cap, not a floor); a repository the run budget cannot reach ends `needs_you: run_budget_used`;
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
 import { relative } from "node:path";
-import { SETUP_AGENT_LIMITS_MAX, agentXError, type PrivateInstallSkip, type SetupAgentLimits, type SetupTestSummary } from "@agentx/contracts";
+import { SETUP_AGENT_LIMITS_MAX, agentXError, type PrivateInstallSkip, type SetupAgentLimits, type SetupTestSummary, type TaskDependencyPlan, type TestServicesUsageRecord } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { scanGuarded, type AppStartCandidate } from "@agentx/environment";
 import { trackedReader, type AppStartFact } from "./environment-run-app.js";
@@ -28,6 +28,7 @@ import { wrapperRefusalsIn } from "./proof-tools.js";
 import type { PromptLocationItem } from "./environment-run-locations.js";
 import type { SetupJournalEntry } from "@agentx/contracts";
 import type { PiSessionHandle } from "./pi-session.js";
+import type { EnvironmentTestServicesPort } from "./environment-run-services.js";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 import type { PiCacheRetention } from "./usage.js";
@@ -51,6 +52,8 @@ export interface EnvironmentRunPorts {
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
   /** N3: the repository's own start for its top folder (`appStartOfClone`), read before any command ran. Absent: the app is not started and the row carries no `app`. */
   appStart?: ((directory: string, repo: string, commit: string) => Promise<AppStartCandidate | undefined>) | undefined;
+  /** GET READY LOCAL AWS: starts a repository's test services for its test check (environment-run-services.ts). Absent (a worker that cannot): every check runs as it always did, whatever the run's plan says. */
+  testServices?: EnvironmentTestServicesPort | undefined;
   /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
   trustedCopy: { make(directory: string, name: string): Promise<string>; /** The preparation's package cache, copied before the first command ran; undefined when there is none. */ cache?(root: string): Promise<string | undefined>; dispose(): Promise<void> };
   /** A new clone of `repo` at `commit`, made from the TRUSTED git directory into `destination` (a folder that did not exist). Returns the new repository's directory. */
@@ -79,7 +82,7 @@ export interface EnvironmentRunInput {
   commits: SetupCommits;
   /** The image this machine runs on (the worker image it was launched with). Told to the broker at the start so each row says which image proved it; absent: not told. */
   image?: string | undefined;
-  environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "draft" | "scan" | "none" }>; note?: { text: string; sender: string } | undefined };
+  environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "draft" | "scan" | "none" }>; note?: { text: string; sender: string } | undefined; /** GET READY LOCAL AWS: per repository, the pinned services its test check runs against (only for a worker that lists the feature). */ testServices?: ReadonlyArray<{ repo: string; dependencies: readonly TaskDependencyPlan[] }> | undefined };
   /** What the clone-only preparation's private install step recorded for each repository (the manifest's `privateInstall`): a repository naming GitHub Packages with no entry there was offered no package token. */
   privateInstall?: ReadonlyArray<{ repo: string; outcome?: string | undefined }> | undefined;
   /** The registry-token check stopped the preparation and it was set up again with no private package install (the manifest's `registryCheck`): a repository that names a private registry is read and edited, never installed or tested, and its row says why. */
@@ -101,6 +104,8 @@ export interface SessionRow {
   app?: AppStartFact;
   /** PR-5: the tool versions the run's commands used for the repository's top folder, by tool (`{ node: "24" }`); only tools the repository's files name. */
   toolchain?: Record<string, string>;
+  /** GET READY LOCAL AWS: what the repository's test services did (only a repository whose test check ran against them, or whose start failed). */
+  testServicesUsage?: TestServicesUsageRecord;
 }
 
 export async function runEnvironmentSession(input: EnvironmentRunInput): Promise<EnvironmentRunResult> {
@@ -186,6 +191,8 @@ async function sendRow(ctx: RunContext, repository: SetupAgentRepository, row: S
   // A broker one release older reads the row strictly and refuses what a later release added. The row is sent again with each newer member left out, one more at a time and cumulatively, each step only when the row carries that member:
   // PR-5 the versions used (`toolchain`; the profile then shows the versions as written), N3 the app start (`app`; the profile keeps Run-the-app missing, as it was), M6a the `tests` of a check (no baseline is stored then, and nothing else changes), then the package-token members of an ask. Then the refused-row note.
   const steps: Array<(body: SessionRow) => SessionRow> = [];
+  // GET READY LOCAL AWS: the usage record is the newest member; a broker one release older refuses it, and the row is sent again without it.
+  if (row.testServicesUsage !== undefined) steps.unshift(({ testServicesUsage: _usage, ...rest }) => { void _usage; return rest; });
   if (row.toolchain !== undefined) steps.push(({ toolchain: _toolchain, ...rest }) => { void _toolchain; return rest; });
   if (row.app !== undefined) steps.push(({ app: _app, ...rest }) => { void _app; return rest; });
   if (row.checks.some((check) => check.tests !== undefined)) steps.push((body) => ({ ...body, checks: body.checks.map(({ tests, ...rest }) => { void tests; return rest; }) }));
@@ -224,7 +231,7 @@ function startHeartbeat(ctx: RunContext): ReturnType<typeof setInterval> {
   const timer = setInterval(() => { void talk(ctx); }, ctx.input.ports.tickMs ?? 5_000);
   timer.unref?.();
   ctx.unregister = ctx.input.ports.register({
-    abort: async () => { ctx.state.cancelled = true; ctx.governor.stop("infrastructure"); await ctx.state.session?.abort().catch(() => undefined); },
+    abort: async () => { ctx.state.cancelled = true; ctx.governor.stop("infrastructure"); await ctx.state.servicesAbort?.().catch(() => undefined); await ctx.state.session?.abort().catch(() => undefined); },
     steer: (text) => giveToRun(ctx, text), streaming: () => !ctx.state.cancelled,
   });
   return timer;

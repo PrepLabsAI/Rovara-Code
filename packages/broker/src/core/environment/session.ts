@@ -12,7 +12,7 @@
 // A row's SOURCES are the broker's word, never the worker's: for each line the worker reports, the broker finds its text in the scan of that repository at the row's commit (SCAN's memo); a match takes the scan or
 // CI source with its file and (redacted) quote, anything else is `agent`. A line that fails the Environment's own rules for a non-person line is dropped with a note and the row is not `verified`.
 import { z } from "zod";
-import { SetupTestSummarySchema, agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { SetupTestSummarySchema, TestServicesUsageRecordSchema, agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument, type TestServicesUsageRecord } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
 import { ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf, type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
@@ -63,7 +63,15 @@ export interface EnvironmentSessionDeps extends SetupAgentReadDeps {
   image?: (() => Promise<string | undefined> | string | undefined) | undefined;
   /** The fixed label the AI knows the person who pressed by (the same one a live message has). Needed only for a start with a `note`. */
   sender?: string | undefined;
+  /**
+   * GET READY LOCAL AWS: per repository of the run, the Rovara local AWS plan its test check runs against, pinned now (`TaskTestEnvironment.getReadyServices`). Absent, or nothing needed: the run carries none and is what it always was.
+   * Never throws; a start waits for it at most `SERVICES_WAIT_MS` and goes on without it.
+   */
+  testServices?: ((project: string, definition: { repositories: readonly unknown[] }, repos: readonly string[]) => Promise<EnvironmentRunDescriptor["testServices"]>) | undefined;
 }
+
+/** The most a start waits for its services plan (the detectors read the default branch's files when the profile has no read of them). */
+const SERVICES_WAIT_MS = 20_000;
 
 const bodyError = (error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> }) => {
   const issue = error.issues[0];
@@ -89,7 +97,8 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
   await deps.requireNewWork?.(project);
   if (before.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
   const plan = await planRun(deps, project, latest.definition.repositories, parsed.data, before.pointer?.taskId);
-  const environment: Descriptor = { reason: before.pointer === undefined ? "first" : "again", ...plan.descriptor };
+  const services = await servicesPlanOf(deps, project, latest.definition, plan.descriptor.repos.map((entry) => entry.repo));
+  const environment: Descriptor = { reason: before.pointer === undefined ? "first" : "again", ...plan.descriptor, ...(services === undefined ? {} : { testServices: services }) };
   let taskId: string;
   try {
     taskId = (await deps.starter.start({ requestId, project, text, seenTaskId: before.pointer?.taskId, environment, carried: plan.carried })).taskId;
@@ -99,6 +108,20 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
     throw error;
   }
   return { status: 202, started: (await startedOf(deps, project, taskId))! };
+}
+
+/** The run's services plan, or undefined (none asked for, none needed, too slow, or any failure): a start never waits long for it and never fails for it. */
+async function servicesPlanOf(deps: EnvironmentSessionDeps, project: string, definition: { repositories: unknown }, repos: readonly string[]): Promise<Descriptor["testServices"]> {
+  if (deps.testServices === undefined || !Array.isArray(definition.repositories)) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const found = await Promise.race([deps.testServices(project, { repositories: definition.repositories as readonly unknown[] }, repos), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), SERVICES_WAIT_MS); })]);
+    return found === undefined || found.length === 0 ? undefined : found;
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 const unreadable = () => agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read the project's repositories just now. Try again.");
@@ -356,9 +379,22 @@ export const REPORTED_APP_START = z.object({
 /** PR-5: the tool versions the run's commands used, by tool (`{ node: "24", java: "17" }`). Short words and numbers only: a value is the worker's fixed table, never repository text, and is checked again here. */
 export const REPORTED_TOOLCHAIN = z.record(z.string().regex(/^[a-z][a-z0-9-]{0,19}$/u), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._;,<>= -]{0,63}$/u)).refine((used) => Object.keys(used).length <= 8, "at most 8 tools");
 /** What the run saw, kept on the row: N3, an app start only on a row that is itself verified (the clean copy proved the install and the checks first); PR-5, the versions the run's commands used (the profile's `toolchainUsed`). */
-function reportedFacts(body: Pick<RepoResultBody, "app" | "verified" | "toolchain">, refused: boolean): { app?: RepoResultBody["app"]; toolchain?: RepoResultBody["toolchain"] } {
-  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }) };
+function reportedFacts(body: Pick<RepoResultBody, "app" | "verified" | "toolchain" | "testServicesUsage">, refused: boolean, plannedServices: readonly string[] | undefined): { app?: RepoResultBody["app"]; toolchain?: RepoResultBody["toolchain"]; testServicesUsage?: TestServicesUsageRecord } {
+  const usage = usageOfRow(body.testServicesUsage, plannedServices);
+  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }), ...(usage === undefined ? {} : { testServicesUsage: usage }) };
 }
+/**
+ * GET READY LOCAL AWS: what the repository's test services did, kept as the worker reported it only when it reads as the contract's record AND the run pinned a services plan for this repository AND every dependency the
+ * record names is one of that plan's (a worker cannot claim services the broker never planned). Anything else is left out; the row stands without it.
+ */
+function usageOfRow(reported: unknown, plannedServices: readonly string[] | undefined): TestServicesUsageRecord | undefined {
+  if (reported === undefined || plannedServices === undefined) return undefined;
+  const usage = TestServicesUsageRecordSchema.safeParse(reported);
+  return usage.success && usage.data.dependencies.every((dependency) => plannedServices.includes(dependency.id)) ? usage.data : undefined;
+}
+/** The ids of the services plan the run pinned for this repository at its start, or undefined (none). */
+const plannedServicesOf = (task: Partial<TaskRecord> | undefined, repo: string): string[] | undefined =>
+  task?.environmentRun?.testServices?.find((entry) => entry.repo === repo)?.dependencies.map((dependency) => dependency.id);
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
@@ -368,6 +404,8 @@ export const RepoResultBodySchema = z.object({
   verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(400)).max(10),
   app: REPORTED_APP_START.optional(),
   toolchain: REPORTED_TOOLCHAIN.optional(),
+  /** GET READY LOCAL AWS: what the repository's test services did (read again as the contract's usage record in `reportedFacts`; a value that does not read is dropped, the row is kept). */
+  testServicesUsage: z.unknown().optional(),
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
 
@@ -425,7 +463,7 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   const pinned = pinnedFor(task, body);
   // The first row stands: a repeat is answered before anything is scanned (a scan that is not `read` is not remembered, so a repeat would pay the host calls again).
   if (await deps.store.get(environmentRepoRowKey(run, body.repo)) !== undefined) return { stored: false, repeated: true };
-  const row = await rowOf(deps, run, body, pinned, task?.environmentRunImage);
+  const row = await rowOf(deps, run, body, pinned, task?.environmentRunImage, plannedServicesOf(task, body.repo));
   const written = await deps.store.put({
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
     condition: when.absent(),
@@ -462,7 +500,7 @@ function pinnedFor(task: (StoredDocument & Partial<TaskRecord>) | undefined, bod
 }
 
 /** The row to keep: the reported lines with the broker's sources, how they compare with the saved record the run was pinned to, and what the row was made against. */
-async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined): Promise<Record<string, unknown>> {
+async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined, plannedServices: readonly string[] | undefined): Promise<Record<string, unknown>> {
   // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
   const scan = body.startedFrom === "none" ? undefined : await scanOfRow(deps, run, body);
   const base = await baseRecordOf(deps.store, run, body.repo, pinned.base);
@@ -477,7 +515,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
     verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
-    ...reportedFacts(body, refused),
+    ...reportedFacts(body, refused, plannedServices),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }

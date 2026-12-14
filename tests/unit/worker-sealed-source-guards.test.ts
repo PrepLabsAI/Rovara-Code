@@ -33,6 +33,9 @@ export const USAGE_RECORD_USERS: readonly string[] = [
   "packages/broker/src/core/test-env/prove-from-setup-check.ts",
   // EMULATOR 1213: reads the saved record back (strict schema, 256 KiB) for the proof and the pull request, and turns it into the evidence pack's own rows (`dependencyEvidenceOf`: the broker's pinned names and fixed words, never the record's text)
   "packages/broker/src/core/proof/kept-test-services.ts",
+  // GET READY LOCAL AWS 1213 (owner-approved 12-14): the setup run carries the record only on its result row to the broker, never to the setup agent, a model or a log.
+  // session.ts re-reads it with the strict schema and keeps it only for services the run pinned (usageOfRow); the three worker files start the sealed round and attach the record to the row.
+  "packages/broker/src/core/environment/session.ts", `${W}environment-run.ts`, `${W}environment-run-services.ts`, `${W}environment-run-services-port.ts`,
 ];
 
 const SEALED_MODULES = /["'][^"']*\/(?:check-round-runners|service-usage-record)(?:\.js|\.ts)?["']/u;

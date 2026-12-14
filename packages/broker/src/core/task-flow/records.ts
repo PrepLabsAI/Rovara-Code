@@ -1,5 +1,5 @@
 import type { CloseAcceptance } from "./close-acceptance-record.js";
-import type { MachineReason, MachineUse, PreviewV2, WorkOrigin, RunStartQuote, TaskModelChange, WorkflowSnapshot } from "@agentx/contracts";
+import type { MachineReason, MachineUse, PreviewV2, TaskDependencyPlan, WorkOrigin, RunStartQuote, TaskModelChange, WorkflowSnapshot } from "@agentx/contracts";
 // Lane L6a, task flow core: the records the flow keeps in the document store, and the plain-JSON conversion that goes with them.
 import type {
   DesignReviewBinding,
@@ -39,6 +39,8 @@ export interface EnvironmentRunDescriptor {
   earlierAiCents?: number;
   /** What the person typed with the press, with the fixed label the AI knows them by. */
   note?: { text: string; sender: string };
+  /** GET READY LOCAL AWS: per repository the run covers, the Rovara local AWS plan its test check runs against, pinned at the start (never lines or values). Sent to a worker that lists `ENVIRONMENT_RUN_TEST_SERVICES_FEATURE` only. */
+  testServices?: Array<{ repo: string; dependencies: TaskDependencyPlan[] }>;
 }
 
 export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
