@@ -82,7 +82,9 @@ export const stageOf = stageOfWorkflowStage;
 // ---- the offers: one primary, at most two secondary
 
 const offerOf = (actions: readonly ActionOffer[], ids: readonly string[]): ActionOffer | undefined => ids.map((id) => actions.find((offer) => offer.id === id)).find((offer) => offer !== undefined);
-const asAction = (offer: ActionOffer): TaskViewAction => ({ id: offer.id, label: offer.label, allowed: true, binding: offer.binding, ...(offer.needsDialog ? { needsDialog: true } : {}) });
+/** The moves that are the message box itself (a request to change, a send-back with no form, a message): Code says so on the action, so a surface keeps no list of such ids. */
+const MESSAGE_BOX_MOVES = /(?:^|[._-])(?:request-changes|send-back|message)$/u;
+const asAction = (offer: ActionOffer): TaskViewAction => ({ id: offer.id, label: offer.label, allowed: true, binding: offer.binding, ...(offer.needsDialog ? { needsDialog: true } : {}), ...(MESSAGE_BOX_MOVES.test(offer.id) ? { opensBox: true } : {}) });
 
 interface Moves { primary: readonly string[]; secondary: readonly string[] }
 /** The moves each gate offers, first match first (the registry's own ids, `task-actions.ts`). */

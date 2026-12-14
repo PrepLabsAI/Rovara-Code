@@ -10,6 +10,7 @@ import { PersonRefSchema, TaskViewActionIdSchema, TaskViewActionSchema, type Per
 import { maybe, listOf, shortText } from "./tolerant-read.js";
 import { ConnectorIdSchema } from "./source-connector.js";
 import { TaskWaitSchema, TypedStopSchema, type TaskWait, type TypedStop } from "./typed-stop.js";
+import { MergeAskSchema, type MergeAsk } from "./merge-ask.js";
 
 export const TASK_VIEW_STAGES = ["plan", "build", "proof", "pull_request", "done"] as const;
 export type TaskViewStage = (typeof TASK_VIEW_STAGES)[number];
@@ -28,7 +29,8 @@ export type TaskMoveWho = (typeof TASK_MOVE_WHO)[number];
 export const TASK_PR_STATES = ["draft", "open", "merged", "closed"] as const;
 export const TASK_PR_CHECKS = ["pass", "fail", "pending", "none"] as const;
 
-export const TASK_VIEW_TITLE_MAX = 80;
+// 200 (12-13 beta: the task page's own title was cut with "…" at 80 while the page is wide enough to show the whole line; a surface that needs fewer characters cuts for itself).
+export const TASK_VIEW_TITLE_MAX = 200;
 export const TASK_VIEW_HEADLINE_MAX = 140;
 /** At most this many secondary actions (e.g. Request changes, Design first, Reject, and the Close every open task carries). Four (JOURNEY-CODE), so Close joins a plan card that offers Design first and Reject without taking either's place. */
 export const TASK_VIEW_SECONDARY_MAX = 4;
@@ -91,7 +93,7 @@ export type TaskView = {
   source: { kind: TaskSourceKind | typeof UNKNOWN; connector?: string | undefined; label?: string | undefined; requestedBy: PersonRef };
   /** The request as given, never rewritten. */
   asked: string;
-  /** The short title Rovara wrote, at most 80 characters. */
+  /** The short title Rovara wrote, at most `TASK_VIEW_TITLE_MAX` characters. */
   title: string;
   stage: TaskViewStage;
   status: TaskViewStatus;
@@ -110,6 +112,8 @@ export type TaskView = {
   secondary: TaskViewAction[];
   /** Only when `status` is `stopped`. */
   stop?: TypedStop | undefined;
+  /** Only while a pull request waits to be merged and this reader decides it: what the one merge-ask table (`merge-ask.ts`) says for how much of it is proven. Lists, Slack and Linear read the ask and whether one press may merge from here. */
+  mergeAsk?: MergeAsk | undefined;
   /** A planned gate: only with `needs_you` or `waiting` (and `queued` for capacity). */
   wait?: TaskWait | undefined;
   proof: ProofSummary;
@@ -154,7 +158,7 @@ export type TaskView = {
 
 /** The merge inputs of a task now: the same list the action door and Slack offer (`mergeProofInputsOf`), with the counts they answer. */
 /** One requirement the merge card lists as not proven: its id, its words, its state (never `proven`) and the record's reason. */
-export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShownState; reason?: string | undefined };
+export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShownState; reason?: string | undefined; /** The AI reviewer's own words behind a failed test review (one line, redacted): drawn behind a fold, never as the reason. */ reviewerWords?: string | undefined };
 /** The most not-proven requirements the merge move carries; the rest are counted in the summary's counts. */
 export const MERGE_UNPROVEN_LISTED_MAX = 20;
 export type TaskViewMergeApproval = {
@@ -187,7 +191,7 @@ export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObj
   reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)),
   options: listOf(z.looseObject({ id: z.string().min(1).max(128), label: shortText(80) }), 4).transform((choices) => (choices.length === 0 ? undefined : choices)), questionId: maybe(z.string().min(1).max(128)),
 });
-const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)) });
+const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)) });
 export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
   couldNotCheck: z.number().int().nonnegative(), notProvenCount: maybe(z.number().int().nonnegative()), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
   summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
@@ -223,6 +227,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   action: maybe(TaskViewActionSchema),
   secondary: listOf(TaskViewActionSchema, TASK_VIEW_SECONDARY_MAX),
   stop: maybe(TypedStopSchema),
+  mergeAsk: maybe(MergeAskSchema),
   wait: maybe(TaskWaitSchema),
   proof: ProofSummarySchema.catch(EMPTY_PROOF),
   cost: maybe(CostSchema),
