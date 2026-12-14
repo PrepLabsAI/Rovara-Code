@@ -12,13 +12,14 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { InMemoryMeter, type Meter, type MeterScope } from "../../packages/model-gateway/src/meter.js";
 import { allowanceCaps } from "../../packages/model-gateway/src/server.js";
-import { allowanceOfItem, CompanyRovaraAllowance } from "../../packages/model-gateway/src/company-caps.js";
+import { allowanceOfItem, CompanyRovaraAllowance, DEFAULT_ALLOWANCE_FALLBACK, fallbackAllowance, readAllowanceFallback } from "../../packages/model-gateway/src/company-caps.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE as GATEWAY_WORDS } from "../../packages/model-gateway/src/rovara-ai-stop.js";
 import { validCaps } from "../../packages/model-gateway/src/caps.js";
 import { GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE } from "../../packages/model-gateway/src/deploy.js";
-import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_ALLOWANCE_STOP_WORDS, ROVARA_ALLOWANCE_REASON, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, readStop, stopFixLinkOf, stopOf, stopWords, workflowStopOf, type WorkflowSnapshot } from "@agentx/contracts";
+import { ANSWER_WORDS, LessonsPauseCodeSchema, SLACK_MODEL_WORDS, lessonsPauseLine, modelRefusalFor, ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_ALLOWANCE_STOP_WORDS, ROVARA_ALLOWANCE_REASON, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, readStop, stopFixLinkOf, stopOf, stopWords, workflowStopOf, type WorkflowSnapshot } from "@agentx/contracts";
 import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
 import { budgetScopeOfProxyBody, ModelBudgetExhaustedError } from "../../packages/model-runtime/src/budget.js";
+import { pauseScopeOf } from "../../packages/broker/src/lessons/pause.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
 const AGENT = { meter: "gw-meter", ledger: "gw-ledger", markers: "gw-markers" };
@@ -178,6 +179,74 @@ describe("the stored allowance item (Cloud's Companies table)", () => {
     expect(await new CompanyRovaraAllowance(db, "companies").allowanceFor(A)).toBe(50_000_000);
     expect(seen).toEqual([{ table: "companies", key: { pk: `COMPANY#${A}`, sk: GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.sortKey }, options: { consistent: true } }]);
     expect(await new CompanyRovaraAllowance(db, "companies").allowanceFor("not-a-company")).toBeNull();
+  });
+});
+
+describe("fail closed: a company with NO allowance item set up at or after the cutoff is held to the install's default", () => {
+  // Cloud's settings item for a company, as Cloud writes it: `createdAt` is its first save (at creation, or the first lazy save), kept by every later save; an item saved before that change has none.
+  const settings = (fields: Record<string, unknown> = {}) => ({ pk: `COMPANY#${A}`, sk: "SETTINGS", companyId: A, settings: { budgets: {} }, version: 1, updatedAt: "2026-12-15T10:00:00.000Z", updatedBy: "x", ...fields });
+  const table = (items: Record<string, Record<string, unknown> | undefined>) => {
+    const reads: unknown[] = [];
+    const db = { get: async (_t: string, key: { sk: string }, options: unknown) => { reads.push({ sk: key.sk, options }); return items[key.sk]; } } as unknown as Dynamo;
+    return { db, reads };
+  };
+  const held = async (items: Record<string, Record<string, unknown> | undefined>) => new CompanyRovaraAllowance(table(items).db, "companies").allowanceFor(A);
+
+  it("Code's create answer lost, then retried as \"already\" (no item; the first lazy save stamped the settings): held to $50, the same as a company that has its item", async () => {
+    expect(await held({ SETTINGS: settings({ createdAt: "2026-12-15T10:00:05.000Z", updatedBy: "system:default-limit-backfill" }) })).toBe(50_000_000);
+  });
+
+  it("the allowance save failed twice and was swallowed (no item; the creation's settings save stamped it): held to $50", async () => {
+    expect(await held({ SETTINGS: settings({ createdAt: "2026-12-15T10:00:00.000Z" }) })).toBe(50_000_000);
+  });
+
+  it("both failure shapes are then refused at $50 by the meter: admission adds the row, a call past it is refused naming the allowance", async () => {
+    const reader = new CompanyRovaraAllowance(table({ SETTINGS: settings({ createdAt: "2026-12-15T10:00:00.000Z" }) }).db, "companies");
+    const withAllowance = await allowanceCaps(reader, caps(), { source: "rovara_ai", charge: "customer", model: "claude-sonnet-5-5" }, A, new AbortController().signal);
+    expect(withAllowance.rovaraAllowance).toBe(50_000_000);
+    const meter = new InMemoryMeter(() => T0);
+    const first = await meter.reserve({ scope: scope(), caps: withAllowance, estimateMicros: 50_000_000 });
+    expect(first.ok).toBe(true); if (!first.ok) return;
+    await meter.settle(first.reservation, 50_000_000);
+    expect(await meter.reserve({ scope: scope(A, "task_2"), caps: withAllowance, estimateMicros: 1 })).toMatchObject({ ok: false, item: "allowance" });
+  });
+
+  it("a company set up before the cutoff (no set-up time, or one before it) keeps no allowance; its own item always wins; the install's default `off` holds none", async () => {
+    expect(await held({ SETTINGS: settings() })).toBeUndefined();
+    expect(await held({ SETTINGS: settings({ createdAt: "2026-12-13T23:59:59.999Z" }) })).toBeUndefined();
+    expect(await held({ ROVARA_AI_ALLOWANCE: { companyId: A, allowanceUsdMicros: 200_000_000, version: 2 }, SETTINGS: settings({ createdAt: "2026-12-15T10:00:00.000Z" }) })).toBe(200_000_000);
+    expect(fallbackAllowance(settings({ createdAt: "2026-12-15T10:00:00.000Z" }), A, { ...DEFAULT_ALLOWANCE_FALLBACK, amountMicros: undefined })).toBeUndefined();
+    expect(fallbackAllowance(settings({ createdAt: "2026-12-20T00:00:00.000Z" }), A, readAllowanceFallback("2026-12-21T00:00:00.000Z", "75"))).toBeUndefined();
+    expect(fallbackAllowance(settings({ createdAt: "2026-12-21T00:00:00.000Z" }), A, readAllowanceFallback("2026-12-21T00:00:00.000Z", "75"))).toBe(75_000_000);
+  });
+
+  it("a set-up time that does not read, or settings that are missing or another company's, refuse the call (503)", async () => {
+    expect(await held({ SETTINGS: settings({ createdAt: "yesterday" }) })).toBeNull();
+    expect(await held({ SETTINGS: settings({ createdAt: 1_765_000_000_000 }) })).toBeNull();
+    expect(await held({})).toBeNull();
+    expect(await held({ SETTINGS: settings({ companyId: B, createdAt: "2026-12-15T10:00:00.000Z" }) })).toBeNull();
+    expect(validCaps(await allowanceCaps(new CompanyRovaraAllowance(table({ SETTINGS: settings({ createdAt: "garbage" }) }).db, "companies"), caps(), { source: "rovara_ai", charge: "customer", model: "m" }, A, new AbortController().signal))).toBe(false);
+  });
+
+  it("reads both items strongly consistent; the install's rule refuses settings that do not read", async () => {
+    const t = table({ SETTINGS: settings({ createdAt: "2026-12-15T10:00:00.000Z" }) });
+    await new CompanyRovaraAllowance(t.db, "companies").allowanceFor(A);
+    expect(t.reads).toEqual([{ sk: "ROVARA_AI_ALLOWANCE", options: { consistent: true } }, { sk: "SETTINGS", options: { consistent: true } }]);
+    expect(readAllowanceFallback(undefined, undefined)).toEqual({ sinceMs: Date.parse("2026-12-14T00:00:00.000Z"), amountMicros: 50_000_000 });
+    expect(readAllowanceFallback(undefined, "off")).toMatchObject({ amountMicros: undefined });
+    for (const [since, usd] of [["2026-12-14", undefined], ["soon", undefined], [undefined, "50.5"], [undefined, "2000000"], [undefined, "-1"]] as const) expect(() => readAllowanceFallback(since, usd)).toThrow();
+  });
+});
+
+describe("Ask, Slack and lessons say the allowance words, never the monthly limit", () => {
+  it("each surface has its own allowance sentence, and lessons count it for the whole company", () => {
+    expect(modelRefusalFor("allowance_used")).toBe("allowanceUsed");
+    expect(SLACK_MODEL_WORDS.allowanceUsed).toContain("Rovara AI allowance");
+    expect(ANSWER_WORDS.allowanceUsed).toContain("Rovara AI allowance used");
+    expect(LessonsPauseCodeSchema.parse("allowance_used")).toBe("allowance_used");
+    expect(pauseScopeOf("allowance_used")).toBe("company");
+    expect(lessonsPauseLine({ code: "allowance_used", scope: "company" })).toBe("Lessons paused: Rovara AI allowance used. Connect your own AI key (for the whole company, every project)");
+    for (const words of [SLACK_MODEL_WORDS.allowanceUsed, ANSWER_WORDS.allowanceUsed]) expect(words).not.toMatch(/month/u);
   });
 });
 

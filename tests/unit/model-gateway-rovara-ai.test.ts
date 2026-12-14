@@ -515,6 +515,16 @@ describe("gateway settings GATEWAY_ROVARA_AI_MODELS / _EXEMPT", () => {
   });
 });
 
+describe("gateway settings GATEWAY_ROVARA_AI_ALLOWANCE_SINCE / _DEFAULT_USD (AI-ALLOWANCE 1214)", () => {
+  it("absent: the launch-day cutoff and $50; set: read exactly; malformed refused by name", () => {
+    expect(Object.hasOwn(readGatewayConfig(COMPANY_MODE) as ServeConfig, "allowanceFallback")).toBe(false);
+    expect((readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceSince]: "2027-01-01T00:00:00.000Z", [GATEWAY_ENV.rovaraAllowanceDefaultUsd]: "25" }) as ServeConfig).allowanceFallback).toEqual({ sinceMs: Date.parse("2027-01-01T00:00:00.000Z"), amountMicros: 25_000_000 });
+    expect((readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceDefaultUsd]: "off" }) as ServeConfig).allowanceFallback).toMatchObject({ amountMicros: undefined });
+    expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceSince]: "tomorrow" })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAllowanceSince));
+    expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceDefaultUsd]: "fifty" })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAllowanceDefaultUsd));
+  });
+});
+
 class FakeResponse extends EventEmitter {
   statusCode = 0; headers: Record<string, string> = {}; chunks: Buffer[] = []; headersSent = false; destroyed = false;
   writeHead(status: number, headers: Record<string, string>) { this.statusCode = status; this.headers = headers; this.headersSent = true; return this; }

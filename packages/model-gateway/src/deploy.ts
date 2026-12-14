@@ -74,6 +74,13 @@ export const GATEWAY_ENV = {
   /** The companies the operator named exempt from Rovara's AI charges (DEC 240b, the founders' test company), comma-separated. */
   rovaraAiExempt: "GATEWAY_ROVARA_AI_EXEMPT",
   /**
+   * AI-ALLOWANCE 1214: a company with no Rovara AI allowance item whose settings were first saved at or after this time (ISO 8601, UTC) is held to the default below (fail closed: its allowance save was missed).
+   * Absent: GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT. Only with the Cloud Companies table.
+   */
+  rovaraAllowanceSince: "GATEWAY_ROVARA_AI_ALLOWANCE_SINCE",
+  /** AI-ALLOWANCE 1214: that default, whole dollars (0 to 1,000,000), or `off` for none. Absent: 50. Keep it equal to Cloud's CLOUD_ROVARA_AI_ALLOWANCE_USD. */
+  rovaraAllowanceDefaultUsd: "GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_USD",
+  /**
    * Models Rovara's AI lists but does not offer a company's agents yet (offered-models.ts): model names, comma-separated. Set but empty:
    * none held back. Absent: the default (the three Claude models that wait for the account's one-time Marketplace enable).
    */
@@ -238,6 +245,10 @@ export const GATEWAY_COMPANY_AGENT_AI = { partitionPrefix: "COMPANY#", sortKey: 
  * The gateway reads it with the same GetItem grant as the settings item (COMPANY# leading keys).
  */
 export const GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE = { partitionPrefix: "COMPANY#", sortKey: "ROVARA_AI_ALLOWANCE" } as const;
+/** AI-ALLOWANCE 1214: the cutoff when none is set: the allowance's launch day. Cloud keeps a settings item's `createdAt` only from the same change, so every company that carries one was set up after it. */
+export const GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT = "2026-12-14T00:00:00.000Z";
+/** AI-ALLOWANCE 1214: the install's default allowance when none is set: $50 (Cloud's CLOUD_ROVARA_AI_ALLOWANCE_USD default). */
+export const GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_MICROS = 50_000_000;
 /**
  * The company's spending-limit OVERRIDES (lead 3 row B1, DEC 254t b) in the same Companies table: one item per override, `COMPANY#<org_…>` /
  * `<sortPrefix><id>`, each `{ companyId, kind, id, monthlyUsdMicros, version, updatedAt, updatedBy }`. Written by Cloud's spend-limits-routes.ts

@@ -1,7 +1,7 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import * as agentAi from "../../packages/model-gateway/src/agent-ai.js";
-import { createAnswersRoutes, ANSWERS_STEP } from "../../packages/model-gateway/src/answers-route.js";
-import { createLearningRoutes, LEARNING_STEP } from "../../packages/model-gateway/src/learning-route.js";
+import { createAnswersRoutes, ANSWERS_PAUSE_HEADER, ANSWERS_PAUSE_MESSAGES, ANSWERS_STEP } from "../../packages/model-gateway/src/answers-route.js";
+import { createLearningRoutes, LEARNING_PAUSE_HEADER, LEARNING_PAUSE_MESSAGES, LEARNING_STEP } from "../../packages/model-gateway/src/learning-route.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import type { ChargeReceiptV1 } from "../../packages/model-gateway/src/charge-receipt.js";
@@ -19,7 +19,7 @@ const model = claims.mdl[0]!;
 const catalogModel = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
 const paths = ["/v1/answers/messages", "/v1/learning/messages", "/v1/answers/v1/messages"] as const;
 
-async function world(exempt = false, limit = 1_000_000_000, ownKey = false) {
+async function world(exempt = false, limit = 1_000_000_000, ownKey = false, allowanceMicros?: number) {
   const prices = new SnapshotPriceSource({ load: async () => ({ version: 7, sources: { litellm: { fetchedAt: now - 100, count: 2, entries: [
     { provider: "bedrock", model: catalogModel, kind: "chat", inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000,
       cacheReadMicrosPerMTok: 500_000, cacheWrite5mMicrosPerMTok: 1_000_000, cacheWrite1hMicrosPerMTok: 2_000_000 },
@@ -53,7 +53,8 @@ async function world(exempt = false, limit = 1_000_000_000, ownKey = false) {
     transport: async (request: ProviderRequest) => { expect(request.key).toBe("fixture-own-key"); sent++; return { status: 200, body: answer() }; }, rovaraDefault: { ai, sources, disabled, switchedOn: new Set<string>() } };
   const stop = { enabled: vi.fn(async () => true) };
   const { deps } = setup({ rovaraAiSetting: stop, prices, meter: agentMeter, answers: createAnswersRoutes({ ...common, limits: { limitFor: async () => undefined } }),
-    learning: createLearningRoutes({ ...common, lessons: { isOn: async () => true } }), chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+    learning: createLearningRoutes({ ...common, lessons: { isOn: async () => true } }), chargeReceipts: { source: (_c, _m, resolved) => resolved },
+    ...(allowanceMicros === undefined ? {} : { rovaraAllowance: { allowanceFor: async () => allowanceMicros } }) });
   const quote = () => answerRateQuote({ prices, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }), now: () => now,
     sources, keys, rovara: ai, disabled, region: "us-west-2", switchedOn: new Set(), offeredProviders: new Set(["bedrock", "anthropic"]) },
   { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
@@ -253,4 +254,18 @@ it.each(paths)("%s: own-key purpose calls ignore the install pause", async path 
   g.stop.enabled.mockResolvedValue(false);
   expect((await g.send(path)).status).toBe(200);
   expect(g.stop.enabled).not.toHaveBeenCalled();
+});
+
+it("AI-ALLOWANCE 1214: an Ask or lessons call stopped by the used-up Rovara AI allowance says the allowance words, never the monthly limit; nothing is sent", async () => {
+  const g = await world(false, 1_000_000_000, false, 1);
+  const asked = await g.send(paths[0]);
+  expect(asked.status).toBe(422);
+  expect(JSON.parse(asked.text()).error).toEqual({ type: "answers_paused", message: ANSWERS_PAUSE_MESSAGES.allowance_used });
+  expect(asked.headers[ANSWERS_PAUSE_HEADER]).toBe("allowance_used");
+  expect(ANSWERS_PAUSE_MESSAGES.allowance_used).toContain("Rovara AI allowance used");
+  const learned = await g.send(paths[1]);
+  expect(learned.status).toBe(422);
+  expect(JSON.parse(learned.text()).error).toEqual({ type: "lessons_paused", message: LEARNING_PAUSE_MESSAGES.allowance_used });
+  expect(learned.headers[LEARNING_PAUSE_HEADER]).toBe("allowance_used");
+  expect(g.counts().sent).toBe(0);
 });
