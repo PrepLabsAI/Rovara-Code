@@ -54,7 +54,7 @@ const tierReviews = (flow: FlowView) => (flow.quickChecks ?? []).filter((check) 
  * wiring (`core-host/hosted-tier-review.ts`: the task's own paid call over the gateway's agent route, its meter and cap), never through a reviewer put into the core's deps. Only the network is faked.
  * `mode`: answers, is down (503), or finds something that must be fixed. `spend`: whether the task's spending limit lets a call through (false: the gateway quotes a price no task cap can hold).
  */
-interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
+interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "notes" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
 const GATEWAY = "https://gateway.example";
 /** The install's agent model (the deployment parameter the hosted root reads: no model is named in product code). */
 const AGENT_MODEL = "claude-sonnet-4-6";
@@ -86,7 +86,8 @@ function installReviewer(w: JourneyWorld): Reviewer {
     if (reviewer.mode === "down" || (reviewer.securityDown && purpose === "security_review")) return new Response("{}", { status: 503 });
     if (reviewer.mode === "unreadable") return new Response("not json", { status: 200 });
     reviewer.onCall?.(purpose);
-    const findings = reviewer.mode === "problem" && purpose === "security_review" ? [{ text: "a secret is logged", mustFix: true }] : [];
+    // The install's model is rated for the code review and not for the security review (the stop-gap ratings): a must-fix finding from the code review blocks, the same finding from the security review is a note ("notes": only the security review says it).
+    const findings = reviewer.mode === "problem" && purpose === "code_review" ? [{ text: "an off by one in the loop", mustFix: true }] : reviewer.mode === "notes" && purpose === "security_review" ? [{ text: "a secret is logged", mustFix: true }] : [];
     return Response.json({ content: [{ type: "text", text: JSON.stringify({ findings }) }], usage: { input_tokens: 400, output_tokens: 40 } });
   });
   return reviewer;
@@ -297,6 +298,21 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
     expect(tierReviews(await flowOf(w, taskId))).toHaveLength(1);
     expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 400_000);
+
+  it("NOTES ONLY: a must-fix finding from a review the install's model is not rated for is a note, never 'the reviews found problems': the reviews pass, the head is recorded, and it merges", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.mode = "notes";
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(tierReviews(await flowOf(w, taskId)), "the review is recorded for the head: the finding was a note").toHaveLength(1);
+    expect(JSON.stringify((await flowOf(w, taskId))?.quickChecks)).toMatch(/1 findings, 0 must be fixed/u);
+    const pressed = await press(w, taskId);
+    expect(pressed.view.message, "never the reviews-found-problems words").not.toBe(GROWTH_WORDS.foundProblems("standard"));
+    expect({ status: pressed.status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
     w.proof.assertAllCore();
   }, 400_000);
 

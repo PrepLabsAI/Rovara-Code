@@ -28,7 +28,7 @@ import { acceptStep, commitWorkflow, planFeedbackOf, runDispatchRow, type StepSt
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
 import { retriesPlanCheck } from "./check-retry.js";
-import { earlierPlans, structuredPlanContextOf, structuredPlanDispatch } from "./context.js";
+import { earlierPlans, localAwsOfTask, structuredPlanContextOf, structuredPlanDispatch } from "./context.js";
 
 /** The file the critic's answer is saved as. */
 export const PLAN_CRITIQUE_ARTIFACT_NAME = "plan-critique.md";
@@ -81,7 +81,7 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
   const request = task.requestText === undefined ? undefined : Array.from(redactText(task.requestText)).slice(0, PLAN_CHECK_REQUEST_MAX_CHARS).join("");
   const base = baseOf(task, workflow);
   const accepted = await acceptStep(deps, {
-    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request, answers: answersBlock(workflow.intent), understood: understandingBlock(workflow.intent), checks: workflow.checkPolicy?.proposed ?? [] }),
+    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request, answers: answersBlock(workflow.intent), understood: understandingBlock(workflow.intent), checks: workflow.checkPolicy?.proposed ?? [], localAws: await localAwsOfTask(deps, task) }),
     workflowMode: "PLAN_CRITIQUE", programStepId: step.id, conversationId, workflow: { current: workflow, next },
     // The check's conversation is its own record, written with the step.
     extra: [{ kind: "put", item: { ...(await workspaceKeys(deps, workspace.id)).conversationKey(conversationId), entityType: "CONVERSATION", id: conversationId, workspaceId: workspace.id, createdAt: now, updatedAt: now }, condition: when.absent() }],
