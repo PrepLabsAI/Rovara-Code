@@ -86,14 +86,14 @@ describe("R1213-RT6 (W7): a stop at a failed check says why Rovara stops, by the
   it("names the check and why it cannot be set aside, never only 'Some checks failed or couldn't be run'", () => {
     const headline = stoppedAt(verify([{ checkId: "tests", status: "FAILED" }]));
     expect(headline).toContain(checkFailedUnexplainedWords("Tests"));
-    expect(headline).toContain(`The check "Tests" failed, and Rovara can't show it failed the same way before this change`);
+    expect(headline).toContain(`The check "Tests" failed, and Rovara could not tell whether it was already failing before this change`);
     expect(headline).not.toContain("Some checks failed or couldn't be run");
   });
   it("a check that could not run, or one that names a missing secret, keeps its own words", () => {
-    expect(stoppedAt(verify([{ checkId: "tests", status: "FAILED", missingSecrets: ["E2E_DUMMY_API_TOKEN"] }]))).not.toContain("can't show it failed the same way");
-    expect(stoppedAt(verify([{ checkId: "tests", status: "UNKNOWN" }]))).not.toContain("can't show it failed the same way");
+    expect(stoppedAt(verify([{ checkId: "tests", status: "FAILED", missingSecrets: ["E2E_DUMMY_API_TOKEN"] }]))).not.toContain("could not tell whether it was already failing");
+    expect(stoppedAt(verify([{ checkId: "tests", status: "UNKNOWN" }]))).not.toContain("could not tell whether it was already failing");
   });
   it("a stop for another reason keeps its stored words (the rule itself is unchanged: a failed check is set aside only with a stored baseline)", () => {
-    expect(stoppedAt(verify([{ checkId: "tests", status: "FAILED" }], "another reason"))).not.toContain("can't show it failed the same way");
+    expect(stoppedAt(verify([{ checkId: "tests", status: "FAILED" }], "another reason"))).not.toContain("could not tell whether it was already failing");
   });
 });

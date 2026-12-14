@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, TASK_VIEW_TITLE_MAX, actionableProof, mergeAskOf, withMergeAsk, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { sourceOfRecord } from "../sources/registry.js";
 import { clip, stageOf } from "./view.js";
@@ -28,6 +28,8 @@ export interface TaskViewExtras {
   deciders?: string | undefined;
   mergeApproval?: TaskViewMergeApproval | undefined;
   needs?: TaskViewNeeds | undefined;
+  /** The merge ask table's answer for this pull request (`mergeAskOf`), where the caller knows more than the proof alone (a repo with no CI). Absent: the table is asked of `proof` here. */
+  mergeAsk?: ReturnType<typeof mergeAskOf> | undefined;
   /** The overrides on the task (`viewOverridesOf`), for every reader of the view. */
   overrides?: TaskViewOverride[] | undefined;
   /** The model each step ran on (`viewStepsOf`). */
@@ -142,15 +144,18 @@ export function answerOfWorkflow(workflow: TaskRecord["workflow"]): TaskViewAnsw
 /** The members of a record that have a value; an undefined one is left out of the view, so a reader never sees a key it cannot use. */
 const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> => Object.fromEntries(Object.entries(members).filter(([, value]) => value !== undefined)) as Partial<T>;
 
-export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras: TaskViewExtras = {}): TaskView {
+export function assembleTaskView(record: TaskRecord, original: TaskViewCore, extras: TaskViewExtras = {}): TaskView {
+  // A pull request that waits to be merged says what the one merge ask table says for how much of it is proven (never "Ready to merge" for work that is not): the same words on the page, the lists, Slack and Linear. With no proof record read
+  // (`extras.proof` absent) it asks for a review, never for a merge.
+  const core = withMergeAsk(original, extras.mergeAsk ?? mergeAskOf(extras.proof));
   const cost = costOf(extras.money, record.runEstimate === undefined ? undefined : { lowUsd: record.runEstimate.lowUsd, highUsd: record.runEstimate.highUsd });
   const questions = core.wait?.code === "QUESTION" ? questionsOf(record.workflow) : undefined;
-  const proof = extras.proof ?? proofSummaryOf(record.workflow);
+  const proof = actionableProof(extras.proof ?? proofSummaryOf(record.workflow));
   return {
     id: record.taskId, version: record.workflow?.revision ?? 0,
     project: { id: record.project, name: record.project },
     source: { ...sourceOfRecord(record), requestedBy: { id: record.developerId, name: record.developerName } },
-    asked: (record.requestText === undefined ? "" : askedWords(record.requestText)) || record.title, title: clip(record.title, 80),
+    asked: (record.requestText === undefined ? "" : askedWords(record.requestText)) || record.title, title: clip(record.title, TASK_VIEW_TITLE_MAX),
     ...core, ...(core.stage === "done" ? { reached: stageReachedOf(record.workflow) } : {}), ...(core.outcome === "answered" ? presentOnly({ answer: answerOfWorkflow(record.workflow) }) : {}), ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
     proof,
     ...(cost === undefined ? {} : { cost }),

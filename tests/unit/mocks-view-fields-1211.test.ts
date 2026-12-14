@@ -101,8 +101,10 @@ describe("Home's needs-you item", () => {
   it("a low-risk merge carries its action id; a medium or high one, or one with no level read, carries the link", () => {
     const merge = core({ wait: { code: "READY_TO_MERGE" } as never, action: { id: "task.merge", label: "Merge", allowed: true } });
     const offers = [OFFER("task.merge", "irreversible")];
-    expect(needsOf(merge, { taskId: "t1", mergeRisk: "low", offers })).toMatchObject({ actionId: "task.merge" });
-    for (const mergeRisk of ["medium", "high", undefined] as const) expect(needsOf(merge, { taskId: "t1", mergeRisk, offers })).toMatchObject({ href: "/app/tasks/t1" });
+    // The merge ask table (merge-honest 1213): only a fully proven pull request merges in one press from Home.
+    expect(needsOf(merge, { taskId: "t1", mergeRisk: "low", mergeOneTap: true, offers })).toMatchObject({ actionId: "task.merge" });
+    for (const mergeRisk of ["medium", "high", undefined] as const) expect(needsOf(merge, { taskId: "t1", mergeRisk, mergeOneTap: true, offers })).toMatchObject({ href: "/app/tasks/t1" });
+    for (const mergeOneTap of [false, undefined]) expect(needsOf(merge, { taskId: "t1", mergeRisk: "low", mergeOneTap, offers })).toMatchObject({ href: "/app/tasks/t1" });
   });
   it("never both an action id and a link; nothing when the reader is not needed or holds no offer for the move", () => {
     expect(needsOf(core({ status: "waiting", wait: { code: "PLAN_APPROVAL" } as never }), { taskId: "t1", planBasis: "task-owner", offers: [] })).toBeUndefined();

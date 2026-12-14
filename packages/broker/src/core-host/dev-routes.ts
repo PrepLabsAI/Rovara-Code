@@ -4,11 +4,11 @@ import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js
 import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
-import type { EvidenceView, TaskView, WorkflowDecisionRequest } from "@agentx/contracts";
+import type { EvidenceView, ProofSummary, TaskView, TaskViewCore, TaskViewMergeApproval, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { routeNotServed, errorBody, mergeAskOf, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -67,7 +67,7 @@ import { createTaskActions, type TaskActions } from "../core/task-flow/task-acti
 import type { ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
+import { approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
@@ -751,10 +751,22 @@ async function planBasisOf(target: Mounted, record: TaskRecord, caller: Deployed
 }
 
 /**
+ * What the view says while Merge is the move: the merge's own risk, what Merge asks of this reader, and the merge ask table's answer for how much of the pull request is proven (`merge-ask.ts`), all from the same proof record. While the proof's count waits on
+ * the code host's list of changed files the proof is unread, so the ask is "review", never "ready".
+ */
+async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskStanding, who: { caller: DeployedCaller; membership: CompanyMembership }, proof: { fullProof: ProofSummary | undefined; countHeld: boolean }): Promise<{ risk?: "low" | "medium" | "high" | undefined; approval?: TaskViewMergeApproval | undefined; ask?: ReturnType<typeof mergeAskOf> | undefined }> {
+  if (served.view.action?.id !== "task.merge") return {};
+  const flow = target.runtime.flow.deps;
+  const risk = served.view.status === "needs_you" ? await target.mergeRisk?.(who.membership, who.caller, record).catch(() => undefined) : undefined;
+  const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, record).catch(() => undefined))?.noCi === true;
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi }) };
+}
+
+/**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
  */
-async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides" | "steps">> {
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides" | "steps" | "mergeAsk">> {
   if (served === undefined) return {};
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
@@ -766,17 +778,14 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const offers = served.standing.actions;
   const code = served.view.wait?.code;
   const planBasis = code === "PLAN_APPROVAL" ? await planBasisOf(target, record, caller, membership) : undefined;
-  const mergeMove = served.view.action?.id === "task.merge";
-  const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
   const approvedBy = approvedByOf(record, reader);
-  const noCi = mergeMove && (await mergeNoCiOf(flow.store, target.runtime.companyId, record).catch(() => undefined))?.noCi === true;
-  const mergeApproval = mergeApprovalOf(served.view, fullProof, offers, { countHeld, noCi });
-  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
+  const merge = await mergeMembersOf(target, record, served, { caller, membership }, { fullProof, countHeld });
+  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk: merge.risk, mergeOneTap: merge.ask?.oneTap, offers });
   return {
     ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
     ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
-    ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),
+    ...(merge.approval === undefined ? {} : { mergeApproval: merge.approval }), ...(needs === undefined ? {} : { needs }), ...(merge.ask === undefined ? {} : { mergeAsk: merge.ask }),
   };
 }
 
@@ -1061,11 +1070,24 @@ function rowStatusExtras(ctx: RouteContext): InvolvedRowExtras {
   return async (task) => {
     try {
       const served = await ctx.target.standing?.(ctx.membership, ctx.caller, task, { offers: "decision-only" });
-      return served === undefined ? {} : { standing: rowStandingOf(served.standing), statusView: served.statusView, view: taskRowViewOf(task.taskId, task.workflow, served.view) };
+      if (served === undefined) return {};
+      const row = await mergeRowOfTask(ctx.target, task, served.view);
+      return { standing: rowStandingOf(served.standing), statusView: served.statusView, view: { ...taskRowViewOf(task.taskId, task.workflow, row.view), ...(row.rowProof === undefined ? {} : { rowProof: row.rowProof }) } };
     } catch {
       return {};
     }
   };
+}
+
+/**
+ * A row that waits to be merged says what the merge ask table says for how much of it is proven (one proof read per merge row), with the counts for its chips; a proof that cannot be read asks for a review, never a merge. Any other row is returned as it is.
+ */
+async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewCore): Promise<ReturnType<typeof mergeRowOf>> {
+  if (core.wait?.code !== "READY_TO_MERGE") return { view: core };
+  const flow = target.runtime.flow.deps;
+  const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
+  const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
+  return mergeRowOf(core, proof, { noCi });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {

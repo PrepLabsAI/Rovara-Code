@@ -23,7 +23,8 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read.js";
 import { readsOwnQueue } from "./app/task-view.js";
-import { taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { mergeNoCiOf, taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { mergeRowOf } from "../core/task-view/view-more.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { ChatThreads } from "./chat-threads.js";
@@ -441,8 +442,11 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       const served = task === undefined || task.companyId !== membership.companyId ? undefined : await standingOf(target, membership, deployed, task, standingOptions);
       // W1211 D5: a list row that waits to be merged carries the proof summary's counts (one proof read per merge ask, never per row).
       if (served === undefined || standingOptions?.rowProof !== true || served.view.wait?.code !== "READY_TO_MERGE") return served;
-      const proof = await proofSummaryOfTask(target.runtime.flow.deps, task!, task!.workflow);
-      return proof?.summary === undefined ? served : { ...served, proof: { level: proof.level, counts: proof.summary.counts } };
+      // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
+      const proof = await proofSummaryOfTask(target.runtime.flow.deps, task!, task!.workflow).catch(() => undefined);
+      const noCi = (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task!).catch(() => undefined))?.noCi === true;
+      const row = mergeRowOf(served.view, proof, { noCi });
+      return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
     },
 
     /**
