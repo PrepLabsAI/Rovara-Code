@@ -2,10 +2,10 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
-import type { OverrideRow } from "../task-flow/overrides.js";
+import { isFindingAccept, type OverrideRow } from "../task-flow/overrides.js";
 import type { PlanDeciderBasis } from "../task-flow/plan-decider-basis.js";
 import type { TaskRecord } from "../task-flow/records.js";
 
@@ -32,14 +32,14 @@ export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined)
 
 /** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
 /** `noCi`: the repo has no CI, so a check that gave no verdict asks the tick too (`mergeProofStandingOf`). `countHeld`: the proof count waits on the code host's list of changed files; the inputs still show, the summary and the not-proven list wait with the count (review 1211). */
-export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean; noCi?: boolean } = {}): TaskViewMergeApproval | undefined {
+export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean; noCi?: boolean; acceptedFindings?: TaskViewAcceptedFindings | undefined } = {}): TaskViewMergeApproval | undefined {
   if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof, { noCi: options.noCi });
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
   const merged = mergeProofInputsOf(standing);
   // "Ask Rovara to fix" is the primary button beside a failed requirement (the merge ask table makes Merge the quiet one there): Code says so, the page does not guess.
-  const inputs = { ...standing, fields: merged, ...(merged.length === 0 ? {} : { form: merged.map(approvalFieldAsInputField) }), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true, kind: "primary" as const } }) };
+  const inputs = { ...standing, ...(options.acceptedFindings === undefined ? {} : { acceptedFindings: options.acceptedFindings }), fields: merged, ...(merged.length === 0 ? {} : { form: merged.map(approvalFieldAsInputField) }), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true, kind: "primary" as const } }) };
   if (options.countHeld === true) return inputs;
   const notProven = mergeUnprovenOf(actionableProof(proof));
   // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.
@@ -132,8 +132,20 @@ function questionChoices(wait: TaskViewCore["wait"]): Pick<TaskViewNeeds, "optio
  * (a reason is redacted when it is kept, and never trusted from a row). No finding, no digest and no person id. The caller passes them only to a reader of the task view; none: nothing is added.
  */
 export function viewOverridesOf(rows: readonly OverrideRow[]): TaskViewOverride[] | undefined {
-  const shown = rows.slice(0, 20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
+  // The newest 20 (still oldest first): accepted findings can be many (up to 20 a press, K4), and they must never push a later "Approved anyway" or security accept off the page.
+  const shown = rows.slice(-20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
   return shown.length === 0 ? undefined : shown;
+}
+
+/**
+ * K4: the review findings accepted for THIS code, from the override rows, for the merge card ("1 security finding was accepted by Abhi. Read the reason."): how many, how many are security findings and who accepted them (up to three names, in the order they accepted).
+ * A finding accepted for other code is not this code's. None: nothing is added.
+ */
+export function acceptedFindingsOf(rows: readonly OverrideRow[], candidateDigest: string | undefined): TaskViewAcceptedFindings | undefined {
+  const mine = candidateDigest === undefined ? [] : rows.filter((row) => isFindingAccept(row) && row.candidateDigest === candidateDigest);
+  if (mine.length === 0) return undefined;
+  const by = [...new Set(mine.map((row) => overrideNameOf(redactText(row.name))))].slice(0, 3);
+  return { count: mine.length, security: mine.filter((row) => row.kind === "security_finding_accept").length, by };
 }
 
 /** The model each step ran on, one per job in the order the page shows them: the newest recorded pick of each job (`picksOfTask`), the model named as the pull request names it. Nothing when the task recorded none. */

@@ -1,11 +1,13 @@
 // S1: answering the blocking review findings (Fix or Accept each, a note to Accept) as a registry effect. The move is the engine's own (`resolveReviewFindings`). Risk is computed from the input: any Accept lets the pull request
-// open past a finding, so it is `high` and carries a confirm that lists each accepted finding with its reason; all Fix is `money` (a paid round of coding). A SECURITY finding is never accepted from Slack in this cut: the press
-// is refused `needs_web` before anything is written (the engine refuses it too: `requirePageForSecurityAccept`), while Fix on the same finding works.
-import { WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, workflowResolveFindingsOffered, type ActionBinding, type ActionValues, type ConfirmLines, type TaskActionRisk, type WorkflowSnapshot } from "@agentx/contracts";
+// open past a finding, so it is `high` and carries a confirm that lists each accepted finding with its reason; all Fix is `money` (a paid round of coding).
+// A SECURITY finding is accepted only from the Rovara web app's own page (K1): the door's surface (`via: "page"`, bound by the door, never by the press) AND the web app's verified client (`caller.webApp`, set by the host's sign-in for the door only).
+// Slack and Linear are refused `needs_web` in fixed words before anything is written, while Fix on the same finding works. The form carries a required tick for a security accept (K5), so Code enforces it, not the page; the engine
+// then makes its own check again (`requirePageForSecurityAccept`) with the real surface. Who may accept is the entry's `owner` rule (the task's owner or a People co-owner), judged before this runs.
+import { SECURITY_ACCEPT_WORDS, WORKFLOW_RESOLVE_FINDINGS_MAX, agentXError, openReviewFindings, workflowResolveFindingsOffered, type ActionBinding, type ActionValues, type ConfirmLines, type InputField, type TaskActionRisk, type WorkflowSnapshot } from "@agentx/contracts";
 import { createTaskActions } from "../../task-flow/task-actions.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import type { ActionEnv, ActionCaller, Description, PressContext, Performed } from "../types.js";
-import { needsWebRefusal, inert, staleRefusal, textOf } from "./values.js";
+import { inert, staleRefusal, textOf } from "./values.js";
 import { spendIsNotBlocking, taskIsOpen } from "./moves.js";
 
 export const findingsWhen = (task: TaskRecord): ActionBinding | undefined => {
@@ -24,6 +26,17 @@ export function answersOf(workflow: WorkflowSnapshot, values: ActionValues): Ans
   });
 }
 
+const SECURITY_ACK_ID = "security_ack";
+
+/** The refusal for a security accept anywhere but the web page: fixed words, said as they are (a chat shows `said`). */
+const securityOnPageRefusal = (): Error => agentXError("TASK_ACTION_NEEDS_WEB", SECURITY_ACCEPT_WORDS.onlyOnPage, { reason: "needs_web", writes: "none", said: SECURITY_ACCEPT_WORDS.onlyOnPage });
+
+/** The accepted answers that are a security finding's. */
+const securityAccepts = (workflow: WorkflowSnapshot, values: ActionValues): Answer[] => {
+  const security = new Set(openReviewFindings(workflow).filter((finding) => finding.role === "SECURITY").map((finding) => finding.findingId));
+  return accepts(workflow, values).filter((answer) => security.has(answer.findingId));
+};
+
 const accepts = (workflow: WorkflowSnapshot, values: ActionValues): Answer[] => answersOf(workflow, values).filter((answer) => answer.action === "ACCEPT");
 
 export function findingsRisk(task: TaskRecord, values: ActionValues): TaskActionRisk {
@@ -41,26 +54,36 @@ export async function describeFindings(_env: ActionEnv, _caller: ActionCaller, t
   const accepted = accepts(workflow, values);
   if (accepted.length === 0) return { spec };
   const byId = new Map(open.map((finding) => [finding.findingId, finding]));
+  const acceptedLine = (answer: Answer): string => `- ${inert(byId.get(answer.findingId)?.text ?? "", 160)} (reason: ${inert(answer.note, 200)})`;
+  const security = securityAccepts(workflow, values);
   const lines = [
     "These findings will no longer block the pull request:",
-    ...accepted.map((answer) => `- ${inert(byId.get(answer.findingId)?.text ?? "", 160)} (reason: ${inert(answer.note, 200)})`),
+    ...accepted.map(acceptedLine),
     "The pull request can open with them. The reasons go in its description.",
+    ...(security.length === 0 ? [] : [SECURITY_ACCEPT_WORDS.recorded]),
   ].slice(0, 20);
   const confirm: ConfirmLines = { title: "Accept these findings", lines, button: "Accept and continue", danger: true };
-  return { spec, confirm, bound: accepted.map((answer) => [answer.findingId, answer.note]) };
+  // K5: accepting a security finding adds the tick, required, in the form itself: Code asks for it and checks it at the press.
+  const tick: InputField[] = security.length === 0 ? [] : [{ kind: "choice", id: SECURITY_ACK_ID, label: SECURITY_ACCEPT_WORDS.tickLabel, required: true, checkbox: true, heading: SECURITY_ACCEPT_WORDS.tickHeading, lines: security.slice(0, 5).map(acceptedLine).map((line) => line.slice(0, 300)), options: [{ value: SECURITY_ACCEPT_WORDS.tickValue, label: SECURITY_ACCEPT_WORDS.tickLabel }] }];
+  return { spec: { fields: [...spec.fields, ...tick] }, confirm, bound: accepted.map((answer) => [answer.findingId, answer.note]) };
 }
+
+/** The surface the engine is told, from the entry point's own binding: the web door is `page`; any chat is `slack` (the engine only names the ways it keeps). */
+const methodOf = (via: string | undefined): "page" | "slack" => (via === "page" ? "page" : "slack");
 
 export async function performFindings(ctx: PressContext): Promise<Performed> {
   const workflow = ctx.task.workflow!;
   const answers = answersOf(workflow, ctx.values);
-  const security = new Set(openReviewFindings(workflow).filter((finding) => finding.role === "SECURITY").map((finding) => finding.findingId));
-  if (answers.some((answer) => answer.action === "ACCEPT" && security.has(answer.findingId))) throw needsWebRefusal("A security finding is accepted on the Rovara web page");
+  const securityAccepted = securityAccepts(workflow, ctx.values).length > 0;
+  // A security accept is the web page's alone: the door's surface AND the web app's own client. A chat, a tool's token or any other client reads the fixed words, with nothing written.
+  if (securityAccepted && (ctx.via !== "page" || ctx.caller.webApp !== true)) throw securityOnPageRefusal();
   if (answers.some((answer) => answer.action === "ACCEPT" && answer.note === "")) throw staleRefusal("give a reason for each finding you accept");
+  if (securityAccepted && textOf(ctx.values, SECURITY_ACK_ID) !== SECURITY_ACCEPT_WORDS.tickValue) throw agentXError("TASK_ACTION_NEEDS_INPUT", SECURITY_ACCEPT_WORDS.needsTick, { reason: "needs_input", writes: "none" });
   const digest = ctx.binding.digest;
   if (digest === undefined) throw staleRefusal("these findings are out of date");
   await createTaskActions(ctx.deps, ctx.env.options).resolveFindings(ctx.caller, ctx.task.taskId, {
     requestId: ctx.requestId, expectedRevision: ctx.binding.revision, candidateDigest: digest,
     resolutions: answers.map((answer) => ({ findingId: answer.findingId, action: answer.action, note: answer.note })),
-  }, "slack");
+  }, methodOf(ctx.via));
   return { status: "started" };
 }
