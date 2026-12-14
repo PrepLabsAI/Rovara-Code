@@ -38,6 +38,16 @@ export const owedLevelOfFlow = (flow: WorkflowFlow | undefined): TierLevel | und
 };
 export const owedLevelOf = (workflow: WorkflowSnapshot | undefined): TierLevel | undefined => owedLevelOfFlow(workflow?.flow);
 
+/**
+ * A change that "grew" only because a document line is not plain prose (a command, a link, markup the docs route does not clear): every reason the tier holds is a document reason. It did not grow in size, so the person is
+ * told what is in it, not that "this change grew". The reviews owed are the same; only the words differ.
+ */
+export const growthIsDocsOnly = (flow: WorkflowFlow | undefined): boolean => {
+  const reasons = flow?.tier?.reasons ?? [];
+  return reasons.length > 0 && reasons.every((reason) => DOCS_ONLY_REASONS.has(reason.code));
+};
+const DOCS_ONLY_REASONS: ReadonlySet<string> = new Set(["docs_not_plain", "docs_unread", "docs_include"]);
+
 /** What the person reads and how the task stands while the reviews are owed. */
 export interface GrowthOwed {
   level: TierLevel;
@@ -74,7 +84,8 @@ export function growthOwedOf(workflow: WorkflowSnapshot | undefined, items: Read
   if (open.length === 0) return undefined;
   const head = boundCommits(open.map((item) => ({ repositoryId: item.repositoryId, headSha: item.headSha }))).headSha;
   if (tierReviewRecorded(flow, level, head)) return undefined;
-  const reviewing: GrowthOwed = { level, state: "reviewing", words: GROWTH_WORDS.running(level), reason: GROWTH_WORDS.runningReason(level), next: GROWTH_WORDS.nextRunning };
+  const docs = growthIsDocsOnly(flow);
+  const reviewing: GrowthOwed = { level, state: "reviewing", words: docs ? GROWTH_WORDS.docsRunning(level) : GROWTH_WORDS.running(level), reason: docs ? GROWTH_WORDS.docsRunningReason(level) : GROWTH_WORDS.runningReason(level), next: GROWTH_WORDS.nextRunning };
   const latest = attemptsOn(flow.quickChecks ?? [], head).at(-1);
   return latest === undefined ? reviewing : afterAttempt(level, latest.detail ?? "", reviewing);
 }

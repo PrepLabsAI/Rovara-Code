@@ -6,7 +6,7 @@
 // and no system text is added.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
+import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, reviewGateFor, type GateJob, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt, type TierReviewer } from "../decisions/tier-reviewer.js";
 import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -244,18 +244,29 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
 }
 
 /**
+ * No silent weak gate (owner decision 2026-12-06), for the grown tier's reviews too: a review by a model that is not rated "full" for its job gives notes only. Its findings are still counted and shown, but none of them
+ * must be fixed, so they never hold the merge or put "the reviews found problems" on the card; the normal review step reads the same rule (`reviewGateOfReport`), so the pull request and the card tell the same story.
+ * A model that is not known (the install's own call with no choice) keeps what the reviewer said.
+ */
+export function asGatedReview(result: GrownReviewResult, model: ModelSelection | undefined, job: GateJob): GrownReviewResult {
+  if (model === undefined || !result.completed || result.mustFix === 0 || reviewGateFor({ provider: model.provider, modelId: model.modelId }, job) === undefined) return result;
+  // The words of the findings to fix (#2179) go with the count: a note-only review lists nothing to fix.
+  return { ...result, mustFix: 0, ...(result.items === undefined ? {} : { items: [] }) };
+}
+
+/**
  * One review of the round: the one that passed on this head already, the one kept when its call returned, or a call made now (and kept the moment it returns). Undefined: not started, the pass has no time to see it through. A pass's first
  * call always starts; a later one only when `canStart` says so (a call the function's end cuts off is paid for and lost).
  */
 async function roleReview(input: Parameters<typeof runGrownReviews>[0], role: GrownReviewRole, called: { any: boolean }): Promise<GrownReviewResult | undefined> {
   if (input.passed?.includes(role) === true) return { completed: true, findings: 0, mustFix: 0 };
   const kept = await input.keep?.get(role);
-  if (kept !== undefined) return kept;
+  if (kept !== undefined) return asGatedReview(kept, input.model.model, role);
   if (called.any && input.canStart?.() === false) return undefined;
   called.any = true;
   const done = await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!(role, prompt));
   await input.keep?.put(role, done);
-  return done;
+  return asGatedReview(done, input.model.model, role);
 }
 
 /** The reviews of a grown tier (code and security) on exactly the patch given (the gate's read at the current head). Both must complete; what cannot be put to them does not complete. */
@@ -294,5 +305,5 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
 export async function runCodeReview(input: { call: TierReviewCall; model: CheckingModel; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string) => Promise<TierMeterAnswer> }): Promise<GrownReviewResult> {
   if (input.model.refused !== undefined) return { completed: false, findings: 0, mustFix: 0, failure: "refused" };
   if (input.patchText.trim() === "" || input.patchText.length > REVIEW_PATCH_MAX_CHARS) return { completed: false, findings: 0, mustFix: 0, failure: input.patchText.trim() === "" ? "empty" : "too_large" };
-  return oneReview(input.call, input.model.model, "code_review", grownReviewPrompt("code_review", "standard", input.files, input.patchText).replace("now needs standard checks", "is small"), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!("code_review", prompt));
+  return asGatedReview(await oneReview(input.call, input.model.model, "code_review", grownReviewPrompt("code_review", "standard", input.files, input.patchText).replace("now needs standard checks", "is small"), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!("code_review", prompt)), input.model.model, "code_review");
 }

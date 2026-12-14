@@ -197,6 +197,12 @@ export const GROWTH_WORDS = {
   running: (level: string): string => `This change grew to ${level}. Rovara is running the ${level} reviews before it can merge.`,
   /** The short reason a pill or status line carries while they run. */
   runningReason: (level: string): string => `This change grew, so Rovara is running the ${level} checks`,
+  /**
+   * The same two states for a change of documents only whose lines Rovara cannot clear as plain prose (a command, a link, a KEY=value, markup): it did not "grow" in size, so the words say what is in it. A README line is
+   * one line; "this change grew" read as if the person had asked for more than they did.
+   */
+  docsRunning: (level: string): string => `This document change has a command, link or markup in it that Rovara does not treat as plain text. Rovara is running the ${level} reviews before it can merge.`,
+  docsRunningReason: (level: string): string => `This document has a command or link in it, so Rovara is running the ${level} checks`,
   /** They ran and found something that must be fixed. */
   foundProblems: (level: string): string => `This change grew to ${level}, and the ${level} reviews found things that must be fixed before it can merge.`,
   /** They could not run (no reviewer, an answer that could not be read, a change too large to put to them). */

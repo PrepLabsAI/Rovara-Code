@@ -189,7 +189,7 @@ function gateOf(input: ViewInput): Gate | undefined {
 // ---- unplanned stops
 
 /** A stop before its action is chosen: its code and cause, and the typed stop the engine raised or read (carried unchanged: code, params, cause, fixer) when there is one. */
-interface StopDraft { code: StopCode; cause: string; moves: keyof typeof GATE_MOVES; typed?: TypedStop }
+interface StopDraft { code: StopCode; cause: string; moves: keyof typeof GATE_MOVES; typed?: TypedStop; /** Who fixes it when that is not the code's usual fixer. */ fixer?: StopFixer }
 
 /** The code of a blocked step, from WHERE it is blocked and the facts the engine holds. A block the engine has not typed is PLATFORM_ERROR (the typed-stop lane replaces this at the source). */
 function blockedCodeOf(facts: StandingFacts): StopCode {
@@ -222,7 +222,8 @@ function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   const code = blockedCodeOf(facts);
   // A stop at a failed check names the check and why Rovara stops (`checkFailedUnexplainedWords`), where the stored reason is only "Some checks failed or couldn't be run".
   const failed = code === "CHECK_FAILING_NEW" && rovaraWords(workflow.blockReason ?? "") === CHECKS_NOT_PASSED_REASON ? failedCheckNameOf(workflow) : undefined;
-  return { code, cause: failed === undefined ? causeOf(state.status, workflow.blockReason) : clip(sentence(checkFailedUnexplainedWords(failed)), VIEW_STOP_CAUSE_MAX), moves };
+  // A check that failed with no proof it was failing before is a decision, not a Rovara fault (a repository with known-failing tests, retest 1214 S4): the person who owns the task runs the checks again or sends it back, so the stop never reads "Who can fix it: Rovara".
+  return failed === undefined ? { code, cause: causeOf(state.status, workflow.blockReason), moves } : { code, cause: clip(sentence(checkFailedUnexplainedWords(failed)), VIEW_STOP_CAUSE_MAX), moves, fixer: "requester" };
 }
 
 /** Who fixes an untyped stop: the words table's own fixer for its code, so the page and every other surface name the same one. */
@@ -286,7 +287,7 @@ function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; sec
     return installFailedStop(draft, input, own, close);
   }
   const ref = draft.code === "PLATFORM_ERROR" && input.incidentSeed !== undefined ? { incidentRef: stopRefOf(`${input.incidentSeed}:${String(input.facts.workflow?.revision ?? "")}`) } : {};
-  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action, ...ref }, secondary: own.secondary };
+  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: draft.fixer ?? fixerOf(draft.code), action, ...ref }, secondary: own.secondary };
 }
 
 // ---- who, and the words
