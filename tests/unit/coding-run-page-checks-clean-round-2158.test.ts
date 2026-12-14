@@ -2,7 +2,7 @@
 // container over a clean checkout of the exact commits), never in the sandbox the agent worked in. Without such a round the pictures are kept and the checks are not sent to the capture.
 import { describe, expect, it } from "vitest";
 import type { PageCheck } from "@agentx/contracts";
-import { CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE, saveCodingRunBrowserEvidence, type StageBrowserEvidenceInput } from "../../packages/worker/src/browser-evidence-stage.js";
+import { CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE, saveCodingRunBrowserEvidence, type BrowserStageOutcome, type StageBrowserEvidenceInput } from "../../packages/worker/src/browser-evidence-stage.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
 
 const pc1: PageCheck = { id: "pc1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: { text: "SHIPPED" } }] };
@@ -51,3 +51,18 @@ describe("a coding run's page checks", () => {
     for (const input of seen) expect(input).not.toHaveProperty("pageChecks");
   });
 });
+
+describe("what the stage reports for the proof pack's ledger (ONE-PROOF-PATH P1)", () => {
+  it("says whether the upload was accepted and whether the page checks were judged on a clean copy", async () => {
+    const judged: BrowserStageOutcome = {};
+    await saveCodingRunBrowserEvidence({ ...stage([pc1], [], []), outcome: judged, cleanRound: () => ({ runners: runners("clean-round"), close: async () => undefined }) });
+    expect(judged).toEqual({ saved: true, pageChecksJudged: true });
+    const notClean: BrowserStageOutcome = {};
+    await saveCodingRunBrowserEvidence({ ...stage([pc1], [], []), outcome: notClean, cleanRound: () => undefined });
+    expect(notClean).toEqual({ saved: true, pageChecksJudged: false });
+    const noChecks: BrowserStageOutcome = {};
+    await saveCodingRunBrowserEvidence({ ...stage(undefined, [], []), outcome: noChecks, cleanRound: () => undefined });
+    expect(noChecks).toEqual({ saved: true });
+  });
+});
+

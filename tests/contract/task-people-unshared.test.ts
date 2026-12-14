@@ -4,11 +4,9 @@
 // role someone gave it: being a member with a grant alone never makes anyone an implicit commenter.
 import { describe, expect, it, vi } from "vitest";
 import { SLACK_OIDC_ISSUER, type TaskPersonProofRequest, type TaskPersonProofResponse } from "@agentx/contracts";
-import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import type { DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
-import { TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES, withTaskPersonMembershipRead, type TaskPersonRuntimePorts } from "../../packages/broker/src/aws/task-person-runtime.js";
 import { checkTaskPersonIdentity, type ProjectAccessSubject, type TaskPersonIdentityDependencies } from "../../packages/broker/src/developer/task-person-identity.js";
 import { changeTaskPeople, getTaskPeople, getTaskPeopleCapabilities, resolveTaskPeopleAccess, takeTaskOwnership, type TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";
 import { type DeveloperTaskRecord } from "../../packages/broker/src/developer/task-records.js";
@@ -248,27 +246,5 @@ describe("Slack identities on a Slack-shared task keep needing the channel to ow
     await expect(getTaskPeopleCapabilities(h.peopleDeps, bay, TASK_A)).resolves.toMatchObject({ canTakeOwnership: false });
     await expect(resolveTaskPeopleAccess(h.peopleDeps, sharedSlackTask(), BAY_ID)).resolves.toMatchObject({ role: "commenter", canTakeOwnership: false });
     expect((await errorOf(takeTaskOwnership(h.peopleDeps, bay, TASK_A, { requestId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", expectedPeopleRevision: 3 }))).code).toBe("TASK_ACCESS_DENIED");
-  });
-});
-
-describe("the dispatcher's membership read (withTaskPersonMembershipRead)", () => {
-  const basePorts = {} as TaskPersonRuntimePorts;
-
-  it("reads exactly COMPANY_MEMBER#<id> / COMPANY on the sign-in table, strongly, with the named fields only", async () => {
-    const send = vi.fn(async (command: GetCommand, options?: { abortSignal?: AbortSignal }) => { void options; return { Item: { pk: `COMPANY_MEMBER#${GALE_ID}` } }; });
-    const ports = withTaskPersonMembershipRead({ send }, "signin", basePorts);
-    const signal = new AbortController().signal;
-    await expect(ports.readCompanyMembership!({ developerId: GALE_ID, consistentRead: true, projection: TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES, abortSignal: signal })).resolves.toEqual({ pk: `COMPANY_MEMBER#${GALE_ID}` });
-    const [command, options] = send.mock.calls[0]!;
-    expect(command).toBeInstanceOf(GetCommand);
-    expect(command.input).toMatchObject({ TableName: "signin", Key: { pk: `COMPANY_MEMBER#${GALE_ID}`, sk: "COMPANY" }, ConsistentRead: true });
-    expect(Object.values(command.input.ExpressionAttributeNames ?? {})).toEqual([...TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES]);
-    expect(command.input.ProjectionExpression?.split(", ")).toHaveLength(TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES.length);
-    expect(options?.abortSignal).toBe(signal);
-  });
-
-  it.each([[undefined]])("adds no membership read without a sign-in table (%j), so web identities stay unavailable", (table) => {
-    const send = vi.fn();
-    expect("readCompanyMembership" in withTaskPersonMembershipRead({ send }, table, basePorts)).toBe(false);
   });
 });

@@ -12,6 +12,9 @@ const LIST_MODULE = "packages/code-api/src/events/audit-actions.ts";
 /** Families whose names a write site builds from a template over a typed union (`saved_env.${entry.action}`): the compiler checks each name; here only that the template still exists. */
 const TEMPLATED = ["browser_testing.", "decision.", "mcp_server.", "saved_env.", "upkeep.", "wiki_build."];
 
+/** Actions whose only write site was deleted with the chains module (2026-12-13, owner-approved deletion of code with no production caller). The Code API's rule is "Removals and narrowings go Cloud first" (`packages/code-api/README.md`), so the names stay in the list until Cloud has dropped them; remove each name here and in the list together then. */
+const RETIRED_WRITE_SITES = ["chain.archived", "chain.created", "chain.published", "chain.unarchived"];
+
 describe("the audit action list and Code's audit write sites", () => {
   const blob = sources().filter((file) => file !== LIST_MODULE).map((file) => readFileSync(file, "utf8")).join("\n");
 
@@ -21,7 +24,7 @@ describe("the audit action list and Code's audit write sites", () => {
   });
 
   it("holds no action that no write site names any more (a list entry whose write site was deleted)", () => {
-    const stale = CODE_AUDIT_ACTIONS.filter((action) => !blob.includes(`"${action}"`) && !TEMPLATED.some((prefix) => action.startsWith(prefix) && blob.includes(`\`${prefix}$\{`)));
+    const stale = CODE_AUDIT_ACTIONS.filter((action) => !RETIRED_WRITE_SITES.includes(action) && !blob.includes(`"${action}"`) && !TEMPLATED.some((prefix) => action.startsWith(prefix) && blob.includes(`\`${prefix}$\{`)));
     expect(stale).toEqual([]);
   });
 

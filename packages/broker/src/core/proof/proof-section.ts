@@ -3,8 +3,9 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
+import { type LedgerRow, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
+import { couldntRunReasonsOf } from "./proof-ledger.js";
 import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
@@ -37,6 +38,8 @@ export interface ProofContext {
   signedInRows?: readonly SignedInUnitRow[] | undefined;
   /** AI behaviour checks: the artifact the CHECKS run saved for exactly this code (`promptChecksOfTask`). Absent: none was saved (a requirement a prompt check was planned for then reads "could not check"). */
   promptChecks?: PromptChecksArtifact | undefined;
+  /** ONE-PROOF-PATH P1: the completed ledger of the plan's checks for this code (`proofLedgerOfTask`): one row per planned check, ran or could not run with a fixed reason. A planned check that no run took reads "Couldn't check: the check was not run (<reason>)". Absent: as before. */
+  ledger?: readonly LedgerRow[] | undefined;
   /** The pictures of the change's pages from the browser run, as the proof record carries them (`browserEvidence.picturesOf`). Absent: those the context's own `evidence.read` names, if any. A picture is evidence beside a requirement and never proves it. */
   pictures?: readonly ProofPictureInput[] | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
@@ -286,7 +289,7 @@ function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefine
   return buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows), ...promptCheckInputOf(plan, proof?.promptChecks),
+    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
   });
 }

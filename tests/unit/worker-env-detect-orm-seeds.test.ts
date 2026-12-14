@@ -2,7 +2,7 @@
 // commands; SQL seed files are found by folder and name. Read-only: nothing here runs a command or reads a connection string.
 import { describe, expect, it } from "vitest";
 import { boundedReader, runDetectors } from "../../packages/worker/src/env-detect/index.js";
-import { seedFilesOf } from "../../packages/worker/src/env-detect/seed-files.js";
+import { seedFilesOf } from "../../packages/environment/src/env-detect/seed-files.js";
 
 type Files = Record<string, string>;
 async function detect(files: Files) {
@@ -41,7 +41,7 @@ describe("SQL seed files", () => {
     expect(seedFilesOf(["db/seeds/users.sql", "seed.sql", "data/test-seed.sql", "sql/users.seed.sql", "seeds/nested/a.sql"]).map((item) => item.value)).toEqual(["data/test-seed.sql", "db/seeds/users.sql", "seed.sql", "seeds/nested/a.sql"]);
   });
   it("does not offer a pg_dump-style COPY ... FROM stdin file (or one with a psql command), and says why", async () => {
-    const { SEED_FILE_DUMP_NOTE } = await import("../../packages/worker/src/env-detect/seed-files.js");
+    const { SEED_FILE_DUMP_NOTE } = await import("../../packages/environment/src/env-detect/seed-files.js");
     const detection = await detect({ "package.json": pkg({}), "db/seeds/dump.sql": "COPY public.users (id) FROM stdin;\n1\n\\.\n", "db/seeds/plain.sql": "insert into users values (1);" });
     expect(detection.seedFiles?.map((item) => item.value)).toEqual(["db/seeds/plain.sql"]);
     expect(detection.notes).toContain(SEED_FILE_DUMP_NOTE);

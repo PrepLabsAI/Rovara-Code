@@ -77,21 +77,28 @@ export const STATED_CONDITION_RULES = [
  * condition of that kind is dropped; a condition about the service FAILING or being unreachable stays the test's to create.
  */
 export function providedServicesRule(services: readonly string[]): string {
-  return `   - Services Rovara provides: before the tests ran, Rovara started Rovara local AWS (an AWS emulator, AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}) with ${services.join(", ")}, healthy, with its endpoint in the environment (AWS_ENDPOINT_URL). A requirement that needs one of these services running, reachable, available or served by the local endpoint is met by Rovara: it is NOT a condition for the test to create, so do not list it in conditions. A requirement that the code copes when such a service FAILS, is unreachable or is missing is still a stated condition the test must create.`;
+  return `   - Services Rovara provides: before the tests ran, Rovara started Rovara local AWS (an AWS emulator, AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}) with ${services.join(", ")}, healthy, with its endpoint in the environment (AWS_ENDPOINT_URL). A requirement that needs one of these services running, reachable, available or served by the local endpoint is met by Rovara: it is NOT a condition for the test to create, so do not list it in conditions. A requirement that the code copes when such a service FAILS, is unreachable or is missing is still a stated condition the test must create, and so is what is IN a service (an object, item, message or record that exists or not, a size, a version, an expiry, a setting): list those as usual.`;
 }
 
-/** Words that name a part of Rovara local AWS: the emulator itself, and for each AWS service the words a requirement uses for it (the bucket, the table, the queue). */
+/** Words that name a part of Rovara local AWS: the emulator itself, and for each AWS service the words a requirement uses for the service or its resource (the bucket, the table, the queue), never for what is in it. */
 const EMULATOR_WORDS = /\b(?:local aws|aws emulator|emulator|aws endpoint|aws_endpoint_url\w*|local endpoint|aws)\b/iu;
 const SERVICE_WORDS: Readonly<Record<string, RegExp>> = {
-  s3: /\b(?:s3|buckets?|objects?)\b/iu, dynamodb: /\b(?:dynamo\w*|tables?|items?)\b/iu, sqs: /\b(?:sqs|queues?|messages?)\b/iu,
-  sns: /\b(?:sns|topics?)\b/iu, "secrets-manager": /\b(?:secrets?)\b/iu, kms: /\b(?:kms|keys?)\b/iu,
+  s3: /\b(?:s3|buckets?)\b/iu, dynamodb: /\b(?:dynamo\w*|tables?)\b/iu, sqs: /\b(?:sqs|queues?)\b/iu,
+  sns: /\b(?:sns|topics?)\b/iu, "secrets-manager": /\b(?:secrets manager|secretsmanager)\b/iu, kms: /\bkms\b/iu,
 };
 /** A condition about a service failing, being cut off or missing: the test's to create whatever Rovara provides. */
-const FAILURE_CONDITION = /\b(?:unset|not set|not configured|unconfigured|unreachable|not reachable|unavailable|not available|offline|down|refus\w*|fail\w*|error\w*|missing|absent|denied|timeouts?|time(?:s|d)? out|throttl\w*|outage|does not exist|doesn't exist|not exist\w*|not found|not running)\b/iu;
+const FAILURE_CONDITION = /\b(?:unset|not set|not configured|unconfigured|unreachable|not reachable|unavailable|not available|offline|down|refus\w*|fail\w*|error\w*|missing|absent|denied|timeouts?|time(?:s|d)? out|throttl\w*|outage|does not exist|doesn't exist|not exist\w*|not found|not running|no|not|never|without|cannot|can't)\b/iu;
+/**
+ * REVIEW 1213: a condition about what is IN a service, or about its state beyond being there, is the test's to create even with Rovara local AWS: an object, item, message or record that exists already (the "update, not insert"
+ * branch), a duplicate, a size, a page, a version, an expiry or a conflict, a setting, credentials or a region. Waiving it would let a test that never reaches that branch prove the requirement.
+ */
+const DATA_STATE_CONDITION = /\b(?:objects?|items?|messages?|records?|rows?|entr(?:y|ies)|files?|documents?|keys?|values?|secrets?|data|payloads?|already|contain\w*|holds?|has|have|having|with|empty|full|stale|expir\w*|conflict\w*|duplicate\w*|versio\w*|larger|smaller|bigger|more|fewer|less|over|under|exceed\w*|least|most|pages?|paginat\w*|retr\w*|receiv\w*|delet\w*|older|newer|enabled|disabled|encrypt\w*|permission\w*|polic\w*|credential\w*|region\w*|counts?|limits?|sizes?|numbers?|only|same|different|another|other|second|last|locked|lock|ttl|\d+)\b/iu;
+/** The words that say a service is there: running, reachable, available, served, started, ready or created. */
+const PRESENT_CONDITION = /\b(?:running|runs|started|up|available|reachable|accessible|served|serves|listening|healthy|ready|online|exists?|created|initiali[sz]\w*|provisioned|set up|configured|present|in place|answers|responds)\b/iu;
 
-/** Whether a listed condition only says that a service Rovara provides is there: it names the emulator or a provided service and describes no failure of it. */
+/** Whether a listed condition only says that a service Rovara provides is there: it names the emulator or a provided service, says it is there, and describes no failure of it and nothing that is in it. */
 export function providedConditionOf(condition: string, provided: readonly string[] | undefined): boolean {
-  if (provided === undefined || provided.length === 0 || FAILURE_CONDITION.test(condition)) return false;
+  if (provided === undefined || provided.length === 0 || FAILURE_CONDITION.test(condition) || DATA_STATE_CONDITION.test(condition) || !PRESENT_CONDITION.test(condition)) return false;
   if (EMULATOR_WORDS.test(condition)) return true;
   return provided.some((service) => { const key = normaliseAwsServiceKey(service) ?? service; return SERVICE_WORDS[key]?.test(condition) === true || new RegExp(`\\b${key.replace(/[^a-z0-9]/gu, "")}\\b`, "iu").test(condition); });
 }

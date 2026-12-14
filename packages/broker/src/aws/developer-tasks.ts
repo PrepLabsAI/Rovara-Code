@@ -182,6 +182,8 @@ export const submitSlackTaskPeopleRole = (deps: DeveloperTaskRouteDependencies, 
 export const submitSlackTaskOwnership = (deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, taskId: string,
   input: { requestId: string; expectedPeopleRevision: number }) => commitSlackTaskOwnership(taskPeopleEffectsDependencies(deps), caller, taskId, input);
 
+/** A list read that takes this long is logged (`developer.task_list_timing`). */
+const SLOW_LIST_MS = 1_000;
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (deps: Pick<DeveloperTaskRouteDependencies, "now">) => new Date(deps.now()).toISOString();
 const log = (deps: Pick<DeveloperTaskRouteDependencies, "log">, entry: Record<string, unknown>) =>
@@ -574,9 +576,10 @@ async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: Devel
  * request's 10 seconds. All are settled before any is used, and a failure surfaces in the order the reads used to run (money, readable, then status), so which error a failed list gives is what it always was.
  * A core task's cost and limit are the core's (its owner round's money read), asked as this caller. A money read that FAILED is the retryable 503 (membership-read.ts): money is never hidden as "not allowed" nor shown.
  */
-async function listRowReads(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean, asksReadable: boolean) {
+async function listRowReads(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean, asksReadable: boolean, withMoney: boolean) {
   const [moneyRead, readableRead, startupRead, statusRead, queueRead] = await Promise.allSettled([
-    Promise.resolve(deps.coreTasks?.taskMoney?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)),
+    // `money=0` (the front door, U1): the figure is the cost ledger's whole entry list, one query per 200 model calls, parsed one by one, for EVERY row (beta 12-13: about 3,500 table reads and 16 MB for one page of 50 rows). A list that does not draw money does not ask.
+    withMoney ? Promise.resolve(deps.coreTasks?.taskMoney?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)) : Promise.resolve(undefined),
     asksReadable ? Promise.resolve(deps.coreTasks?.taskReadable?.(caller, task.taskId)).catch(orIfNotMembershipFailure(false)) : Promise.resolve(false),
     listStartupView(deps, caller, task, listedStatus).catch(() => ({})),
     withStanding ? listRowStatus(deps, caller, task) : Promise.resolve({}),
@@ -596,12 +599,12 @@ async function listRowReads(deps: DeveloperTaskRouteDependencies, caller: Develo
  * task's own view when the list worked it out, which reads a stranded planning run as blocked, as the task read does), the pull requests the workflow recorded, what it has cost and its limit, the workflow's outcome and, for a core task, Understand's current round (its questions and whether each is answered). A workflow
  * task's cost is its own spend totals; a core task's cost and limit are the core's (its owner round's money read), asked as this caller. A part that is not known is left out.
  */
-async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean): Promise<DeveloperTaskListDetail> {
+async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, listedStatus: DeveloperTaskStatus, withStanding: boolean, withMoney: boolean): Promise<DeveloperTaskListDetail> {
   const workflow = task.workflow;
   const pulls = (task.workflow?.pullRequests ?? []).slice(0, 32).map((pull) => ({ repository: pull.repositoryId, number: pull.number, url: pull.url, state: pull.state }));
   // Understand's round is built from the workflow the list already has, and shown only when the core's own task read would show this caller the task.
   const asked = understandRoundOf(workflow);
-  const { money, readable, startup, status, queue } = await listRowReads(deps, caller, task, listedStatus, withStanding, asked !== undefined);
+  const { money, readable, startup, status, queue } = await listRowReads(deps, caller, task, listedStatus, withStanding, asked !== undefined, withMoney);
   const spent = money?.costUsd;
   const round = asked !== undefined && readable ? asked : undefined;
   const detail: DeveloperTaskListDetail = {
@@ -641,6 +644,8 @@ interface ListTasksQuery {
   detailed: boolean;
   /** The row's standing and status view (the core's one status rule, which costs about ten reads a row) are part of its detail. `standing=0` leaves them out so a first page paints at once (G1206-273); the page asks again, with them, after it is on screen. */
   standing: boolean;
+  /** Each row's cost and limit (`money`, `costUsd`, `runLimitUsd`) are part of its detail. `money=0` leaves them out: the cost ledger is read whole for every row that has them, which is most of what a page of rows costs. */
+  money: boolean;
   project: string | null;
   status: DeveloperTaskStatus | undefined;
   after: string | undefined;
@@ -682,12 +687,13 @@ function parseListTasksQuery(url: URL): ListTasksQuery {
   // `detail=1` (exactly) asks for each row's detail; anything else is the ordinary list, byte for byte.
   const detailed = url.searchParams.get("detail") === "1";
   const standing = url.searchParams.get("standing") !== "0";
+  const money = url.searchParams.get("money") !== "0";
   const project = url.searchParams.get("project");
   const statusParam = url.searchParams.get("status");
   const status = statusParam === null ? undefined : DeveloperTaskStatusSchema.safeParse(statusParam);
   if (status !== undefined && !status.success) throw agentXError("CONFIG_INVALID", `status must be one of ${DeveloperTaskStatusSchema.options.join(", ")}`);
   const after = decodeCursor(url.searchParams.get("cursor"));
-  return { limit, detailed, standing, project, status: status?.success ? status.data : undefined, after };
+  return { limit, detailed, standing, money, project, status: status?.success ? status.data : undefined, after };
 }
 
 async function queryDeveloperTaskIndexPage(
@@ -736,7 +742,7 @@ async function examineListedCoreRow(
   deps: DeveloperTaskRouteDependencies,
   caller: DeveloperCaller,
   row: DeveloperTaskIndexRecord,
-  query: Pick<ListTasksQuery, "detailed" | "standing" | "project" | "status">,
+  query: Pick<ListTasksQuery, "detailed" | "standing" | "money" | "project" | "status">,
   state: ListTasksState,
 ): Promise<(DeveloperTaskListItem & DeveloperTaskListDetail) | undefined> {
   // With membership enabled, even closed index rows need the canonical task's company.
@@ -753,7 +759,7 @@ async function examineListedCoreRow(
   // The detail only from the task record itself (the caller's own, in their company), never from an index row alone. A closed or cancelled row carries no read detail, only its finished view, which the record
   // alone decides (W1211-02: without it the app could not list a closed task under Recently done).
   const own = query.detailed && task !== undefined && task.developerId === caller.developerId;
-  const detail = !own ? {} : LIST_ROWS_WITHOUT_DETAIL.has(current) ? { view: closedRowView(task) } : await listRowDetail(deps, caller, task, current, query.standing);
+  const detail = !own ? {} : LIST_ROWS_WITHOUT_DETAIL.has(current) ? { view: closedRowView(task) } : await listRowDetail(deps, caller, task, current, query.standing, query.money);
   return { taskId: data.taskId, title: data.title, project: data.project, status: current, shared: data.shared, createdAt: data.createdAt, updatedAt: data === task ? lastActivityOf(row.updatedAt, task?.updatedAt) : row.updatedAt, ...detail };
 }
 
@@ -1662,7 +1668,15 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
     // Web task channel C5: exactly `?involved=1` lists the tasks the caller was added to, through the core (every task re-checked there). Any other query is the ordinary list, unchanged.
     if (url.searchParams.get("involved") === "1") return involvedOnCore(deps.coreTasks, request, caller);
     // LIST-SPEED 1211: the page's rows ask for the same task record, People list, project grant and workspace record over and over; within this one request each is read from the table once (core/request-read-memo.ts).
-    return withRequestReadMemo(() => listTasks(deps, caller, url));
+    return withRequestReadMemo(async () => {
+      // U1 (the front door): one fixed-shape line per list read that took a second or more (counts, flags and milliseconds only), so the slowest read of the app is read from the logs and never guessed (no route name was in any log).
+      const started = performance.now();
+      const answer = await listTasks(deps, caller, url);
+      const detailed = url.searchParams.get("detail") === "1";
+      const took = Math.round(performance.now() - started);
+      if (took >= SLOW_LIST_MS) log(deps, { event: "developer.task_list_timing", rows: answer.tasks.length, more: answer.nextCursor !== undefined, detail: detailed, standing: url.searchParams.get("standing") !== "0", money: url.searchParams.get("money") !== "0", project: url.searchParams.get("project") !== null, ms: took });
+      return answer;
+    });
   }
   const shareMode = request.method === "POST" ? TASK_SHARE_MODE_PATH.exec(url.pathname) : null;
   if (shareMode !== null) return changeShareModeAsPerson(deps, caller, request, safeDecode(shareMode[1]!));

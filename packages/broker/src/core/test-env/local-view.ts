@@ -106,6 +106,9 @@ async function projectAwsServices(deps: TestEnvDeps, orgId: OrgId, project: stri
   return [...new Set(keys)];
 }
 
+/** The install's switches: the ones the host handed this feature, else the process environment. The one place this file reads the process environment (settings lint: no second direct read). */
+const installSwitches = (deps: TestEnvDeps): NodeJS.ProcessEnv => deps.env ?? process.env;
+
 /** Why Rovara local AWS cannot be started on this install, in fixed words, or undefined when it can be asked for. */
 function localAwsRefusal(env: NodeJS.ProcessEnv, catalog: VerifiedCatalog | undefined): { refusal: string } | { entry: CatalogEntry } {
   const unavailable = testServicesUnavailable(env);
@@ -129,13 +132,13 @@ function localAwsAvailableView(entry: CatalogEntry, services: readonly string[])
 export async function localAwsViewOf(deps: TestEnvDeps, orgId: OrgId, project: string): Promise<LocalAwsView> {
   const services = await projectAwsServices(deps, orgId, project);
   const catalog: VerifiedCatalog | undefined = await Promise.resolve(deps.serviceCatalog?.()).catch(() => undefined);
-  const found = localAwsRefusal(deps.env ?? process.env, catalog);
+  const found = localAwsRefusal(installSwitches(deps), catalog);
   return "entry" in found ? localAwsAvailableView(found.entry, services) : { state: "not_available", services: [], notServed: services, words: found.refusal };
 }
 
 /** The project's environment as the pages and tools show it. Never throws for a damaged row: the part that cannot be read is left out. */
 export async function testEnvironmentView(deps: TestEnvDeps, orgId: OrgId, project: string): Promise<TestEnvironmentView> {
-  const env = deps.env ?? process.env;
+  const env = installSwitches(deps);
   const enabled = testEnvironmentEnabled(env);
   const unavailable = testServicesUnavailable(env);
   const base: TestEnvironmentView = { project, enabled, testServices: testServicesEnabled(env), ...(unavailable === undefined ? {} : { testServicesUnavailable: TEST_SERVICES_UNAVAILABLE_WORDS[unavailable] }), localAws: await localAwsViewOf(deps, orgId, project), approved: undefined, proposal: undefined };

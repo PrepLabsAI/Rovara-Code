@@ -100,7 +100,7 @@ export async function absentOnBase(added: AddedCode, outputs: readonly string[],
 }
 
 // The messages that say a name or a module is missing, one capture each. JavaScript and TypeScript (Node, Vitest, Jest, tsc), Python (unittest, pytest), Go, and the compilers of Java, Kotlin, C#, Rust, Swift and Scala (`COMPILED_MISSING_NAME`); other languages are not read here and keep the older reading.
-const MISSING_NAME: readonly RegExp[] = [
+export const MISSING_NAME: readonly RegExp[] = [
   /([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)\b/gu,
   /(?<![\w$'])([A-Za-z_$][\w$]*) is not defined\b/gu,
   /does not provide an export named '([^']+)'/gu,
@@ -111,7 +111,7 @@ const MISSING_NAME: readonly RegExp[] = [
   /\bundefined: ([A-Za-z_]\w*)/gu,
   ...COMPILED_MISSING_NAME,
 ];
-const MISSING_MODULE: readonly RegExp[] = [
+export const MISSING_MODULE: readonly RegExp[] = [
   /Cannot find (?:module|package) '([^']+)'/gu,
   /No module named '([^']+)'/gu,
   /Failed to (?:resolve import|load url) "?([^"\s]+)/gu,

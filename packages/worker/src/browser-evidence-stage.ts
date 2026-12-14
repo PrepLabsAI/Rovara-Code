@@ -6,9 +6,14 @@ import type { DockerCli } from "./docker-cli.js";
 import type { TaskInvocationDependencies } from "./run-task.js";
 import type { CheckRunners } from "./verification/checks.js";
 import type { ProofRound } from "./proof-round.js";
+import type { BrowserStageOutcome } from "./proof-pack.js";
 import { beforeOriginalRuns, gitOriginalCode, keepingAgentTree } from "./verification/original-code.js";
 
+export type { BrowserStageOutcome };
+
 export type StageBrowserEvidenceInput = Readonly<{
+  /** Filled in by the stage as it runs; see `BrowserStageOutcome`. Absent: nothing is reported. */
+  outcome?: BrowserStageOutcome | undefined;
   recipe: BrowserEvidenceWorkInput["recipe"];
   /** Rung 2: the approved plan's page checks (a verification run's `browserEvidencePageChecks`). Absent: none. */
   pageChecks?: readonly PageCheck[] | undefined;
@@ -37,13 +42,14 @@ export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Prom
   // its requirements keep the "worker cannot run" row rather than a "before" taken from the candidate.
   const clean = input.runners.sandboxName !== undefined && input.runners.originalCode !== undefined ? { sandboxNameNow: () => input.runners.sandboxName!(), originalCode: input.runners.originalCode } : undefined;
   const signedInRunners = clean === undefined ? { signedInRunner: dependencies.signedInUnitRunner, signedInRunnerFor: dependencies.signedInRunnerFor } : {};
-  return saveBrowserEvidence({
+  const saved = saveBrowserEvidence({
     recipe: input.recipe, ...(input.pageChecks === undefined ? {} : { pageChecks: input.pageChecks }), ...(input.signedIn === undefined ? {} : { signedIn: input.signedIn, ...signedInRunners }), repositories: input.repositories, candidateTrees: new Map(input.candidate.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: input.rootPath, runners: input.runners, sandboxName: input.sandboxName,
     ...(clean === undefined ? {} : { sandboxNameNow: clean.sandboxNameNow }),
     originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? clean?.originalCode ?? gitOriginalCode, input.discardReports), keepAgentTree: keepingAgentTree, docker: input.docker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: input.signal,
     budgetMs: input.budgetMs, sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: async (message) => { await input.progress(message); },
     ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),
   });
+  return input.outcome === undefined ? saved : saved.then((accepted) => { input.outcome!.saved = accepted; return accepted; });
 }
 
 /** Said when a coding run was sent page checks but could not make a clean round: its pictures are kept, its page checks are not judged. */
@@ -60,10 +66,12 @@ export async function saveCodingRunBrowserEvidence(input: StageBrowserEvidenceIn
   if (stage.pageChecks === undefined || stage.pageChecks.length === 0) return saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
   const round = cleanRound();
   if (round === undefined) {
+    if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = false;
     await stage.progress(CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE).catch(() => undefined);
     return saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
   }
   try {
+    if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = true;
     return await saveStageBrowserEvidence({ ...stage, runners: round.runners });
   } finally {
     await round.close().catch(() => undefined);

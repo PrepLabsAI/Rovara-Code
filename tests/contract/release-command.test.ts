@@ -472,7 +472,8 @@ describe("release pipeline trigger", () => {
     // #1478: the model gateway's manifest likewise (the gateway is its own image and stacks; the worker and Slack images never run it).
     // The shared gateway client package's manifest (packages/gateway-client): copied so npm ci sees the workspace the gateway depends on; it is not in the trigger list for the same reason (the legacy template stays byte-identical), and a change to its code reaches the gateway image's hash. Pricing PR 9: the worker and Slack images now build it (model-runtime, broker and worker import its pricing module), so the whole folder is an image input, not in the trigger list either.
     // The environment, aws-adapters and gateway-client packages ship in the deployed bundles (worker and Slack images, control-plane Lambdas, model gateway), so a change only there now starts the pipeline.
-    const notTriggered = new Set(["packages/testing/package.json"]);
+    // packages/stacks (the stack table, T1) is the same: nothing shipped imports it yet, so its manifest is copied only so npm ci sees the workspace.
+    const notTriggered = new Set(["packages/testing/package.json", "packages/stacks/package.json"]);
     const samples = [...WORKER_IMAGE_INPUTS, ...SLACK_ORCHESTRATOR_IMAGE_INPUTS].filter((input) => !notTriggered.has(input)).map((input) =>
       statSync(input).isDirectory() ? `${input}/src/index.ts` : input);
     expect(samples.filter((sample) => !triggered(sample))).toEqual([]);

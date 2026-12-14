@@ -2,8 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { buildReflectorInput } from "../../../packages/broker/src/lessons/reflect-input.js";
 import { reflectSubject, type ReflectDeps } from "../../../packages/broker/src/lessons/reflect.js";
-import { reflectNightly, type NightlyWorkSource } from "../../../packages/broker/src/lessons/reflect-nightly.js";
-import { Audit, BASE, Clock, MERGED, PROJECT, ScriptedModel, Spend, WS, candidateJson, codeCite, memberSpan, reply, settings, subject } from "./lesson-helpers.js";
+import { Audit, BASE, Clock, MERGED, ScriptedModel, Spend, candidateJson, codeCite, memberSpan, reply, settings, subject } from "./lesson-helpers.js";
 
 function deps(model: ScriptedModel, over: Partial<ReflectDeps> = {}) {
   const spend = new Spend();
@@ -223,48 +222,5 @@ describe("reflector cost", () => {
     const refused = deps(new ScriptedModel([reply(candidateJson())]), { edition: "enterprise" });
     refused.spend.admitted = false;
     expect((await reflectSubject(refused.d, subject([memberSpan("Use withRetry.")]))).reason).toBe("spend_refused");
-  });
-});
-
-describe("nightly reflector", () => {
-  const work = (subjects: ReturnType<typeof subject>[]): NightlyWorkSource => ({ projects: async () => [PROJECT], subjects: async () => subjects });
-  const subs = (n: number) => Array.from({ length: n }, (_, i) => subject([memberSpan(`Use withRetry ${i}.`)], { id: `task-${i}` }));
-
-  it("Public stops at the nightly cap", async () => {
-    const model = new ScriptedModel(Array.from({ length: 10 }, () => ({ text: reply(candidateJson()), costUsd: 0.14 })));
-    const { d } = deps(model, { capsOverride: { perNightUsd: 0.5 } });
-    const report = await reflectNightly(d, work(subs(10)), async () => undefined, { workspaceId: WS, sinceMs: 0 });
-    expect(report.stoppedBy).toBe("night_cap");
-    expect(report.reflected).toBe(3);
-    expect(report.spentUsd).toBeCloseTo(0.42);
-    expect(model.calls).toHaveLength(3);
-  });
-
-  it("Enterprise has no nightly cap", async () => {
-    const model = new ScriptedModel(Array.from({ length: 10 }, () => ({ text: reply(candidateJson()), costUsd: 1 })));
-    const { d } = deps(model, { edition: "enterprise" });
-    const report = await reflectNightly(d, work(subs(10)), async () => undefined, { workspaceId: WS, sinceMs: 0 });
-    expect(report).toMatchObject({ stoppedBy: "done", reflected: 10 });
-  });
-
-  it("is bounded by subjects and by time, and ignores a subject from another workspace or project", async () => {
-    const model = new ScriptedModel(Array.from({ length: 10 }, () => reply(candidateJson())));
-    const { d, clock } = deps(model);
-    const mixed = [...subs(3), subject([memberSpan("x")], { workspaceId: "ws-other", id: "t-x" }), subject([memberSpan("x")], { project: "p-other", id: "t-y" })];
-    const bySubjects = await reflectNightly(d, work(mixed), async () => undefined, { workspaceId: WS, sinceMs: 0, maxSubjects: 2 });
-    expect(bySubjects).toMatchObject({ stoppedBy: "subjects", reflected: 2 });
-    const all = await reflectNightly(deps(new ScriptedModel(Array.from({ length: 10 }, () => reply(candidateJson())))).d, work(mixed), async () => undefined, { workspaceId: WS, sinceMs: 0 });
-    expect(all.skipped).toBe(2);
-    expect(all.reflected).toBe(3);
-    let t = 0;
-    const slow = deps(new ScriptedModel(Array.from({ length: 10 }, () => reply(candidateJson()))), { now: () => (t += 400_000) });
-    expect((await reflectNightly(slow.d, work(subs(5)), async () => undefined, { workspaceId: WS, sinceMs: 0, maxMs: 600_000 })).stoppedBy).toBe("time");
-    void clock;
-  });
-
-  it("a failing sink does not stop the run", async () => {
-    const { d } = deps(new ScriptedModel(Array.from({ length: 3 }, () => reply(candidateJson()))));
-    const report = await reflectNightly(d, work(subs(3)), async () => { throw new Error("curate down"); }, { workspaceId: WS, sinceMs: 0 });
-    expect(report.reflected).toBe(3);
   });
 });

@@ -6,7 +6,8 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
+import { ledgerVerdictReasonFor } from "./proof-ledger.js";
+import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -240,6 +241,8 @@ const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = 
   needs_sign_in: "the page needs sign-in",
   app_not_started: "Rovara could not start the app",
   no_page_to_open: "Rovara had no page to open for this check",
+  // P1: a planned check no run took, with the ledger's reason.
+  ...LEDGER_VERDICT_LABELS,
 };
 const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
@@ -255,11 +258,16 @@ function pageCheckEvidenceFor(verdicts: readonly PageCheckProofVerdict[] | undef
  * Rung 2: the page-check part of `ProofTableInput` for a plan: its page checks judged by `pageCheckProofOf` over the verdicts the browser evidence run kept (`results`; undefined when it kept none, which reads "could not check"). Nothing for a plan
  * with no page check. A pure function.
  */
-export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks">, results: readonly PageAssertionOutcome[] | undefined, browserNotRun?: BrowserEvidenceNotRunReason): { pageChecks?: readonly PageCheckProofVerdict[] } {
+export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks">, results: readonly PageAssertionOutcome[] | undefined, browserNotRun?: BrowserEvidenceNotRunReason, ledger?: ReadonlyMap<string, CouldntRunReason>): { pageChecks?: readonly PageCheckProofVerdict[] } {
   const checks = plan.pageChecks ?? [];
   if (checks.length === 0) return {};
   const notRun = browserNotRun === "app_not_started" || browserNotRun === "no_page_to_open" ? browserNotRun : undefined;
-  const verdicts = pageCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), results, notRun });
+  const judged = pageCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), results, notRun });
+  // ONE-PROOF-PATH P1: a check no run took says why, from the ledger ("Couldn't check: the check was not run (<reason>)"); a verdict that has a real result keeps it, and this can only name a reason, never lift a verdict.
+  const verdicts = results !== undefined ? judged : judged.map((verdict) => {
+    const reason = verdict.reason === "candidate_not_run" ? ledgerVerdictReasonFor(ledger, verdict.checkIds) : undefined;
+    return reason === undefined ? verdict : { ...verdict, reason };
+  });
   return verdicts.length === 0 ? {} : { pageChecks: verdicts };
 }
 
@@ -281,10 +289,15 @@ function promptCheckEvidenceFor(verdicts: readonly PromptCheckProofVerdict[] | u
  * AI behaviour checks: the prompt-check part of `ProofTableInput` for a plan: its `proves` cases judged by `promptCheckProofOf` over the artifact the CHECKS run saved (undefined when it saved none, which reads "could not check"; one that answers
  * other checks, by digest, reads "not for the approved checks"). Nothing for a plan with no prompt check. A pure function.
  */
-export function promptCheckInputOf(plan: Pick<PlanDocument, "claims" | "promptChecks" | "promptRunner">, artifact: PromptChecksArtifact | undefined): { promptChecks?: readonly PromptCheckProofVerdict[]; promptNotes?: readonly string[] } {
+export function promptCheckInputOf(plan: Pick<PlanDocument, "claims" | "promptChecks" | "promptRunner">, artifact: PromptChecksArtifact | undefined, ledger?: ReadonlyMap<string, CouldntRunReason>): { promptChecks?: readonly PromptCheckProofVerdict[]; promptNotes?: readonly string[] } {
   const checks = plan.promptChecks ?? [];
   if (checks.length === 0) return {};
-  const verdicts = promptCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id })), artifact, checksDigest: promptChecksDigestOf(checks, plan.promptRunner) });
+  const judged = promptCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id })), artifact, checksDigest: promptChecksDigestOf(checks, plan.promptRunner) });
+  // ONE-PROOF-PATH P1: a check no run took says why (the ledger's reason); a verdict from a saved artifact keeps its own.
+  const verdicts = artifact !== undefined ? judged : judged.map((verdict) => {
+    const reason = verdict.reason === "not_run" ? ledgerVerdictReasonFor(ledger, verdict.caseIds) : undefined;
+    return reason === undefined ? verdict : { ...verdict, reason };
+  });
   // Notes (never a verdict): the judge of the same vendor family as the app is said so; the answers were a real model's.
   const notes = artifact?.outcome === "done" ? [...(artifact.judge?.sameFamily === true ? [`Judged by the same vendor family as your app's model`] : []), "This check ran against a real AI model"] : [];
   return verdicts.length === 0 ? {} : { promptChecks: verdicts, ...(notes.length === 0 ? {} : { promptNotes: notes }) };
@@ -322,10 +335,16 @@ function signedInScenarioClaimIds(plan: Pick<PlanDocument, "e2e" | "scenarioProv
  * Rung 3: the signed-in part of `ProofTableInput` for a plan: its signed-in checks judged by `signedInRequirementProofOf` over the rows the browser evidence run kept for exactly these checks (`rows`; undefined when it kept none, which reads "Could not
  * check"), plus a "Couldn't check" for each requirement a signed-in scenario was planned for and no signed-in check runs. Nothing for a plan with neither. A pure function.
  */
-export function signedInInputOf(plan: Pick<PlanDocument, "claims" | "signedInChecks" | "e2e" | "scenarioProves">, rows: readonly SignedInUnitRow[] | undefined): { signedIn?: readonly SignedInRequirementVerdict[] } {
+export function signedInInputOf(plan: Pick<PlanDocument, "claims" | "signedInChecks" | "e2e" | "scenarioProves">, rows: readonly SignedInUnitRow[] | undefined, ledger?: ReadonlyMap<string, CouldntRunReason>): { signedIn?: readonly SignedInRequirementVerdict[] } {
   const planned = signedInScenarioClaimIds(plan);
   if ((plan.signedInChecks ?? []).length === 0 && planned.length === 0) return {};
-  const verdicts = signedInRequirementProofOf({ checks: plan.signedInChecks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), plannedClaimIds: planned, rows });
+  const judged = signedInRequirementProofOf({ checks: plan.signedInChecks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), plannedClaimIds: planned, rows });
+  // ONE-PROOF-PATH P1: a requirement whose signed-in check has no row at all says why no run took it (the ledger's reason); a verdict with a row keeps it.
+  const verdicts = judged.map((verdict) => {
+    if (verdict.reason !== "no_verdict" || rows?.some((row) => row.claimId === verdict.claimId) === true) return verdict;
+    const reason = ledgerVerdictReasonFor(ledger, (plan.signedInChecks ?? []).filter((check) => check.proves.includes(verdict.claimId)).map((check) => check.id));
+    return reason === undefined ? verdict : { ...verdict, reason };
+  });
   return verdicts.length === 0 ? {} : { signedIn: verdicts };
 }
 

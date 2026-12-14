@@ -59,7 +59,7 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   { name: "tests-unit-r-v", directories: ["tests/unit/r*.ts", "tests/unit/s*.ts", "tests/unit/t*.ts", "tests/unit/u*.ts", "tests/unit/v*.ts"], heapMb: 6144 },
   // #1900: tests-unit-w-z ran out of the 4 GB heap on CI twice (the type graph behind the workflow-* tests grew), so it gets a bigger heap like c and m.
   { name: "tests-unit-w-z", directories: ["tests/unit/w*.ts", "tests/unit/x*.ts", "tests/unit/y*.ts", "tests/unit/z*.ts"], heapMb: 6144 },
-  { name: "tests-unit-folders", directories: ["tests/unit/context-sources", "tests/unit/contracts", "tests/unit/cx-a", "tests/unit/intake", "tests/unit/knowledge", "tests/unit/knowledge-wiring", "tests/unit/lessons", "tests/unit/lessons-by-area", "tests/unit/support", "tests/unit/task-log"] },
+  { name: "tests-unit-folders", directories: ["tests/unit/context-sources", "tests/unit/contracts", "tests/unit/cx-a", "tests/unit/intake", "tests/unit/knowledge", "tests/unit/knowledge-wiring", "tests/unit/lessons", "tests/unit/lessons-by-area", "tests/unit/proof", "tests/unit/support", "tests/unit/task-log"] },
   { name: "tests-integration", directories: ["tests/integration"] },
   { name: "tests-support", directories: ["tests/support"] },
   { name: "broker", directories: ["packages/broker"] },
@@ -67,7 +67,7 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   { name: "worker", directories: ["packages/worker"] },
   { name: "verifier", directories: ["packages/verifier"] },
   { name: "contracts", directories: ["packages/contracts"] },
-  { name: "small-packages", directories: ["packages/code-api", "packages/environment", "packages/gateway", "packages/gateway-client", "packages/mcp", "packages/model-gateway", "packages/model-runtime", "packages/orchestrator", "packages/slack-service", "packages/testing"] },
+  { name: "small-packages", directories: ["packages/code-api", "packages/environment", "packages/gateway", "packages/gateway-client", "packages/mcp", "packages/model-gateway", "packages/model-runtime", "packages/orchestrator", "packages/slack-service", "packages/stacks", "packages/testing"] },
   { name: "infra-scripts", directories: ["infra", "scripts"] },
 ];
 
