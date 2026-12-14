@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { rm } from "node:fs/promises";
 import type { CommandRun, ProjectCommand } from "../../packages/contracts/src/index.js";
-import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
+import { CheckNotRunError, type CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { newTestsComparison } from "../../packages/worker/src/verification/build-test-proof-run.js";
 import { cleanBuildProof, type CleanRoundMaker } from "../../packages/worker/src/verification/clean-build-proof.js";
 import { runTestProof } from "../../packages/worker/src/verification/test-proof.js";
@@ -130,7 +130,67 @@ describe("fallback to the agent's sandbox, with the reason", () => {
     const { round } = fakeRound(setup.runner);
     const unavailable = { ...round.runners, originalCode: () => ({ run: () => Promise.reject(new Error("the original code needs private packages")) }) };
     const outcome = await cleanBuildProof(input(setup, () => ({ round: { ...round, runners: unavailable } })));
-    expect(outcome).toEqual({ kind: "fallback", reason: "the original code could not be shown on a clean copy" });
+    expect(outcome).toEqual({ kind: "fallback", reason: "the original code could not be shown on a clean copy", notes: ["round note"] });
+  });
+
+  // RERUN diagnosis 14 Dec (X5): the clean entry's own sentence was thrown away, so "(it did not run)" could not be named from what was stored.
+  describe("a clean check that did not run keeps Rovara's own sentence, redacted and bounded, and the round's notes", () => {
+    const SECRET = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+    const refusing = (round: ReturnType<typeof fakeRound>["round"], message: string): CleanRoundMaker => () => ({
+      round: { ...round, runners: { ...round.runners, runProjectCommand: () => Promise.reject(new CheckNotRunError(message)) } },
+    });
+
+    it("the reason names the step and why; a token in it is redacted; the round's notes come with it", async () => {
+      const setup = await repository();
+      const { round, state } = fakeRound(setup.runner);
+      const outcome = await cleanBuildProof(input(setup, refusing(round, `Rovara did not run this check on a clean copy of the code: the offline npm install failed (npm error code EUSAGE, \`npm ci\` can only install with an existing package-lock.json) ${SECRET}`)));
+      expect(outcome.kind).toBe("fallback");
+      if (outcome.kind !== "fallback") return;
+      expect(outcome.reason).toContain('did not pass on a clean copy (it did not run: Rovara did not run this check on a clean copy of the code: the offline npm install failed');
+      expect(outcome.reason).toContain("EUSAGE");
+      expect(outcome.reason).not.toContain(SECRET);
+      expect(outcome.notes).toEqual(["round note"]);
+      expect(state.closed).toBe(1);
+    });
+
+    it("a very long sentence is cut: the reason stays one bounded line", async () => {
+      const setup = await repository();
+      const { round } = fakeRound(setup.runner);
+      const outcome = await cleanBuildProof(input(setup, refusing(round, `Rovara did not run this check on a clean copy of the code: ${"the install failed ".repeat(200)}`)));
+      expect(outcome.kind === "fallback" ? outcome.reason : "").toMatch(/^.{1,360}$/u);
+      expect(outcome.kind === "fallback" ? outcome.reason : "").not.toContain("\n");
+    });
+
+    it("the comparison says it on the timeline (reason, then the round's notes) and hands the same words to the proof pack; a compared run clears them", async () => {
+      const setup = await repository({ failText: "odd" });
+      const { round } = fakeRound(setup.runner);
+      const workspaceRow = await headRowOf(setup.runner, COMMAND);
+      const notes: string[] = [];
+      const kept: Array<string | undefined> = [];
+      const compare = newTestsComparison({
+        repositories: () => Promise.resolve({ repositories: setup.repositories, candidateDigest: "a".repeat(64), candidate: setup.identity }),
+        runners: withoutReports(setup.runner), rootPath: setup.made.directory, headReports: () => [workspaceRow],
+        clean: { makeRound: refusing(round, "Rovara did not run this check on a clean copy of the code: the offline npm install failed"), onNote: (message) => notes.push(message), onFallback: (note) => kept.push(note) },
+      });
+      await compare({ plan: { source: "project", readiness: [COMMAND], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", "test")], budgetMs: 600_000, signal: new AbortController().signal });
+      expect(notes[0]).toContain("(the check \"");
+      expect(notes[0]).toContain("it did not run: Rovara did not run this check on a clean copy of the code: the offline npm install failed");
+      expect(notes[0]).toContain("so it compared them in the agent's own workspace");
+      expect(notes[1]).toBe("round note");
+      expect(kept).toHaveLength(1);
+      expect(kept[0]).toContain("the offline npm install failed");
+      expect(kept[0]).toContain("round note");
+      expect(kept[0]!.length).toBeLessThanOrEqual(600);
+      // A later attempt that gives the comparison clears the note.
+      const good = fakeRound(setup.runner);
+      const again = newTestsComparison({
+        repositories: () => Promise.resolve({ repositories: setup.repositories, candidateDigest: "a".repeat(64), candidate: setup.identity }),
+        runners: withoutReports(setup.runner), rootPath: setup.made.directory, headReports: () => [workspaceRow],
+        clean: { makeRound: () => ({ round: good.round }), onNote: () => undefined, onFallback: (note) => kept.push(note) },
+      });
+      await again({ plan: { source: "project", readiness: [COMMAND], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", "test")], budgetMs: 600_000, signal: new AbortController().signal });
+      expect(kept.at(-1)).toBeUndefined();
+    });
   });
 
   it("a stop, a throw while making the round, or too little time left each fall back with a reason; no changed test says nothing", async () => {

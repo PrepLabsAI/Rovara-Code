@@ -25,6 +25,8 @@ export interface ProofPackFacts {
   stopped: boolean;
   /** P2: what the project's test runners said for each command of the clean round (`proof-round.ts` `reports()`). Absent or empty: the run made no clean round, or no command had a runner row. */
   commandRuns?: readonly CommandRun[] | undefined;
+  /** A coding run's clean re-run that did not give the comparison: why, in words (redacted and bounded by the writer of the note). Recorded in `round.cleanRerunNote`; never read by a verdict. */
+  cleanRerunNote?: string | undefined;
 }
 
 const MAX_ROWS = 200;
@@ -91,7 +93,7 @@ export function buildProofPackV3(facts: ProofPackFacts): ProofPackV3 {
     schemaVersion: PROOF_PACK_SCHEMA_VERSION,
     bound: { headDigest: facts.candidateDigest },
     // The writer does not know whether the checks ran on a clean copy except where a coding run's page checks say so (P4 and P5 make this the round's own fact).
-    round: { clean: facts.browser.pageChecksJudged === false ? false : null, ...(facts.browser.pageChecksJudged === false ? { reason: "round_not_clean" as const } : {}) },
+    round: { clean: facts.browser.pageChecksJudged === false ? false : null, ...(facts.browser.pageChecksJudged === false ? { reason: "round_not_clean" as const } : {}), ...(facts.cleanRerunNote === undefined || facts.cleanRerunNote.length === 0 ? {} : { cleanRerunNote: facts.cleanRerunNote.slice(0, 600) }) },
     ledger: rows.slice(0, MAX_ROWS),
     testsRan: counts.length === 0 ? { head: null, base: null, source: "none" } : { head: Math.max(...counts), base: null, source: "summary_line" },
     // Not measured by this writer: the weakened-suite facts come from the run on the original code (P3) and from the broker's own reading of the diff.
@@ -128,10 +130,11 @@ export function checksRunFacts(input: {
 }
 
 /** The facts of a coding run's end (`finishImplement`): its final check report and what its browser step did (`browserOutcome` undefined: it did not run; a regression is why when the checks failed first). Undefined when the run has no candidate to bind to. */
-export function codingRunFacts(input: { candidate: readonly CandidateRepository[] | undefined; checks: { status: string; checks: ProofPackFacts["checks"] }; stopped: boolean; browserOutcome: BrowserStageOutcome | undefined; pageCheckIds: readonly string[] | undefined }): ProofPackFacts | undefined {
+export function codingRunFacts(input: { candidate: readonly CandidateRepository[] | undefined; checks: { status: string; checks: ProofPackFacts["checks"] }; stopped: boolean; browserOutcome: BrowserStageOutcome | undefined; pageCheckIds: readonly string[] | undefined; cleanRerunNote?: string | undefined }): ProofPackFacts | undefined {
   if (input.candidate === undefined) return undefined;
   return {
     candidateDigest: createCandidateManifest(input.candidate).digest, checks: input.checks.checks, stopped: input.stopped, pageChecks: input.pageCheckIds,
     browser: { attempted: input.browserOutcome !== undefined, ...(input.checks.status === "regression" ? { notAttempted: "checks_failed" as const } : {}), saved: input.browserOutcome?.saved, pageChecksJudged: input.browserOutcome?.pageChecksJudged },
+    ...(input.cleanRerunNote === undefined ? {} : { cleanRerunNote: input.cleanRerunNote }),
   };
 }

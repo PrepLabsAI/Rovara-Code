@@ -86,7 +86,11 @@ export const ProofPackV3Schema = z.object({
   /** The pack is bound to the code it is about (the candidate digest); the plan digest and rules version are named when the writer knows them. */
   bound: z.object({ headDigest: Digest, planDigest: Digest.optional(), proofRules: z.string().min(1).max(64).optional() }).strict(),
   /** Whether the checks ran on a clean copy of the code (the proof round) and, when they could not, why (`clean: null`: this writer does not know). */
-  round: z.object({ clean: z.boolean().nullable(), reason: z.enum(COULDNT_RUN_REASONS).optional() }).strict(),
+  round: z.object({
+    clean: z.boolean().nullable(), reason: z.enum(COULDNT_RUN_REASONS).optional(),
+    /** A coding run's clean re-run of the passing test checks that did not give the comparison (it fell back to the agent's workspace): the words of why (which step failed, and the round's notes), redacted and bounded. Read by people, never by a verdict. */
+    cleanRerunNote: z.string().min(1).max(600).optional(),
+  }).strict(),
   ledger: LedgerSchema,
   /** At least how many tests passed in the checks that ran (`testsRanCountOf`, the largest any one check reports): the same reading as a check result's `testsRan`. `base` is null until a base run is measured (P2/P3). */
   testsRan: z.object({ head: z.number().int().min(1).max(10_000_000).nullable(), base: z.number().int().min(1).max(10_000_000).nullable(), source: z.enum(["report", "summary_line", "none"]) }).strict(),
