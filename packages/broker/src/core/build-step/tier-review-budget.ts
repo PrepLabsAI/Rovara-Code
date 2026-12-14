@@ -6,7 +6,7 @@
 // WHAT THIS DOES    Each call is counted in a row of its own, BEFORE it is made and whether or not the pass can write its result: one counter for the head being reviewed, one for the whole task, both bumped in ONE atomic
 //                   write that refuses once either is at its cap. The count only goes up (a cap is a count of calls asked for, so a repeat cannot lower it), the row is written by nothing else, and a row that cannot be
 //                   read or written refuses the call (fail closed). The cap is of CALLS, so it holds however the loop came about; the task's spending room is still asked first, by the meter.
-import { change, companyScoped, when, type OrgId } from "@agentx/contracts";
+import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, change, companyScoped, when, type OrgId } from "@agentx/contracts";
 import { stageAudit } from "../task-flow/admission.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { GrownReviewResult, GrownReviewRole, RoleKeep } from "./tier-review-calls.js";
@@ -24,7 +24,7 @@ export type ReviewerCallReservation = "ok" | "head" | "task" | "unreadable";
 
 /**
  * The partition of one task's reviewer-call counters and kept results: `ORG#<company>#TIER_REVIEW_CALLS#<task>` (companyScoped), so the company purge, which removes every `ORG#<company>#...` partition, removes every row of it
- * (counters and RESULT rows alike) with no purge change; each row also names its company and task. The rows hold ids, counts and which review said what, never a person or the words of a finding, so a person erase has nothing here.
+ * (counters and RESULT rows alike) with no purge change; each row also names its company and task. The rows hold ids, counts, which review said what and (BETA 12-14, C-3) the words of the findings that must be fixed, redacted and cut (`mustFixItemsOf`), so the task page can list them; never a person, so a person erase has nothing here.
  */
 export const reviewerCallsPk = (companyId: OrgId, taskId: string): string => companyScoped(String(companyId), `TIER_REVIEW_CALLS#${taskId}`);
 const TASK_SK = "TASK";
@@ -74,10 +74,31 @@ export async function keptReviewResult(deps: Pick<TaskFlowDeps, "store" | "compa
     if (row === undefined || row["companyId"] !== String(deps.companyId) || row["taskId"] !== input.taskId || row["head"] !== input.head || row["level"] !== input.level) return undefined;
     const { findings, mustFix, roles } = row;
     if (typeof findings !== "number" || typeof mustFix !== "number" || !Number.isSafeInteger(findings) || !Number.isSafeInteger(mustFix) || findings < 0 || mustFix < 0 || mustFix > findings) return undefined;
-    return { completed: true, findings, mustFix, ...(roles === null || typeof roles !== "object" ? {} : { roles }) };
+    const items = keptItemsOf(row["items"]);
+    return { completed: true, findings, mustFix, ...(roles === null || typeof roles !== "object" ? {} : { roles }), ...(items === undefined ? {} : { items }) };
   } catch {
     return undefined;
   }
+}
+
+/** The words kept of the must-fix findings, as a row holds them: only well-formed entries (a role of the two reviews and a bounded line), at most the bound. Undefined: the row kept none (a row written before the words were, or none to keep). */
+function keptItemsOf(value: unknown): Array<{ role: GrownReviewRole; text: string }> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.flatMap((entry): Array<{ role: GrownReviewRole; text: string }> => {
+    const item = entry as { role?: unknown; text?: unknown } | null;
+    return item !== null && typeof item === "object" && (item.role === "code_review" || item.role === "security_review") && typeof item.text === "string" && item.text !== "" && item.text.length <= 4 * GROWTH_FINDING_TEXT_MAX
+      ? [{ role: item.role, text: item.text }] : [];
+  }).slice(0, 2 * GROWTH_FINDINGS_ITEMS_MAX);
+  return items.length === 0 ? undefined : items;
+}
+
+/**
+ * The words of the must-fix findings the reviews of this head and level kept, for the task page: read from the two roles' own rows (each is kept the moment its review returns), so a round whose combined row was never written still shows what
+ * was found. Never throws; an empty list when nothing was kept.
+ */
+export async function keptReviewItems(deps: Pick<TaskFlowDeps, "store" | "companyId">, input: { taskId: string; head: string; level: string }): Promise<{ mustFix: number; items: Array<{ role: GrownReviewRole; text: string }> }> {
+  const roles = await Promise.all((["code_review", "security_review"] as const).map((role) => keptReviewResult(deps, { ...input, level: `${input.level}#${role}` })));
+  return { mustFix: roles.reduce((sum, result) => sum + (result?.mustFix ?? 0), 0), items: roles.flatMap((result) => result?.items ?? []) };
 }
 
 /** Keeps the answer of reviews that ran, for this head and level, once. Never throws: a row that cannot be written leaves the count as the only stop. */
@@ -87,7 +108,8 @@ export async function keepReviewResult(deps: Pick<TaskFlowDeps, "store" | "compa
     await deps.store.transact([{
       kind: "put",
       item: { pk: reviewerCallsPk(deps.companyId, input.taskId), sk: resultSk(input.head, input.level), entityType: ROW.entityType, companyId: String(deps.companyId), taskId: input.taskId, head: input.head, level: input.level,
-        findings: input.result.findings, mustFix: input.result.mustFix, ...(input.result.roles === undefined ? {} : { roles: JSON.parse(JSON.stringify(input.result.roles)) as never }), at: (deps.now?.() ?? new Date()).toISOString() },
+        findings: input.result.findings, mustFix: input.result.mustFix, ...(input.result.roles === undefined ? {} : { roles: JSON.parse(JSON.stringify(input.result.roles)) as never }),
+        ...(input.result.items === undefined || input.result.items.length === 0 ? {} : { items: JSON.parse(JSON.stringify(input.result.items)) as never }), at: (deps.now?.() ?? new Date()).toISOString() },
       condition: when.absent(),
     }]);
   } catch { /* already kept (the first answer stands) or not writable */ }

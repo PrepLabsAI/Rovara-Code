@@ -11,7 +11,7 @@ import { overrideItem, overrideKey } from "../../packages/broker/src/core/task-f
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { etagMatches } from "../../packages/broker/src/core-host/task-view-route.js";
-import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
+import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { blockedReview, code, plain, report } from "../support/task-actions-world.js";
@@ -24,7 +24,7 @@ const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session
 const WIRED: CoreDevWiring = { origin: () => "https://api.example", scriptTokens: { enabled: () => true }, taskActions: { roundCap: async () => undefined } };
 const request = (method: string, path: string, headers: Record<string, string> = {}) => ({ method, path, headers, body: "" });
 
-async function hosted() {
+async function hosted(wiring: CoreDevWiring = WIRED) {
   const world: FakeWorld = createFakeWorld();
   await world.store.put({ item: { ...projectRevisionKey(FAKE_COMPANY, PROJECT.name, PROJECT.revision), entityType: "PROJECT", definition: JSON.parse(JSON.stringify(PROJECT)) as JsonValue } });
   await world.store.put({ item: { ...orgProjectCatalogKey(FAKE_COMPANY, PROJECT.name), entityType: "PROJECT_CATALOG", latestRevision: PROJECT.revision } });
@@ -45,7 +45,7 @@ async function hosted() {
     return caller;
   };
   member.set(own.principal.personId + FAKE_COMPANY, { companyId: FAKE_COMPANY, role: "owner" });
-  const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
+  const routes = createCoreDevRoutes({ app, companyOf, wiring: () => wiring });
   const runtime = await app.runtimeFor(FAKE_COMPANY);
   const { task } = await runtime.flow.start({ principal: own.principal, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   const put = async (workflow: WorkflowSnapshot) => {
@@ -104,6 +104,31 @@ describe("GET /v1/dev/tasks/{taskId}/view", () => {
     if (theirs!.statusCode === 200) expect((JSON.parse(theirs!.body) as { view: { canMessage?: boolean } }).view.canMessage).toBe((await world.read(colleague))["canMessage"]);
   });
 
+  it("canAsk (BETA 12-14, C-2): false where the install answers no Ask (hosted Code wired none: Cloud offered a button that every question refused), on the view, the read and the contract's reader", async () => {
+    const world = await hosted();
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
+    const { view } = JSON.parse((await world.viewRoute())!.body) as { view: Record<string, unknown> };
+    expect(view["canAsk"]).toBe(false);
+    expect(((await world.read())["view"] as Record<string, unknown>)["canAsk"]).toBe(false);
+    expect(TaskViewSchema.parse(view)).toMatchObject({ canAsk: false });
+  });
+
+  it("canAsk is true only for a reader the Ask says may ask, on an open task, and the Ask is asked as that reader about that task's session", async () => {
+    const mayAsk = vi.fn(async (principal: { personId: string }) => principal.personId !== "a-colleague");
+    const world = await hosted({ ...WIRED, ask: { mayAsk } as never });
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
+    const viewOf = async (caller = world.own) => (JSON.parse((await world.viewRoute(caller))!.body) as { view: { canAsk?: boolean } }).view.canAsk;
+    expect(await viewOf()).toBe(true);
+    expect(mayAsk).toHaveBeenCalledWith(expect.objectContaining({ personId: world.own.principal.personId }), FAKE_COMPANY, taskSessionId(world.taskId));
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 5 }));
+    await world.involve(world.other("a-colleague", "member"));
+    const theirs = await world.viewRoute(world.other("a-colleague", "member"));
+    if (theirs!.statusCode === 200) expect((JSON.parse(theirs!.body) as { view: { canAsk?: boolean } }).view.canAsk, "a reader the Ask refuses").toBe(false);
+    const record = (await world.store.get(taskKey(world.taskId)))!;
+    await world.store.put({ item: { ...record, closedAt: "2026-12-14T00:00:00.000Z" } });
+    expect(await viewOf(), "a closed task cannot be asked about").toBe(false);
+  });
+
   it("a request naming the ETag gets a 304 with no body; a change to the view gets a new tag and a body again", async () => {
     const world = await hosted();
     await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
@@ -144,6 +169,31 @@ describe("GET /v1/dev/tasks/{taskId}/view", () => {
     expect(["needs_you", "waiting"]).toContain(ready.view.status);
     expect(ready.view.prs[0]?.checks).toBe("pass");
     expect(ready.etag).not.toBe(waiting.etag);
+  });
+
+  it("growthFindings (BETA 12-14, C-3): at the stop where a grown change's reviews found problems the view lists them, with the headline whole; at no other state it carries none", async () => {
+    const world = await hosted();
+    const head = "b".repeat(40);
+    const flow = (detail: string) => ({ rulesVersion: 1, tier: { level: "standard", kinds: [], source: "diff", reasons: [], at: "2026-11-09T07:00:00.000Z", headSha: head }, grewAfterBuild: { from: "small", to: "standard", at: "2026-11-09T07:00:00.000Z" },
+      quickChecks: [{ kind: "code_config", outcome: "failed", at: "2026-11-09T07:00:00.000Z", detail: `review level=standard head=${head} ${detail}` }] });
+    const fields = {
+      orgId: FAKE_COMPANY, taskId: world.taskId, repositoryId: "demo", number: 7, headSha: head, draft: false, state: "open" as const, baseBranch: "main", ci: "none" as const, ciBasis: "all_checks" as const, checksEverSeen: false,
+      failingChecks: [] as string[], review: "approved" as const, branch: "up_to_date" as const, headByRovara: true, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 },
+    };
+    await world.world.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(world.taskId, "demo", 7), entityType: "MERGE_TRACKING", ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: "2026-11-09T07:00:00.000Z" })) as never });
+    await world.put(WorkflowSnapshotSchema.parse({ ...merging(), flow: flow("2 findings, 1 must be fixed") }));
+    const rolePk = `ORG#${FAKE_COMPANY}#TIER_REVIEW_CALLS#${world.taskId}`;
+    const row = (role: string, extra: Record<string, unknown>) => world.world.store.put({ item: { pk: rolePk, sk: `RESULT#${head}#standard#${role}`, entityType: "TIER_REVIEW_CALLS", companyId: FAKE_COMPANY, taskId: world.taskId, head, level: `standard#${role}`, at: "2026-11-09T07:00:00.000Z", ...extra } });
+    await row("code_review", { findings: 2, mustFix: 1, items: [{ role: "code_review", text: "The retry loop never stops (src/retry.ts:9)" }] });
+    await row("security_review", { findings: 0, mustFix: 0 });
+    const { view } = JSON.parse((await world.viewRoute())!.body) as { view: { status: string; headline: string; wait?: { code: string }; growthFindings?: unknown } };
+    expect(view).toMatchObject({ status: "needs_you", wait: { code: "REVIEW_FINDINGS" }, growthFindings: { level: "standard", mustFix: 1, items: [{ review: "code", text: "The retry loop never stops (src/retry.ts:9)" }] } });
+    expect(view.headline).toMatch(/^The standard reviews found problems to fix\. Ask for changes to get a new version reviewed, or close the task\./u);
+    expect(view.headline.length).toBeLessThanOrEqual(140);
+    expect(view.headline).not.toContain("\u2026");
+    // the reviews could not run: a different stop, no findings
+    await world.put(WorkflowSnapshotSchema.parse({ ...merging(), revision: 9, flow: flow("0 findings, 0 must be fixed; did not run (call_limit); runs=1") }));
+    expect(((JSON.parse((await world.viewRoute())!.body) as { view: Record<string, unknown> }).view)["growthFindings"]).toBeUndefined();
   });
 
   it("a reader the task read refuses is refused the same way, and the route answers only GET", async () => {
