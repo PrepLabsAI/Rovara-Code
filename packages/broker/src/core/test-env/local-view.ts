@@ -1,9 +1,11 @@
 // What the local pages, the owner routes, the CLI and the MCP tools show of a project's test environment: the approved revision, the proposal that waits (what changes, how risky, whether a Prove run passed),
 // in Rovara's fixed words. Every value shown is one plain line (`shownLine`): text from a repository is never trusted to be safe to show.
 import {
-  TestEnvironmentBodySchema, projectPk, queryAll, redactText, testEnvApprovalRisk, testEnvDigest, testEnvIsProved, testEnvLessSafeChanges,
-  type DecisionRisk, type OrgId, type TestEnvironmentBody,
+  TestEnvironmentBodySchema, catalogIdName, normaliseAwsServiceKey, projectPk, queryAll, redactText, testEnvApprovalRisk, testEnvDigest, testEnvIsProved, testEnvLessSafeChanges,
+  type CatalogEntry, type DecisionRisk, type OrgId, type TestEnvironmentBody, type VerifiedCatalog,
 } from "@agentx/contracts";
+import { readProjectProfile } from "../environment/profile-store.js";
+import { emulatorServesAll } from "./dependency-plan.js";
 import { testEnvChangeLines } from "./change-lines.js";
 import type { TestEnvDeps } from "./deps.js";
 import { proposalNeedsFreshSignIn, proposalSeedTrust, readApprovedBy, readApprovedTestEnvironment, readProposal, readTestEnvProveReport } from "./environment.js";
@@ -38,10 +40,26 @@ export interface ProposalView {
   expiresAt: string | undefined;
 }
 
+/**
+ * EMULATOR 1213 (beta smoke): an AWS project's Setup page never said whether Rovara local AWS (the AWS emulator that serves S3, DynamoDB, SQS and the rest to a task's checks) is available. `state` is whether this install can start it
+ * (test services on, the signed catalog carries it); `services` are the AWS services the project's own files showed that it serves (the profile Get ready saved), `notServed` the ones it does not. `words` is the one line the
+ * page shows. Nothing here is a secret or a value from a repository: service keys come from the generated table.
+ */
+export interface LocalAwsView {
+  state: "available" | "not_available";
+  /** The emulator's engine release when the catalog entry says which one it runs. */
+  engine?: string;
+  services: string[];
+  notServed: string[];
+  words: string;
+}
+
 export interface TestEnvironmentView {
   project: string;
   enabled: boolean;
   testServices: boolean;
+  /** EMULATOR 1213: Rovara local AWS for this project (see `LocalAwsView`); always set, and `not_available` says why in fixed words. */
+  localAws?: LocalAwsView;
   /** DEC 254z-amend3: test services are switched on but the host cannot run them here, in fixed words ("Test services not available here: ..."). Absent when they run, and when they are switched off. */
   testServicesUnavailable?: string;
   approved: ApprovedEnvironmentView | undefined;
@@ -74,12 +92,56 @@ async function newestProposal(deps: TestEnvDeps, orgId: OrgId, project: string):
   return undefined;
 }
 
+const AWS_SERVICE_WORDS: Readonly<Record<string, string>> = { s3: "S3", sqs: "SQS", dynamodb: "DynamoDB", sns: "SNS", "secrets-manager": "Secrets Manager", kms: "KMS", lambda: "Lambda" };
+const awsWord = (key: string): string => AWS_SERVICE_WORDS[key] ?? key;
+
+/** The AWS services a project's own files showed (the profile a Get ready run saved): table keys, once each, in the order seen. */
+async function projectAwsServices(deps: TestEnvDeps, orgId: OrgId, project: string): Promise<string[]> {
+  const profile = await readProjectProfile(deps.store, orgId, project).catch(() => undefined);
+  const keys = (profile?.units ?? []).flatMap((unit) => (unit.services?.candidates ?? []).flatMap((candidate) => {
+    if (!candidate.family.startsWith("aws:")) return [];
+    const key = normaliseAwsServiceKey(candidate.family.slice(4));
+    return key === undefined ? [] : [key];
+  }));
+  return [...new Set(keys)];
+}
+
+/** The install's switches: the ones the host handed this feature, else the process environment. The one place this file reads the process environment (settings lint: no second direct read). */
+const installSwitches = (deps: TestEnvDeps): NodeJS.ProcessEnv => deps.env ?? process.env;
+
+/** Why Rovara local AWS cannot be started on this install, in fixed words, or undefined when it can be asked for. */
+function localAwsRefusal(env: NodeJS.ProcessEnv, catalog: VerifiedCatalog | undefined): { refusal: string } | { entry: CatalogEntry } {
+  const unavailable = testServicesUnavailable(env);
+  if (unavailable !== undefined) return { refusal: `Rovara local AWS is not available here: ${TEST_SERVICES_UNAVAILABLE_WORDS[unavailable].replace(/^Test services not available here: /u, "")}.` };
+  if (!testServicesEnabled(env)) return { refusal: "Rovara local AWS is not available: test services are switched off on this install." };
+  const entry = catalog?.entries.find((candidate) => catalogIdName(candidate.id) === "local-aws" && candidate.status !== "retired");
+  return entry === undefined ? { refusal: "Rovara local AWS is not available: this install's service list does not carry it." } : { entry };
+}
+
+/** The line the page shows for an install that can start the emulator: its name and release, then what the project's files showed. */
+function localAwsAvailableView(entry: CatalogEntry, services: readonly string[]): LocalAwsView {
+  const served = services.filter((service) => emulatorServesAll(entry, [service]));
+  const notServed = services.filter((service) => !served.includes(service));
+  const engine = entry.emulator?.engineVersion;
+  const used = served.length === 0 ? "This project's files show no AWS services it serves." : `For this project: ${served.map(awsWord).join(", ")}.`;
+  const left = notServed.length === 0 ? "" : ` Not served: ${notServed.map(awsWord).join(", ")}.`;
+  return { state: "available", ...(engine === undefined ? {} : { engine }), services: served, notServed, words: `Rovara local AWS${engine === undefined ? "" : ` (AWS Emulator ${engine})`} is available: a task's checks run against a local copy of AWS, with no AWS account. ${used}${left}` };
+}
+
+/** Whether Rovara local AWS can be started on this install, and for which of the project's AWS services (see `LocalAwsView`). Never throws. */
+export async function localAwsViewOf(deps: TestEnvDeps, orgId: OrgId, project: string): Promise<LocalAwsView> {
+  const services = await projectAwsServices(deps, orgId, project);
+  const catalog: VerifiedCatalog | undefined = await Promise.resolve(deps.serviceCatalog?.()).catch(() => undefined);
+  const found = localAwsRefusal(installSwitches(deps), catalog);
+  return "entry" in found ? localAwsAvailableView(found.entry, services) : { state: "not_available", services: [], notServed: services, words: found.refusal };
+}
+
 /** The project's environment as the pages and tools show it. Never throws for a damaged row: the part that cannot be read is left out. */
 export async function testEnvironmentView(deps: TestEnvDeps, orgId: OrgId, project: string): Promise<TestEnvironmentView> {
-  const env = deps.env ?? process.env;
+  const env = installSwitches(deps);
   const enabled = testEnvironmentEnabled(env);
   const unavailable = testServicesUnavailable(env);
-  const base: TestEnvironmentView = { project, enabled, testServices: testServicesEnabled(env), ...(unavailable === undefined ? {} : { testServicesUnavailable: TEST_SERVICES_UNAVAILABLE_WORDS[unavailable] }), approved: undefined, proposal: undefined };
+  const base: TestEnvironmentView = { project, enabled, testServices: testServicesEnabled(env), ...(unavailable === undefined ? {} : { testServicesUnavailable: TEST_SERVICES_UNAVAILABLE_WORDS[unavailable] }), localAws: await localAwsViewOf(deps, orgId, project), approved: undefined, proposal: undefined };
   if (!enabled) return base;
   const approved = await readApprovedTestEnvironment(deps, orgId, project).catch(() => undefined);
   let approvedView: ApprovedEnvironmentView | undefined;

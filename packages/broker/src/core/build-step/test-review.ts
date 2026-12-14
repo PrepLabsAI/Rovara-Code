@@ -8,7 +8,7 @@
 //               the project's and the day's limits, and counted in the per-head and per-task caps of reviewer calls (`tier-review-budget.ts`). It is sent as the purpose `code_review` (it IS a code review, of the
 //               test), so the install meters and routes it as it does that one. A refusal, a limit, a timeout or an answer that does not read is "not checked", never a pass, and a call that may have been paid for is
 //               never repeated (`callWithDeadline`).
-import { oneLineReason, readTestReviewVerdict, redactText, type CheckGap, type TestReviewOutcome } from "@agentx/contracts";
+import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, type CheckGap, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { startupCoverageOf } from "./startup-coverage.js";
@@ -50,6 +50,8 @@ export interface TestReviewInput {
   timeoutMs?: number | undefined;
   /** The changed source holds a startup hook (`startup-coverage.ts` `sourceHasStartupHook`): a requirement about startup, or one that states a dependency condition, is then proved only by a test that runs startup. */
   codeHasStartup?: boolean | undefined;
+  /** EMULATOR 1213: the AWS services (keys: `s3`, `dynamodb`, `sqs`) Rovara local AWS provided to the checks. The reviewer is told, and a condition that only says one of them is there is Rovara's, not the test's (`providedConditionOf`). */
+  providedServices?: readonly string[] | undefined;
   /** The task's own meter for a `code_review` call (`test-review-run.ts` `meterOf`, the same price and call-count rules as `tier-checks.ts` `meterFor("code_review")`). REQUIRED: a review is never made unmetered. */
   meter: (prompt: string) => Promise<TierMeterAnswer>;
 }
@@ -67,6 +69,39 @@ export const STATED_CONDITION_RULES = [
   "   - When the requirements are about startup, or state that the behaviour holds without a dependency, and the code has startup or lifespan code, also list the condition that the app has started, with the line that starts it (a context manager around the test client, a lifespan manager, the app factory, the framework's start annotation). A test that sets the dependency up but never starts the app does not exercise startup.",
   "   - A comment that says the condition holds creates nothing. A requirement that describes how the test itself avoids the condition (for example \"the client is not entered, so startup does not run\") is not proof that the behaviour holds under it: judge the test against the requirement that states the behaviour, and fail question 1.",
 ] as const;
+
+/**
+ * EMULATOR 1213 (beta smoke, fx-aws-small): all 14 requirements read "the test never creates the condition the requirement states" for a test that ran against Rovara local AWS. The reviewer listed a condition about the AWS
+ * resources (the bucket, table and queue "initialised", the local endpoint "running"), and the quoted line was the test's own setup call, which is not a line that "starts" anything by the rule's words. Rovara itself started the
+ * emulator before the tests (healthy, with its endpoint in the environment), so a condition that only says a provided service is there is met by Rovara and is not the test's to create. The reviewer is told so; a listed
+ * condition of that kind is dropped; a condition about the service FAILING or being unreachable stays the test's to create.
+ */
+export function providedServicesRule(services: readonly string[]): string {
+  return `   - Services Rovara provides: before the tests ran, Rovara started Rovara local AWS (an AWS emulator, AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}) with ${services.join(", ")}, healthy, with its endpoint in the environment (AWS_ENDPOINT_URL). A requirement that needs one of these services running, reachable, available or served by the local endpoint is met by Rovara: it is NOT a condition for the test to create, so do not list it in conditions. A requirement that the code copes when such a service FAILS, is unreachable or is missing is still a stated condition the test must create, and so is what is IN a service (an object, item, message or record that exists or not, a size, a version, an expiry, a setting): list those as usual.`;
+}
+
+/** Words that name a part of Rovara local AWS: the emulator itself, and for each AWS service the words a requirement uses for the service or its resource (the bucket, the table, the queue), never for what is in it. */
+const EMULATOR_WORDS = /\b(?:local aws|aws emulator|emulator|aws endpoint|aws_endpoint_url\w*|local endpoint|aws)\b/iu;
+const SERVICE_WORDS: Readonly<Record<string, RegExp>> = {
+  s3: /\b(?:s3|buckets?)\b/iu, dynamodb: /\b(?:dynamo\w*|tables?)\b/iu, sqs: /\b(?:sqs|queues?)\b/iu,
+  sns: /\b(?:sns|topics?)\b/iu, "secrets-manager": /\b(?:secrets manager|secretsmanager)\b/iu, kms: /\bkms\b/iu,
+};
+/** A condition about a service failing, being cut off or missing: the test's to create whatever Rovara provides. */
+const FAILURE_CONDITION = /\b(?:unset|not set|not configured|unconfigured|unreachable|not reachable|unavailable|not available|offline|down|refus\w*|fail\w*|error\w*|missing|absent|denied|timeouts?|time(?:s|d)? out|throttl\w*|outage|does not exist|doesn't exist|not exist\w*|not found|not running|no|not|never|without|cannot|can't)\b/iu;
+/**
+ * REVIEW 1213: a condition about what is IN a service, or about its state beyond being there, is the test's to create even with Rovara local AWS: an object, item, message or record that exists already (the "update, not insert"
+ * branch), a duplicate, a size, a page, a version, an expiry or a conflict, a setting, credentials or a region. Waiving it would let a test that never reaches that branch prove the requirement.
+ */
+const DATA_STATE_CONDITION = /\b(?:objects?|items?|messages?|records?|rows?|entr(?:y|ies)|files?|documents?|keys?|values?|secrets?|data|payloads?|already|contain\w*|holds?|has|have|having|with|empty|full|stale|expir\w*|conflict\w*|duplicate\w*|versio\w*|larger|smaller|bigger|more|fewer|less|over|under|exceed\w*|least|most|pages?|paginat\w*|retr\w*|receiv\w*|delet\w*|older|newer|enabled|disabled|encrypt\w*|permission\w*|polic\w*|credential\w*|region\w*|counts?|limits?|sizes?|numbers?|only|same|different|another|other|second|last|locked|lock|ttl|\d+)\b/iu;
+/** The words that say a service is there: running, reachable, available, served, started, ready or created. */
+const PRESENT_CONDITION = /\b(?:running|runs|started|up|available|reachable|accessible|served|serves|listening|healthy|ready|online|exists?|created|initiali[sz]\w*|provisioned|set up|configured|present|in place|answers|responds)\b/iu;
+
+/** Whether a listed condition only says that a service Rovara provides is there: it names the emulator or a provided service, says it is there, and describes no failure of it and nothing that is in it. */
+export function providedConditionOf(condition: string, provided: readonly string[] | undefined): boolean {
+  if (provided === undefined || provided.length === 0 || FAILURE_CONDITION.test(condition) || DATA_STATE_CONDITION.test(condition) || !PRESENT_CONDITION.test(condition)) return false;
+  if (EMULATOR_WORDS.test(condition)) return true;
+  return provided.some((service) => { const key = normaliseAwsServiceKey(service) ?? service; return SERVICE_WORDS[key]?.test(condition) === true || new RegExp(`\\b${key.replace(/[^a-z0-9]/gu, "")}\\b`, "iu").test(condition); });
+}
 
 /** The most conditions a reply may list, and the shortest quoted line that can be matched (a line of a few characters matches anything). */
 const CONDITIONS_MAX = 12;
@@ -148,12 +183,13 @@ function createsCondition({ condition, quoted }: ConditionEntry, lines: readonly
  * STARTUP (S2 gap 1): whatever the reviewer listed, a requirement about startup or a dependency condition, over code with a startup hook, is proved only by a test with a line that runs startup (`startup-coverage.ts`): a test
  * that builds its client or app without starting it fails question 1 ("the test never starts the app"), and one that shows neither is `unclear`.
  */
-export function conditionsAnswerOf(conditions: unknown, testDiff: string, requirement = "", codeHasStartup = false): ConditionsAnswer | undefined {
+export function conditionsAnswerOf(conditions: unknown, testDiff: string, requirement = "", codeHasStartup = false, providedServices?: readonly string[]): ConditionsAnswer | undefined {
   if (!Array.isArray(conditions) || conditions.length > CONDITIONS_MAX) return undefined;
   const entries = (conditions as unknown[]).map(conditionEntryOf);
   if (entries.some((entry) => entry === undefined)) return undefined;
   const lines = codeLinesOf(testDiff);
-  const listed = entries as ConditionEntry[];
+  // EMULATOR 1213: a condition that only says a service Rovara provided was there is Rovara's (see `providedServicesRule`); it needs no line of the test.
+  const listed = (entries as ConditionEntry[]).filter((entry) => !providedConditionOf(entry.condition, providedServices));
   const missing = listed.find((entry) => !createsCondition(entry, lines));
   if (missing !== undefined) return { pass: false, reason: `no line in the test sets up the stated condition: ${missing.condition}`, gap: "condition_not_created" };
   const stated = REQUIREMENT_STATES_DEPENDENCY.exec(requirement)?.[0];
@@ -172,7 +208,7 @@ function conditionEntryOf(entry: unknown): { condition: string; quoted: string }
 }
 
 /** The prompt: the three questions and how to answer, then the data as untrusted text between two lines that carry a boundary made fresh for this call. */
-export function testReviewPrompt(input: Pick<TestReviewInput, "requirement" | "testDiff" | "results">, boundary: string = randomUUID()): string {
+export function testReviewPrompt(input: Pick<TestReviewInput, "requirement" | "testDiff" | "results"> & { providedServices?: readonly string[] | undefined }, boundary: string = randomUUID()): string {
   // The requirements are the plan's words, which can quote what a person pasted into the task: redacted like every other text Rovara sends on, then escaped.
   const data = JSON.stringify({ requirement: escapedForPrompt(redactText(input.requirement)), testDiff: escapedForPrompt(input.testDiff), results: input.results });
   return [
@@ -180,6 +216,7 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirement" | "t
     "Answer three questions, each with a pass and a one-line reason:",
     "1. checks: does the test really check what EVERY listed requirement asks (the named element or text, the named role, the named result)? The requirement field may list several requirements: pass only if the test checks each one of them, and name the first one it does not check when it fails.",
     ...STATED_CONDITION_RULES,
+    ...(input.providedServices === undefined || input.providedServices.length === 0 ? [] : [providedServicesRule(input.providedServices)]),
     "2. failsForRightReason: did the old code show the right thing? Read results.original.reason (a fixed code Rovara measured, not the author's words) and results.keepsBehaviour:",
     "   - assertion_failed_on_old: pass only if the assertion that failed is about the requirement.",
     "   - new_code_missing_on_old: Rovara confirmed the test failed on the old code ONLY because the function, route or module it tests does not exist there (or an element, class or key it looks up finds nothing there: \"Cannot read properties of undefined\"), and that name is new in this change. That is the right reason for a test of new code, but pass only if the test also asserts the requirement's behaviour (a specific expected result), so that once the code exists it would catch a wrong result. Fail a test that only imports or calls the new thing, only checks that a new element or class exists, or whose asserts any implementation would satisfy.",
@@ -213,17 +250,17 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again. Anything that failed before a request went out is an outage, asked again.
     return { ran: false, failure: error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) };
   }
-  return outcomeOfReply(jsonIn(text), input.testDiff, input.requirement, input.codeHasStartup === true);
+  return outcomeOfReply(jsonIn(text), input.testDiff, input.requirement, input.codeHasStartup === true, input.providedServices);
 }
 
 /**
  * The reviewer's reply as the record keeps it. The conditions are Rovara's to check, not the record's to keep: read and folded into question 1 here (a condition with no line the test holds fails it), and the verdict kept is
  * exactly the three answers. A reply that is not an object, whose conditions do not read, or whose answers do not read, is malformed: "not checked", never a pass.
  */
-export function outcomeOfReply(reply: unknown, testDiff: string, requirement = "", codeHasStartup = false): TestReviewOutcome {
+export function outcomeOfReply(reply: unknown, testDiff: string, requirement = "", codeHasStartup = false, providedServices?: readonly string[]): TestReviewOutcome {
   if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return { ran: false, failure: "malformed" };
   const { conditions, ...answers } = reply as Record<string, unknown>;
-  const stated = conditionsAnswerOf(conditions, testDiff, requirement, codeHasStartup);
+  const stated = conditionsAnswerOf(conditions, testDiff, requirement, codeHasStartup, providedServices);
   const verdict = stated === undefined ? undefined : readTestReviewVerdict(withoutGap(answers));
   if (verdict === undefined || stated === undefined) return { ran: false, failure: "malformed" };
   if (stated.pass === "unclear") return { ran: false, failure: STARTUP_UNCLEAR };

@@ -10,6 +10,7 @@ import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, ty
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
+import type { KeptTestServices } from "./kept-test-services.js";
 import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, promptCheckInputOf } from "./proof-table.js";
 
 /**
@@ -49,6 +50,8 @@ export interface ProofContext {
   realModelRun?: ProofTableInput["realModelRun"];
   /** Proof and evidence P8: the evidence pack for this code and how much of it the pull request shows (see evidence-lines.ts). Used only when the pack is bound to the workflow's candidate digest. */
   evidence?: ProofEvidenceContext | undefined;
+  /** EMULATOR 1213: the test services of the run that checked this code, read back from the broker's own dispatch record and the worker's usage record when no evidence pack names them (see kept-test-services.ts). The pack's own rows win. */
+  testServices?: KeptTestServices | undefined;
   /** The description already had a Proof section but the inputs above could not be read in time (see proof-keep.ts): the section shows `PROOF_STALE_LINE` instead of the old table. Used instead of `plan`. */
   stale?: boolean | undefined;
   /** Design review (DR12): the approved design and how it was reviewed and approved. Absent (design review off, or no approved design): the section is exactly as it was, byte for byte. */
