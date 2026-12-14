@@ -170,14 +170,36 @@ describe("ONE DOOR (owner decision 12-13): the page route holds the same rules a
     expect(await stateOf(world, taskId)).toBe(before);
   });
 
-  it("refuses a client that is not the web app even with the full form", async () => {
+  it("refuses a client that is not the web app even with the full form, and the web app's client carrying a script token, as the door does", async () => {
     const { world, routes, own, taskId } = await started();
     const revision = await blockOnSecurity(world, taskId);
     const before = await stateOf(world, taskId);
     const answer = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), own);
     expect(answer?.statusCode).toBe(403);
     expect(errorOf(answer)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE, reason: "security_accept_on_page" });
+    // A script token never reaches the move here, even beside the web app's client mark (the host's script-token gate answers first).
+    const script = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), { ...own, webApp: true, scriptToken: { tokenId: "script-token-1" } });
+    expect([403, 404]).toContain(script?.statusCode);
     expect(await stateOf(world, taskId)).toBe(before);
+  });
+
+  it("judges the rules on the revision the move commits at: a newer round read between the route's read and the move's is refused as out of date, never accepted without the tick", async () => {
+    const { world, routes, own, taskId } = await started();
+    const older = await world.store.get(taskKey(taskId));
+    const revision = await blockOnSecurity(world, taskId);
+    // The route's own read sees the task before the security review blocked it (no security finding open); the move's read, a moment later, sees the block.
+    const real = world.store.get.bind(world.store);
+    let stale = true;
+    const spy = vi.spyOn(world.store, "get").mockImplementation(async (key) => {
+      if (stale && JSON.stringify(key) === JSON.stringify(taskKey(taskId))) { stale = false; return older; }
+      return await real(key);
+    });
+    const answer = await routes.route(post(PAGE(taskId), acceptSecurity(revision)), { ...own, webApp: true });
+    spy.mockRestore();
+    expect(stale, "the route read the task").toBe(false);
+    expect({ status: answer?.statusCode, code: errorOf(answer).code }).toEqual({ status: 409, code: "CHANGE_STALE" });
+    const stored = (await world.store.get(taskKey(taskId))) as unknown as { workflow: WorkflowSnapshot };
+    expect(stored.workflow.acceptedFindings ?? []).toEqual([]);
   });
 
   it("refuses a stale revision or digest with the full form, and a Fix needs no tick", async () => {
