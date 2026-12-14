@@ -22,6 +22,7 @@ COPY packages/broker/package.json packages/broker/package.json
 COPY packages/aws-adapters/package.json packages/aws-adapters/package.json
 COPY packages/testing/package.json packages/testing/package.json
 COPY packages/slack-service/package.json packages/slack-service/package.json
+COPY packages/stacks/package.json packages/stacks/package.json
 COPY upstream/e2e-0.20.0.tgz upstream/e2e-0.20.0.tgz
 COPY infra/package.json infra/package.json
 RUN npm ci --ignore-scripts

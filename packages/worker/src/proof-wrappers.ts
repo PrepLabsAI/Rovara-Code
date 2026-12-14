@@ -21,7 +21,7 @@ const MAVEN_JAR = join(".mvn", "wrapper", "maven-wrapper.jar");
 const DISTS = join("wrapper", "dists");
 const PROPERTIES_MAX_BYTES = 16 * 1024;
 /** Hosts whose distribution is the vendor's own: the store's bytes stand in for them without a pin. */
-const OFFICIAL_HOSTS: Readonly<Record<DistributionTool, readonly string[]>> = { gradle: ["services.gradle.org", "downloads.gradle.org"], maven: ["repo.maven.apache.org", "repo1.maven.org"] };
+export const OFFICIAL_HOSTS: Readonly<Record<DistributionTool, readonly string[]>> = { gradle: ["services.gradle.org", "downloads.gradle.org"], maven: ["repo.maven.apache.org", "repo1.maven.org"] };
 /** A URL the wrappers hash as written: https, a plain host, a path of plain characters, no user, query or escapes (an escape would hash differently in Gradle's wrapper). */
 const PLAIN_URL = /^https:\/\/([a-z0-9.-]{1,253})(?::\d{1,5})?\/[A-Za-z0-9._~/+-]{1,512}$/u;
 const GRADLE_ARCHIVE = /^gradle-(\d{1,2}\.\d{1,3}(?:\.\d{1,3})?(?:-(?:rc|milestone)-\d{1,2})?-(?:bin|all))\.zip$/u;

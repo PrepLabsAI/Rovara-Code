@@ -370,7 +370,7 @@ async function addedCodeOfRepositories(repositories: readonly TestProofRepositor
   return { words: new Set(parts.flatMap((part) => [...part!.words])), files: new Set(parts.flatMap((part) => [...part!.files])) };
 }
 
-const LOAD_FAILURE = [
+export const LOAD_FAILURE = [
   /Cannot find (?:module|package)\b/i, /Failed to (?:resolve|load) (?:import|url|module|entry)/i, /does not provide an export named/i,
   /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/, /ModuleNotFoundError|ImportError/, /\bSyntaxError\b/, /error TS\d{3,5}:/, /Test suite failed to run/i,
   /ERROR collecting|errors? during collection/i, /is not exported by|has no exported member|Module '[^']*' has no exported/i,
@@ -384,7 +384,7 @@ const ASSERT_THEN_WHERE = /^[^\S\n\r\u2028\u2029]*assert\b.+\n.*(?:where|Asserti
 // `\bFAILED [^\n]*::[^\n]* - (?:assert|AssertionError)` rescanned a line from every `FAILED ` and every `::` on it. A line matches exactly when it does from its first `FAILED ` and the first
 // `::` after that, so only those are tried: each lookahead takes the shortest run and cannot give it back.
 const PYTEST_FAILED_ASSERT = /(?<![^\n])(?=([^\n]*?\bFAILED ))\1(?=([^\n]*?::))\2[^\n]* - (?:assert|AssertionError)/i;
-const ASSERTION_FAILURE = [
+export const ASSERTION_FAILURE = [
   /AssertionError/, /\bexpected\b[\s\S]{0,160}?\b(?:to be|to equal|to deeply equal|to strictly equal|to match|to contain|to have|to throw|to include|received|but got|but was|actual)\b/i,
   /^E\s+assert\b/m, ASSERT_THEN_WHERE, /--- FAIL: /, /\bExpected:?[\s\S]{0,200}\b(?:Actual|Received|Got):?/i, PYTEST_FAILED_ASSERT, /Assertion (?:failed|error)/i,
 ];
