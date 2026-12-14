@@ -33,8 +33,10 @@ COPY packages/gateway-client packages/gateway-client
 COPY packages/contracts packages/contracts
 COPY packages/environment packages/environment
 COPY packages/verifier packages/verifier
+# The worker imports the stack table (@agentx/stacks) at run time: its source is built here and its folder shipped below, or the workspace link in node_modules points nowhere.
+COPY packages/stacks packages/stacks
 COPY packages/worker packages/worker
-RUN npx tsc -b packages/contracts packages/verifier packages/worker --pretty false
+RUN npx tsc -b packages/contracts packages/stacks packages/verifier packages/worker --pretty false
 RUN npm prune --omit=dev --workspaces
 # The CDK libraries belong to the infra workspace (the deployment code), which the worker never imports, and prune keeps them as that workspace's dependencies: about 165 MB of the image
 # (X86 design section 3.2 budget). Nothing under packages/ imports them (tests/contract/worker-image.test.ts keeps it so).
@@ -219,6 +221,7 @@ COPY --from=build /opt/agentx/packages/gateway-client ./packages/gateway-client
 COPY --from=build /opt/agentx/packages/contracts ./packages/contracts
 COPY --from=build /opt/agentx/packages/environment ./packages/environment
 COPY --from=build /opt/agentx/packages/verifier ./packages/verifier
+COPY --from=build /opt/agentx/packages/stacks ./packages/stacks
 COPY --from=build /opt/agentx/packages/worker ./packages/worker
 
 # Empty, read-only git directories (one per object format) for the worker's verified base read (packages/worker/src/trusted-base-objects.ts).

@@ -118,11 +118,28 @@ export function goEventsAsText(stdout: string): string {
   return lines.join("");
 }
 
-/** The report in a command's output. Cut output (it is long enough to have lost its start, or its first line is not an event) is `output_cut`; no event at all is `missing`. */
+/**
+ * Whether the events show a cut start: every package's first event is `start` (Go 1.20 and later; the image's Go is newer), so a package with an event before its `start`, or with none, lost its start. The kept end of a cut output begins
+ * at a whole line, and redaction can shorten it below `GO_OUTPUT_CUT_BYTES`, so the size alone does not catch every cut. An older Go, which writes no `start`, reads as cut: no report, never a partial one.
+ */
+function lostPackageStart(stdout: string): boolean {
+  const started = new Set<string>();
+  for (const line of stdout.split("\n")) {
+    if (!GO_EVENT_START.test(line)) continue;
+    let event: { Action?: unknown; Package?: unknown };
+    try { event = JSON.parse(line) as typeof event; } catch { continue; }
+    if (typeof event.Package !== "string") continue;
+    if (event.Action === "start") started.add(event.Package);
+    else if (!started.has(event.Package)) return true;
+  }
+  return false;
+}
+
+/** The report in a command's output. Cut output (it is long enough to have lost its start, its first line is not an event, or a package's events began before its `start`) is `output_cut`; no event at all is `missing`. */
 export function readGoJson(stdout: string): Read {
   const first = stdout.split("\n").find((line) => line.trim() !== "");
   if (first === undefined || !GO_EVENT_START.test(first)) return none(first === undefined || !stdout.includes('"Action"') ? "missing" : "output_cut");
-  if (Buffer.byteLength(stdout, "utf8") >= GO_OUTPUT_CUT_BYTES) return none("output_cut");
+  if (Buffer.byteLength(stdout, "utf8") >= GO_OUTPUT_CUT_BYTES || lostPackageStart(stdout)) return none("output_cut");
   const report = parseGoTestJson(stdout);
   return report === undefined ? none("unreadable") : { ok: true, report, digest: digestOf([stdout]) };
 }
@@ -161,7 +178,8 @@ export async function reportFoldersOf(from: string, tool: "gradle" | "maven"): P
     const children = await readdir(directory, { withFileTypes: true }).catch(() => []);
     for (const child of children) {
       entries += 1;
-      if (entries > WALK_ENTRIES_MAX) return;
+      // A walk cut short could miss a folder before the run and find it after (its old files would then look new): no list at all.
+      if (entries > WALK_ENTRIES_MAX) throw new Error("too many entries to look for the build tool's report folders");
       if (!child.isDirectory() || SKIP.has(child.name)) continue;
       const path = join(directory, child.name);
       if (child.name === outputName) found.push(...await foldersIn(path));

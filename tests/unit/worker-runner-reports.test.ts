@@ -3,6 +3,7 @@
 // pytest 9.2, vitest 5.1, jest, rspec 3.13) and format samples for go test -json, Gradle, Maven, dotnet (trx) and PHPUnit (their runners are not installed on the build machines; the samples follow each tool's documented format).
 // Then the trust checks: a report is read from Rovara's folder only, strictly, and a missing or garbled one is "no structured report", never a guess.
 import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -36,7 +37,9 @@ const put = async (path: string, text: string): Promise<void> => { await mkdir(d
 const rooted = (text: string): string => text.split("/work/project").join(root);
 
 interface Behaviour {
-  exitCode?: number;
+  exitCode?: number | null;
+  /** The runner refused to start the command (it never ran). */
+  refused?: string;
   stdout?: string;
   timedOut?: boolean;
   /** What the runner writes, given the command it was run with and the folder it was told to write to. */
@@ -55,7 +58,7 @@ function runner(behaviour: Behaviour | Behaviour[]) {
     const step = list[Math.min(at, list.length - 1)]!;
     const nonceDir = nonceOf(made);
     await step.write?.(made, nonceDir);
-    return { exitCode: step.exitCode ?? 0, timedOut: step.timedOut === true, stdout: step.stdout ?? "", stderr: "" };
+    return { exitCode: step.exitCode === undefined ? 0 : step.exitCode, timedOut: step.timedOut === true, stdout: step.stdout ?? "", stderr: "", ...(step.refused === undefined ? {} : { refused: step.refused }) };
   };
   return { run, seen };
 }
@@ -207,6 +210,12 @@ describe("go test (-json, the output is the report)", () => {
     expect(readGoJson(events.slice(events.indexOf("\n") + 10))).toEqual({ ok: false, reason: "output_cut" });
     expect(readGoJson(events + " ".repeat(GO_OUTPUT_CUT_BYTES))).toEqual({ ok: false, reason: "output_cut" });
     expect(readGoJson("")).toEqual({ ok: false, reason: "missing" });
+    // Cut at a whole line and kept under the size (redaction can shorten what is kept): a package's events begin before its `start`, in the first package kept or a later one.
+    const second = events.replaceAll("example.com/app", "example.com/lib");
+    const lines = `${events}${second}`.split("\n");
+    expect(readGoJson(lines.slice(1).join("\n"))).toEqual({ ok: false, reason: "output_cut" });
+    expect(readGoJson(lines.filter((line) => !line.includes('"start","Package":"example.com/lib"')).join("\n"))).toEqual({ ok: false, reason: "output_cut" });
+    expect(readGoJson(`${events}${second}`)).toMatchObject({ ok: true });
     expect(goEventsAsText('build failed\n{"Action":"output","Output":"x\\n"}\n')).toBe("build failed\nx\n");
   });
 });
@@ -236,6 +245,14 @@ describe("Gradle and Maven (the folders the build always writes; the command is 
     expect((await go(cmd("mvn", ["test"]), { exitCode: 1 })).report).toEqual({ state: "none", reason: "not_written" });
     const garbled = await go(cmd("mvn", ["test"]), { exitCode: 1, write: async () => { await put("target/surefire-reports/TEST-a.xml", "<testsuite><testcase name="); } });
     expect(garbled.report).toEqual({ state: "none", reason: "unreadable" });
+  });
+  it("a checkout too large to look through before the run is no report (a folder missed before could hold files that look new after)", async () => {
+    await put("target/surefire-reports/TEST-fake.xml", '<testsuite name="x" tests="1" failures="0"><testcase name="fake" classname="x.Fake"/></testsuite>');
+    await mkdir(join(root, "pad"));
+    for (let index = 0; index <= 20_000; index += 1) writeFileSync(join(root, "pad", `f${String(index)}`), "");
+    const out = await go(cmd("mvn", ["test"]), { exitCode: 0, write: async () => { await rm(join(root, "pad"), { recursive: true }); } });
+    expect(out.seen).toHaveLength(1);
+    expect(out.report).toEqual({ state: "none", reason: "unreadable" });
   });
   it("a link in the report folder is not followed", async () => {
     await put("outside/TEST-secret.xml", await sample("maven-TEST-CalcTest.xml"));
@@ -371,6 +388,15 @@ describe("trust: Rovara's folder, strict reading, agreement with the exit code",
     expect(timedOut.seen).toHaveLength(1);
     expect(timedOut.result.timedOut).toBe(true);
     expect(timedOut.report).toEqual({ state: "none", reason: "timed_out" });
+  });
+  it("a run with no exit code (stopped or killed) or one the runner refused to start is never run again", async () => {
+    const stopped = await pytest([{ exitCode: null }, { exitCode: 0 }]);
+    expect(stopped.seen).toHaveLength(1);
+    expect(stopped.result.exitCode).toBeNull();
+    expect(stopped.report).toEqual({ state: "none", reason: "not_written" });
+    const refused = await pytest([{ exitCode: 1, refused: "the round is sealed" }, { exitCode: 0 }]);
+    expect(refused.seen).toHaveLength(1);
+    expect(refused.result.exitCode).toBe(1);
   });
   it("an unwritable report folder runs the command as written", async () => {
     const original = cmd("pytest", ["-q"]);

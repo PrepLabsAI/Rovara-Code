@@ -280,9 +280,9 @@ export interface TaskSandboxRunInput {
    * real host. Absent: no block, as every sandbox before. The block is judged again here (a wildcard, an address that is not the helper's .9 or the dropped one, a name that is not a plain host: refused).
    */
   modelBlock?: ModelHostBlock;
-  /** TOOL-STORE: the machine's tool store (tool-store.ts), mounted READ-ONLY at its own path. Absent: no store on this machine. */
   /** A clean proof round (P2): a folder of the round's own that the container also mounts, writable, at its own path. It is where a test runner is asked to write its report; the checkout stays the only other writable mount. */
   reportsPath?: string | undefined;
+  /** TOOL-STORE: the machine's tool store (tool-store.ts), mounted READ-ONLY at its own path. Absent: no store on this machine. */
   toolStore?: string | undefined;
 }
 

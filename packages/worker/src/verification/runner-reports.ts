@@ -116,9 +116,11 @@ async function reportOf(read: Read, input: ReportRunInput, runner: RunnerRow, re
 async function folderRun(input: ReportRunInput, runner: RunnerRow): Promise<ReportedRun> {
   const from = resolve(input.folders.rootPath, input.command.cwd);
   const tool = runner.id === "gradle-test" ? "gradle" : "maven";
-  const before: FolderSnapshot = await snapshotOf(await reportFoldersOf(from, tool)).catch(() => new Map());
+  // No picture before the run means no way to tell a file the run wrote from one that was there: never an empty picture (every file would then look new).
+  const before: FolderSnapshot | undefined = await reportFoldersOf(from, tool).then(snapshotOf).catch(() => undefined);
   const result = await input.run(input.command);
   if (result.timedOut) return { result, report: noReport("timed_out") };
+  if (before === undefined) return { result, report: noReport("unreadable") };
   const read = await readBuildFolders(from, tool, before, input.folders.rootPath).catch((): Read => ({ ok: false, reason: "unreadable" }));
   return { result, report: await reportOf(read, input, runner, result, "default_folder") };
 }
@@ -140,7 +142,8 @@ async function flaggedRun(input: ReportRunInput, runner: RunnerRow): Promise<Rep
     if (first.timedOut) return { result: first, report: noReport("timed_out") };
     const read = await readFlagged(runner, nonceDir, realRoot, first).catch((): Read => ({ ok: false, reason: "unreadable" }));
     const outcome = row.how === "stdout_json" && changed ? normalizedOutput(first) : first;
-    if (!read.ok && read.reason === "missing" && first.exitCode !== 0 && changed && (input.now ?? Date.now)() - started < command.timeoutSeconds * 1_000 * REFUSAL_SHARE_OF_TIMEOUT) {
+    // A run with no exit code (stopped, killed) or one the runner refused to start is not a refused flag: it is never run again.
+    if (!read.ok && read.reason === "missing" && first.exitCode !== null && first.exitCode !== 0 && first.refused === undefined && changed && (input.now ?? Date.now)() - started < command.timeoutSeconds * 1_000 * REFUSAL_SHARE_OF_TIMEOUT) {
       // No report, a non-zero exit, and quick: the runner most likely refused the flag. The check's result is the run WITHOUT it.
       await rm(nonceDir, { recursive: true, force: true });
       return { result: await input.run(command), report: noReport("flag_refused") };

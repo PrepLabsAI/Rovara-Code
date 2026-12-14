@@ -219,6 +219,29 @@ describe("the worker image", () => {
     expect(finalStage).toMatch(/\nUSER node\n/);
   });
 
+  // A workspace package the worker imports is a link in node_modules to packages/<name>: the image must build its source and ship its folder, or the worker fails to start (P2 added @agentx/stacks).
+  it("builds and ships every workspace package the worker depends on, directly or through another", () => {
+    const workspaceDependencies = (name: string): string[] => {
+      const manifest = JSON.parse(readFileSync(`packages/${name}/package.json`, "utf8")) as { dependencies?: Record<string, string> };
+      return Object.keys(manifest.dependencies ?? {}).filter((dependency) => dependency.startsWith("@agentx/")).map((dependency) => dependency.slice("@agentx/".length));
+    };
+    const needed = new Set<string>();
+    const queue = ["worker"];
+    while (queue.length > 0) {
+      const name = queue.shift()!;
+      if (needed.has(name)) continue;
+      needed.add(name);
+      queue.push(...workspaceDependencies(name));
+    }
+    expect(needed).toContain("stacks");
+    const buildStage = dockerfile.slice(0, dockerfile.indexOf(" AS tools"));
+    for (const name of needed) {
+      expect(buildStage, name).toContain(`COPY packages/${name}/package.json packages/${name}/package.json`);
+      expect(buildStage, name).toContain(`COPY packages/${name} packages/${name}\n`);
+      expect(finalStage, name).toContain(`COPY --from=build /opt/agentx/packages/${name} ./packages/${name}\n`);
+    }
+  });
+
   it("ships the exact Node, Docker CLI, runner package, and verifier needed by contained setup smoke", () => {
     expect(dockerfile).toContain("node:22.24.0-bookworm-slim@sha256:");
     expect(finalStage).toContain("COPY --from=tools /usr/local/bin/docker /usr/local/bin/docker");
