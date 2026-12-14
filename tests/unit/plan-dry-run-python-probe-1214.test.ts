@@ -39,11 +39,12 @@ const classesOf = (report: Awaited<ReturnType<typeof dryRun>>): string[] => (rep
 describe("a Python program the task image does not have is 'broken' on the plan, a program it has says nothing", () => {
   it("looks for `python`, `uv` and `poetry` in the task image with `--version` (no network, read-only), and only those", async () => {
     const calls: string[][] = [];
-    const report = await dryRun([check("python"), check("python3"), check("uv", ["run", "pytest"]), check("poetry", ["run", "pytest"]), check("pytest", []), check(".venv/bin/pytest", [])], { docker: dockerOf(new Set(["python3", "uv"]), calls), probeImage: "task-image:test" });
-    // `python` is not in the image; `python3` and `uv` are (so nothing is said); `poetry` is not; pytest and a path are never looked for (their dependencies are not installed in the base export).
-    expect(classesOf(report)).toEqual(["broken", "not-checked", "not-checked", "broken", "not-checked", "not-checked"]);
+    const report = await dryRun([check("python"), check("python3"), check("uv", ["run", "pytest"]), check("poetry", ["run", "pytest"]), check("pytest", []), check(".venv/bin/pytest", []), check("python3.12")], { docker: dockerOf(new Set(["python3", "uv"]), calls), probeImage: "task-image:test" });
+    // A bare `python` is run as `python3` (project-python.ts), which the image has; `python3` and `uv` are there (so nothing is said); `poetry` and `python3.12` are not; pytest and a path are never looked for (their dependencies are not installed in the base export).
+    expect(classesOf(report)).toEqual(["not-checked", "not-checked", "not-checked", "broken", "not-checked", "not-checked", "broken"]);
     const probes = calls.filter((args) => args[0] === "run");
-    expect(probes).toHaveLength(4);
+    expect(probes).toHaveLength(5);
+    expect(probes.map((args) => args[args.indexOf("--entrypoint") + 1])).toEqual(["python3", "python3", "uv", "poetry", "python3.12"]);
     for (const args of probes) {
       expect(args).toContain("task-image:test");
       expect(args).toContain("--network");
@@ -54,7 +55,7 @@ describe("a Python program the task image does not have is 'broken' on the plan,
   });
 
   it("is a plan-quality finding, `check-broken-on-base`, for exactly the checks whose program is missing", async () => {
-    const report = await dryRun([check("python"), check("python3")], { docker: dockerOf(new Set(["python3"]), []), probeImage: "task-image:test" });
+    const report = await dryRun([check("poetry", ["run", "pytest"]), check("python3")], { docker: dockerOf(new Set(["python3"]), []), probeImage: "task-image:test" });
     const results = (report.status === "COMPLETE" ? report.checks : []).map((entry, index) => ({ checkId: `proposed-${String(index + 1)}`, class: entry.class }));
     const findings = planDryRunFindings({ outcome: { status: "TRIED", results } });
     expect(findings.map((finding) => finding.code)).toEqual(["check-broken-on-base"]);
@@ -75,6 +76,7 @@ describe("a Python program the task image does not have is 'broken' on the plan,
     expect(planDryRunScope([check("python")], true, { probes: true })).toEqual({ builtinOnly: true });
     expect(planDryRunScope([check("pytest", [])], true, { probes: true })).toBeUndefined();
     expect(pythonProgramOf({ executable: "python3.12" })).toBe("python3.12");
+    expect(pythonProgramOf({ executable: "python" })).toBe("python3");
     expect(pythonProgramOf({ executable: "/usr/bin/python" })).toBeUndefined();
   });
 });

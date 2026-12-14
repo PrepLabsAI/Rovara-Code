@@ -41,8 +41,11 @@ export interface NewTestsComparisonDependencies {
   runProof?: typeof runTestProof;
 }
 
-/** CLEAN BUILD PROOF: the comparison on a clean proof round, or undefined when it goes on in the agent's sandbox (the reason is said on the timeline). */
-async function cleanComparison(dependencies: NewTestsComparisonDependencies, input: NewTestsComparisonInput, facts: { repositories: readonly TestProofRepository[]; candidateDigest: string; candidate: readonly CandidateRepositoryIdentity[] }): Promise<NewTestsComparison | undefined> {
+/**
+ * CLEAN BUILD PROOF: the comparison on a clean proof round; undefined when it goes on in the agent's sandbox (the reason is said on the timeline); "none" when a check failed on the clean copy and the clean comparison could not finish, so no
+ * comparison is made at all.
+ */
+async function cleanComparison(dependencies: NewTestsComparisonDependencies, input: NewTestsComparisonInput, facts: { repositories: readonly TestProofRepository[]; candidateDigest: string; candidate: readonly CandidateRepositoryIdentity[] }): Promise<NewTestsComparison | "none" | undefined> {
   const { clean } = dependencies;
   if (clean === undefined) return undefined;
   const outcome = await cleanBuildProof({ makeRound: clean.makeRound, plan: input.plan, entries: input.entries, ...facts, rootPath: dependencies.rootPath,
@@ -51,6 +54,10 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
     for (const note of outcome.notes) clean.onNote?.(note);
     clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
     return { kind: "compared", proof: outcome.proof };
+  }
+  if (outcome.kind === "no_comparison") {
+    clean.onNote?.(`A test check that passed in the agent's own workspace failed on a clean copy of the code, and Rovara could not finish comparing the new tests with the original code there (${outcome.reason}), so it did not compare them.`);
+    return "none";
   }
   if (outcome.reason !== undefined) clean.onNote?.(`Rovara could not compare the new tests with the original code on a clean copy (${outcome.reason}), so it compared them in the agent's own workspace. The per-test result may be less detailed.`);
   return undefined;
@@ -63,16 +70,19 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
 export function newTestsComparison(dependencies: NewTestsComparisonDependencies): (input: NewTestsComparisonInput) => Promise<NewTestsComparison | undefined> {
   const run = dependencies.runProof ?? runTestProof;
   return async (input) => {
+    const started = Date.now();
     try {
       const { repositories, candidateDigest, candidate } = await dependencies.repositories();
       const changed = (await Promise.all(repositories.map(async (repository) => await changedPaths(repository)))).flat();
       if (changed.length > 0 && changed.every(isDocumentationOrConfigPath)) return { kind: "exempt" };
       // The fallback below is today's comparison in the agent's sandbox; its reports stay the agent's (untrusted), so a fallback never raises a verdict.
       const clean = candidate === undefined ? undefined : await cleanComparison(dependencies, input, { repositories, candidateDigest, candidate });
+      if (clean === "none") return undefined;
       if (clean !== undefined) return clean;
       const proof = await run({
         plan: input.plan, newEntries: input.entries, runners: dependencies.runners, repositories, candidateDigest, rootPath: dependencies.rootPath,
-        signal: input.signal, budgetMs: input.budgetMs, ...(dependencies.originalCode === undefined ? {} : { originalCode: dependencies.originalCode }),
+        // The clean attempt's time (up to its cap) comes out of the same budget: the fallback gets only what is left.
+        signal: input.signal, budgetMs: Math.max(0, input.budgetMs - (Date.now() - started)), ...(dependencies.originalCode === undefined ? {} : { originalCode: dependencies.originalCode }),
         ...((): Pick<Parameters<typeof runTestProof>[0], "headReports" | "untrustedReports"> => { const reports = dependencies.headReports?.(); return reports === undefined || reports.length === 0 ? {} : { headReports: reports, untrustedReports: true }; })(),
       });
       return { kind: "compared", proof };

@@ -31,7 +31,9 @@ export type CleanRoundMaker = (candidate: readonly CandidateRepositoryIdentity[]
 export type CleanBuildOutcome =
   | { kind: "proof"; proof: TestProof; notes: string[] }
   /** The comparison goes on in the agent's sandbox. `reason` is undefined when there was nothing to run again (nothing to say). */
-  | { kind: "fallback"; reason: string | undefined };
+  | { kind: "fallback"; reason: string | undefined }
+  /** A check failed on the clean copy (`failedOnCleanCopy`) and the clean comparison did not finish: no comparison at all, never the agent's sandbox (which could prove what the clean copy did not pass). */
+  | { kind: "no_comparison"; reason: string };
 
 export interface CleanBuildProofInput {
   makeRound: CleanRoundMaker;
@@ -92,13 +94,16 @@ export async function cleanBuildProof(input: CleanBuildProofInput): Promise<Clea
   if (input.signal.aborted) stop();
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => { limit.abort(); resolve("timeout"); }, capMs); });
-  const attempt = attemptOn(round, input, planned.indexes, limit.signal, capMs);
+  const seen = { failedClean: false };
+  const attempt = attemptOn(round, input, planned.indexes, limit.signal, capMs, seen);
+  // Once a check has failed on the clean copy, an attempt that ends without an answer is no comparison, never a fallback.
+  const unanswered = (reason: string): CleanBuildOutcome => (seen.failedClean ? { kind: "no_comparison", reason: oneLine(reason) } : fallback(reason));
   try {
     const raced = await Promise.race([attempt, timedOut]);
-    return raced === "timeout" ? fallback(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`) : raced;
+    return raced === "timeout" ? unanswered(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`) : raced;
   } catch (error) {
     if (isWorkspaceUnsafe(error)) throw error;
-    return fallback(error instanceof Error ? error.message : "the round failed");
+    return unanswered(error instanceof Error ? error.message : "the round failed");
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     input.signal.removeEventListener("abort", stop);
@@ -109,15 +114,23 @@ export async function cleanBuildProof(input: CleanBuildProofInput): Promise<Clea
   }
 }
 
-/** Why the checks run again did not all pass on the clean copy, in words; undefined when they all did. */
+/**
+ * A check run again that FAILED on the clean copy of the exact commit: it ran to an end and exited non-zero, its program was there (not 126 or 127, which a clean round with an incomplete install gives), and the worker did not refuse it. That is
+ * the answer for this check, not a reason to fall back: in the agent's sandbox something outside the commit (an uncommitted or ignored file, a package installed by hand) made it pass, and a comparison there could read "fails without the
+ * change" for code the pull request does not hold (a FALSE PROVEN). The comparison goes on in the clean round with this entry, which `runTestProof` reads as `not_passed_on_new`.
+ */
+export const failedOnCleanCopy = (entry: CheckEntry): boolean =>
+  entry.after === "failed" && typeof entry.exitCode === "number" && entry.exitCode !== 126 && entry.exitCode !== 127 && entry.toolchainRefused === undefined;
+
+/** Why the checks run again did not all pass on the clean copy, in words; undefined when they all did, or when every one that did not pass failed there (`failedOnCleanCopy`). */
 function notPassedWords(entries: readonly CheckEntry[], wanted: number): string | undefined {
-  const broken = entries.find((entry) => entry.after !== "passed");
+  const broken = entries.find((entry) => entry.after !== "passed" && !failedOnCleanCopy(entry));
   if (broken === undefined) return entries.length === wanted ? undefined : "a check did not run";
   const how = broken.after === "failed" ? "failed" : broken.after === "timed_out" ? "timed out" : "did not run";
   return `the check "${oneLine(broken.label).slice(0, 80)}" did not pass on a clean copy (it ${how})`;
 }
 
-async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes">, input: CleanBuildProofInput, indexes: readonly number[], signal: AbortSignal, capMs: number): Promise<CleanBuildOutcome> {
+async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes">, input: CleanBuildProofInput, indexes: readonly number[], signal: AbortSignal, capMs: number, seen: { failedClean: boolean }): Promise<CleanBuildOutcome> {
   const started = Date.now();
   const commands = input.plan.readiness ?? [];
   const ids = indexes.map((index) => `readiness:${String(index)}`);
@@ -127,7 +140,8 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
   if (signal.aborted || ran.stopped) return fallback("it was stopped");
   const notPassed = notPassedWords(ran.entries, indexes.length);
   if (notPassed !== undefined) return fallback(notPassed);
-  // The checks that were run again take the clean copy's entry; every other check keeps the entry the agent's sandbox gave it.
+  seen.failedClean = ran.entries.some(failedOnCleanCopy);
+  // The checks that were run again take the clean copy's entry (a failure there included: it is never proof); every other check keeps the entry the agent's sandbox gave it.
   const entries = input.entries.map((entry) => { const at = ids.indexOf(entry.id); return at < 0 ? entry : { ...ran.entries[at]!, id: entry.id }; });
   const proof = await (input.runProof ?? runTestProof)({
     plan: input.plan, newEntries: entries, runners: round.runners, repositories: input.repositories, candidateDigest: input.candidateDigest, rootPath: input.rootPath, signal,
@@ -137,6 +151,9 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
     headReports: round.reports(),
   });
   // The original code could not be shown on a clean copy (a private package, an install that failed): the comparison in the agent's sandbox still can, so the answer is never worse than before.
-  if (proof.status === "not_checked" && proof.note === "original_code_unavailable") return fallback("the original code could not be shown on a clean copy");
+  if (proof.status === "not_checked" && proof.note === "original_code_unavailable") {
+    const reason = "the original code could not be shown on a clean copy";
+    return seen.failedClean ? { kind: "no_comparison", reason } : fallback(reason);
+  }
   return { kind: "proof", proof, notes: round.notes() };
 }

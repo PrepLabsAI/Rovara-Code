@@ -151,3 +151,69 @@ describe("fallback to the agent's sandbox, with the reason", () => {
     expect(state.closed).toBe(1);
   });
 });
+
+describe("a check that FAILED on the clean copy is never proven in the agent's sandbox (FALSE PROVEN guard)", () => {
+  const failingOn = (runners: CheckRunners): CheckRunners => ({ ...runners, runProjectCommand: () => Promise.resolve({ exitCode: 1, timedOut: false, stdout: "", stderr: "AssertionError: a file the commit does not hold" }) });
+
+  it("is the clean round's answer: the check reads not_passed_on_new, nothing proves the change, and the agent's sandbox is never asked", async () => {
+    const setup = await repository({ failText: "odd" });
+    const { round, state } = fakeRound(setup.runner);
+    const calls: Array<Parameters<typeof runTestProof>[0]> = [];
+    const notes: string[] = [];
+    const compare = newTestsComparison({
+      repositories: () => Promise.resolve({ repositories: setup.repositories, candidateDigest: "a".repeat(64), candidate: setup.identity }),
+      runners: withoutReports(setup.runner), rootPath: setup.made.directory, headReports: () => [],
+      clean: { makeRound: () => ({ round: { ...round, runners: failingOn(round.runners) } }), onNote: (message) => notes.push(message) },
+      runProof: (options) => { calls.push(options); return runTestProof(options); },
+    });
+    const result = await compare({ plan: { source: "project", readiness: [COMMAND], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", "test")], budgetMs: 600_000, signal: new AbortController().signal });
+    expect(result?.kind).toBe("compared");
+    // One comparison, on the clean round (no `untrustedReports`), with the clean copy's failed entry.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.untrustedReports).toBeUndefined();
+    expect(calls[0]!.newEntries[0]!.after).toBe("failed");
+    const items = result?.kind === "compared" ? result.proof.items : [];
+    expect(items).toEqual([expect.objectContaining({ checkId: "readiness:0", verdict: "not_checked", reason: "not_passed_on_new" })]);
+    expect(state.closed).toBe(1);
+  });
+
+  it("a failure on the clean copy followed by an original code that cannot be shown there is no comparison at all, never the sandbox's", async () => {
+    const setup = await repository({ failText: "odd" });
+    const { round } = fakeRound(setup.runner);
+    const failing = { ...failingOn(round.runners), originalCode: () => ({ run: () => Promise.reject(new Error("private packages")) }) };
+    const outcome = await cleanBuildProof(input(setup, () => ({ round: { ...round, runners: failing } }), {
+      plan: { source: "project", readiness: [COMMAND, COMMAND], projectBefore: ["unknown", "unknown"] }, entries: [passedEntry("readiness:0", "test"), passedEntry("readiness:1", "test")],
+      runProof: (options) => Promise.resolve({ ...emptyProof(options.candidateDigest), status: "not_checked", note: "original_code_unavailable" }),
+    }));
+    expect(outcome).toEqual({ kind: "no_comparison", reason: "the original code could not be shown on a clean copy" });
+    const calls: Array<Parameters<typeof runTestProof>[0]> = [];
+    const compare = newTestsComparison({
+      repositories: () => Promise.resolve({ repositories: setup.repositories, candidateDigest: "a".repeat(64), candidate: setup.identity }),
+      runners: withoutReports(setup.runner), rootPath: setup.made.directory,
+      clean: { makeRound: () => ({ round: { ...round, runners: failing } }) },
+      runProof: (options) => { calls.push(options); return Promise.resolve({ ...emptyProof(options.candidateDigest), status: "not_checked", note: "original_code_unavailable" }); },
+    });
+    expect(await compare({ plan: { source: "project", readiness: [COMMAND], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", "test")], budgetMs: 600_000, signal: new AbortController().signal })).toBeUndefined();
+    // Only the clean attempt's comparison ran: the sandbox's never did.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.untrustedReports).toBeUndefined();
+  });
+
+  it("the fallback gets only the budget the clean attempt left", async () => {
+    const setup = await repository();
+    const calls: Array<Parameters<typeof runTestProof>[0]> = [];
+    const compare = newTestsComparison({
+      repositories: () => new Promise((resolve) => { setTimeout(() => resolve({ repositories: setup.repositories, candidateDigest: "a".repeat(64), candidate: setup.identity }), 60); }),
+      runners: withoutReports(setup.runner), rootPath: setup.made.directory,
+      clean: { makeRound: () => ({ reason: "no image" }) },
+      runProof: (options) => { calls.push(options); return runTestProof(options); },
+    });
+    await compare({ plan: { source: "project", readiness: [COMMAND], projectBefore: ["unknown"] }, entries: [passedEntry("readiness:0", "test")], budgetMs: 600_000, signal: new AbortController().signal });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.budgetMs).toBeLessThanOrEqual(600_000 - 50);
+  });
+});
+
+function emptyProof(candidateDigest: string) {
+  return { schemaVersion: 1 as const, candidateDigest, status: "checked" as const, note: "completed" as const, changedTests: { added: 1, changed: 0, deleted: 0 }, items: [], durationMs: 0 };
+}

@@ -69,12 +69,16 @@ export function planDryRunScope(checks: readonly ProposedCheckToTry[], installPe
   return checks.some((check) => dryRunTries(check.command, { builtinOnly: true }) || (options.probes === true && pythonProgramOf(check.command) !== undefined)) ? { builtinOnly: true } : undefined;
 }
 
-/** The programs a planned Python check starts with: the interpreter, or the environment tool that runs the project's tests (`uv run pytest`, `poetry run pytest`). `python` and `python3` are different programs in the image (it has `python3` only). */
+/** The programs a planned Python check starts with: the interpreter, or the environment tool that runs the project's tests (`uv run pytest`, `poetry run pytest`). The image has `python3` only; a bare `python` is run as it (`pythonProgramOf`). */
 const PYTHON_PROGRAM = /^(?:python(?:3(?:\.\d{1,2})?)?|uv|poetry)$/u;
 
-/** A planned check that starts with a Python program, directly (no shell, no path): the program whose presence in the task image the dry run can answer. Otherwise undefined. */
+/**
+ * A planned check that starts with a Python program, directly (no shell, no path): the program whose presence in the task image the dry run can answer. Otherwise undefined. A bare `python` is looked for as `python3`: that is what the check
+ * runners start for it when the folder has no project environment (verification/project-python.ts), so an image with only `python3` runs it.
+ */
 export function pythonProgramOf(command: { executable: string }): string | undefined {
-  return PYTHON_PROGRAM.test(command.executable) ? command.executable : undefined;
+  if (!PYTHON_PROGRAM.test(command.executable)) return undefined;
+  return command.executable === "python" ? "python3" : command.executable;
 }
 
 const GREP_PROGRAMS = new Set(["grep", "egrep", "fgrep"]);
@@ -320,7 +324,7 @@ async function probeOne(input: { docker: DockerCli; image: string; runId: string
   const inside = cwd === input.repositoryPath ? "" : cwd.startsWith(`${input.repositoryPath}/`) ? cwd.slice(input.repositoryPath.length + 1) : undefined;
   if (inside === undefined || !SAFE_PATH.test(cwd) || cwd.split("/").includes("..")) return "not-checked";
   const name = `rovara-plan-probe-${input.runId}-${input.index}`;
-  const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.image, source: input.source, repositoryPath: input.repositoryPath, cwd, executable: input.check.command.executable, args: ["--version"] });
+  const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.image, source: input.source, repositoryPath: input.repositoryPath, cwd, executable: pythonProgramOf(input.check.command)!, args: ["--version"] });
   try {
     const result = await input.docker.run(dockerArgs, { signal: input.signal, timeoutMs: input.timeoutMs });
     if (result.code === 124 || result.code === 130) await input.docker.run(["rm", "-f", name], { signal: new AbortController().signal, timeoutMs: REMOVE_TIMEOUT_MS }).catch(() => undefined);
