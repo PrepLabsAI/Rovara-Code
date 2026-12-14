@@ -7,11 +7,15 @@ import { z } from "zod";
 import { STATUS_LINES } from "./task-words.js";
 import { checkCounts, mergeProofStandingOf, proofShownCounts } from "./proof-words.js";
 import { MERGE_PROOF_WORDS } from "./merge-proof-rules.js";
+import { MERGE_NOT_READY_MESSAGES } from "./rovara-code.js";
 import type { ProofSummary } from "./proof-record.js";
 import type { TaskViewAction } from "./task-view-action.js";
 
-/** How much of the pull request's requirements is proven: all of it, some of it, none of it, some could not be checked (or a check gave no result), or something failed. `checking`: a test review is still being asked, so the proof is not final and Merge is refused (owner 2026-12-13). */
-export const MERGE_PROOF_STATES = ["proven", "partly", "none", "could_not_check", "failed", "checking"] as const;
+/**
+ * How much of the pull request's requirements is proven: all of it, some of it, none of it, some could not be checked (or a check gave no result), or something failed. `checking`: a test review is still being asked, so the proof is not final and Merge is refused (owner 2026-12-13).
+ * `host_blocked` (owner 2026-12-14, retest defect 6): the code host's OWN merge rules hold the pull request (a required approving review, required checks not passed, another branch rule, or a merge state the host has not said): Rovara says so, offers no Merge, and never works around the rule.
+ */
+export const MERGE_PROOF_STATES = ["proven", "partly", "none", "could_not_check", "failed", "checking", "host_blocked"] as const;
 export type MergeProofState = (typeof MERGE_PROOF_STATES)[number];
 
 /** What the table decides for one pull request that waits to be merged. Sent on the task view and on every list row, so each surface draws it and none works it out. */
@@ -44,7 +48,46 @@ export const MERGE_ASK_TABLE: Readonly<Record<MergeProofState, MergeAskRow>> = {
   failed: { ask: "A requirement failed", primary: false, oneTap: false, mergeLabel: "Merge anyway", openLabel: "Review" },
   // No Merge while a test review is pending (the merge core refuses it too, on every route): the row says it is checking and opens the task.
   checking: { ask: "Checking the tests…", primary: false, oneTap: false, mergeLabel: "Merge", openLabel: "Open the task" },
+  // The host holds it: no one-press merge, the Merge is not offered as a move (`withMergeAsk` makes it unavailable with the reason), and the task page is where the reason and the pull request's link are.
+  host_blocked: { ask: "GitHub is holding this", primary: false, oneTap: false, mergeLabel: "Merge", openLabel: "Open the task" },
 };
+
+/** What the code host's own rules hold (the tracking item's `hostHold` without `clear`). */
+export const MERGE_HOST_HOLD_KINDS = ["needs_review", "checks_pending", "blocked", "unknown"] as const;
+export type MergeHostHold = (typeof MERGE_HOST_HOLD_KINDS)[number];
+
+/** The bold ask of a list row, per hold (never longer than the ask's limit). */
+export const MERGE_HOST_ASKS: Readonly<Record<MergeHostHold, string>> = {
+  needs_review: "Waiting on a GitHub review",
+  checks_pending: "Waiting on GitHub's checks",
+  blocked: MERGE_ASK_TABLE.host_blocked.ask,
+  unknown: "Checking with GitHub",
+};
+
+/**
+ * The reason a hold gives, in Rovara's words, for the card's headline (the headline holds 140 characters: `TASK_VIEW_HEADLINE_MAX`, a longer one is cut). A required review is the merge core's own words (`MERGE_NOT_READY_MESSAGES.hostNeedsReview`, which the
+ * press's refusal says too); the others are the same meaning, shorter. Never a way around the host's rule: a person gets it approved, waits for the checks, or opens the pull request.
+ */
+export const MERGE_HOST_HEADLINES: Readonly<Record<MergeHostHold, string>> = {
+  needs_review: MERGE_NOT_READY_MESSAGES.hostNeedsReview,
+  checks_pending: "GitHub is waiting on the checks its branch rule requires. Rovara never works around GitHub's rules: wait for them to pass.",
+  blocked: "GitHub is holding this pull request with a branch rule. Rovara never works around GitHub's rules: open it to see what it needs.",
+  unknown: "Rovara could not read what GitHub requires to merge this yet, so it is not treating it as ready. Open the pull request to check.",
+};
+
+/** The longest reason a button can carry (`whyNot`). */
+const MERGE_HOST_WHY_NOT_MAX = 200;
+const PLAIN_HTTPS = /^https:\/\/[^\s<>|]{1,300}$/u;
+
+/**
+ * What a held Merge says (the headline) and why it cannot be pressed (the reason beside the button, with the pull request's address when the whole of it fits). The same words on the task page, a list, Slack and Linear;
+ * a chat and a ticket also name the address on its own line.
+ */
+export function mergeHostWordsOf(hold: MergeHostHold, pullRequestUrl?: string): { headline: string; whyNot: string } {
+  const headline = MERGE_HOST_HEADLINES[hold];
+  const withLink = pullRequestUrl !== undefined && PLAIN_HTTPS.test(pullRequestUrl) ? `${headline} Open the pull request: ${pullRequestUrl}` : undefined;
+  return { headline, whyNot: withLink !== undefined && [...withLink].length <= MERGE_HOST_WHY_NOT_MAX ? withLink : headline };
+}
 
 /** The ask of a failed pull request whose requirements did not fail but a check did. */
 export const FAILED_CHECK_ASK = "A check failed";
@@ -80,6 +123,7 @@ export function mergeHeadlineOf(state: MergeProofState, counts: MergeAskCounts |
     case "could_not_check": return couldNotCheckHeadline(counts);
     case "none": return counts.total === 0 ? `Review needed: the plan names no requirement, so nothing is proven. ${READ_THE_PROOF}` : `Review needed: 0 of ${requirements(counts.total)} proven. ${READ_THE_PROOF}`;
     case "partly": return `Review needed: ${String(counts.proven)} of ${requirements(counts.total)} proven. ${READ_THE_PROOF}`;
+    case "host_blocked": return MERGE_HOST_HEADLINES.blocked;
   }
 }
 
@@ -101,8 +145,23 @@ export function mergeProofStateOf(proof: ProofSummary | undefined, options: { no
 }
 
 /** What the table says for a proof record: the state, the ask, the headline and the button. */
-export function mergeAskOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; /** The task has no proof record at all (not a 1.1.0 task, or no candidate): it says so, rather than that the proof is unread. */ noRecord?: boolean | undefined } = {}): MergeAsk & { headline: string; primary: boolean; mergeLabel: string } {
-  const { state, counts } = mergeProofStateOf(proof, options);
+export function mergeAskOf(proof: ProofSummary | undefined, options: {
+  noCi?: boolean | undefined;
+  /** The task has no proof record at all (not a 1.1.0 task, or no candidate): it says so, rather than that the proof is unread. */
+  noRecord?: boolean | undefined;
+  /** What the code host's own merge rules hold (the tracking's `hostHold`, never `clear`). Absent: the host holds nothing, or was not read (a row written before). */
+  hostHold?: MergeHostHold | undefined;
+  /** The pull request's address, named in the host's reason. */
+  pullRequestUrl?: string | undefined;
+} = {}): MergeAsk & { headline: string; primary: boolean; mergeLabel: string; /** Set while the host holds it: why Merge is not offered (the reason without the address). */ whyNot?: string } {
+  const { state: proofState, counts } = mergeProofStateOf(proof, options);
+  // The host's rule comes before how much is proven (nothing merges while it holds), except while a test review is pending (that has its own words and no Merge) and where a requirement failed (the person's move is "Ask Rovara to fix").
+  if (options.hostHold !== undefined && proofState !== "checking" && proofState !== "failed") {
+    const row = MERGE_ASK_TABLE.host_blocked;
+    const said = mergeHostWordsOf(options.hostHold, options.pullRequestUrl);
+    return { state: "host_blocked", ask: MERGE_HOST_ASKS[options.hostHold], oneTap: false, openLabel: row.openLabel, headline: said.headline, primary: false, mergeLabel: row.mergeLabel, whyNot: said.whyNot };
+  }
+  const state = proofState;
   const row = MERGE_ASK_TABLE[state];
   // "A requirement failed" is said only when one did: a pull request whose requirements are fine but whose check failed says so ("A check failed"), never more than the proof shows.
   const ask = state === "failed" && counts !== undefined && counts.failed === 0 ? FAILED_CHECK_ASK : row.ask;
@@ -118,14 +177,16 @@ type MergeAskCore = { status: string; headline: string; action?: TaskViewAction 
  */
 export function withMergeAsk<T extends MergeAskCore>(core: T, ask: ReturnType<typeof mergeAskOf>): T & { mergeAsk?: MergeAsk } {
   if (core.wait?.code !== "READY_TO_MERGE" || core.action?.id !== "task.merge") return core;
-  const { headline, primary, mergeLabel, ...sent } = ask;
+  const { headline, primary, mergeLabel, whyNot, ...sent } = ask;
   // While a test review is pending there is no Merge at all (the table says "checking"): the card carries the headline and the other moves; the merge core refuses a press that comes by any other route.
   if (ask.state === "checking") {
     const checking: Partial<T> = { ...core };
     delete checking.action;
     return { ...checking, ...(core.status === "needs_you" ? { headline } : {}), mergeAsk: sent } as T & { mergeAsk?: MergeAsk };
   }
-  const action: TaskViewAction = { ...core.action, label: mergeLabel === "Merge" ? core.action.label : mergeLabel, kind: primary ? "primary" : "secondary" };
+  const base: TaskViewAction = { ...core.action, label: mergeLabel === "Merge" ? core.action.label : mergeLabel, kind: primary ? "primary" : "secondary" };
+  // The host's rule holds the pull request: Merge is drawn but cannot be pressed, and says why (a reader who could not press it anyway keeps their own reason).
+  const action: TaskViewAction = whyNot !== undefined && core.action.allowed ? { ...base, allowed: false, whyNot } : base;
   return { ...core, ...(core.status === "needs_you" ? { headline } : {}), action, mergeAsk: sent };
 }
 

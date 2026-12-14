@@ -5,7 +5,7 @@ import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { linePlaceOf } from "../machine-queue/queue.js";
 import { companySlotsKey, neverGotMachine } from "../machine-queue/ledger.js";
 import { memoizedRead } from "../request-read-memo.js";
-import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
+import { DECISION_MOVES, MERGE_HOST_HOLD_KINDS, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeHostHold, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
 import { ownChecksOf } from "../merge/merge.js";
@@ -158,6 +158,25 @@ export async function mergeNoCiOf(store: Pick<DocumentStore, "query">, orgId: Or
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
   return (await trackedOf(store, orgId, task)).some((item) => item.state !== "merged" && noCiSettled(item)) ? { noCi: true } : {};
+}
+
+/**
+ * What the code host's OWN merge rules hold of the pull requests that wait to be merged (the tracking items' `hostHold`, kept per head and rewritten when a webhook wakes the pass: no read of the host here), with the held pull request's address.
+ * Worst first when several are held (a required review, then required checks, then a rule that is not named, then a state the host has not said). Undefined where nothing is held, nothing waits, or no row has been read since the field existed (a row
+ * written before says nothing: today's behaviour, never a hold). `unknown` is a hold: a host that has not said is never read as ready.
+ */
+export async function mergeHostHoldOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ hostHold: MergeHostHold; pullRequestUrl?: string } | undefined> {
+  const workflow = task.workflow;
+  if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return undefined;
+  const held: Array<{ hostHold: MergeHostHold; item: MergeTrackingItem }> = [];
+  for (const item of await tracked()) {
+    if (item.state !== "open" || item.hostHold === undefined || item.hostHold === "clear") continue;
+    held.push({ hostHold: item.hostHold, item });
+  }
+  const first = MERGE_HOST_HOLD_KINDS.map((kind) => held.find((entry) => entry.hostHold === kind)).find((entry) => entry !== undefined);
+  if (first === undefined) return undefined;
+  const url = workflow.pullRequests.find((pullRequest) => pullRequest.repositoryId === first.item.repositoryId && pullRequest.number === first.item.number)?.url;
+  return { hostHold: first.hostHold, ...(url === undefined ? {} : { pullRequestUrl: url }) };
 }
 
 /**

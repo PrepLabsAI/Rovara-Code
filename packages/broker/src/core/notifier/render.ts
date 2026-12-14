@@ -103,6 +103,19 @@ function stopDetail(view: TaskView): string | undefined {
  * Whether a merge may be pressed from a chat or a ticket: only a fully proven pull request (the merge ask table, `view.mergeAsk`). Anything else, and a view that does not say, opens the task, where the proof and the required accept tick are.
  */
 const mergeInOnePress = (view: TaskView): boolean => view.mergeAsk?.oneTap === true;
+/**
+ * While the code host's own rules hold a pull request the headline says why; where to go is the pull request itself, named on its own line (Slack, Linear): the open pull request's address, when it is a plain https link. Undefined otherwise.
+ */
+function hostHeldLine(view: TaskView): string | undefined {
+  if (view.mergeAsk?.state !== "host_blocked") return undefined;
+  const url = https((view.prs.find((pr) => pr.state === "open") ?? view.prs[0])?.url);
+  return url === undefined ? undefined : `Open the pull request: ${url}`;
+}
+/** That line as lines to add to a message (none when there is none). */
+const hostHeldLines = (view: TaskView): string[] => [hostHeldLine(view)].filter((line): line is string => line !== undefined);
+/** The code host's own rules hold the pull request: the headline already says why (the same words as the task page), so the Merge is neither a button nor a second "Merge: ..." line. */
+const heldMerge = (view: TaskView, action: TaskViewAction): boolean => action.id === "task.merge" && view.mergeAsk?.state === "host_blocked";
+
 /** The words of an action's link button: a merge that opens the task for its review says so ("Review and merge"), never "Merge". */
 const linkLabelOf = (view: TaskView, action: TaskViewAction): string => (action.id === "task.merge" && !mergeInOnePress(view) ? view.mergeAsk?.openLabel ?? "Review and merge" : action.label);
 
@@ -141,7 +154,7 @@ function actionPart(view: TaskView, action: TaskViewAction, primary: boolean, ct
 
 /** The buttons of a message and the words for the actions that cannot be one: the view's action and its secondary ones, then the task page's own link. */
 function actionsOfMessage(view: TaskView, ctx: RenderContext, counter: Counter, page: string | undefined): { buttons: MessageAction[]; said: string[] } {
-  const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
+  const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined && !heldMerge(view, a));
   const buttons: MessageAction[] = [];
   const said: string[] = [];
   all.forEach((action, index) => {
@@ -204,6 +217,7 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   if (documentLine !== undefined) parts.push({ type: "context", text: documentLine });
   const page = https(ctx.taskUrl);
   const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
+  said.unshift(...hostHeldLines(view));
   for (const words of said) parts.push({ type: "context", text: words });
   const shown = ctx.actionsBelow === true ? [] : buttons;
   if (shown.length > 0) parts.push({ type: "actions", actions: shown });
@@ -246,7 +260,7 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
   const doIt = doItWords(view, ctx, page);
   switch (view.status) {
     case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
-    case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };
+    case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${hostHeldLines(view).map((line) => `\n${line}`).join("")}${doIt}` };
     case "done": return { type: "response", body: doneBody(view, counter) };
     // The stop's action as every chat says it (`actionWords`): a link to the page for a move a person takes, "Waiting on <who>." for one nobody here can take.
     case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop === undefined || stopRefWords(view.stop) === undefined ? "" : `\n${stopRefWords(view.stop)}`}${act === undefined ? "" : `\n${actionWords(act, { format: "plain", linkUrl: https(ctx.pageLinkFor?.(act)) ?? page })}`}` };
