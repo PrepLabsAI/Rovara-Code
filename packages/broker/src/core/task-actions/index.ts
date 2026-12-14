@@ -3,5 +3,6 @@ export { TASK_ACTION_ENTRIES, entryOf } from "./entries.js";
 export { actionsFor, declaredExclusions, describeAction, stateOffers, type OfferCapabilities } from "./offers.js";
 export { performRegistryAction, requestIdOf, type RegistryPress } from "./perform.js";
 export { approvalInputsOf, overrideInputsOf, type ApprovalInput } from "./effects/plan.js";
+export { PAGE_ROUTE_TICK_FIELD, requireFindingsRules, type Answer } from "./effects/findings.js";
 export { confirmDigestOf } from "./digest.js";
 export type { ActionCaller, ActionEnv, AdminsHost, CompanyAdmin, MergeHost, PeopleHost, PlanFacts, PlanHost, TaskActionEntry } from "./types.js";
