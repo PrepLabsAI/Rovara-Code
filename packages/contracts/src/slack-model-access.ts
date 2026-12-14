@@ -19,7 +19,7 @@ export const GATEWAY_PAUSE_HEADER = "x-rovara-answers-pause";
 /** The reasons the gateway gives for pausing a company's calls. Anything else reads as `paused`. */
 export const GATEWAY_PAUSE_REASONS = ["no_provider", "monthly_limit", "no_budget", "cost_too_high"] as const;
 /** The reasons the gateway gives when the company's AI source cannot serve answers and an admin has something to fix (each has its own words below). Not a limit: never read as `paused`. */
-export const GATEWAY_SOURCE_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused"] as const;
+export const GATEWAY_SOURCE_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused", "allowance_used"] as const;
 
 const ModelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
 
@@ -49,6 +49,8 @@ export const SLACK_MODEL_WORDS = {
   byoModel: "Your company's Bedrock doesn't have the model I use for answers. A company admin can add it to the Bedrock connection and enable it in AWS.",
   /** AWS refused Rovara's use of the company's Bedrock role. */
   byoRefused: "AWS refused Rovara's use of your company's Bedrock role. A company admin can test the Bedrock connection again in Rovara settings.",
+  /** AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up: not a monthly limit. */
+  allowanceUsed: "Your company has used its Rovara AI allowance. A company admin can connect your own AI key in Rovara, Admin, Models and spending.",
   /** The company's monthly room for this is used up. */
   paused: "Your company's AI limit for this month is used up, so I can't answer here until it is raised or next month starts.",
   /** Anything else (a gateway fault, a timeout). */
@@ -64,5 +66,6 @@ export function modelRefusalFor(reason: string | undefined): ModelRefusal {
   if (reason === "source_unsupported") return "sourceUnsupported";
   if (reason === "byo_model") return "byoModel";
   if (reason === "byo_refused") return "byoRefused";
+  if (reason === "allowance_used") return "allowanceUsed";
   return reason !== undefined && (GATEWAY_PAUSE_REASONS as readonly string[]).includes(reason) ? "paused" : "unavailable";
 }

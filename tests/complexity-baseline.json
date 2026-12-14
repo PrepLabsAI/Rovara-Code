@@ -765,7 +765,7 @@
     "packages/model-gateway/src/inline-image.ts": 19,
     "packages/model-gateway/src/learning-openai.ts": 38,
     "packages/model-gateway/src/learning-route.ts": 2,
-    "packages/model-gateway/src/meter.ts": 198,
+    "packages/model-gateway/src/meter.ts": 190,
     "packages/model-gateway/src/offered-models.ts": 25,
     "packages/model-gateway/src/openrouter-policy.ts": 13,
     "packages/model-gateway/src/price-classify.ts": 11,

@@ -11,6 +11,8 @@ import type { OrgId } from "./company-scope.js";
 import { AgentXError } from "./errors.js";
 
 /** The operator's install stop, enforced by the gateway before spending (DEC 254zzz327–328). */
+/** AI-ALLOWANCE 1214: the gateway's words for a call refused at the company's one-time Rovara AI allowance (the gateway's own copy is rovara-ai-stop.ts ROVARA_AI_ALLOWANCE_USED_MESSAGE; a test keeps them equal). */
+export const ROVARA_AI_ALLOWANCE_USED_MESSAGE = "Your company has used its Rovara AI allowance. Your work is kept; connect your own AI key to continue.";
 export const ROVARA_AI_PAUSED_MESSAGE = "Rovara's AI is paused on this install. Your work is safe; try again later or use your own AI source.";
 
 /** Match only the approved gateway refusal; never copy arbitrary gateway/provider text. */

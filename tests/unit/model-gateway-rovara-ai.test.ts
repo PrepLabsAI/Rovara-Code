@@ -313,6 +313,63 @@ describe("agent route: Rovara's AI (DEC 240)", () => {
   });
 });
 
+describe("AI-ALLOWANCE 1214: the one-time Rovara AI allowance at the gateway", () => {
+  const allowance = (amounts: Map<string, number>) => ({ allowanceFor: async (cid: string) => amounts.get(cid) });
+  const allowanceRow = async (meter: InMemoryMeter, cid = cidA) => (await meter.read({ ...scope, cid }, { allowance: true })).find((row) => row.item === "allowance");
+
+  it("a Rovara-billed call of a company with an allowance draws it down, and once it is used up the next call is refused before anything is held or sent", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 1]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(422);
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Your company has used its Rovara AI allowance. Your work is kept; connect your own AI key to continue.", limit: "allowance" });
+    expect(g.bedrockSent).toEqual([]);
+    expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
+  });
+
+  it("within the allowance the call is served and the allowance row counts it", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 50_000_000]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(200);
+    expect((await allowanceRow(g.meter))!.spentMicros).toBeGreaterThan(0);
+  });
+
+  it("a company with no allowance record (one made before it) is unaffected; another company's allowance never applies to it", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidB, 1]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(200);
+    expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
+  });
+
+  it("the company's OWN key is never held to the allowance: after connecting it, the same company's calls go on", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 1]])) } });
+    g.choices.saved.set(cidA, "anthropic_key");
+    expect((await call(g.deps)).status).toBe(200);
+    expect(g.keySent).toHaveLength(1);
+    expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
+  });
+
+  it("connect a key, then Continue: the call that paused at the used-up allowance runs on the company's own key, and there is no second pause", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 1]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(422);
+    // Cloud makes the newly connected key "AI for your agents" (agent-ai-adopt.ts); the gateway reads the choice on every call.
+    g.choices.saved.set(cidA, "anthropic_key");
+    for (let turn = 0; turn < 3; turn += 1) expect((await call(g.deps)).status).toBe(200);
+    expect(g.keySent).toHaveLength(3);
+    expect(g.bedrockSent).toEqual([]);
+    expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
+  });
+
+  it("an allowance that cannot be read refuses the Rovara-billed call with the fixed 503 (fail closed), holding and sending nothing", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: { allowanceFor: async () => { throw new Error("store down"); } } } });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(503);
+    expect(g.bedrockSent).toEqual([]);
+  });
+});
+
 describe("Rovara's AI settings", () => {
   it("models: in-geography Claude models and profiles only; global routing and other geographies refused", () => {
     expect([...parseRovaraAiModels("claude-sonnet-5-5=us.anthropic.claude-sonnet-5-5, claude-haiku-4-5=us.anthropic.claude-haiku-4-5-20251001-v1:0", "us-west-2")]).toEqual([["claude-sonnet-5-5", "us.anthropic.claude-sonnet-5-5"], ["claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"]]);
@@ -455,6 +512,16 @@ describe("gateway settings GATEWAY_ROVARA_AI_MODELS / _EXEMPT", () => {
     expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAiModels]: `${MODEL}=global.anthropic.claude-sonnet-4-5` })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAiModels));
     expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAiModels]: `${MODEL}=${BEDROCK_ID}`, [GATEWAY_ENV.rovaraAiExempt]: "everyone" })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAiExempt));
     expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAiExempt]: cidA })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAiModels));
+  });
+});
+
+describe("gateway settings GATEWAY_ROVARA_AI_ALLOWANCE_SINCE / _DEFAULT_USD (AI-ALLOWANCE 1214)", () => {
+  it("absent: the launch-day cutoff and $50; set: read exactly; malformed refused by name", () => {
+    expect(Object.hasOwn(readGatewayConfig(COMPANY_MODE) as ServeConfig, "allowanceFallback")).toBe(false);
+    expect((readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceSince]: "2027-01-01T00:00:00.000Z", [GATEWAY_ENV.rovaraAllowanceDefaultUsd]: "25" }) as ServeConfig).allowanceFallback).toEqual({ sinceMs: Date.parse("2027-01-01T00:00:00.000Z"), amountMicros: 25_000_000 });
+    expect((readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceDefaultUsd]: "off" }) as ServeConfig).allowanceFallback).toMatchObject({ amountMicros: undefined });
+    expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceSince]: "tomorrow" })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAllowanceSince));
+    expect(() => readGatewayConfig({ ...COMPANY_MODE, [GATEWAY_ENV.rovaraAllowanceDefaultUsd]: "fifty" })).toThrow(new GatewayConfigError(GATEWAY_ENV.rovaraAllowanceDefaultUsd));
   });
 });
 

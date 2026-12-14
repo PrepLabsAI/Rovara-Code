@@ -1,10 +1,11 @@
 import type { Caps, CapsScope, CapsSource } from "./caps.js";
-import { GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS, GATEWAY_COMPANY_TASK_DEFAULT_FIELD } from "./deploy.js";
+import { GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE, GATEWAY_ENV, GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_MICROS, GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT, GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS, GATEWAY_COMPANY_TASK_DEFAULT_FIELD } from "./deploy.js";
 import type { Dynamo, Item } from "./dynamo.js";
 import type { LessonsSwitch } from "./learning-route.js";
 import { COMPANY, PERSON, PROJECT, record, whole } from "./model-gateway-token.js";
 import type { AnswersLimits } from "./answers-route.js";
 import type { UpkeepLimits } from "./upkeep-cap.js";
+import type { RovaraAllowanceReader } from "./rovara-ai-stop.js";
 
 /**
  * The caps a call is held to, read from the Cloud company backend's budgets (deploy.ts GATEWAY_COMPANY_SETTINGS): the company's
@@ -164,4 +165,71 @@ export class CompanyLessonsSwitch implements LessonsSwitch {
     const gates = record(record(item.settings)?.featureGates);
     return gates !== undefined && Object.hasOwn(gates, GATEWAY_COMPANY_LESSONS_GATE) && gates[GATEWAY_COMPANY_LESSONS_GATE] === true;
   }
+}
+
+/**
+ * AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance from Cloud's Companies table (deploy.ts GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE), strongly consistent so an operator's change applies to the very next call.
+ * No item: the install's fallback (`fallbackAllowance`: the default for a company set up at or after the cutoff, else undefined: no allowance). An item that is not exactly this company's, or whose amount is not whole micro-dollars up to the backend's ceiling, or whose version is not a whole number from 1: null (the call is refused).
+ * A failed read throws (the call is refused).
+ */
+export class CompanyRovaraAllowance implements RovaraAllowanceReader {
+  /**
+   * `fallback` (the controller's rule, 12-14): a company with NO allowance item is held to `amountMicros` (undefined: the install's default is off) when its settings item was first saved at or after `sinceMs`, so a company
+   * whose allowance save was missed (Code's answer lost, the save failed) is never left without one. Default: GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT and $50.
+   */
+  constructor(private readonly db: Dynamo, private readonly table: string, private readonly fallback: AllowanceFallback = DEFAULT_ALLOWANCE_FALLBACK) {}
+  async allowanceFor(cid: string, signal?: AbortSignal): Promise<number | null | undefined> {
+    if (typeof cid !== "string" || !COMPANY.test(cid)) return null;
+    const options = { consistent: true, ...(signal === undefined ? {} : { signal }) };
+    const item = await this.db.get(this.table, { pk: `${GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.partitionPrefix}${cid}`, sk: GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.sortKey }, options);
+    const stored = allowanceOfItem(item, cid);
+    if (stored !== undefined) return stored;
+    // No item: when was the company set up? Its settings item's first save (Cloud's `createdAt`), read now.
+    const settings = await this.db.get(this.table, { pk: `${GATEWAY_COMPANY_SETTINGS.partitionPrefix}${cid}`, sk: GATEWAY_COMPANY_SETTINGS.sortKey }, options);
+    return fallbackAllowance(settings, cid, this.fallback);
+  }
+}
+/** The install's rule for a company with no allowance item: the cutoff (epoch ms) and the default (micro-dollars; undefined: off). */
+export interface AllowanceFallback { sinceMs: number; amountMicros: number | undefined }
+export const DEFAULT_ALLOWANCE_FALLBACK: AllowanceFallback = Object.freeze({ sinceMs: Date.parse(GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT), amountMicros: GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_MICROS });
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+/**
+ * The allowance of a company with no allowance item, from its settings item: none for a company set up before the cutoff (no `createdAt`, or one before it); the default for one set up at or after it; null (refused) for a
+ * settings item that is not this company's or is missing (the call is refused anyway: no budgets), or a `createdAt` that does not read as a time.
+ */
+export function fallbackAllowance(settings: Item | undefined, cid: string, fallback: AllowanceFallback): number | null | undefined {
+  if (settings === undefined || settings.companyId !== cid) return null;
+  const created = settings.createdAt;
+  if (created === undefined) return undefined;
+  const at = typeof created === "string" && ISO_TIME.test(created) ? Date.parse(created) : Number.NaN;
+  if (!Number.isFinite(at)) return null;
+  return at >= fallback.sinceMs ? fallback.amountMicros : undefined;
+}
+/** The install's rule from its settings (deploy.ts GATEWAY_ENV rovaraAllowanceSince / rovaraAllowanceDefaultUsd); throws on a value that does not read. */
+export function readAllowanceFallback(since: string | undefined, usd: string | undefined): AllowanceFallback {
+  const sinceMs = since === undefined ? DEFAULT_ALLOWANCE_FALLBACK.sinceMs : ISO_TIME.test(since) ? Date.parse(since) : Number.NaN;
+  if (!Number.isFinite(sinceMs)) throw new Error("allowance since");
+  if (usd === undefined) return { sinceMs, amountMicros: GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_MICROS };
+  if (usd === "off") return { sinceMs, amountMicros: undefined };
+  if (!/^[0-9]{1,7}$/u.test(usd) || Number(usd) > 1_000_000) throw new Error("allowance default");
+  return { sinceMs, amountMicros: Number(usd) * 1_000_000 };
+}
+/** A stored allowance item as micro-dollars: undefined for no item, null for one that does not read (Cloud's company-store.ts validRovaraAllowance holds the same rule). */
+export function allowanceOfItem(item: Item | undefined, cid: string): number | null | undefined {
+  if (item === undefined) return undefined;
+  const amount = item.allowanceUsdMicros;
+  if (item.companyId !== cid || !whole(amount) || amount > GATEWAY_COMPANY_BUDGET_MAX || !whole(item.version) || item.version < 1) return null;
+  return amount;
+}
+
+/**
+ * The install's rule from the gateway's settings (deploy.ts GATEWAY_ENV rovaraAllowanceSince / rovaraAllowanceDefaultUsd), as the config's field: none when neither is set (the default rule applies). Throws `refuse(name)`
+ * with the setting's NAME when one does not read, or when either is set on a gateway with no Cloud Companies table (`standalone`).
+ */
+export function allowanceSettings(env: Readonly<Record<string, string | undefined>>, standalone: boolean, refuse: (name: string) => Error): { allowanceFallback?: AllowanceFallback } {
+  const since = env[GATEWAY_ENV.rovaraAllowanceSince], usd = env[GATEWAY_ENV.rovaraAllowanceDefaultUsd];
+  if (since === undefined && usd === undefined) return {};
+  if (standalone) throw refuse(GATEWAY_ENV.companyTable);
+  try { readAllowanceFallback(since, undefined); } catch { throw refuse(GATEWAY_ENV.rovaraAllowanceSince); }
+  try { return { allowanceFallback: readAllowanceFallback(since, usd) }; } catch { throw refuse(GATEWAY_ENV.rovaraAllowanceDefaultUsd); }
 }

@@ -12,7 +12,7 @@ import { priceKey, validEntry, type PriceKey } from "./price-snapshot.js";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { validCaps, type Caps } from "./caps.js";
-import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
+import { binding, check, latchableCap, latchCap, latches, type CapFailure } from "./limits.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 /** The furthest ahead a hold may ask the sweep to wait (ReserveInput.sweepAfter). */
 export const SWEEP_AFTER_MAX_MS = 24 * 60 * 60_000;
@@ -21,7 +21,13 @@ export interface MeterScope { iss: string; cid: string; pid: string; tid: string
  * `upkeep` (lead 4 L4-E, DEC 254z(2)): the project's monthly row for AI spend whose origin is nightly upkeep. It is an ADDITIONAL row of such a
  * call (the task, person, project and company rows still count it), present only when the call's caps carry `upkeepMonth`, so it can only tighten.
  */
-export type MeterItem = "task" | "person" | "project" | "company" | "upkeep";
+/**
+ * `allowance` (AI-ALLOWANCE 1214): the company's ONE-TIME Rovara AI allowance row (`Caps.rovaraAllowance`): no month in its key, never reset. An ADDITIONAL row of a call billed to the company by Rovara of a company with an
+ * allowance, so it can only tighten. It is always the agent meter's row, also for a combined meter's hold (learning, answers), so every Rovara AI call of the company draws down one row.
+ */
+export type MeterItem = "task" | "person" | "project" | "company" | "upkeep" | "allowance";
+/** The allowance row's key parts after the company (no month: a one-time total). */
+export const ALLOWANCE_ROW_PARTS = ["allowance", "rovara_ai"] as const;
 /** The two counter rows of a call that names its step (`ReserveInput.step`): the company's month by AI source and by step. They carry no cap, are not rows of `read`, and never refuse a call. */
 export type SplitItem = "source" | "step";
 /** How a call must fit its limits: see `ReserveInput.fit`. */
@@ -123,7 +129,7 @@ export interface Meter {
    * Never acknowledge an unconfirmed transaction as success: return unknown; retries use status=pending. */
   correct(input: CorrectionInput): Promise<CorrectionResult>;
   /** The rows this call's scope counts on, this month. `upkeep: true` adds the project's upkeep row (zero when it has none yet). */
-  read(scope: MeterScope, options?: { upkeep?: true }): Promise<readonly MeterRow[]>;
+  read(scope: MeterScope, options?: { upkeep?: true; allowance?: true }): Promise<readonly MeterRow[]>;
   /**
    * GATEWAY-RUN-CHARGES-ROUTE: every call held for one run (`ReserveInput.run`) of one task of one company, as the gateway's own charge receipts. `{ found: false }` only when no call was ever held for the
    * run. Throws when any part does not read (a call with no receipt, a record of another company, task or run, too many calls): a figure is never built from part of a run.
@@ -167,6 +173,17 @@ export type CorrectionResult = { status: "corrected"; deltaMicros: number; capEx
 export function costView(rows: readonly MeterRow[]): Array<{ item: MeterRow["item"]; spentMicros: number; estimated: boolean }> {
   return rows.map((row) => ({ item: row.item, spentMicros: row.spentMicros, estimated: row.estimatedMicros > 0 }));
 }
+/**
+ * The cap a correction holds one stored row to: the corrections' caps for the rows they carry, the combined company cap for the partner's company row, and the cap stored with the hold for the rows the corrections' caps cannot know
+ * (they carry no origin and no bill line): the upkeep row and the one-time Rovara AI allowance row. Both meters use it.
+ */
+export function correctionCapOf(target: { item: MeterItem | SplitItem; cap?: number | undefined; combined?: true }, caps: Caps): number | undefined {
+  if (target.item === "allowance") return caps.rovaraAllowance ?? target.cap;
+  if (target.combined === true) return caps.combinedCompanyMonth;
+  if (target.item === "upkeep") return caps.upkeepMonth ?? target.cap;
+  const ordinary: Partial<Record<MeterItem | SplitItem, number | undefined>> = { task: caps.task, person: caps.personMonth, project: caps.projectMonth, company: caps.companyMonth };
+  return ordinary[target.item];
+}
 /** `combined`: the partner (agent) meter's company row, the one combined company monthly cap (DEC 228c). */
 interface Target { key: string; item: MeterItem; cap: number | undefined; combined?: true }
 interface Open { fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; provisional?: ProvisionalContext; charge?: ReserveInput["charge"]; month: string; appliedMaxOutputTokens?: number; scope: MeterScope; estimate: number; targets: Target[]; line?: BillLine }
@@ -174,7 +191,7 @@ function validScope(value: unknown): value is MeterScope {
   const s = record(value);
   return s !== undefined && typeof s.iss === "string" && s.iss.length > 0 && s.iss.length <= 2048 && typeof s.cid === "string" && COMPANY.test(s.cid) && typeof s.pid === "string" && PROJECT.test(s.pid) && typeof s.tid === "string" && TASK.test(s.tid) && (s.per === undefined || (typeof s.per === "string" && PERSON.test(s.per)));
 }
-function targets(scope: MeterScope, caps: Caps, month: string, combined = false): Target[] {
+function targets(scope: MeterScope, caps: Caps, month: string, combined = false, partnered = combined): Target[] {
   const key = (kind: MeterItem, ...parts: string[]) => JSON.stringify([scope.iss, scope.cid, kind, ...parts]);
   return [
     { key: key("task", scope.tid), item: "task", cap: caps.task },
@@ -184,6 +201,8 @@ function targets(scope: MeterScope, caps: Caps, month: string, combined = false)
     { key: key("company", month), item: "company", cap: caps.companyMonth },
     // The same key as the partner's own company row: the partner's map holds it.
     ...(combined ? [{ key: key("company", month), item: "company" as const, cap: caps.combinedCompanyMonth, combined: true as const }] : []),
+    // The one-time Rovara AI allowance: the agent meter's row whatever meter holds the call (`partnered`: this meter combines with the agent meter, so the partner's map holds it).
+    ...(caps.rovaraAllowance === undefined ? [] : [{ key: key(...ALLOWANCE_ROW_PARTS), item: "allowance" as const, cap: caps.rovaraAllowance, ...(partnered ? { combined: true as const } : {}) }]),
   ];
 }
 export interface InMemoryMeterOptions {
@@ -305,7 +324,7 @@ export class InMemoryMeter implements Meter {
     if (input.charge !== undefined) {
       try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, r.callId, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(r.callId) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint) || this.#open.has(r.callId)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
     }
-    const items = targets(scope, caps, month, this.combinedCompanyRow);
+    const items = targets(scope, caps, month, this.combinedCompanyRow, this.combinedCompany);
     // Existing spend-row kind, reserved non-task key: source quarantine survives month/task changes.
     // Review clears this row's sticky overrun explicitly; key rotation does not clear it.
     if (input.charge?.receipt.model.provider === "openrouter") items.push({ key: JSON.stringify([scope.iss, scope.cid, ...openRouterRowParts(input.routeClass, scope.pid, input.charge.receipt.source.id)]), item: "task", cap: undefined });
@@ -362,7 +381,7 @@ export class InMemoryMeter implements Meter {
     for (const target of open.targets) {
       const row = this.#row(target, open.scope); const spentMicros = row.spentMicros + spend;
       // A spend-first hold records the true bill above the cap and never latches: the next call is stopped by the one-micro fit, and a raised limit frees the row.
-      const latched = latches(open.fit, target.cap, row.spentMicros, spentMicros, row.overrun);
+      const latched = latches(open.fit, latchableCap(target.item, target.cap), row.spentMicros, spentMicros, row.overrun);
       this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latched, ...(latched ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
     }
     if (open.line !== undefined) {
@@ -438,7 +457,7 @@ export class InMemoryMeter implements Meter {
     }
     for (const t of stored.targets) {
       const scope = { iss: r.issuer, cid: r.companyId, pid: r.project, tid: r.taskId }, row = this.#row(t, scope);
-      const latched = latches(stored.fit, t.cap, row.spentMicros, row.spentMicros + spendDelta, row.overrun);
+      const latched = latches(stored.fit, latchableCap(t.item, t.cap), row.spentMicros, row.spentMicros + spendDelta, row.overrun);
       this.#store(t).set(t.key, { ...row, spentMicros: row.spentMicros + spendDelta, reservedMicros: row.reservedMicros - release, ...(t.item === "company" && stored.provisional !== undefined ? { provisionalMicros: (row.provisionalMicros ?? 0) + provisionalDelta } : {}), committed: row.committed + delta, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: row.overrun || latched, ...(latched ? { overrunOwner: "" } : {}) });
     }
     this.#latch(r, stored.routeClass, false, r.project);
@@ -557,13 +576,12 @@ export class InMemoryMeter implements Meter {
         const row = this.#row(target, call);
         if (row.company !== call.cid || ![row.spentMicros + deltaMicros, row.committed + deltaMicros, row.estimatedMicros + estimatedDelta].every((value) => whole(value) && value < Number.MAX_SAFE_INTEGER) || row.estimatedMicros + estimatedDelta > row.spentMicros + deltaMicros) return { status: "busy" };
       }
-      const capFor = { task: input.caps.task, person: input.caps.personMonth, project: input.caps.projectMonth, upkeep: input.caps.upkeepMonth, company: input.caps.companyMonth };
       for (const target of ledger.targets) {
         const row = this.#row(target, call); const spentMicros = row.spentMicros + deltaMicros; // The upkeep row's cap is not in the corrections' caps (they carry no origin): the one stored with the hold applies.
-        const cap = target.combined === true ? input.caps.combinedCompanyMonth : target.item === "upkeep" ? capFor.upkeep ?? target.cap : capFor[target.item];
+        const cap = correctionCapOf(target, input.caps);
         if (deltaMicros > 0 && cap !== undefined && row.committed + deltaMicros > cap) capExceeded = true;
         // A spend-first call's correction moves the money but never the latch: a late upward correction must not stop a row the admin has since raised the limit of.
-        const limit = latchCap(ledger.fit, cap);
+        const limit = latchCap(ledger.fit, latchableCap(target.item, cap));
         this.#store(target).set(target.key, { ...row, spentMicros, committed: row.committed + deltaMicros, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: limit === undefined ? row.overrun : (row.overrun && row.overrunOwner !== input.callKey) || spentMicros > limit, ...(limit !== undefined && spentMicros > limit && !row.overrun ? { overrunOwner: input.callKey } : {}) });
       }
     }
@@ -573,9 +591,9 @@ export class InMemoryMeter implements Meter {
   }
   /** The billable lines of this company's settled calls (DEC 240b), oldest first. */
   billedCalls(iss: string, cid: string): BilledCall[] { return [...this.#billed.values()].filter((c) => c.iss === iss && c.cid === cid).map((c) => structuredClone(c)); }
-  async read(scope: MeterScope, options?: { upkeep?: true }): Promise<readonly MeterRow[]> {
+  async read(scope: MeterScope, options?: { upkeep?: true; allowance?: true }): Promise<readonly MeterRow[]> {
     if (!validScope(scope)) throw new Error("meter unavailable");
-    return targets(scope, { task: 0, projectMonth: 0, ...(options?.upkeep === true ? { upkeepMonth: 0 } : {}) }, this.#month()).map((t) => ({ ...this.#row(t, scope) }));
+    return targets(scope, { task: 0, projectMonth: 0, ...(options?.upkeep === true ? { upkeepMonth: 0 } : {}), ...(options?.allowance === true ? { rovaraAllowance: 0 } : {}) }, this.#month(), false, this.combinedCompany).map((t) => ({ ...this.#row(t, scope) }));
   }
 }
 /** Adapter-neutral executable contract. No test runner dependency; adapters must also run conflict-injection proofs. */

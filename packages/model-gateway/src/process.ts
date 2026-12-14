@@ -8,7 +8,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import type { AddressInfo } from "node:net";
 import { credentialsFromEnvironment, type CredentialSource } from "./aws.js";
 import type { CapsSource } from "./caps.js";
-import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyLessonsSwitch, CompanyUpkeepLimits, StaticBudgetCaps, type StaticBudgetCapsConfig } from "./company-caps.js";
+import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyRovaraAllowance, allowanceSettings, type AllowanceFallback, CompanyLessonsSwitch, CompanyUpkeepLimits, StaticBudgetCaps, type StaticBudgetCapsConfig } from "./company-caps.js";
 import type { UpkeepLimits } from "./upkeep-cap.js";
 import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions, type LessonsSwitch } from "./learning-route.js";
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
@@ -119,6 +119,8 @@ export interface ServeConfig {
   agentModelsDisabled?: ReadonlySet<string>;
   /** DEC 254zzz96 (2): publish list prices on the offered list. Absent: off. */
   offeredPrices?: true;
+  /** AI-ALLOWANCE 1214: the rule for a company with no allowance item (company-caps.ts AllowanceFallback). Absent: the default ($50 from GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT). */
+  allowanceFallback?: AllowanceFallback;
 }
 /** Bring your own Bedrock (DEC 238): Rovara's broker role and the KMS HMAC key the companies' external ids come from. */
 export interface BedrockByoConfig { brokerRoleArn: string; externalIdKeyArn: string }
@@ -328,6 +330,8 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     if (!standalone && agentKeys !== "company") throw new GatewayConfigError(GATEWAY_ENV.agentKeys);
     try { aiSourceKinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
   }
+  // AI-ALLOWANCE 1214: the rule for a company with no allowance item (fail closed), only where the Cloud Companies table is read. A setting that does not read is refused by name.
+  const allowance = allowanceSettings(env, standalone, (name) => new GatewayConfigError(name));
   // Every table distinct: no two meters, stores or the stage table may share rows.
   const all = [tables.meter, tables.ledger, tables.markers, tables.prices, ...(tables.companies === undefined ? [] : [tables.companies]), ...(tables.records === undefined ? [] : [tables.records]), ...(product === undefined ? [] : [product.keysTable, product.meter, product.ledger, product.markers, product.stages]), ...(learning === undefined ? [] : [learning.meter, learning.ledger, learning.markers]), ...(answers === undefined ? [] : [answers.meter, answers.ledger, answers.markers])];
   if (new Set(all).size !== all.length) throw new GatewayConfigError(product === undefined ? GATEWAY_ENV.meterTable : learning === undefined ? GATEWAY_ENV.productMeterTable : answers === undefined ? GATEWAY_ENV.learningMeterTable : GATEWAY_ENV.answersMeterTable);
@@ -348,6 +352,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     ...(agentModelsDisabled === undefined ? {} : { agentModelsDisabled }),
     ...(aiSourceKinds === undefined ? {} : { aiSourceKinds }),
     ...(pricesSetting === "on" ? { offeredPrices: true as const } : {}),
+    ...allowance,
   };
 }
 
@@ -693,7 +698,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const reachableDenied: { hook?: ModelDenied | undefined } = {};
   const handlerDeps: GatewayDependencies = {
     catalog: catalogLive, modelUse: new DynamoModelUse(db, config.tables.prices, now),
-    ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now) }),
+    ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now), rovaraAllowance: new CompanyRovaraAllowance(db, config.tables.companies!, config.allowanceFallback) }),
     // Only the route's admitted, revision-bound source can produce a receipt. Older adapters
     // without that evidence keep legacy provisional settlement; nothing is inferred from a token.
     chargeReceipts: { source: (_claims, _model, resolved) => resolved },

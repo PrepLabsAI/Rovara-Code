@@ -98,7 +98,7 @@ async function boundedText(response: Response): Promise<string> {
 }
 
 /** What the gateway's pause reason means here: no provider is "not set up", a source an admin can fix keeps its own reason (the words say what to change), anything else is a limit (`paused`). */
-const FIXABLE_PAUSES: readonly string[] = ["source_unsupported", "byo_model", "byo_refused"];
+const FIXABLE_PAUSES: readonly string[] = ["source_unsupported", "byo_model", "byo_refused", "allowance_used"];
 const pauseRefusalOf = (why: string | null): AnswersGatewayRefusal => why === "no_provider" ? "not_set_up" : why !== null && FIXABLE_PAUSES.includes(why) ? why as AnswersGatewayRefusal : "paused";
 const parse = (text: string): unknown => { try { return JSON.parse(text) as unknown; } catch { return undefined; } };
 const whole = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

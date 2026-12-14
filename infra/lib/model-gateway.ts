@@ -304,6 +304,8 @@ export const MODEL_GATEWAY_ENV = {
   rovaraAiSourceId: "GATEWAY_ROVARA_AI_SOURCE_ID",
   rovaraAiModels: "GATEWAY_ROVARA_AI_MODELS",
   rovaraAiExempt: "GATEWAY_ROVARA_AI_EXEMPT",
+  rovaraAllowanceSince: "GATEWAY_ROVARA_AI_ALLOWANCE_SINCE",
+  rovaraAllowanceDefaultUsd: "GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_USD",
   agentModelsDisabled: "GATEWAY_AGENT_MODELS_DISABLED",
   rovaraAiModelsMax: "GATEWAY_ROVARA_AI_MODELS_MAX",
   catalogSources: "GATEWAY_CATALOG_SOURCES",

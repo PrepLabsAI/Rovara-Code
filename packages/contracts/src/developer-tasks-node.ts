@@ -157,8 +157,10 @@ export const BUDGET_EXHAUSTED_FAILURE_MESSAGE = "Stopped: the AI budget for this
  * own day limit. W-STOP adds `upkeep` (nightly upkeep's own monthly limit, the gateway's `Upkeep=` refusal) and `project_task` (the project's per-task limit, which lowers the task cap: the broker's own stop, worded the same
  * when a start is refused and when a run is stopped). Fixed words only, so a customer can tell which limit and what to do, never a figure of ours.
  */
-export const BUDGET_LIMIT_KINDS = ["task", "project", "org", "member", "company_day", "upkeep", "project_task", "planning", "keep_going"] as const;
+export const BUDGET_LIMIT_KINDS = ["task", "project", "org", "member", "company_day", "upkeep", "project_task", "planning", "keep_going", "rovara_allowance"] as const;
 export type BudgetLimitKind = typeof BUDGET_LIMIT_KINDS[number];
+/** AI-ALLOWANCE 1214: what a task paused at the company's used-up Rovara AI allowance says on the task page, Today, Slack and Linear. */
+export const ROVARA_AI_ALLOWANCE_STOP_WORDS = "Stopped: your company has used its Rovara AI allowance. The work so far is kept. Connect your own AI key in Admin, Models and spending, then choose Continue to resume.";
 /** The project's per-task limit, in one sentence for the start's refusal and the run's stop alike (the words the start's refusal has always had). */
 export const PROJECT_TASK_CAP_WORDS = "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.";
 const BUDGET_LIMIT_WORDS: Readonly<Record<BudgetLimitKind, string>> = {
@@ -175,6 +177,8 @@ const BUDGET_LIMIT_WORDS: Readonly<Record<BudgetLimitKind, string>> = {
   keep_going: "Stopped: this task reached its spending limit. Open the decision \"Keep going?\" to add more, or close the task.",
   // Kept so a task stopped before the one ceiling replaced the planning allowance still reads: the same decision answers it.
   planning: "Stopped: planning needs more than expected. Open the decision \"Keep going?\" to allow more, or close the task.",
+  // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up (the gateway's `allowance` row). A pause, not a failure: the work is kept, and once the company's own AI key is connected the task continues on it.
+  rovara_allowance: ROVARA_AI_ALLOWANCE_STOP_WORDS,
 };
 const isBudgetLimitKind = (value: unknown): value is BudgetLimitKind => typeof value === "string" && (BUDGET_LIMIT_KINDS as readonly string[]).includes(value);
 /** The words a run stopped at `limit` ends with; any other scope (an agent's, a chain's, a testing allowance) or none: the generic words. */

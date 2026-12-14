@@ -1,4 +1,5 @@
 import type { CatalogEndpointModel } from "./endpoint-source.js";
+import { ROVARA_AI_ALLOWANCE_USED_MESSAGE } from "./rovara-ai-stop.js";
 // The learning call class (DEC 226): lessons' learning calls (the reflector, the curator's judge, the outcome judge) on the
 // company's selected source: its connected provider account, or company-billed Rovara AI (DEC 254zzz312).
 //
@@ -59,7 +60,7 @@ const PRODUCT_PREFIX_OF: Readonly<Record<"gemini" | "vertex", string>> = { gemin
 /** DEC 226: $20 a month per company, in micro-dollars: the learning month when the company's settings carry no learning cap of their own. */
 export const LEARNING_DEFAULT_MONTH_MICROS = 20_000_000;
 export const LEARNING_PAUSE_HEADER = "x-rovara-lessons-pause";
-export const LEARNING_PAUSE_REASONS = ["lessons_off", "no_provider", "monthly_limit", "no_budget", "cost_too_high"] as const;
+export const LEARNING_PAUSE_REASONS = ["lessons_off", "no_provider", "monthly_limit", "no_budget", "cost_too_high", "allowance_used"] as const;
 export type LearningPauseReason = typeof LEARNING_PAUSE_REASONS[number];
 export const LEARNING_PAUSE_MESSAGES: Readonly<Record<LearningPauseReason, string>> = Object.freeze({
   lessons_off: "Lessons are switched off for this company, so no learning call is made.",
@@ -67,8 +68,10 @@ export const LEARNING_PAUSE_MESSAGES: Readonly<Record<LearningPauseReason, strin
   monthly_limit: "The company's monthly learning limit is used up, so lessons are paused until next month.",
   no_budget: "The company's monthly budget has no room for learning calls, so lessons are paused.",
   cost_too_high: "One learning call of this size cannot fit the company's monthly learning limit.",
+  // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up (the call was on Rovara's AI): not a monthly limit, and next month does not bring it back.
+  allowance_used: "Rovara AI allowance used. Lessons are paused until a company admin connects your own AI key.",
 });
-const STATUS: Readonly<Record<LearningPauseReason, number>> = { lessons_off: 403, no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422 };
+const STATUS: Readonly<Record<LearningPauseReason, number>> = { lessons_off: 403, no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422, allowance_used: 422 };
 /**
  * Pause reasons only the answers purpose has (it can run on the company's own Bedrock, and says what to fix): `source_unsupported` (the company's first "Use AI from" source is one answers cannot serve),
  * `byo_model` (its own Bedrock connection does not carry the answers model, or AWS has not enabled it) and `byo_refused` (AWS refused Rovara's use of its role). The learning purpose reads each as `no_provider`.
@@ -99,7 +102,7 @@ export interface CompanyKeyFlavor {
   readonly clientBasePath?: boolean;
 }
 /** The default refusal words per meter row (unused in practice: `capRefusal` answers every permanent cap refusal). */
-const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text });
+const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text, allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE });
 export const LEARNING_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "learning", pathPrefix: LEARNING_PATH_PREFIX, paused: (reason: RoutePauseReason) => learningPaused((ANSWERS_ONLY_PAUSE_REASONS as readonly string[]).includes(reason) ? "no_provider" : reason as LearningPauseReason) });
 
 /** The company's lessons switch. `true` only when it is on; a read that fails throws (the call answers 503). */
@@ -330,6 +333,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           return validCaps(caps) ? caps : paused("no_budget");
         },
         async capRefusal(refused, scope, caps, estimateMicros) {
+          // AI-ALLOWANCE 1214: the one-time Rovara AI allowance row refused it: its own words, never "monthly limit".
+          if (refused.item === "allowance") return paused("allowance_used");
           const month = caps.companyMonth ?? 0;
           // A learning cap of zero (the company switched learning spend off in its budgets) has no room for any call: not "too big".
           if (month === 0) return paused("no_budget");

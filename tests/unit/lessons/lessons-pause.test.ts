@@ -42,8 +42,8 @@ function deps(model: PipelineModel, over: Partial<ReflectDeps> = {}) {
 const one = () => subject([memberSpan("Use withRetry for retries in api.")]);
 
 describe("every code has its one line, and the scope it belongs to", () => {
-  it("each code has fixed words that start with 'Lessons paused', and only the monthly limit is the company's", () => {
-    for (const code of LESSONS_PAUSE_CODES) { expect(lessonsPauseText(code)).toMatch(/^Lessons paused: /u); expect(pauseScopeOf(code)).toBe(code === "monthly_limit" ? "company" : "project"); }
+  it("each code has fixed words that start with 'Lessons paused', and only the monthly limit and the used-up Rovara AI allowance are the company's", () => {
+    for (const code of LESSONS_PAUSE_CODES) { expect(lessonsPauseText(code)).toMatch(/^Lessons paused: /u); expect(pauseScopeOf(code)).toBe(code === "monthly_limit" || code === "allowance_used" ? "company" : "project"); }
     expect(lessonsPauseText("monthly_limit")).toBe("Lessons paused: monthly learning limit reached");
     expect(lessonsPauseText("something_new")).toBe("Lessons paused");
   });

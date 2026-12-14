@@ -859,6 +859,12 @@ async function delegatePostPrepareEnd(deps: TaskFlowDeps, task: TaskRecord, oper
   return false;
 }
 
+/**
+ * The stop a failed planning or reading step pauses with: the task's own limit (the "Keep going?" card), or AI-ALLOWANCE 1214's used-up Rovara AI allowance, whose own words and stop are kept so every surface says the
+ * allowance is used up and links to where the company's own key is connected. Any other end has none.
+ */
+const pauseStopOf = (stop: Stop | undefined): Stop | undefined => keepGoingStopOf(stop) ?? (stop?.limit === "rovara_allowance" ? { limit: "rovara_allowance" } : undefined);
+
 async function handleWorkflowStepFailure(
   deps: TaskFlowDeps,
   task: TaskRecord,
@@ -872,7 +878,7 @@ async function handleWorkflowStepFailure(
   const reapproval = isReapprovalStop(ended.error);
   const detail = ended.error === undefined ? "" : `: ${customerErrorWords(ended.error)}`;
   // A run that hit the task's limit waits on the "Keep going?" card: its words name the card, and the stop is typed so the task view can tell.
-  const keepGoing = reapproval ? undefined : keepGoingStopOf(ended.stop);
+  const keepGoing = reapproval ? undefined : pauseStopOf(ended.stop);
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);

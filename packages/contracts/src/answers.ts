@@ -112,6 +112,8 @@ export const ANSWER_WORDS = {
   sourceUnsupported: "Answers can't run on your company's first AI source yet. A company admin can choose Rovara's AI, Anthropic or Bedrock under Use AI from.",
   byoModel: "Your company's Bedrock doesn't have the model answers use. A company admin can add it to the connection and enable it in AWS.",
   byoRefused: "AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in settings.",
+  /** AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up (the gateway's `answers_paused` with `allowance_used`): not a monthly pause. */
+  allowanceUsed: "Rovara AI allowance used. A company admin can connect your own AI key in Admin, Models and spending.",
   /** The company's monthly answers limit or budget has no room (the gateway's `answers_paused`), or one answer cannot fit it. */
   paused: "Answers are paused for this month.",
   badRequest: "An answer needs a request ID and a question of 1 to 1,000 characters.",

@@ -38,7 +38,8 @@ export interface LessonsPauseStore {
 }
 
 /** Which scope a reason belongs to: the monthly limit is the company's; the rest follow from the project's own providers, models and budgets. */
-export const pauseScopeOf = (code: LessonsPauseCode): "project" | "company" => (code === "monthly_limit" ? "company" : "project");
+/** The monthly limit and the one-time Rovara AI allowance (AI-ALLOWANCE 1214) are the company's; the rest follow from the project's own providers, models and budgets. */
+export const pauseScopeOf = (code: LessonsPauseCode): "project" | "company" => (code === "monthly_limit" || code === "allowance_used" ? "company" : "project");
 
 const SK = "LESSONSET#PAUSED";
 const FAILS_SK = "LESSONSET#FAILS";

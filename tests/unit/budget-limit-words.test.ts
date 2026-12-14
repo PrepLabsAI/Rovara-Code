@@ -19,6 +19,8 @@ const WORDS = {
   // The task reached its limit: the words name the decision card (never Spending limits, never a figure), and "planning" is the same card for a task stopped before the one ceiling.
   keep_going: "Stopped: this task reached its spending limit. Open the decision \"Keep going?\" to add more, or close the task.",
   planning: "Stopped: planning needs more than expected. Open the decision \"Keep going?\" to allow more, or close the task.",
+  // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up: the work is kept, and the company's own AI key continues it.
+  rovara_allowance: "Stopped: your company has used its Rovara AI allowance. The work so far is kept. Connect your own AI key in Admin, Models and spending, then choose Continue to resume.",
 } as const;
 
 describe("the words a spent limit ends a run with", () => {
