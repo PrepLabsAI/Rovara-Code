@@ -113,8 +113,9 @@ type Log = (entry: Record<string, unknown>) => void;
 /** What a row's last pass could not finish, kept on its recovery row for whoever looks: the pull request's files were not all read from the code host, or its feedback was not collected. Cleared by a pass that finished. */
 type ReadState = "github_read_incomplete" | "feedback_incomplete";
 /** A due row of the recovery index, as one sweep reads it. */
-interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** Why the last pass failed (`PassFailureClass`), while the row has not been read since: a pass that timed out is given the whole window next. */ lastFailure?: string; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean; /** The time the last read said to look again (a wait whose end gives the answer: "is there CI here"), when that set its due time. */ recheckAt?: number }
-interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState }
+interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** Why the last pass failed (`PassFailureClass`), while the row has not been read since: a pass that timed out is given the whole window next. */ lastFailure?: string; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean; /** The time the last read said the answer changes by itself (the end of the wait that settles "is there CI here"): the row is fresh once it has come. */ recheckAt?: number }
+/** `recheckAt`: the time the reconcile named for the answer to change by itself (the end of the "is there CI here" wait), kept apart from the result's `nextAt`, which an unfinished feedback read shortens to one poll. */
+interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; recheckAt?: number }
 /**
  * The failed attempts that count against a row in the order. A row whose last read was cut off by the pass's own allowance (`pass_allowance`: the claim `claimRow` writes before a read, left in place when the pass ran out)
  * did not fail on its own: the rows before it in the same pass spent the pass (beta 2026-12-13: 56 of 94 rows held that mark, among them every new pull request, and sorted behind 38 old quiet rows, so a new pull request was read
@@ -135,6 +136,8 @@ const dueOrder = (left: DueRow, right: DueRow): number => penaltyOf(left) - pena
 export const OVERDUE_FIRST_MS = 3 * TRACKING_POLL_MS;
 /** The most fresh rows (`isFresh`) a pass puts before every other row. */
 export const FRESH_FIRST_MAX = 2;
+/** Every this many polls a healthy overdue row gives its slot (the second of the pass) to a second fresh row, while two or more rows are fresh (`orderDue`). */
+export const AGED_YIELD_EVERY = 2;
 /**
  * A row with something new to read, not failing on its own: never read yet (a pull request just opened); woken after its last read (a webhook: CI finished, a push, a review; a person's Merge); or due at the time its last
  * read named (`recheckAt`: the end of the wait that settles "is there CI here"). A pass reads only two or three rows (`ROW_MIN_MS`) and an install has many more open pull requests that wait for a person (beta 2026-12-13: 89 due
@@ -142,7 +145,22 @@ export const FRESH_FIRST_MAX = 2;
  * one read (the read moves `lastAttemptAt` past the event), and at most `FRESH_FIRST_MAX` go first a pass. A row that merely changed on its last read is not fresh: busy rows due every minute would then take every slot and starve
  * the overdue one (prod 2026-12-10).
  */
-const isFresh = (row: DueRow): boolean => penaltyOf(row) === 0 && (row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || (row.recheckAt ?? 0) > row.lastAttemptAt);
+const recheckDue = (row: DueRow, at: number): boolean => row.recheckAt !== undefined && row.recheckAt > row.lastAttemptAt && row.recheckAt <= at;
+const isFresh = (row: DueRow, at: number): boolean => penaltyOf(row) === 0 && (row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheckDue(row, at));
+/** The time a reconcile named for its answer to change by itself, as a row outcome's field. */
+const namedRecheck = (reconciled: MergeRecoveryResult): { recheckAt?: number } => (reconciled.kind === "OBSERVED" && reconciled.nextAt !== undefined ? { recheckAt: reconciled.nextAt } : {});
+/** The end of a wait the reconcile named (`named`), kept on the row: never before the row's own next poll. Undefined when none was named or it has passed. */
+const recheckOf = (named: number | undefined, at: number, pollMs: number): number | undefined => (named !== undefined && named > at ? Math.max(at + pollMs, named) : undefined);
+/**
+ * Since when a fresh row has had something new to read: the earliest of its wake (after its last read) and the end of its wait (`recheckAt`, once come), or, never read, the time it was made due. Fresh rows are read
+ * in this order, first come first read (web 2026-12-14). They were ordered by the time of their LAST read, so a row whose "is there CI here" wait had ended went behind every row woken later whose last read was older (old
+ * pull requests woken by CI events), and with one fresh row read a pass under load it waited until no row was fresh at all: 22 to 25 minutes on beta.
+ */
+const freshSince = (row: DueRow, at: number): number => {
+  if (row.lastAttemptAt === 0) return row.nextAttemptAt;
+  const woken = row.lastHintAt > row.lastAttemptAt ? row.lastHintAt : at;
+  return recheckDue(row, at) ? Math.min(woken, row.recheckAt!) : woken;
+};
 /**
  * The order a pass reads its rows in. First a row whose changed files were not read from the code host (its tier is owed: the description says "not tested" until it is read), at most `VERIFY_OWED_FIRST_MAX` of them, however
  * many failed attempts it has (beta 2026-12-08: a failed read sorted behind every row with fewer attempts and eight rows were deferred every pass, so it was never read again). Then the fresh rows (`isFresh`), at most
@@ -152,15 +170,20 @@ const isFresh = (row: DueRow): boolean => penaltyOf(row) === 0 && (row.lastAttem
 const orderDue = (rows: readonly DueRow[], at: number): DueRow[] => {
   const ordered = [...rows].sort(dueOrder);
   const owed = ordered.filter((row) => row.verifyOwed).slice(0, VERIFY_OWED_FIRST_MAX);
-  const fresh = ordered.filter((row) => isFresh(row) && !owed.includes(row)).slice(0, FRESH_FIRST_MAX);
+  const fresh = ordered.filter((row) => isFresh(row, at) && !owed.includes(row)).sort((left, right) => freshSince(left, at) - freshSince(right, at) || dueOrder(left, right)).slice(0, FRESH_FIRST_MAX);
   const first = [...owed, ...fresh];
   // The longest overdue of the others (the first in fairness order among equals), only when it is past the bound.
   const oldest = ordered.filter((row) => !first.includes(row)).reduce<DueRow | undefined>((best, row) => (best === undefined || row.nextAttemptAt < best.nextAttemptAt ? row : best), undefined);
   const aged = oldest !== undefined && at - oldest.nextAttemptAt > OVERDUE_FIRST_MS ? [oldest] : [];
   // The overdue row is SECOND (after one owed or fresh row), never behind all of them: a pass reads two rows on prod, and rows woken after every read (a busy repository's CI events) or a feedback read that keeps asking
-  // for one more poll are fresh every pass, so behind two fresh rows the overdue one would never be read (prod 2026-12-10).
-  return [...first.slice(0, 1), ...aged, ...first.slice(1), ...ordered.filter((row) => !first.includes(row) && !aged.includes(row))];
+  // for one more poll are fresh every pass, so behind two fresh rows the overdue one would never be read (prod 2026-12-10). A failing overdue row keeps that place every pass. A healthy one (a pull request that waits for a
+  // person: a webhook wakes it when anything happens) gives it to the second fresh row every other poll while two or more are fresh, so a burst of new pull requests and finished CI is read at two rows a pass, not one (web 2026-12-14).
+  const lead = agedGoesSecond(aged[0], first.length, at) ? 1 : first.length;
+  return [...first.slice(0, lead), ...aged, ...first.slice(lead), ...ordered.filter((row) => !first.includes(row) && !aged.includes(row))];
 };
+/** Whether the overdue row takes the second place of the pass: always when it is failing or fewer than two rows go first; a healthy one gives it away every `AGED_YIELD_EVERY` polls. */
+const agedGoesSecond = (aged: DueRow | undefined, firstCount: number, at: number): boolean =>
+  aged !== undefined && (aged.attempts > 0 || firstCount < 2 || Math.floor(at / TRACKING_POLL_MS) % AGED_YIELD_EVERY !== 0);
 
 // ---- the session timeline and the milestone hook
 
@@ -649,14 +672,16 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
 
   /** What a finished row writes back: the wait for the next pass and the row's read state. Every outcome moves `lastAttemptAt`; a failed pass advances `attempts`. */
-  const settleFields = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number): Record<string, number | string> => {
+  const settleFields = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number, named?: number): Record<string, number | string> => {
     if (result.kind === "OBSERVED") {
       // Quiet rows wait longer (60 s, doubling to the cap); anything that changed, or a hint of the pass that says when the answer will, starts again.
       const quiet = changed ? 0 : row.quiet + 1;
       const wait = Math.min(quietMaxMs, pollMs * 2 ** Math.min(quiet, 10));
       const hinted = result.nextAt === undefined ? at + wait : Math.min(at + wait, Math.max(at + pollMs, result.nextAt));
-      // The read named when to look again and that is when it is due: kept, so the row is read first then (`isFresh`).
-      return { nextAttemptAt: hinted, attempts: 0, quiet, updatedAt: new Date(at).toISOString(), lastObservedAt: at, lastAttemptAt: at, ...(result.nextAt !== undefined && hinted < at + wait ? { recheckAt: hinted } : {}) };
+      // The read named when the answer changes by itself, and that time is kept, so the row is read first then (`isFresh`). Kept too when it is later than the row's own next poll (web 2026-12-14): a new pull request's first read
+      // CHANGES the row (quiet 0, due again in one poll), and its "is there CI here" wait (five minutes) was dropped, so at the end of the wait the row was not fresh and, with fresh rows in every pass, was not read for 22 minutes.
+      const recheckAt = recheckOf(named, at, pollMs) ?? (result.nextAt !== undefined && hinted < at + wait ? hinted : undefined);
+      return { nextAttemptAt: hinted, attempts: 0, quiet, updatedAt: new Date(at).toISOString(), lastObservedAt: at, lastAttemptAt: at, ...(recheckAt === undefined ? {} : { recheckAt }) };
     }
     const attempts = row.attempts + 1;
     return { nextAttemptAt: Math.max(result.retryAt, at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at };
@@ -675,7 +700,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     }
   };
 
-  const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }): Promise<void> => {
+  const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number): Promise<void> => {
     const key = recoveryRowKey(row.taskId);
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more passes. The row goes; the task's history stays on the task.
@@ -686,7 +711,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // A failed pass says so, in fixed words: its class (never the error's own text), how many passes in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
     if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
-    const fields = settleFields(row, result, changed, at);
+    const fields = settleFields(row, result, changed, at, recheckAt);
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...("recheckAt" in values ? [] : [change.remove("recheckAt")]), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
     // A hint (a wake) that came after the pass chose this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the pass saw.
     const applied = await writeRow(row.taskId, ops(fields), when.and(when.present(), when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt))));
@@ -806,7 +831,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const reconciled = verificationResult(unverified, await inPhase(taskBudget, rowEnd, 1, (budget) => reconcileTrackingTask(deps, taskId, budget)));
     // Feedback that did not finish asks for another look in one poll; it is not a failure of the pull request's tracking (no growing wait).
     const result: MergeRecoveryResult = unfinished && reconciled.kind === "OBSERVED" ? { kind: "OBSERVED", nextAt: Math.min(now() + pollMs, reconciled.nextAt ?? Number.MAX_SAFE_INTEGER) } : reconciled;
-    return { result, ...(unverified ? { readState: "github_read_incomplete" as const } : unfinished ? { readState: "feedback_incomplete" as const } : {}) };
+    return { result, ...namedRecheck(reconciled), ...(unverified ? { readState: "github_read_incomplete" as const } : unfinished ? { readState: "feedback_incomplete" as const } : {}) };
   };
 
   const attemptRow = async (row: DueRow, taskBudget: ReadBudget, requests: number, rowEnd: number, verifyOwed = false): Promise<RowOutcome> => {
@@ -848,8 +873,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     cooldownUntil = undefined;
     rateWatch.resetAt = undefined;
     let rows: DueRow[];
+    let passAt = now();
     try {
       rows = await dueRows(deadline);
+      passAt = now();
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.read_failed", error: error instanceof Error ? error.name : "unknown" });
       return { attempted: 0 };
@@ -892,7 +919,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
           break;
         }
         // Did the pass change anything? Its tracking item's version moves whenever it wrote.
-        await settle(row, outcome.result, await trackingVersions(row.taskId) !== versionBefore, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt });
+        await settle(row, outcome.result, await trackingVersions(row.taskId) !== versionBefore, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt }, outcome.recheckAt);
         if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") break;
         if (await pauseForRateReserve()) { scan.complete = false; break; }
       }
@@ -901,7 +928,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     }
     if (reached < rows.length) { scan.complete = false; log({ component: "merge_tracking", event: "sweep.rows_deferred", deferred: rows.length - reached }); }
     // What the pass had and what it read, in counts only: a pass that reads one row of ten (beta 2026-12-13) shows as that, not only as "deferred".
-    log({ component: "merge_tracking", event: "sweep.pass", candidates: rows.length, fresh: rows.filter(isFresh).length, slots, attempted, deferred: rows.length - reached });
+    log({ component: "merge_tracking", event: "sweep.pass", candidates: rows.length, fresh: rows.filter((row) => isFresh(row, passAt)).length, slots, attempted, deferred: rows.length - reached });
     return { attempted };
   };
 
