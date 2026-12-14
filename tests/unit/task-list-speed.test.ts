@@ -452,3 +452,22 @@ describe("the detailed task list is quick for a person with many open tasks", ()
     expect(byId.get(rows[2]!.taskId)!["updatedAt"]).toBe(rows[2]!.at);
   });
 });
+
+// RR1214-4 (review): the list itself must ask the full standing for a cancelled row whose task is still open (a spending-limit stop cancels the run and leaves the task blocked, waiting on its owner), and keep the cheap finished view for a task that ended.
+describe("a cancelled row whose task is still open", () => {
+  it("is read with its full standing, never as Done: Closed; a closed task's row keeps the finished view and costs no detail reads", async () => {
+    const db = new FakeDynamoDb();
+    const open = { taskId: randomUUID(), at: stamp(1), status: "CANCELLED" }, ended = { taskId: randomUUID(), at: stamp(2), status: "CANCELLED" };
+    [open, ended].forEach((row) => seed(db, row));
+    const meta = (taskId: string) => db.get(`DEVTASK#${taskId}`, "META") as Record<string, unknown>;
+    const blocked = { revision: 3, stage: "IMPLEMENT", state: "BLOCKED", path: "QUICK" };
+    db.set({ ...meta(open.taskId), workflow: blocked });
+    db.set({ ...meta(ended.taskId), workflow: blocked, closedAt: stamp(3) });
+    const core = coreReads(db);
+    const page = await listWith(db, core.coreTasks)("?limit=50&detail=1");
+    expect(core.calls.standing).toEqual([open.taskId]);
+    const byId = new Map(page.tasks.map((task) => [task.taskId, task as { view?: unknown }]));
+    expect(byId.get(open.taskId)?.view).not.toMatchObject({ status: "done" });
+    expect(byId.get(ended.taskId)?.view).toMatchObject({ status: "done", outcome: "closed" });
+  });
+});
