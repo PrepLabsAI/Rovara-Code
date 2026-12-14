@@ -174,10 +174,15 @@ function notifierAfterRefresh(notifier: BrokerCoreServicesOptions["notifier"], s
     const session = await store.get(agentSessionKey(orgId, sessionId, "META"));
     const subject = session?.["subject"] as { kind?: unknown; taskId?: unknown } | undefined;
     if (subject?.kind !== "task" || typeof subject.taskId !== "string") return;
-    if (owedOf(await notifier.notify(subject.taskId))) {
-      await store.put({ item: { pk: owedPartition(orgId), sk: subject.taskId, entityType: "NOTIFY_OWED", orgId, taskId: subject.taskId, at: new Date(now()).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + OWED_KEPT_SECONDS } });
-    }
+    await tellNotifier(notifier, store, orgId, subject.taskId, now);
   };
+}
+
+/** The one notifier's turn for one task, and the OWED mark when something is still owed (a send failed, a place waits out its backoff): shared by the session refresh and the merge tracking's change. */
+async function tellNotifier(notifier: NonNullable<BrokerCoreServicesOptions["notifier"]>, store: TaskFlow["deps"]["store"], orgId: OrgId, taskId: string, now: () => number): Promise<void> {
+  if (owedOf(await notifier.notify(taskId))) {
+    await store.put({ item: { pk: owedPartition(orgId), sk: taskId, entityType: "NOTIFY_OWED", orgId, taskId, at: new Date(now()).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + OWED_KEPT_SECONDS } });
+  }
 }
 
 /** The notices pass's turn for the tasks the notifier still owes something to: each is told to the notifier again (it waits out its own backoff), and forgotten once nothing is owed for it or it was given up. */
@@ -292,6 +297,8 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
       ciEvidence: evalCheckEvidencePort({ store, companyId }),
       repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(recoveryStore(store, companyId)), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
+      // The merge wait ("Ready to merge", CI settled) is read from the tracking items, which change no task record: the one notifier is told of the task the moment its tracking changed, the same event the web page reads.
+      ...(options.notifier === undefined ? {} : { onChanged: (taskId: string) => tellNotifier(options.notifier!, store, companyId, taskId, now) }),
       ...(options.repository === undefined ? {} : { repository: options.repository }), ...(options.summaryCheck === undefined ? {} : { summaryCheck: options.summaryCheck }), ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     });
     return { tracking, failed: () => failedCount };

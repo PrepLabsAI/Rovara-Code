@@ -478,12 +478,11 @@ describe("the plan decided through the task action registry", () => {
   const LINEAR = { companyOf: async (tenant: string) => (tenant === "acme" ? ORG : undefined), personOf: async (_company: OrgId, userId: string) => (userId === "lin_owner" ? { personId: "dev-a" } : userId === "lin_peer" ? { personId: "dev-b" } : undefined) };
   async function ticketWorld() {
     const registry = await registryWorld("medium", undefined, undefined, { linear: LINEAR });
-    const place = (accountId: string) => ({ conversation: { channel: "linear", tenant: "acme", space: "UAT", thread: "UAT-14" }, actor: { channel: "linear", tenant: "acme", userId: accountId } });
     const door = (personId: string) => ({
-      taskActions: (_c: unknown, taskId: string, where?: unknown) => registry.routes.taskActions(registry.caller(personId), taskId, where as never),
+      taskActions: (_c: unknown, taskId: string, where?: { conversation: ConversationRef; actor: ActorRef }) => registry.routes.taskActions(registry.caller(personId), taskId, where),
       taskAction: (_c: unknown, press: unknown) => registry.routes.taskAction(registry.caller(personId), press as never),
     });
-    const comment = (text: string, accountId: string, personId: string, commentId: string) => pressFromTicketComment(door(personId) as never, {
+    const comment = (text: string, accountId: string, personId: string, commentId: string) => pressFromTicketComment(door(personId), {
       connector: "linear", tenant: "acme", accountId, taskId: registry.w.task.taskId, ticket: { key: "UAT-14", container: "UAT" }, commentId, text,
       caller: { developerId: personId, sessionId: "ticket-linear", name: personId }, taskUrl: "https://app.example/app/sessions/ses_x",
     });
@@ -496,7 +495,7 @@ describe("the plan decided through the task action registry", () => {
     expect(said, JSON.stringify(said)).toMatchObject({ outcome: "started" });
     expect((await workflowOf()).decisions.map((entry) => entry.decision)).toEqual(["APPROVE"]);
     expect(w.fake.audit.some((event) => String(event.action).startsWith("decision.") && JSON.stringify(event.details ?? {}).includes("chat-linear"))).toBe(true);
-    expect(await comment("approve", "lin_owner", "dev-a", "c1")).toMatchObject({ outcome: expect.stringMatching(/started|replayed|refused/u) });
+    expect(["started", "replayed", "refused"]).toContain((await comment("approve", "lin_owner", "dev-a", "c1")).outcome);
     expect((await workflowOf()).decisions).toHaveLength(1);
   });
 
@@ -504,7 +503,7 @@ describe("the plan decided through the task action registry", () => {
     const { comment, workflowOf } = await ticketWorld();
     expect(await comment("approve", "lin_peer", "dev-b", "c2")).toMatchObject({ outcome: "refused" });
     expect((await workflowOf()).decisions).toEqual([]);
-    expect(await comment("changes: use the shared client", "lin_owner", "dev-a", "c3")).toMatchObject({ outcome: expect.stringMatching(/done|started/u) });
+    expect(["done", "started"]).toContain((await comment("changes: use the shared client", "lin_owner", "dev-a", "c3")).outcome);
     expect((await workflowOf()).decisions.map((entry) => entry.decision)).toEqual(["REQUEST_CHANGES"]);
   });
 
