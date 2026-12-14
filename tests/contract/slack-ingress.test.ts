@@ -12,8 +12,13 @@ import {
   SLACK_CHANNEL_NOT_BOUND_NOTICE,
   SLACK_TASK_THREADS_OFF_NOTICE,
   NO_REQUEST_TO_START_NOTICE,
+  NO_REQUEST_TO_START_THREADS_OFF_NOTICE,
+  STOP_ALREADY_ENDED_NOTICE,
   STOP_CLOSED_NOTICE,
+  STOP_CLOSE_CHANGED_NOTICE,
+  STOP_CLOSE_FAILED_NOTICE,
   STOP_CLOSE_ON_WEB_NOTICE,
+  STOP_OWNER_ONLY_NOTICE,
   SlackWorkflowStartError,
   slackIngressSettings,
   validSignature,
@@ -42,7 +47,7 @@ function harness(options: {
   failCount?: number;
   failRelease?: number;
   failDecrement?: number;
-  stop?: { outcome?: "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB"; throws?: boolean };
+  stop?: { outcome?: "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB" | "CLOSE_CHANGED" | "CLOSE_FAILED" | "ALREADY_ENDED" | "OWNER_ONLY"; pageUrl?: string; throws?: boolean };
   workflowStart?: { throws?: boolean; errorCode?: string; /** The broker said the task waits in line, and why (with the holders). */ queue?: SlackQueuedNotice };
   workflowChoice?: { throws?: boolean; waiting?: boolean };
   workflowSelection?: { outcome?: WorkflowChoiceResult; throws?: boolean; errorCode?: string };
@@ -179,7 +184,8 @@ function harness(options: {
       stopTask: async (thread: unknown, userId: string) => {
         stopCalls.push({ thread, userId });
         if (options.stop?.throws) throw new Error("broker unavailable");
-        return options.stop?.outcome ?? "CANCEL_REQUESTED";
+        const outcome = options.stop?.outcome ?? "CANCEL_REQUESTED";
+        return options.stop?.pageUrl === undefined ? outcome : { outcome, pageUrl: options.stop.pageUrl };
       },
     }),
     ...(options.workflowStart === undefined ? {} : {
@@ -1118,6 +1124,44 @@ describe("the stop command (#126)", () => {
     expect(onWeb.posts.map((post) => post.text)).toEqual([STOP_CLOSE_ON_WEB_NOTICE]);
   });
 
+  it("F2: a close that failed for a reason other than permission says try again, privately, and never that only the starter can stop it", async () => {
+    const failed = harness({ stop: { outcome: "CLOSE_FAILED" } });
+    await send(failed.handler, stopMention("stop"));
+    expect(failed.ephemerals.map((entry) => [entry.user, entry.text])).toEqual([[pratik, "Couldn't close the task just now. Try again in a moment, or close it on the Rovara page."]]);
+    expect(STOP_CLOSE_FAILED_NOTICE).not.toMatch(/only the person who started/iu);
+    expect(failed.posts).toEqual([]);
+    expect(failed.queue).toEqual([]);
+  });
+
+  it("L4: a close that found the task changed says so generically, never that work was never published", async () => {
+    const changed = harness({ stop: { outcome: "CLOSE_CHANGED" } });
+    await send(changed.handler, stopMention("stop"));
+    expect(changed.posts.map((post) => post.text)).toEqual(["The task changed while closing; open it on the Rovara page to close it."]);
+    expect(STOP_CLOSE_CHANGED_NOTICE).not.toMatch(/never published/u);
+    expect(changed.queue).toEqual([]);
+  });
+
+  it("L2: a stop on a task that is already closed or stopped says so, privately, and is not the owner refusal", async () => {
+    const ended = harness({ stop: { outcome: "ALREADY_ENDED" } });
+    await send(ended.handler, stopMention("stop"));
+    expect(ended.ephemerals.map((entry) => [entry.user, entry.text])).toEqual([[pratik, STOP_ALREADY_ENDED_NOTICE]]);
+    expect(STOP_ALREADY_ENDED_NOTICE).toMatch(/already closed or stopped/u);
+    expect(ended.posts).toEqual([]);
+    expect(ended.queue).toEqual([]);
+  });
+
+  it("L3: a person who may not close a waiting task is told only its owner can, with the task's page, and never that a stop is coming", async () => {
+    const linked = harness({ stop: { outcome: "OWNER_ONLY", pageUrl: "https://app.example.com/app/sessions/abc" } });
+    await send(linked.handler, stopMention("stop"));
+    expect(linked.ephemerals.map((entry) => [entry.user, entry.text])).toEqual([[pratik, `${STOP_OWNER_ONLY_NOTICE} Open it on the Rovara page: https://app.example.com/app/sessions/abc`]]);
+    expect(linked.posts).toEqual([]);
+    const bare = harness({ stop: { outcome: "OWNER_ONLY" } });
+    await send(bare.handler, stopMention("stop"));
+    expect(bare.ephemerals.map((entry) => entry.text)).toEqual([`${STOP_OWNER_ONLY_NOTICE} Open it on the Rovara page.`]);
+    expect(STOP_OWNER_ONLY_NOTICE).toMatch(/only the task's owner can close a task that is waiting/iu);
+    for (const text of [...linked.ephemerals, ...bare.ephemerals].map((entry) => entry.text)) expect(text).not.toMatch(/stopping|reply here/iu);
+  });
+
   it("RR1214-3: a stop in a task's own thread that closed the waiting task is answered there, never silent", async () => {
     const threads = { "1695500000.000001": { mode: "continue" as const, taskId: "11111111-1111-4111-8111-111111111111", workflowThread: true as const } };
     const h = harness({ shared: { threads }, threadNote: {}, stop: { outcome: "CLOSED" } });
@@ -1128,11 +1172,19 @@ describe("the stop command (#126)", () => {
 
   it("RR1214-2: quick, full or start alone in a thread where nothing waits is answered with how to start a task, never dropped or sent to chat", async () => {
     for (const [index, word] of ["full", "quick", "start", "Full please"].entries()) {
-      const h = harness();
+      const h = harness({ shared: { threads: {} }, workflowStart: {}, workflowChoice: {}, workflowSelection: {} });
       expect((await send(h.handler, signedEvent(mention({ eventId: `EvWord000${String(index)}`, event: { thread_ts: "1695500000.000001", ts: `1695500003.00000${String(index)}`, text: `<@${bot}> ${word}` } })))).status).toBe(200);
       expect(h.posts.map((post) => post.text)).toEqual([NO_REQUEST_TO_START_NOTICE]);
       expect(h.queue).toEqual([]);
     }
+    // L5: the reply does not claim the message was a question, and where Slack task threads are off it does not suggest a start that would do nothing.
+    expect(NO_REQUEST_TO_START_NOTICE).not.toMatch(/question/iu);
+    const off = harness();
+    await send(off.handler, signedEvent(mention({ eventId: "EvWordOff01", event: { thread_ts: "1695500000.000001", ts: "1695500003.100001", text: `<@${bot}> full` } })));
+    expect(off.posts.map((post) => post.text)).toEqual([NO_REQUEST_TO_START_THREADS_OFF_NOTICE]);
+    expect(NO_REQUEST_TO_START_THREADS_OFF_NOTICE).toContain(SLACK_TASK_THREADS_OFF_NOTICE);
+    expect(NO_REQUEST_TO_START_THREADS_OFF_NOTICE).not.toContain("@Rovara full:");
+    expect(NO_REQUEST_TO_START_THREADS_OFF_NOTICE).not.toMatch(/question/iu);
     // A real request that merely starts with the word is still a request.
     const request = harness();
     await send(request.handler, signedEvent(mention({ eventId: "EvWord0009", event: { thread_ts: "1695500000.000001", ts: "1695500003.000009", text: `<@${bot}> full export of the orders table please` } })));
@@ -1703,6 +1755,9 @@ describe("the broker adapters for thread replies (no 500 for an expected refusal
     const thread = { teamId: team, channelId: channel, threadTs: "1695500000.000001" };
     expect(await stopTaskThroughBroker(answering(200, { outcome: "NOT_OWNER" }), thread, "U0TEAMMATE1")).toBe("NOT_OWNER");
     expect(await stopTaskThroughBroker(answering(200, { outcome: "CANCEL_REQUESTED", targetOperationId: "x" }), thread, pratik)).toBe("CANCEL_REQUESTED");
+    for (const outcome of ["CLOSED", "CLOSE_ON_WEB", "CLOSE_CHANGED", "CLOSE_FAILED", "ALREADY_ENDED"]) expect(await stopTaskThroughBroker(answering(200, { outcome, taskId: "x" }), thread, pratik)).toBe(outcome);
+    expect(await stopTaskThroughBroker(answering(200, { outcome: "OWNER_ONLY", taskId: "x", pageUrl: "https://app.example.com/app/sessions/abc" }), thread, pratik)).toEqual({ outcome: "OWNER_ONLY", pageUrl: "https://app.example.com/app/sessions/abc" });
+    expect(await stopTaskThroughBroker(answering(200, { outcome: "OWNER_ONLY", taskId: "x", pageUrl: "javascript:alert(1)" }), thread, pratik)).toBe("OWNER_ONLY");
     await expect(stopTaskThroughBroker(answering(200, { outcome: "MAYBE" }), thread, pratik)).rejects.toThrow(/stop failed/);
     await expect(stopTaskThroughBroker(answering(403, { error: { code: "FORBIDDEN" } }), thread, pratik)).rejects.toThrow(/stop failed/);
   });
