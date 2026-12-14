@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { CHECKS_NOT_PASSED_REASON, GROWTH_WORDS, type ActionOffer } from "@agentx/contracts";
 import { projectTaskViewCore, stateOf, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
 import { asGatedReview, runGrownReviews, runCodeReview, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { keptReviewItems, roleReviewKeep } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { growthIsDocsOnly, growthOwedOf } from "../../packages/broker/src/core/merge/grown-owed.js";
 import { alsoApprovingOf } from "../../packages/broker/src/core/task-view/also-approving.js";
 import { isAwsConnectionVariable, localAwsServicesOf } from "../../packages/broker/src/core/test-env/test-services-group.js";
@@ -23,6 +25,18 @@ describe("S2/S4: the card matches the review's real outcome", () => {
     const result = await round(UNRATED);
     expect(result).toMatchObject({ completed: true, findings: 4, mustFix: 0 });
     expect(result.roles).toMatchObject({ code_review: { completed: true, mustFix: 0 }, security_review: { completed: true, mustFix: 0 } });
+  });
+  it("a notes-only review's role rows keep nothing to fix, so the task page never lists its notes as findings beside another review's (#2179 with #2182)", async () => {
+    const store = new MemoryDocumentStore();
+    const deps = { store, companyId: "org_test" as never, now: () => new Date("2026-12-14T12:00:00.000Z") };
+    const head = "c".repeat(40);
+    const keep = roleReviewKeep(deps, { taskId: "t1", head, level: "standard" });
+    await runGrownReviews({ call: call(FOUND), model: UNRATED, level: "standard", files: ["a.ts"], patchText: "diff", keep });
+    expect(await keptReviewItems(deps, { taskId: "t1", head, level: "standard" })).toEqual({ mustFix: 0, items: [] });
+    const fullStore = new MemoryDocumentStore();
+    const fullDeps = { ...deps, store: fullStore };
+    await runGrownReviews({ call: call(FOUND), model: FULL, level: "standard", files: ["a.ts"], patchText: "diff", keep: roleReviewKeep(fullDeps, { taskId: "t1", head, level: "standard" }) });
+    expect((await keptReviewItems(fullDeps, { taskId: "t1", head, level: "standard" })).mustFix, "a full-rated review keeps its findings").toBe(2);
   });
   it("a model rated full keeps its blocking findings (nothing is weakened)", async () => {
     expect(await round(FULL)).toMatchObject({ completed: true, findings: 4, mustFix: 2 });

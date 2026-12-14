@@ -265,8 +265,10 @@ async function roleReview(input: Parameters<typeof runGrownReviews>[0], role: Gr
   if (called.any && input.canStart?.() === false) return undefined;
   called.any = true;
   const done = await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!(role, prompt));
-  await input.keep?.put(role, done);
-  return asGatedReview(done, input.model.model, role);
+  // Kept as the gate reads it, as the round's own row is: the task page lists the kept words of each role's row (`keptReviewItems`), and a notes-only review has nothing to fix there, even beside another review's real findings.
+  const gated = asGatedReview(done, input.model.model, role);
+  await input.keep?.put(role, gated);
+  return gated;
 }
 
 /** The reviews of a grown tier (code and security) on exactly the patch given (the gate's read at the current head). Both must complete; what cannot be put to them does not complete. */
