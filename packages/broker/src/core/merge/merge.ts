@@ -38,7 +38,7 @@ import {
   type ChangeRequestStatus,
   type CodeHost,
   type CodeSettings,
-  MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofRefusal, redactText, uncheckedCount,
+  MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeGapWordsOf, mergeProofRefusal, redactText, uncheckedCount,
   type DocumentStore,
   type MergeProofStanding,
   type HostScope,
@@ -677,7 +677,7 @@ export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ reposit
 export const WEBSITE_PRESS_METHOD = "rovara-website-press";
 
 /** What a press accepted of the proof: the "Couldn't check" count and the "Not proven" count the person ticked (one tick) and the reason they typed for a failed requirement. Written into the merge's audit transaction. */
-interface ProofAcceptance { couldNotCheck: number; /** The "Not proven" requirements the same tick accepted (absent: none). */ notProven?: number | undefined; failed: number; reason?: string | undefined; /** No-CI repo: the checks that gave no verdict, as the person saw them. */ checks?: string[] | undefined }
+interface ProofAcceptance { couldNotCheck: number; /** The "Not proven" requirements the same tick accepted (absent: none). */ notProven?: number | undefined; failed: number; reason?: string | undefined; /** No-CI repo: the checks that gave no verdict, as the person saw them. */ checks?: string[] | undefined; /** The merge gate (owner 2026-12-13): the gaps the same tick accepted, in the fixed words the person read ("no requirements were written for this change", "a check gave no result", "Rovara has no proof record for this change"); empty: none. */ gaps: string[] }
 
 /**
  * The merge rules of ONE-PLAN 1210 (owner 2026-12-11): on EVERY path to a merge, a proof with "Couldn't check" or "Not proven" requirements needs the person's tick naming the count they saw (both together), and one with "Failed" requirements needs a typed reason of at least
@@ -691,11 +691,13 @@ async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: strin
   const standing = await deps.proofStanding(task).catch(() => "unreadable" as const);
   if (standing === "unreadable") throw agentXError("MERGE_NOT_READY", MERGE_PROOF_WORDS.unreadable);
   const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason });
-  if (refusal !== undefined) throw refusal.kind === "changed" ? agentXError("MERGE_NOT_READY", refusal.words) : agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" });
+  // A test review still being asked (`pending`) and a proof that changed are both "not ready" (wait, or read it again); a missing tick or reason is `needs_input`.
+  if (refusal !== undefined) throw refusal.kind === "needs_input" ? agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" }) : agentXError("MERGE_NOT_READY", refusal.words);
   if (standing === undefined || (uncheckedCount(standing) === 0 && standing.failed === 0)) return undefined;
   // The whole text is redacted, never cut first (`mergeProofRefusal` refuses a reason over the limit): a token that straddled the cut would not be found.
   const reason = standing.failed > 0 ? redactText((input.failedReason ?? "").trim()) : undefined;
-  return { couldNotCheck: standing.couldNotCheck, ...(standing.notProvenCount === undefined || standing.notProvenCount === 0 ? {} : { notProven: standing.notProvenCount }), failed: standing.failed, ...(reason === undefined ? {} : { reason }), ...(standing.uncheckedChecks === undefined ? {} : { checks: standing.uncheckedChecks }) };
+  const gaps = mergeGapWordsOf(standing);
+  return { couldNotCheck: standing.couldNotCheck, ...(standing.notProvenCount === undefined || standing.notProvenCount === 0 ? {} : { notProven: standing.notProvenCount }), failed: standing.failed, ...(reason === undefined ? {} : { reason }), ...(standing.uncheckedChecks === undefined ? {} : { checks: standing.uncheckedChecks }), gaps };
 }
 
 /** A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written. */
@@ -1014,7 +1016,7 @@ async function claimMerge(
   const proofFact = audit.proofAccepted === undefined ? [] : deps.audit.stage({
     eventId: createHash("sha256").update(`${MERGE_PROOF_ACCEPTED_AUDIT}\n${audit.occurrence}\n${pr.repositoryId}\n${String(pr.number)}${factSalt()}`).digest("hex"), companyId: task.orgId, at, actor: { type: "person", id: by },
     action: MERGE_PROOF_ACCEPTED_AUDIT, subject: { type: "task", id: task.taskId },
-    details: { acceptedUnchecked: audit.proofAccepted.couldNotCheck, ...(audit.proofAccepted.notProven === undefined ? {} : { acceptedNotProven: audit.proofAccepted.notProven }), ...(audit.proofAccepted.checks === undefined ? {} : { acceptedChecks: audit.proofAccepted.checks }), failed: audit.proofAccepted.failed, ...(audit.proofAccepted.reason === undefined ? {} : { reason: audit.proofAccepted.reason }), repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
+    details: { acceptedUnchecked: audit.proofAccepted.couldNotCheck, ...(audit.proofAccepted.notProven === undefined ? {} : { acceptedNotProven: audit.proofAccepted.notProven }), ...(audit.proofAccepted.checks === undefined ? {} : { acceptedChecks: audit.proofAccepted.checks }), ...(audit.proofAccepted.gaps.length === 0 ? {} : { acceptedGaps: audit.proofAccepted.gaps }), failed: audit.proofAccepted.failed, ...(audit.proofAccepted.reason === undefined ? {} : { reason: audit.proofAccepted.reason }), repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
   });
   const items: TransactItem[] = [
     {

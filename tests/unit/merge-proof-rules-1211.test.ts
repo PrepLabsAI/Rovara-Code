@@ -55,7 +55,7 @@ describe("a failed check needs a reason like a failed requirement (the box says 
   const failingCheck: ProofSummary = { ...EMPTY_PROOF, checks: [{ name: "unit tests", result: "fail", link: "" }] };
   it("counts the failed checks in the standing's failed, and says how many are checks", () => {
     expect(mergeProofStandingOf(failingCheck)).toEqual({ couldNotCheck: 0, failed: 1, failedChecks: 1 });
-    expect(mergeProofStandingOf(EMPTY_PROOF)).toEqual({ couldNotCheck: 0, failed: 0 });
+    expect(mergeProofStandingOf(EMPTY_PROOF)).toEqual({ couldNotCheck: 0, failed: 0, noRequirements: true });
     expect(mergeProofInputsOf(mergeProofStandingOf(failingCheck)).map((input) => input.id)).toEqual(["failed_reason"]);
     expect(mergeProofRefusal(mergeProofStandingOf(failingCheck), {})).toEqual({ kind: "needs_input", words: MERGE_PROOF_WORDS.needsReason });
     expect(mergeProofRefusal(mergeProofStandingOf(failingCheck), { failedReason: "the failing test is a known flake" })).toBeUndefined();
@@ -79,7 +79,8 @@ describe("no CI: a check that gave no verdict, tied to no requirement, asks the 
   const passing: ProofSummary["checks"][number] = { name: "Lint", result: "pass", link: "" };
   const broken: ProofSummary["checks"][number] = { name: "The test suite", result: "could_not_run", reason: "missing DATABASE_URL.", link: "", coversNoRequirement: true };
   const failingBefore: ProofSummary["checks"][number] = { name: "Type check", result: "failing_before", reason: "it fails the same way on the code before this change", link: "", coversNoRequirement: true };
-  const proofOf = (...checks: ProofSummary["checks"]): ProofSummary => ({ ...EMPTY_PROOF, checks });
+  // One proven requirement, so the only thing these proofs can ask the tick for is the check (a proof that names no requirement asks it too, the merge gate's own tests in merge-gate-1213).
+  const proofOf = (...checks: ProofSummary["checks"]): ProofSummary => ({ ...EMPTY_PROOF, requirements: [{ id: "1", text: "It works", status: "proven", state: "proven", provenBy: "test", evidence: [{ kind: "check", label: "unit test", link: "" }] }], checks });
   const merge = { action: { id: "task.merge", label: "Merge", allowed: true } };
 
   it("a broken check names itself and its reason in one line, and the tick counts it", () => {
@@ -100,20 +101,20 @@ describe("no CI: a check that gave no verdict, tied to no requirement, asks the 
     expect(mergeProofRefusal(standing, { acceptUnchecked: 2 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
     expect(mergeProofRefusal(standing, { acceptUnchecked: 4 })).toBeUndefined();
   });
-  it("a repo WITH CI is unchanged: the same proof asks nothing", () => {
+  it("a repo WITH CI: the checks are not named one by one, but every requirement proven with a check that gave no result still asks the tick (the merge gate, owner 12-13)", () => {
     const proof = proofOf(broken, failingBefore);
-    expect(mergeProofStandingOf(proof)).toEqual({ couldNotCheck: 0, failed: 0 });
-    expect(mergeProofStandingOf(proof, { noCi: false })).toEqual({ couldNotCheck: 0, failed: 0 });
-    expect(mergeApprovalOf(merge, proof, [])?.fields).toEqual([]);
+    expect(mergeProofStandingOf(proof)).toEqual({ couldNotCheck: 0, failed: 0, noResultChecks: 2 });
+    expect(mergeProofStandingOf(proof, { noCi: false })).toEqual({ couldNotCheck: 0, failed: 0, noResultChecks: 2 });
+    expect(mergeApprovalOf(merge, proof, [])?.fields).toEqual([expect.objectContaining({ id: "accept_unchecked", value: "2", label: "I accept that 2 checks gave no result" })]);
   });
-  it("a repo where every check passed asks nothing, and a check a requirement lists (not marked) is the requirement's tick, not a second one", () => {
+  it("a repo where every check passed asks nothing; a check a requirement lists (not marked) is not named, but with every requirement proven it still asks the one gap tick (the merge gate)", () => {
     expect(mergeProofStandingOf(proofOf(passing), { noCi: true })).toEqual({ couldNotCheck: 0, failed: 0 });
-    expect(mergeProofStandingOf(proofOf({ ...broken, coversNoRequirement: undefined }), { noCi: true })).toEqual({ couldNotCheck: 0, failed: 0 });
+    expect(mergeProofStandingOf(proofOf({ ...broken, coversNoRequirement: undefined }), { noCi: true })).toEqual({ couldNotCheck: 0, failed: 0, noResultChecks: 1 });
   });
-  it("the task page's merge approval carries the tick with its lines (no CI), and nothing with CI", () => {
+  it("the task page's merge approval carries the tick with its lines (no CI), and the same tick without lines with CI", () => {
     const approval = mergeApprovalOf(merge, proofOf(broken), [], { noCi: true });
     expect(approval?.fields).toEqual([expect.objectContaining({ id: "accept_unchecked", value: "1", lines: ["The test suite couldn't run (missing DATABASE_URL)."] })]);
-    expect(mergeApprovalOf(merge, proofOf(broken), [], { noCi: false })?.fields).toEqual([]);
+    expect(mergeApprovalOf(merge, proofOf(broken), [], { noCi: false })?.fields).toEqual([expect.objectContaining({ id: "accept_unchecked", value: "1", label: "I accept that a check gave no result" })]);
   });
   it("a secret in a check's reason is redacted in the line", () => {
     const standing = mergeProofStandingOf(proofOf({ ...broken, reason: "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected" }), { noCi: true });

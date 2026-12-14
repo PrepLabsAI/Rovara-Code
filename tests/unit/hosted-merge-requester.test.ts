@@ -81,7 +81,9 @@ async function world(options: { links?: readonly Link[]; approvedBy?: "approver"
   w.registry.register("approvers", "local", w.world.deps.approvers);
   const runtime = { companyId: ORG, flow: w.h.flow, ciReporting: { honest: true, ciMode: async () => "their_ci_fix" as const } } as never;
   const merges = vi.spyOn(model, "merge");
-  const shown = { expectedHeads: w.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })), risk: riskOfTask((await w.world.task()).workflow, []).level };
+  const shown = { expectedHeads: w.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })), risk: riskOfTask((await w.world.task()).workflow, []).level,
+    // This world's proof names no requirement, so Merge asks the one tick for that (the merge gate, owner 12-13); these tests are about who may merge, so the person ticks it.
+    acceptUnchecked: 1 };
   await w.world.seedTracking();
   /** A press by `presser` through the hosted route, over the hosted dependencies with the DEFAULT code settings (no settings reader: `fixedCodeSettings(DEFAULT_CODE_SETTINGS)`). */
   const press = async (presser: string = CREATOR) => {

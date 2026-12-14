@@ -245,11 +245,14 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const verdict = assertionVerdict(row.claimId, text, input);
   // The independent review of Rovara's test goes on the record with the requirement it was asked about, proven or not.
   const testReview = row.ruleVerdict?.review;
+  // The merge gate's structural signal (owner 2026-12-13): the rule says the review of Rovara's test is still being asked. The words beside it are for display; Merge reads this flag.
+  const reviewPending = row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" && row.ruleVerdict.reason === "review_not_asked";
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
     id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
     ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
+    ...(shown !== undefined && reviewPending ? { reviewPending: true as const } : {}),
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
     const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);

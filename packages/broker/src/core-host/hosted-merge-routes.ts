@@ -29,7 +29,7 @@ import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { MERGE_FAILED_REASON_MAX, type MergeProofStanding } from "@agentx/contracts";
+import { MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, type MergeProofStanding } from "@agentx/contracts";
 import { routeNotServed, errorBody,
   AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, notAllowedWords, when,
   type AuditEvent, type AuditSink, type DocumentKey, type OrgId, type OrgRole, type Principal,
@@ -210,7 +210,17 @@ async function readinessView(input: HostedMergeInput, deps: MergeDependencies, r
   // `approval` and `approvalNote` (optional; an older client ignores them): the pull request is ready only because the company's one person, its owner, needs no second approval (additive, no version bump: this row carries no schema).
   // The proof's standing is read fresh, here and at the press; a read that fails leaves it out of the answer, and the press then refuses (fail closed).
   const proof = view.ready ? await deps.proofStanding?.(task).catch(() => undefined) : undefined;
-  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown, ...(proof === undefined ? {} : { proof }) } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(state.code === undefined ? {} : { reason: state.code }), ...shown };
+  return readinessAnswerOf({ view, code: state.code, approvalWaived, shown, proof });
+}
+
+/**
+ * The answer: ready (with the proof's standing), or not ready with the core's words. Owner 2026-12-13 (the merge gate): while a test review is still being asked the merge is not ready, in the words the press itself refuses with (the door and the page read
+ * this; the core refuses the press on every route whatever they read).
+ */
+function readinessAnswerOf(input: { view: { ready: boolean; message?: string | undefined }; code: ReadinessCode | undefined; approvalWaived: typeof SOLO_OWNER_BASIS | undefined; shown: Pick<Readiness, "risk" | "heads">; proof: MergeProofStanding | undefined }): Readiness {
+  const { view, code, approvalWaived, shown, proof } = input;
+  if ((proof?.reviewPending ?? 0) > 0) return { ready: false, message: MERGE_PROOF_WORDS.reviewPending, ...shown };
+  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown, ...(proof === undefined ? {} : { proof }) } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(code === undefined ? {} : { reason: code }), ...shown };
 }
 
 /** `approval` and `approvalNote` of a ready answer: only when the second approval was waived. */

@@ -1,7 +1,7 @@
 // S1: the rest of the registry's effects: merge (irreversible, with a confirm), the answers to Understand's questions, and the People moves of the first cut (the view, and taking over a task nobody owns). Each `perform` is ONE call into
 // the function the web already uses (`pressMergeAsPerson` through the hosted merge's own checks, `answerTaskOnRequest`, the People effects), judged for the person who pressed.
 import {
-  AgentXError, IntentAnswerSchema, MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, YOUR_CALL_WORDS, agentXError, mergeProofInputsOf, type ActionBinding, type ConfirmLines, type InputField, type MergeProofStanding, type TaskActionRisk, type WorkflowSnapshot,
+  AgentXError, IntentAnswerSchema, MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, YOUR_CALL_WORDS, agentXError, mergeGapWordsOf, mergeProofInputsOf, type ActionBinding, type ConfirmLines, type InputField, type MergeProofStanding, type TaskActionRisk, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { answerTaskOnRequest } from "../../task-flow/answer-request.js";
 import type { TaskRecord } from "../../task-flow/records.js";
@@ -53,6 +53,9 @@ export async function describeMerge(env: ActionEnv, caller: ActionCaller, task: 
   return { spec: { fields: mergeFieldsOf(proof) }, confirm, bound: { heads: readiness.heads, risk: readiness.risk, ...(proof === undefined ? {} : { proof }) } };
 }
 
+/** A gap's words as a sentence of its own: its first letter up and a full stop. */
+const sentenceOf = (words: string): string => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}.`;
+
 /** What the confirm says of the proof, in fixed words: only the states that need the person's yes. */
 function proofLines(proof: MergeProofStanding | undefined): string[] {
   const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
@@ -60,6 +63,8 @@ function proofLines(proof: MergeProofStanding | undefined): string[] {
     ...(proof === undefined || proof.couldNotCheck === 0 ? [] : [`${requirements(proof.couldNotCheck)} couldn't be checked.`]),
     ...(proof?.notProvenCount === undefined || proof.notProvenCount === 0 ? [] : [`${requirements(proof.notProvenCount)} ${proof.notProvenCount === 1 ? "is" : "are"} not proven.`]),
     ...(proof?.uncheckedChecks ?? []),
+    // The merge gate: the gaps the same tick accepts, in the words the tick says, each as a sentence of its own.
+    ...mergeGapWordsOf(proof).map(sentenceOf),
     ...(proof === undefined || proof.failed - (proof.failedChecks ?? 0) <= 0 ? [] : [`${requirements(proof.failed - (proof.failedChecks ?? 0))} failed.`]),
     ...(proof?.failedChecks === undefined || proof.failedChecks <= 0 ? [] : [`${String(proof.failedChecks)} ${proof.failedChecks === 1 ? "check" : "checks"} failed.`]),
   ];
