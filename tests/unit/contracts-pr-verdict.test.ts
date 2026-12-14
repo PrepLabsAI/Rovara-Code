@@ -226,7 +226,7 @@ describe("rule V4: every service is named, and only the quiet fake is quiet", ()
     expect(line).toContain("Mailer (fake made by Rovara)");
     expect(line).toContain("Search (fake written by hand)");
     expect(line).toContain("Kafka (not available)");
-    expect(line).toContain("S3 (emulated, not real AWS)");
+    expect(line).toContain("Rovara local AWS (AWS Emulator 1.0.1222, not real AWS): S3");
     expect(line).toContain("Clock (faked by the tests themselves)");
   });
   it("a recorded fake over 90 days old, or with no date, is an item; 90 days exactly is still quiet", () => {

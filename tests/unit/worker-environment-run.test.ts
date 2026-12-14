@@ -1158,3 +1158,30 @@ describe("the app start (N3)", () => {
     expect(sent[1]).not.toHaveProperty("app");
   });
 });
+
+// EMULATOR 1213 (beta smoke, fx-aws-small): Get ready runs the tests in the setup sandbox, with no AWS account and no Rovara local AWS, so an AWS project's test fails there with the SDK's "could not load credentials" and the page
+// read as if the code were at fault. The row now says the test needs AWS and that a task's checks start Rovara local AWS; a failure for any other reason keeps its own reading.
+describe("a test that failed for want of AWS credentials says so", () => {
+  const CREDENTIALS = "CredentialsProviderError: Could not load credentials from any providers\n    at node_modules/@smithy/property-provider/dist-cjs/index.js";
+  const failsTests = ({ command }: { command: string }): number => (command === "npm test" ? 1 : 0);
+  it("the row says the test needs AWS and what a task does about it, and the failed check stays a failed check", async () => {
+    const w = await world({ exit: failsTests, printed: (command) => (command === "npm test" ? CREDENTIALS : undefined) });
+    await runEnvironmentSession(w.input);
+    const row = w.rows()[0]!;
+    expect(row).toMatchObject({ checks: [{ id: "unit", result: { status: "failed" } }] });
+    const notes = (row["notes"] as string[]).join(" ");
+    expect(notes).toContain("unit needs AWS and found no credentials here");
+    expect(notes).toContain("Rovara local AWS");
+    expect(notes).toContain("not a problem with the code");
+    // Nothing of the check's own output is kept in the note.
+    expect(notes).not.toContain("smithy");
+  });
+  it("a test that fails for another reason, or passes, gets no such note", async () => {
+    const other = await world({ exit: failsTests, printed: (command) => (command === "npm test" ? "AssertionError: expected 2 to equal 3" : undefined) });
+    await runEnvironmentSession(other.input);
+    expect((other.rows()[0]!["notes"] as string[]).join(" ")).not.toContain("needs AWS");
+    const passing = await world({ printed: () => CREDENTIALS });
+    await runEnvironmentSession(passing.input);
+    expect((passing.rows()[0]!["notes"] as string[]).join(" ")).not.toContain("needs AWS");
+  });
+});

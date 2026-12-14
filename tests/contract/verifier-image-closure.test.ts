@@ -33,7 +33,10 @@ describe("production verifier package closure", () => {
 
   it("builds and ships verifier runtime output in the worker image", () => {
     expect(base).toContain("COPY packages/verifier packages/verifier");
-    expect(base).toMatch(/npx tsc -b packages\/contracts packages\/verifier packages\/worker --pretty false/);
+    // The worker also imports the stack table (@agentx/stacks, P2): the same image builds its source and ships its folder (tests/contract/worker-image.test.ts checks every workspace the worker depends on).
+    expect(base).toMatch(/npx tsc -b packages\/contracts packages\/stacks packages\/verifier packages\/worker --pretty false/);
     expect(base).toContain("COPY --from=build /opt/agentx/packages/verifier ./packages/verifier");
+    expect(base).toContain("COPY packages/stacks packages/stacks\n");
+    expect(base).toContain("COPY --from=build /opt/agentx/packages/stacks ./packages/stacks");
   });
 });

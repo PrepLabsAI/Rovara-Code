@@ -18,7 +18,7 @@ function countingStore() {
 }
 
 describe("which records the memo keeps", () => {
-  it("keeps exactly the task record, the People list, a project grant and a workspace record", () => {
+  it("keeps exactly the task record, the People list, a project grant, a person's company membership and a workspace record", () => {
     expect(isMemoizedRecord(TASK)).toBe(true);
     expect(isMemoizedRecord(PEOPLE)).toBe(true);
     expect(isMemoizedRecord({ pk: "ORG#org_1#MEMBER#abc", sk: "PROJECT#payments" })).toBe(true);
@@ -26,7 +26,9 @@ describe("which records the memo keeps", () => {
     expect(isMemoizedRecord({ pk: "DEVTASK#t1", sk: "COMMENT#1" })).toBe(false);
     expect(isMemoizedRecord({ pk: "ORG#org_1#COST#t1", sk: "TOTAL" })).toBe(false);
     expect(isMemoizedRecord({ pk: "ORG#org_1#MEMBER#abc", sk: "META" })).toBe(false);
-    expect(isMemoizedRecord({ pk: "COMPANY_MEMBER#abc", sk: "COMPANY" })).toBe(false);
+    // U1 (the front door): a person's live company membership is read once for a request, not once for each check of each row (about 14 reads a row on beta). Any other row of that person is not kept.
+    expect(isMemoizedRecord({ pk: "COMPANY_MEMBER#abc", sk: "COMPANY" })).toBe(true);
+    expect(isMemoizedRecord({ pk: "COMPANY_MEMBER#abc", sk: "META" })).toBe(false);
   });
 });
 

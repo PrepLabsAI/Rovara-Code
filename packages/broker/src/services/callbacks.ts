@@ -73,13 +73,21 @@ export const PLAN_ARTIFACT_NAME = "plan.md";
  * rerun found a regression). The last post stands, kept under its own digest so no earlier post is overwritten; nothing in the workflow's digests names such a file, and the build step reads the
  * check report from the run's result, not from this file. Every other name is kept once (see `recordArtifact`).
  */
-export const REPLACEABLE_ARTIFACT_NAMES: ReadonlySet<string> = new Set(["checks.json"]);
+export const REPLACEABLE_ARTIFACT_NAMES: ReadonlySet<string> = new Set(["checks.json", "test-services-usage.json"]);
 /** The most posts of a replaceable name one operation may make (each is kept under its own digest). */
 export const REPLACEABLE_POSTS_MAX = 8;
+/**
+ * EMULATOR 1213 (beta smoke, `test-services.usage.save.failed` x12): the worker saves the test services' CUMULATIVE usage record after every sealed round, so each post of one operation holds other bytes. Kept once like the
+ * other names, only the first round's record was saved and every later one was refused ("already saved and cannot be replaced"). The newest post now stands. A coding run makes one round per check run, so this name takes more posts than `checks.json`.
+ */
+export const REPLACEABLE_POSTS_MAX_BY_NAME: ReadonlyMap<string, number> = new Map([["test-services-usage.json", 64]]);
 export const PLAN_MAX_BYTES = 200_000;
 const ARTIFACT_NAME = /^[A-Za-z0-9._-]{1,120}$/u;
 const EVENTS_MAX = 500;
 const EVENT_KEEP_SECONDS = 14 * 86_400;
+
+/** How many posts of a replaceable name one operation may make. */
+const replaceablePostsMax = (name: string): number => REPLACEABLE_POSTS_MAX_BY_NAME.get(name) ?? REPLACEABLE_POSTS_MAX;
 
 export const artifactObjectKey = (workspaceId: string, operationId: string, name: string): string => `workspaces/${workspaceId}/operations/${operationId}/${name}`;
 export const artifactKey = (workspace: { pk: string }, operationId: string, name: string) => ({ pk: workspace.pk, sk: `ARTIFACT#${operationId}#${name}` });
@@ -199,8 +207,9 @@ async function recordArtifact(deps: CallbackDeps, operation: OperationRecord, bo
     const replaceableKey = `${objectKey}/${sha256}`;
     const earlier = await deps.flow.store.get(key);
     const posts = (typeof earlier?.["posts"] === "number" ? earlier["posts"] : 0) + 1;
-    if (posts > REPLACEABLE_POSTS_MAX && earlier?.["sha256"] !== sha256) throw agentXError("CALLBACK_FORBIDDEN", "this file was saved too many times in one operation");
-    await deps.flow.store.put({ item: { ...key, entityType: "ARTIFACT", id, workspaceId: operation.workspaceId, operationId: operation.id, name, mediaType, objectKey: replaceableKey, sha256, bytes: bytes.byteLength, posts: Math.min(posts, REPLACEABLE_POSTS_MAX + 1), createdAt: iso(deps.flow) } });
+    const postsMax = replaceablePostsMax(name);
+    if (posts > postsMax && earlier?.["sha256"] !== sha256) throw agentXError("CALLBACK_FORBIDDEN", "this file was saved too many times in one operation");
+    await deps.flow.store.put({ item: { ...key, entityType: "ARTIFACT", id, workspaceId: operation.workspaceId, operationId: operation.id, name, mediaType, objectKey: replaceableKey, sha256, bytes: bytes.byteLength, posts: Math.min(posts, postsMax + 1), createdAt: iso(deps.flow) } });
     try {
       await deps.blobs.put(replaceableKey, bytes, { contentType: mediaType, metadata: { sha256, name }, retention: PLAN_RETENTION });
     } catch (error) {
