@@ -1,6 +1,6 @@
 // TE-H1 browser evidence: the ONE place a stage of the worker asks for the before and after pictures (the CHECKS stage and the end of a coding run, IMPLEMENT, both call it). It only gathers what the stage already holds
 // (its runners, sandbox, check-report cleanup, the executor image, the broker's upload) and hands it to `saveBrowserEvidence`; the capture itself, its limits and its fixed reasons are that file's.
-import type { BrowserEvidenceRecipe, CandidateRepository, PageCheck, SignedInDispatch } from "@agentx/contracts";
+import { redactText, type BrowserEvidenceRecipe, type CandidateRepository, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
 import { saveBrowserEvidence, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
 import type { DockerCli } from "./docker-cli.js";
 import type { TaskInvocationDependencies } from "./run-task.js";
@@ -89,7 +89,7 @@ export async function saveCodingRunBrowserEvidence(input: StageBrowserEvidenceIn
 
 /** Said when the clean round for a coding run's page checks could not be made: its reason (the round's own sentence, bounded), the pictures kept, the checks not judged. */
 export const codingPageChecksNotMadeSentence = (reason: string): string =>
-  `Rovara could not make a clean copy of the code to judge the plan's page checks (${reason.replace(/^Rovara did not run this check on a clean copy of the code: /u, "").replace(/\s+/gu, " ").trim().slice(0, 240)}), so it took the pictures in the coding run's own sandbox and did not judge the page checks there.`;
+  `Rovara could not make a clean copy of the code to judge the plan's page checks (${redactText(reason.replace(/^Rovara did not run this check on a clean copy of the code: /u, "")).replace(/\s+/gu, " ").trim().slice(0, 240)}), so it took the pictures in the coding run's own sandbox and did not judge the page checks there.`;
 
 /** Makes the round's candidate side now; undefined when it is ready, else why it could not be made. A fault that must stop the task (the agent's processes not confirmed stopped) is thrown. */
 async function cleanRoundNotMade(round: Pick<ProofRound, "runners">): Promise<string | undefined> {

@@ -59,6 +59,11 @@ describe("a coding run's page checks", () => {
     expect(progress.join("\n")).toContain("(Rovara's offline install of the npm packages from its dependency store failed (exit 1): npm error code EUSAGE), so it took the pictures");
   });
 
+  it("the reason in the not-made sentence is redacted", () => {
+    const token = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+    expect(codingPageChecksNotMadeSentence(`Rovara did not run this check on a clean copy of the code: the install failed ${token}`)).not.toContain(token);
+  });
+
   it("a fault that must stop the task while the round's side is made is thrown, never absorbed", async () => {
     const unsafe = { ...runners("clean-round"), sandboxName: async () => { throw new AgentFilesRestoreError("not restored"); } } as unknown as CheckRunners;
     await expect(saveCodingRunBrowserEvidence({ ...stage([pc1], [], []), cleanRound: () => ({ runners: unsafe, close: async () => undefined }) })).rejects.toBeInstanceOf(AgentFilesRestoreError);

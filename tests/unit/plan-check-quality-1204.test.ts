@@ -77,6 +77,8 @@ describe("the plan check and the planner are told what a usable check is", () =>
     expect(BROWSER_PROOF_RULE).toContain("never ask the plan for its own browser test, a viewport measurement or a new browser dependency");
     expect(BROWSER_PROOF_RULE).toContain("page checks");
     expect(BROWSER_PROOF_RULE).toContain("noCheck kind \"appearance\"");
+    // An honest plan for a request that asks for a browser test is not blocked for changing that test.
+    expect(BROWSER_PROOF_RULE).toContain("A request that itself asks for a browser test (to write or fix one) is not this");
   });
 
   it("the plan check is given the answers people already gave, so it cannot call the plan wrong for not asking again (beta 12-13)", () => {
