@@ -152,6 +152,35 @@ describe("journey 14: reviews in depth", () => {
     world.proof.assertAllCore();
   }, 180_000);
 
+  it("the action door accepts a security finding from the web page (K1, K4, K5): a reason and the tick are required, the confirm names the security finding, and the view records who accepted it and on what the pull request opens", async () => {
+    world = await createJourneyWorld({ page: true });
+    const taskId = await reviewed(world, { CODE: [], SECURITY: [findings("Security", 1, { severity: "HIGH" })] }, 2);
+    const flow = await flowOf(world, taskId);
+    const [finding] = openReviewFindings(flow);
+    expect(finding!.role).toBe("SECURITY");
+    const door = `/v1/dev/tasks/${taskId}/actions/findings.resolve`;
+    const requestId = randomUUID();
+    const values = { [finding!.findingId]: "ACCEPT", [`${finding!.findingId}#note`]: "Test fixture only; rotated before launch." };
+    // The first press shows the confirm: it asks for the tick in the form, in Code's words, and writes nothing.
+    const asked = await world.maya("POST", door, { requestId, values });
+    expect(asked.status, JSON.stringify(asked.body).slice(0, 400)).toBe(200);
+    expect(asked.body).toMatchObject({ confirm: expect.any(String) as string, confirmDigest: expect.any(String) as string });
+    const tick = (asked.body.fields as Array<{ id: string; heading?: string; required?: boolean }> | undefined)?.find((field) => field.id === "security_ack");
+    expect(tick, "the form asks for the tick").toMatchObject({ heading: "You are accepting a security finding", required: true });
+    // Confirmed without the tick: refused, nothing written.
+    const noTick = await world.maya("POST", door, { requestId, values, confirmed: true, confirmDigest: asked.body.confirmDigest });
+    expect({ status: noTick.status, code: (noTick.body.error as { code: string }).code }).toEqual({ status: 400, code: "TASK_ACTION_NEEDS_INPUT" });
+    expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
+    // With the tick (the page's own client): accepted, the draft pull request is due, and the view's overrides say who and why.
+    const done = await world.maya("POST", door, { requestId, values: { ...values, security_ack: "accept_risk" }, confirmed: true, confirmDigest: asked.body.confirmDigest });
+    expect(done.status, JSON.stringify(done.body).slice(0, 400)).toBe(200);
+    const after = await flowOf(world, taskId);
+    expect({ stage: after.stage, state: after.state, accepted: (after.acceptedFindings ?? []).map((entry) => entry.role) }).toEqual({ stage: "PULL_REQUEST", state: "READY", accepted: ["SECURITY"] });
+    const view = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { view?: { overrides?: Array<{ kind: string; by: string; reason: string }> } };
+    expect(view.view?.overrides).toEqual([expect.objectContaining({ kind: "security_finding_accept", by: "Maya Chen", reason: "Test fixture only; rotated before launch." })]);
+    world.proof.assertAllCore();
+  }, 180_000);
+
   it("PROGRESS GUARD: a fix round that lowers the must-fix count is sent back again by Rovara; one that lists as many (or more) is not: the owner is asked, with the reason, and nothing more is paid for", async () => {
     world = await createJourneyWorld();
     const w = world;

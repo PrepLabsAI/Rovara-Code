@@ -501,7 +501,8 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
         const plan = webPlanHostFor({ runtime: target.runtime, wiring: target.wiring, deployed });
         const env = envOf(target, membership, deps, plan);
         if (env === undefined) return { kind: "not_served" };
-        const caller = callerOf(deployed, membership.role);
+        // The web app's own client, set by the broker's sign-in (never from the press): only the door carries it, so a security finding is accepted only from the page (K1). A script token is never the page.
+        const caller: ActionCaller = { ...callerOf(deployed, membership.role), ...(deployed.webApp === true && deployed.scriptToken === undefined ? { webApp: true as const } : {}) };
         const fence = versionFence(press);
         const timing = pressTimer(options.log, press.actionId);
         const answer = await (async (): Promise<TaskDoorAnswer> => {

@@ -11,6 +11,7 @@ import { maybe, listOf, shortText } from "./tolerant-read.js";
 import { ConnectorIdSchema } from "./source-connector.js";
 import { TaskWaitSchema, TypedStopSchema, type TaskWait, type TypedStop } from "./typed-stop.js";
 import { MergeAskSchema, type MergeAsk } from "./merge-ask.js";
+import { OVERRIDE_KINDS } from "./override.js";
 
 export const TASK_VIEW_STAGES = ["plan", "build", "proof", "pull_request", "done"] as const;
 export type TaskViewStage = (typeof TASK_VIEW_STAGES)[number];
@@ -69,7 +70,7 @@ export type TaskViewNeeds = {
 export type TaskAdminWait = { words: string; admins: string[]; moreAdmins?: number | undefined; adminsLine?: string | undefined; taskLink?: string | undefined; lastRemindedAt?: string | undefined };
 
 /** One override on the record, for the task page's line "Approved anyway by <name>: <reason>" / "Hold released by <name>: <reason>": what was gone past, who, when, and the redacted reason (owner decision 2026-12-11). */
-export type TaskViewOverride = { kind: "plan_check" | "login_bypass"; by: string; at: string; reason: string };
+export type TaskViewOverride = { kind: "plan_check" | "login_bypass" | "finding_accept" | "security_finding_accept"; by: string; at: string; reason: string };
 
 /** One step of the task and the model it ran on, as the pull request words it ("Build", "Claude Sonnet 5.5"): from the newest recorded model choice of each job. */
 export type TaskViewStep = { job: string; label: string; model: string };
@@ -170,7 +171,10 @@ export type TaskViewMergeApproval = {
   summary?: ProofSummaryLine | undefined;
   /** The requirements that are not proven (Not proven, Couldn't check, Failed), each with the record's reason, at most `MERGE_UNPROVEN_LISTED_MAX`. Absent when every requirement is proven. */
   notProven?: TaskViewMergeUnproven[] | undefined;
+  /** K4: review findings the owner accepted for THIS code, so the person merging sees them even if they did not accept them: how many (and how many of those are security findings) and who accepted them (at most three names). Absent when none. */
+  acceptedFindings?: TaskViewAcceptedFindings | undefined;
 };
+export type TaskViewAcceptedFindings = { count: number; security: number; by: string[] };
 
 const AnswerSchema: z.ZodType<TaskViewAnswer, unknown> = z.looseObject({
   text: shortText(TASK_VIEW_ANSWER_TEXT_MAX),
@@ -195,6 +199,7 @@ const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseOb
 export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
   couldNotCheck: z.number().int().nonnegative(), notProvenCount: maybe(z.number().int().nonnegative()), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
   summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
+  acceptedFindings: maybe(z.looseObject({ count: z.number().int().min(1).max(1000), security: z.number().int().min(0).max(1000), by: listOf(shortText(80), 3) })),
 });
 
 /**
@@ -206,7 +211,7 @@ export const TaskAdminWaitSchema: z.ZodType<TaskAdminWait, unknown> = z.looseObj
   words: shortText(200), admins: listOf(shortText(80), 5), moreAdmins: maybe(z.number().int().min(0).max(100_000)), adminsLine: maybe(shortText(300)), taskLink: maybe(z.string().max(2048)), lastRemindedAt: maybe(z.string().min(1).max(64)),
 });
 
-const OverrideSchema: z.ZodType<TaskViewOverride, unknown> = z.looseObject({ kind: z.enum(["plan_check", "login_bypass"]), by: shortText(80), at: z.string().min(1).max(64), reason: shortText(600) });
+const OverrideSchema: z.ZodType<TaskViewOverride, unknown> = z.looseObject({ kind: z.enum(OVERRIDE_KINDS), by: shortText(80), at: z.string().min(1).max(64), reason: shortText(600) });
 
 const StepSchema: z.ZodType<TaskViewStep, unknown> = z.looseObject({ job: shortText(32), label: shortText(40), model: shortText(80) });
 
