@@ -11,10 +11,10 @@ import { detectNodeBuild } from "../../packages/environment/src/scan/node.js";
 import { detectDotnetBuild, detectPhpBuild, detectRubyBuild, detectRustBuild } from "../../packages/environment/src/scan/other.js";
 import { detectPythonBuild } from "../../packages/environment/src/scan/python.js";
 import type { RepositoryReader } from "../../packages/environment/src/reader.js";
-import { GRADLE_PREFETCH_SCRIPT, planDependencies } from "../../packages/worker/src/dependency-store.js";
+import { GRADLE_PREFETCH_SCRIPT, POETRY_INSTALL_SCRIPT, POETRY_PREFETCH_SCRIPT, planDependencies } from "../../packages/worker/src/dependency-store.js";
 import { SANDBOX_CACHE_DIRECTORY } from "../../packages/worker/src/home-cache.js";
 import {
-  GRADLE_PREFETCH_LINE, PIN_KEY_FILES, REFUSED_LOCKFILES, SHELL_OPTIONS, SHELL_PROGRAM_NAME, SANDBOX_CACHE_FOLDER, STACK_ROWS, cleanRoundChoice, cleanRoundRefusalWords, dotnetProjectOf, javaRowForGetReady, limitsOf,
+  GRADLE_PREFETCH_LINE, PIN_KEY_FILES, POETRY_INSTALL_LINE, POETRY_PREFETCH_LINE, REFUSED_LOCKFILES, SHELL_OPTIONS, SHELL_PROGRAM_NAME, SANDBOX_CACHE_FOLDER, STACK_ROWS, cleanRoundChoice, cleanRoundRefusalWords, dotnetProjectOf, javaRowForGetReady, limitsOf,
   nodeRowForGetReady, pythonRowForGetReady, stackRowOf, type OnlineInput, type StackId,
 } from "../../packages/stacks/src/index.js";
 
@@ -42,9 +42,11 @@ describe("the table's constants equal the code they were copied from", () => {
     expect(SHELL_PROGRAM_NAME).toBe(SHELL_PROGRAM);
     expect(SHELL_OPTIONS).toEqual([...SHELL_ARGS_PREFIX]);
     expect(GRADLE_PREFETCH_LINE).toBe(GRADLE_PREFETCH_SCRIPT);
+    expect(POETRY_PREFETCH_LINE).toBe(POETRY_PREFETCH_SCRIPT);
+    expect(POETRY_INSTALL_LINE).toBe(POETRY_INSTALL_SCRIPT);
   });
-  it("the rows have 16 distinct ids", () => {
-    expect(new Set(STACK_ROWS.map((row) => row.id)).size).toBe(16);
+  it("the rows have 17 distinct ids", () => {
+    expect(new Set(STACK_ROWS.map((row) => row.id)).size).toBe(17);
   });
 });
 
@@ -73,9 +75,16 @@ const CLEAN_ROUND_CASES: ReadonlyArray<{ name: string; files: Record<string, str
   { name: "pip", files: { "requirements.txt": "flask==3.0.0\n" } },
   { name: "pip with pyproject steering", files: { "requirements.txt": "flask==3.0.0\n", "pyproject.toml": "[project]\nname='x'\n" } },
   { name: "pyproject alone", files: { "pyproject.toml": "[project]\nname='x'\n" } },
+  { name: "pyproject with only tool config", files: { "pyproject.toml": "[tool.ruff]\nline-length = 100\n" } },
+  { name: "pyproject with only a poetry table and no lock", files: { "pyproject.toml": "[tool.poetry]\nname='x'\n" } },
   { name: "uv", files: { "pyproject.toml": "x", "uv.lock": "x" } },
   { name: "poetry", files: { "pyproject.toml": "x", "poetry.lock": "x" } },
   { name: "uv and requirements", files: { "requirements.txt": "x\n", "uv.lock": "x" } },
+  { name: "uv and poetry together", files: { "pyproject.toml": "x", "uv.lock": "x", "poetry.lock": "x" } },
+  { name: "poetry and requirements", files: { "requirements.txt": "x\n", "poetry.lock": "x" } },
+  { name: "requirements and a project table", files: { "requirements.txt": "x\n", "pyproject.toml": "[project]\nname='x'\n" } },
+  { name: "a lock file with no pyproject", files: { "uv.lock": "x" } },
+  { name: "pyproject with a project table and a pipfile lock", files: { "pyproject.toml": "[project]\nname='x'\n", "Pipfile.lock": "{}" } },
   { name: "Pipfile alone", files: { Pipfile: "x" } },
   { name: "Pipfile.lock", files: { Pipfile: "x", "Pipfile.lock": "{}" } },
   { name: "go", files: { "go.mod": "module x\n", "go.sum": "" } },
@@ -100,7 +109,7 @@ describe("table 1: the clean round's plan is the table's recipe, for every repos
       const folder = checkout(files);
       const result = await planDependencies({ checkoutRoot: folder, repoPath: ".", image: "image-1" });
       const declared = (JSON.parse(files["package.json"] ?? "{}") as { packageManager?: unknown }).packageManager;
-      const facts = { paths: Object.keys(files), ...(typeof declared === "string" ? { packageManager: declared } : {}), ...(files["yarn.lock"] === undefined ? {} : { yarnLock: files["yarn.lock"] }) };
+      const facts = { paths: Object.keys(files), ...(typeof declared === "string" ? { packageManager: declared } : {}), ...(files["yarn.lock"] === undefined ? {} : { yarnLock: files["yarn.lock"] }), ...(files["pyproject.toml"] === undefined ? {} : { pyproject: files["pyproject.toml"] }) };
       const choice = cleanRoundChoice(facts);
       if (result.refused !== undefined) {
         expect(choice.refusedFor, name).toBeDefined();

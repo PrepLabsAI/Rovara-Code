@@ -144,6 +144,21 @@ export async function changedTestFiles(repository: Pick<TestProofRepository, "di
   return result;
 }
 
+/**
+ * CLEAN BUILD PROOF: the plan indexes of the checks `runTestProof` would run on the original code, which are the checks that passed and run the change's tests (the same two tests it applies: passed, and `looksLikeTestCheck`). The build step
+ * runs only these again in a clean proof round, so no check that proves nothing about a requirement is run twice. Empty when nothing was changed in a test or the plan has no project check.
+ */
+export async function testChecksToRerun(options: Pick<RunTestProofOptions, "plan" | "newEntries" | "repositories">): Promise<number[]> {
+  const commands = options.plan.source === "project" ? options.plan.readiness ?? [] : [];
+  if (commands.length === 0) return [];
+  const changedPresent = (await Promise.all(options.repositories.map((repository) => changedTestFiles(repository)))).flatMap((changed) => changed.present);
+  if (changedPresent.length === 0) return [];
+  return commands.flatMap((command, index) => {
+    const entry = options.newEntries.find((candidate) => candidate.id === `readiness:${index}`);
+    return entry?.after === "passed" && looksLikeTestCheck(command, entry, changedPresent) ? [index] : [];
+  });
+}
+
 export async function runTestProof(options: RunTestProofOptions): Promise<TestProof> {
   const now = options.now ?? Date.now;
   const started = now();

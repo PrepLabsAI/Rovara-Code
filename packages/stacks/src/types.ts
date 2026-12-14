@@ -4,7 +4,7 @@
 
 export type StackId =
   | "npm" | "yarn1" | "yarn-berry" | "pnpm" | "bun"
-  | "pip" | "uv" | "poetry" | "pipenv"
+  | "pip" | "uv" | "poetry" | "pyproject" | "pipenv"
   | "go" | "cargo" | "maven" | "gradle" | "composer" | "bundler" | "dotnet";
 
 export type StackLanguage = "node" | "python" | "go" | "rust" | "java" | "php" | "ruby" | "dotnet";

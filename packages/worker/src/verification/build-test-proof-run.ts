@@ -6,6 +6,8 @@ import type { NewTestsComparison, NewTestsComparisonInput } from "./build-test-p
 import { git, isWorkspaceUnsafe, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 import { isDocumentationPath } from "./review.js";
 import { runTestProof, type TestProofRepository } from "./test-proof.js";
+import type { CandidateRepositoryIdentity } from "./candidate.js";
+import { cleanBuildProof, type CleanRoundMaker } from "./clean-build-proof.js";
 
 /** Data and settings formats: a change that touches only these (and documentation) changes no behaviour a test could prove. */
 const CONFIG_FILE = /\.(?:json|jsonc|ya?ml|toml|ini|cfg|conf|properties|env|lock|editorconfig|gitignore|gitattributes)$/iu;
@@ -23,13 +25,18 @@ async function changedPaths(repository: Pick<TestProofRepository, "directory" | 
 
 export interface NewTestsComparisonDependencies {
   /** The prepared repositories as they are now, with the start commit and the candidate's tree, and the candidate's digest. */
-  repositories(): Promise<{ repositories: readonly TestProofRepository[]; candidateDigest: string }>;
+  repositories(): Promise<{ repositories: readonly TestProofRepository[]; candidateDigest: string; /** The committed candidate (commit and tree of each repository): the clean proof round checks out exactly these. */ candidate?: readonly CandidateRepositoryIdentity[] }>;
   runners: CheckRunners;
   rootPath: string;
   /** The original-code provider (the same the Check stage uses, with the candidate's report files discarded before each run). */
   originalCode?: ((repositories: OriginalCodeRepository[]) => OriginalCode) | undefined;
   /** The candidate's structured reports from the runners (`workspace-reports.ts`), read when the comparison starts: the head rows the per-test and weakening readings use. Absent: the reports a command already writes, as before. */
   headReports?: () => Parameters<typeof runTestProof>[0]["headReports"];
+  /**
+   * CLEAN BUILD PROOF (clean-build-proof.ts): the proof round of this run, when it can make one. The passing test checks are run again in it and the comparison is made with its runners and TRUSTED reports; where it cannot, the comparison
+   * below runs in the agent's sandbox as before and `onNote` says why. Absent: the agent's sandbox only.
+   */
+  clean?: { makeRound: CleanRoundMaker; onNote?: (message: string) => void; capMs?: number; minBudgetMs?: number };
   /** Tests supply a fake. */
   runProof?: typeof runTestProof;
 }
@@ -42,9 +49,20 @@ export function newTestsComparison(dependencies: NewTestsComparisonDependencies)
   const run = dependencies.runProof ?? runTestProof;
   return async (input) => {
     try {
-      const { repositories, candidateDigest } = await dependencies.repositories();
+      const { repositories, candidateDigest, candidate } = await dependencies.repositories();
       const changed = (await Promise.all(repositories.map(async (repository) => await changedPaths(repository)))).flat();
       if (changed.length > 0 && changed.every(isDocumentationOrConfigPath)) return { kind: "exempt" };
+      if (dependencies.clean !== undefined && candidate !== undefined) {
+        const outcome = await cleanBuildProof({ makeRound: dependencies.clean.makeRound, plan: input.plan, entries: input.entries, repositories, candidate, candidateDigest, rootPath: dependencies.rootPath,
+          signal: input.signal, budgetMs: input.budgetMs, capMs: dependencies.clean.capMs, minBudgetMs: dependencies.clean.minBudgetMs, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
+        if (outcome.kind === "proof") {
+          for (const note of outcome.notes) dependencies.clean.onNote?.(note);
+          dependencies.clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
+          return { kind: "compared", proof: outcome.proof };
+        }
+        // The fallback below is today's comparison in the agent's sandbox; its reports stay the agent's (untrusted), so no verdict is raised by this.
+        if (outcome.reason !== undefined) dependencies.clean.onNote?.(`Rovara could not compare the new tests with the original code on a clean copy (${outcome.reason}), so it compared them in the agent's own workspace. The per-test result may be less detailed.`);
+      }
       const proof = await run({
         plan: input.plan, newEntries: input.entries, runners: dependencies.runners, repositories, candidateDigest, rootPath: dependencies.rootPath,
         signal: input.signal, budgetMs: input.budgetMs, ...(dependencies.originalCode === undefined ? {} : { originalCode: dependencies.originalCode }),

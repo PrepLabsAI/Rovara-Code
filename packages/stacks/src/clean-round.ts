@@ -41,6 +41,25 @@ export const pnpmPrefetch = (): readonly Step[] => [step("pnpm", "fetch", "--sto
 export const pnpmOffline = (): readonly Step[] => [step("pnpm", "install", "--offline", "--frozen-lockfile", "--store-dir", cacheFolder("pnpm-store"))];
 export const pipPrefetch = (): readonly Step[] => [step("python3", "-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels"))];
 export const pipOffline = (): readonly Step[] => [step("python3", "-m", "venv", ".venv"), step(".venv/bin/pip", "install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt")];
+// Python project environments (dependency-store.ts RECIPES: uv, poetry, pyproject). A test asserts the Poetry lines below equal `POETRY_PREFETCH_SCRIPT` and `POETRY_INSTALL_SCRIPT`.
+export const POETRY_PREFETCH_LINE = [
+  `export POETRY_VIRTUALENVS_IN_PROJECT=true; d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `poetry install --no-interaction --no-root && mkdir -p "$d" && uv pip freeze --python .venv/bin/python > "$d/requirements.txt"`,
+  `&& .venv/bin/python -c "import sys; print('%d.%d' % sys.version_info[:2])" > "$d/python-version"`,
+  `&& uv venv --python "$(cat "$d/python-version")" .venv-fill && uv pip install --python .venv-fill/bin/python -r "$d/requirements.txt"`,
+  `&& { uv pip install --python .venv-fill/bin/python --no-deps -e . || true; }`,
+].join(" ");
+export const POETRY_INSTALL_LINE = [
+  `d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `uv venv --python "$(cat "$d/python-version")" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
+  `&& { uv pip install --offline --python .venv/bin/python --no-deps -e . || true; }`,
+].join(" ");
+export const uvPrefetch = (): readonly Step[] => [step("uv", "sync", "--frozen")];
+export const uvOffline = (): readonly Step[] => [step("uv", "sync", "--frozen", "--offline")];
+export const poetryPrefetch = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, POETRY_PREFETCH_LINE)];
+export const poetryOffline = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, POETRY_INSTALL_LINE)];
+export const pyprojectPrefetch = (): readonly Step[] => [step("uv", "sync")];
+export const pyprojectOffline = (): readonly Step[] => [step("uv", "sync", "--offline")];
 export const goPrefetch = (): readonly Step[] => [step("go", "mod", "download")];
 export const cargoPrefetch = (pinned: boolean): readonly Step[] => [step("cargo", ...(pinned ? ["fetch", "--locked"] : ["fetch"]))];
 export const mavenPrefetch = (): readonly Step[] => [step("mvn", "-B", "-q", "dependency:go-offline")];
@@ -52,4 +71,4 @@ export const readsDataDirectly = (): readonly Step[] => [];
 export const PIN_KEY_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt"];
 
 /** Lockfiles of stacks the clean round has no recipe for, in the order it looks (`dependency-store.ts` `UNSUPPORTED_LOCKS`). */
-export const REFUSED_LOCKFILES: readonly string[] = ["uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
+export const REFUSED_LOCKFILES: readonly string[] = ["Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];

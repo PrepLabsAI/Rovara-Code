@@ -4,7 +4,7 @@ import {
   bundlerOnline, bunOnline, cargoOnline, composerOnline, dotnetOnline, goOnline, gradleOnline, mavenOnline, npmOnline, pipOnline, pipenvOnline, pnpmOnline, poetryOnline, uvOnline, yarn1Online, yarnBerryOnline,
 } from "./online.js";
 import {
-  cargoPrefetch, goPrefetch, gradlePrefetch, mavenPrefetch, npmOffline, npmPrefetch, pipOffline, pipPrefetch, pnpmOffline, pnpmPrefetch, readsDataDirectly, yarn1Offline, yarn1Prefetch,
+  cargoPrefetch, goPrefetch, gradlePrefetch, mavenPrefetch, npmOffline, npmPrefetch, pipOffline, pipPrefetch, pnpmOffline, pnpmPrefetch, poetryOffline, poetryPrefetch, pyprojectOffline, pyprojectPrefetch, readsDataDirectly, uvOffline, uvPrefetch, yarn1Offline, yarn1Prefetch,
 } from "./clean-round.js";
 import { CARGO_TEST, DOTNET_TEST, GO_TEST, GRADLE_TEST, JEST, MAVEN_SUREFIRE, NEXTEST, NODE_TEST, PHPUNIT, PYTEST, RSPEC, VITEST } from "./runners.js";
 import { DOTNET_TEST_PATHS, GO_TEST_PATHS, JS_TEST_PATHS, JVM_TEST_PATHS, PHP_TEST_PATHS, PYTHON_TEST_PATHS, RUBY_TEST_PATHS, RUST_TEST_PATHS } from "./test-paths.js";
@@ -30,7 +30,7 @@ const nodeRow = (id: "npm" | "yarn1" | "yarn-berry" | "pnpm" | "bun", parts: Pic
   tools: NODE_TOOLS, tests: { paths: JS_TEST_PATHS, runners: [VITEST, JEST, NODE_TEST] },
 });
 
-const pythonRow = (id: "pip" | "uv" | "poetry" | "pipenv", parts: Pick<StackRow, "detect" | "install"> & { extraHosts?: readonly string[] }): StackRow => ({
+const pythonRow = (id: "pip" | "uv" | "poetry" | "pyproject" | "pipenv", parts: Pick<StackRow, "detect" | "install"> & { extraHosts?: readonly string[] }): StackRow => ({
   id, language: "python", detect: parts.detect, install: parts.install,
   hosts: { fetch: [...PYTHON_HOSTS, ...(parts.extraHosts ?? [])], redirectsTo: [], workerOnly: [] },
   tools: PYTHON_TOOLS, tests: { paths: PYTHON_TEST_PATHS, runners: [PYTEST] },
@@ -66,17 +66,22 @@ export const STACK_ROWS: readonly StackRow[] = [
 
   // ---- Python
   pythonRow("pip", {
-    detect: { lockfiles: ["requirements.txt"], getReadyLockfiles: ["requirements.txt"], manifests: ["requirements.txt"], steering: ["setup.py", "setup.cfg", "pyproject.toml"], precedence: { getReady: 2, cleanRound: 0 } },
+    detect: { lockfiles: ["requirements.txt"], getReadyLockfiles: ["requirements.txt"], manifests: ["requirements.txt"], steering: ["setup.py", "setup.cfg", "pyproject.toml"], precedence: { getReady: 2, cleanRound: 2 } },
     install: { online: pipOnline, prefetch: pipPrefetch, offline: pipOffline, data: ["wheels"], words: "Python packages", cleanRoundToday: "recipe", enablesPackageManager: false },
   }),
   pythonRow("uv", {
-    detect: { lockfiles: ["uv.lock"], getReadyLockfiles: ["uv.lock"], manifests: ["pyproject.toml"], steering: [], precedence: { getReady: 0, cleanRound: undefined } },
-    install: { online: uvOnline, data: [], words: "", cleanRoundToday: "refused", enablesPackageManager: false },
+    detect: { lockfiles: ["uv.lock"], getReadyLockfiles: ["uv.lock"], manifests: ["pyproject.toml"], steering: ["uv.toml", "setup.py", "setup.cfg"], precedence: { getReady: 0, cleanRound: 0 } },
+    install: { online: uvOnline, prefetch: uvPrefetch, offline: uvOffline, data: ["uv-cache"], words: "Python packages (uv)", cleanRoundToday: "recipe", enablesPackageManager: false },
     extraHosts: ["releases.astral.sh"],
   }),
   pythonRow("poetry", {
-    detect: { lockfiles: ["poetry.lock"], getReadyLockfiles: ["poetry.lock"], manifests: ["pyproject.toml"], steering: [], precedence: { getReady: 1, cleanRound: undefined } },
-    install: { online: poetryOnline, data: [], words: "", cleanRoundToday: "refused", enablesPackageManager: false },
+    detect: { lockfiles: ["poetry.lock"], getReadyLockfiles: ["poetry.lock"], manifests: ["pyproject.toml"], steering: ["poetry.toml", "setup.py", "setup.cfg"], precedence: { getReady: 1, cleanRound: 1 } },
+    install: { online: poetryOnline, prefetch: poetryPrefetch, offline: poetryOffline, data: ["uv-cache", "poetry-frozen"], words: "Python packages (Poetry)", cleanRoundToday: "recipe", enablesPackageManager: false },
+  }),
+  pythonRow("pyproject", {
+    // Get ready never chooses this row (a `[project]` table alone is the pip row's `pip install -e .`); the clean round installs it with uv when no lockfile or requirements file is there. Needs a `[project]` table (`cleanRoundChoice`).
+    detect: { lockfiles: [], getReadyLockfiles: [], manifests: ["pyproject.toml"], steering: ["uv.toml", "setup.py", "setup.cfg"], precedence: { getReady: undefined, cleanRound: 3 } },
+    install: { online: () => [], prefetch: pyprojectPrefetch, offline: pyprojectOffline, data: ["uv-cache"], words: "Python packages (pyproject)", cleanRoundToday: "recipe", enablesPackageManager: false },
   }),
   pythonRow("pipenv", {
     // Get ready proposes nothing for a Pipfile-only repository (pipenv is not in the image) and the clean round refuses `Pipfile.lock`; a Pipfile with no lock is neither refused nor installed.

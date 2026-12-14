@@ -5,7 +5,8 @@ import { withEvalChangedPromptClassifier } from "./verification/eval-changed-pro
 import { runPromptChecksStep } from "./verification/prompt-check-step.js";
 import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { bindTestServicesToProof, proofRoundFor, stageProof } from "./proof-round-wiring.js";
+import { bindTestServicesToProof, proofRoundFor, proofRoundOrReason, stageProof } from "./proof-round-wiring.js";
+import type { CleanRoundMaker } from "./verification/clean-build-proof.js";
 import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
@@ -130,7 +131,7 @@ import type { ContextMcpSession } from "./context-sources/pi-mcp.js";
 import { createSourceTextGuard, guardArtifactSink, guardEventSink, type SourceTextGuard } from "./context-sources/text-guard.js";
 import { isContextSourceStage, type ContextToolCatalog } from "@agentx/contracts";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
-import { localBashOperations, taskSandboxFor, taskShellSelection, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
+import { TASK_SANDBOX_IMAGE_ENVIRONMENT, localBashOperations, taskSandboxFor, taskShellSelection, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
 import { withMultiRepoReportLifetime, type MultiRepoChecks } from "./multi-repo-checks.js";
 import { createRepositoryCheckSupplier } from "./multi-repo-supplier.js";
 import { startTaskTestServices, withTestServices, type TestServicesConfig } from "./test-services-run.js";
@@ -791,6 +792,11 @@ async function runTask(
       onTurn: () => { reportedChecks = undefined; buildTestProof = undefined; },
       onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
       onProof: (proof) => { buildTestProof = proof; },
+      // CLEAN BUILD PROOF: only where the coding run's reports are asked for at all (one check root in the agent's sandbox), and never with a test seam that injects the original code; the round is refused for the same reasons a CHECKS stage's is.
+      cleanRound: workspaceReports === undefined || dependencies.testProofOriginalCode !== undefined ? undefined
+        : (candidate) => proofRoundOrReason({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
+          testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate,
+          progress: (message) => { void events.append("progress", { message }).catch(() => undefined); } }),
     }),
   });
 
@@ -2303,12 +2309,16 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
     const repositoryPaths = manifest.repositories.map((repository) => repository.path);
     const proposed = proposedChecksOfPlan(plan, repositoryPaths);
     const [repository] = manifest.repositories;
-    const scope = planDryRunScope(proposed, manifest.installPending === true);
+    // The task sandbox's image: a planned Python program (`python`, `uv`, `poetry`) is looked for in it (plan-dry-run.ts `probeImage`).
+    const shell = dependencies.taskShell ?? taskShellSelection();
+    const probeImage = shell.kind === "sandbox" ? (shell.image ?? (shell.environment ?? process.env)[TASK_SANDBOX_IMAGE_ENVIRONMENT]) : undefined;
+    const scope = planDryRunScope(proposed, manifest.installPending === true, { probes: probeImage !== undefined && probeImage !== "" });
     if (scope !== undefined && repository !== undefined) {
       let dryRun: Awaited<ReturnType<typeof runPlanDryRun>> | undefined;
       try {
         dryRun = await (dependencies.planDryRun ?? runPlanDryRun)({ planText: plan, checks: proposed, repositoryPath: repository.path,
-          repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), signal: verificationStop.signal, ...scope });
+          repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), signal: verificationStop.signal, ...scope,
+          ...(probeImage === undefined || probeImage === "" ? {} : { probeImage }) });
       } catch (error) {
         if (verificationStop.signal.aborted && dependencies.cancellationController?.isCancelled(invocation.operationId)) throw new WorkerOperationCancelledError(invocation.operationId);
         if (error instanceof WorkerOperationCancelledError) throw error;
@@ -2765,6 +2775,8 @@ function newTestsOption(
     manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners; workspaceReports: WorkspaceReports | undefined;
     testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
     toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void; onProof: (proof: TestProof) => void;
+    /** CLEAN BUILD PROOF: makes the proof round the comparison runs the passing test checks in, or says why not (verification/clean-build-proof.ts). Absent: the agent's sandbox only. */
+    cleanRound?: CleanRoundMaker | undefined;
   },
 ): Pick<VerificationOptions, "newTests"> {
   // Only a build run, and only when the broker said it reads `newTests` (its check report is strict: a broker that does not know the field refuses the report).
@@ -2779,6 +2791,7 @@ function newTestsOption(
           const candidate = await readCandidateRepositories(inputs);
           return {
             candidateDigest: createCandidateManifest(candidate).digest,
+            candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })),
             repositories: inputs.map((repository) => ({
               repositoryId: repository.repositoryId, directory: repository.directory, startCommit: repository.baseCommitSha ?? "",
               candidateTreeSha: candidate.find((entry) => entry.repositoryId === repository.repositoryId)?.treeSha ?? "",
@@ -2788,6 +2801,7 @@ function newTestsOption(
         runners: runnersWith(workspaceReports, checkRunners), rootPath: root,
         originalCode: markedOriginalCode(workspaceReports, beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); })),
         ...headReportsOf(workspaceReports),
+        ...(stage.cleanRound === undefined ? {} : { clean: { makeRound: stage.cleanRound, onNote: stage.onNote } }),
       }),
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,

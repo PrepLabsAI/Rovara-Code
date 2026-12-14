@@ -66,9 +66,9 @@ describe("the disagreements, one by one", () => {
     expect(result.plans).toEqual([]);
   });
 
-  it("get-ready-installs-what-clean-round-refuses: uv, poetry, bun, yarn berry, composer and bundler have an install line and a refusal; .NET has a line and is ignored", async () => {
+  it("get-ready-installs-what-clean-round-refuses: bun, yarn berry, composer and bundler have an install line and a refusal; .NET has a line and is ignored", async () => {
     const lockOf: Record<string, Record<string, string>> = {
-      uv: { "pyproject.toml": "[project]\nname='x'\n", "uv.lock": "x" }, poetry: { "pyproject.toml": "[tool.poetry]\nname='x'\n", "poetry.lock": "x" }, bun: { "package.json": "{}", "bun.lock": "x" },
+      bun: { "package.json": "{}", "bun.lock": "x" },
       "yarn-berry": { "package.json": "{}", "yarn.lock": "__metadata:\n  version: 8\n" }, composer: { "composer.json": "{}", "composer.lock": "{}" }, bundler: { Gemfile: "x", "Gemfile.lock": "x" },
     };
     for (const [id, files] of Object.entries(lockOf)) {
@@ -104,8 +104,8 @@ describe("the disagreements, one by one", () => {
     expect((await plan({ Pipfile: "x", "Pipfile.lock": "{}" })).refused).toBe(`this repository ${cleanRoundRefusalWords("Pipfile.lock")}`);
   });
 
-  it("manifest-only-unsupported: composer.json, a Gemfile, pyproject.toml, a Pipfile and a .NET project with no lockfile are neither installed nor refused", async () => {
-    for (const files of [{ "composer.json": "{}" }, { Gemfile: "source 'x'\n" }, { "pyproject.toml": "[project]\nname='x'\n" }, { Pipfile: "x" }, { "App.csproj": "<Project/>" }]) {
+  it("manifest-only-unsupported: composer.json, a Gemfile, a pyproject.toml with no project table, a Pipfile and a .NET project with no lockfile are neither installed nor refused", async () => {
+    for (const files of [{ "composer.json": "{}" }, { Gemfile: "source 'x'\n" }, { "pyproject.toml": "[tool.ruff]\nline-length = 100\n" }, { Pipfile: "x" }, { "App.csproj": "<Project/>" }]) {
       const result = await plan(files);
       expect(result.plans, JSON.stringify(files)).toEqual([]);
       expect(result.refused, JSON.stringify(files)).toBeUndefined();
