@@ -9,7 +9,6 @@ import { shortenMarkdown } from "../../packages/broker/src/developer/plan-artifa
 import { PLAN_UNREADABLE_CATEGORIES, PLAN_UNREADABLE_SENTENCES, planUnreadableCategory } from "@agentx/contracts";
 import { planCheckSummary } from "../../packages/broker/src/developer/plan-check-summary.js";
 import { plainBlockReason, workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
-import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { readTaskPlanDocument } from "../../packages/broker/src/aws/task-plan-document.js";
 import { readsAsRow } from "../support/code-api-row-read.js";
 import { pageTask } from "../support/page-tasks.js";
@@ -53,7 +52,7 @@ function ordersPlan(overrides: Partial<PlanDocument> = {}, extraScenarios: Raw[]
 }
 
 describe("planCheckSummary", () => {
-  it("POLISH-1: a derived account target has no readable name, so the line and the page omit it instead of showing its hash", async () => {
+  it("POLISH-1: a derived account target has no readable name, so the line omits it instead of showing its hash", () => {
     const opaque = "account-target-7dc634a1b2c3d4e5f60718293a4b5c6d7e8f9012a3b4c5d6e7f8091a2b3c4d5e";
     const plan = ordersPlan({}, [scenario("orders-region", "orders-owner", opaque, [{ kind: "navigate", path: "/" }], [{ kind: "visible", testId: "region", equals: true }])], ["web-owner", opaque]);
     const summary = planCheckSummary(plan);
@@ -64,10 +63,7 @@ describe("planCheckSummary", () => {
     expect(JSON.stringify(summary)).not.toContain("account-target-");
     // A named target still reads as before.
     expect(summary.lines[0]!.startsWith("As owner on web-owner: ")).toBe(true);
-    const page = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false });
-    expect(page).not.toContain("account-target-");
   });
-
 });
 
 describe("planUnreadableCategory", () => {
@@ -190,21 +186,17 @@ describe("what the card and page show of tonight's plan mistakes (fix round 1)",
       structured: { claims, claimCount: claims.length, decisionCount: plan.decisions.length, tiny: false, decisions: summary.decisions, checkLines: summary.lines }, ...extra })!;
   };
   const visible = (text: string) => text.replace(/<[^>]*\|([^>]*)>/g, "$1");
-  const page = (plan: PlanDocument) => renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false });
 
   // Task 65fd0cd0, first plan: the scenario says inventory must be real while the plan also mocks it on that target.
   const realAndMocked = ordersPlan({}, [{ ...scenario("owner-real", "owner", "web-owner", [{ kind: "navigate", path: "/" }], [{ kind: "visible", testId: "t", equals: true }]), requiredRealComponentIds: ["inventory-v1"] }]);
 
-  it("flags a component that must be real and is also a stand-in, and lists the real ones", async () => {
+  it("flags a component that must be real and is also a stand-in, and lists the real ones", () => {
     const summary = planCheckSummary(realAndMocked);
     const line = summary.lines[4]!;
     expect(summary.scenarios[4]).toMatchObject({ requiredReal: ["inventory-v1"], realAndStandIn: ["inventory-v1"] });
     expect(line).toContain("inventory-v1 must be real but is also a stand-in");
     expect(line).toContain("real: inventory-v1");
     expect(visible(cardOf(realAndMocked, {}, undefined, 4).text)).toContain("inventory-v1 must be real but is also a stand-in");
-    const html = await page(realAndMocked);
-    expect(html).toContain("Must run for real: inventory-v1.");
-    expect(html).toContain("inventory-v1 must run for real but is also a stand-in here; approval refuses this.");
     // A scenario with only a real component and no stand-in raises no clash.
     expect(planCheckSummary(ordersPlan({}, [{ ...scenario("real-only", "owner", "web-owner", [], [{ kind: "visible", testId: "t", equals: true }]), requiredRealComponentIds: ["db"] }], []))
       .scenarios[4]).toMatchObject({ requiredReal: ["db"], realAndStandIn: [] });

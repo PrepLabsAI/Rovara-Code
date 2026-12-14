@@ -2,7 +2,7 @@
 // a value is never copied; a bare `DATABASE_URL` is Postgres unless a driver names another database, and a question when two kinds of database are in use.
 import { describe, expect, it } from "vitest";
 import { boundedReader, runDetectors } from "../../packages/worker/src/env-detect/index.js";
-import { codeEnvReferences } from "../../packages/worker/src/env-detect/env-config.js";
+import { codeEnvReferences } from "../../packages/environment/src/env-detect/env-config.js";
 
 type Files = Record<string, string>;
 async function detect(files: Files) {

@@ -9,7 +9,7 @@ useLoopbackOnlyGuard();
 it("has no production callers outside the new modules and barrel", () => {
   // The one production caller: the automatic "test the tests" engine (owner design 2026-12-03), which reuses the planner and the copy helpers and is itself called only through its own wiring.
   const callers = new Set(["packages/worker/src/verification/auto-mutation.ts"]);
-  const allowed = new Set(["packages/contracts/src/mutation-spot.ts", "packages/contracts/src/index.ts", "packages/worker/src/verification/mutation-spot-check.ts", "packages/worker/src/verification/mutation-restore.ts"]);
+  const allowed = new Set(["packages/contracts/src/mutation-spot.ts", "packages/contracts/src/index.ts", "packages/worker/src/verification/mutation-restore.ts"]);
   const names = [...allowed].filter((file) => !file.endsWith("index.ts")).flatMap((file) => Array.from(readFileSync(file, "utf8").matchAll(/export (?:async )?(?:function|class|const) (\w+)/gu), (match) => match[1]!));
   const found: string[] = [];
   const walk = (path: string): void => {

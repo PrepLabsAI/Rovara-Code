@@ -1,7 +1,7 @@
 // Test services TS9 (D3): the env and settings reader. Names only from real env files; values never copied; a URL gives its scheme and host family and nothing else.
 import { describe, expect, it } from "vitest";
 import { boundedReader, runDetectors } from "../../packages/worker/src/env-detect/index.js";
-import { connectionUrls, familyOfName, hostFamily } from "../../packages/worker/src/env-detect/env-config.js";
+import { connectionUrls, familyOfName, hostFamily } from "../../packages/environment/src/env-detect/env-config.js";
 
 type Files = Record<string, string>;
 async function detect(files: Files) {

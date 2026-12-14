@@ -4,7 +4,6 @@
 import { PLAN_DESIGN_SENTENCE, PlanDesignSchema, asksForDesignMember, canonicalPlanJson, designMissingParts, planDocumentMarkdown, parsePlanDocument, readCanonicalPlan, repositoryRelativeArea, type PlanDocument } from "@agentx/contracts";
 import { PlanDocumentWireSchema } from "@preplabsai/rovara-code-api";
 import { describe, expect, it } from "vitest";
-import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { readTaskPlanDocument } from "../../packages/broker/src/aws/task-plan-document.js";
 import { readPlanAnswer } from "../../packages/broker/src/core/plan/answer.js";
 import { structuredPlanIntro } from "../../packages/broker/src/core/plan/prompts.js";
@@ -112,14 +111,6 @@ describe("a design written before the member", () => {
     }
   });
 
-  it("renders as before, and with the design's sections when it has them", async () => {
-    const input = { anchor: "design" as const, kind: "design" as const, version: 1, approved: false, current: true, openWhatChanged: false };
-    const before = await renderPlanDocument({ ...input, plan: old });
-    expect(before).not.toContain("design-approach");
-    const after = await renderPlanDocument({ ...input, plan: designPlanDocument() });
-    for (const heading of ["Approach", "Changes", "Alternatives considered", "Design risks", "Requirements covered"]) expect(after).toContain(`<h3>${heading}</h3>`);
-    expect(after).not.toContain("Interfaces and data");
-  });
 });
 
 describe("the wire shape", () => {

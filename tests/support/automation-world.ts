@@ -8,8 +8,6 @@ import type { AutomatedRunRequest, AutomatedRunStarter, UnattendedStartDeps } fr
 import { AgentStore } from "../../packages/broker/src/core/agents/store.js";
 import type { ProjectRules } from "../../packages/broker/src/core/agents/rules.js";
 import type { RosterDependencies } from "../../packages/broker/src/core/agents/roster.js";
-import { ChainStore } from "../../packages/broker/src/core/chains/store.js";
-import type { ChainRunnerDeps } from "../../packages/broker/src/core/chains/runner.js";
 import type { UnattendedTasks } from "../../packages/broker/src/core/automation/run-seam.js";
 
 export const COMPANY = TEST_COMPANY as OrgId;
@@ -31,11 +29,9 @@ export interface AutomationWorld {
   switchOn: { value: boolean };
   projects: Map<string, Pick<ProjectDefinition, "actionPolicy"> & { archived?: boolean }>;
   agents: AgentStore;
-  chains: ChainStore;
   rules: ProjectRules;
   roster: RosterDependencies;
   unattended: UnattendedStartDeps;
-  chainRuns: ChainRunnerDeps;
   /** What the fake host says of each task a start made: it ends when a test says so. */
   taskStates: Map<string, { end?: "succeeded" | "cancelled" | "failed"; waiting: boolean }>;
   enforces: { dollars: boolean };
@@ -90,7 +86,6 @@ export function createAutomationWorld(options: { on?: boolean } = {}): Automatio
   let counter = 0;
   const idBody = () => { counter += 1; return counter.toString(36).padStart(20, "0"); };
   const agents = new AgentStore({ ...table, audit: auditSink, companyId: COMPANY, newId: () => `agt_${idBody()}` });
-  const chains = new ChainStore({ ...table, audit: auditSink, companyId: COMPANY, newId: () => `chn_${idBody()}` as never });
   const roster: RosterDependencies = { store: agents, rules };
   const enforces = { dollars: true };
   const cancelled: string[] = [];
@@ -101,12 +96,8 @@ export function createAutomationWorld(options: { on?: boolean } = {}): Automatio
     async cancel(taskId) { cancelled.push(taskId); const state = taskStates.get(taskId); if (state !== undefined) state.end = "cancelled"; },
   };
   const unattended: UnattendedStartDeps = { automation, companyId: COMPANY, admission, audit: auditSink, starter, enforces, store, tasks, now: () => clock.now };
-  const chainRuns: ChainRunnerDeps = {
-    ...table, companyId: COMPANY, chains, roster, unattended, cancelTask: (taskId) => tasks.cancel(taskId), log: () => undefined,
-    taskOpen: async (taskId) => { const state = taskStates.get(taskId); return state !== undefined && state.end === undefined; }, taskWaiting: async (taskId) => taskStates.get(taskId)?.waiting === true,
-  };
   return {
-    clock, store, table, taskStates, taskCosts, enforces, tasks, audit, admissions, get refuseAdmission() { return world.refuseAdmission; }, set refuseAdmission(value) { world.refuseAdmission = value; }, releases, settles, starts, starter, switchOn, projects, agents, chains, rules, roster, unattended, chainRuns, cancelled,
+    clock, store, table, taskStates, taskCosts, enforces, tasks, audit, admissions, get refuseAdmission() { return world.refuseAdmission; }, set refuseAdmission(value) { world.refuseAdmission = value; }, releases, settles, starts, starter, switchOn, projects, agents, rules, roster, unattended, cancelled,
   };
 }
 
@@ -130,17 +121,6 @@ export async function publishAgent(world: AutomationWorld, overlay: unknown = re
   return { agentId: record.agentId, version: version.version };
 }
 
-/** Makes a one-step chain on `agentId`, publishes it (pinned) and returns its id. */
-export async function publishChain(world: AutomationWorld, agentId: string, definition: Record<string, unknown> = {}, name = "Review chain"): Promise<string> {
-  const { validateChainForPublish } = await import("../../packages/broker/src/core/chains/validate.js");
-  const design = { start: "first", steps: [{ kind: "agent", id: "first", name: "First", agent: { agentId, version: "current" }, next: { kind: "end" } }], limits: { maxRunUsd: 5 }, ...definition };
-  const chain = await world.chains.create({ orgId: COMPANY, name, by: OWNER.personId, definition: design });
-  const draft = (await world.chains.getDraft(COMPANY, chain.chainId))!;
-  const checked = await validateChainForPublish(world.roster, COMPANY, draft.definition);
-  await world.chains.publish({ orgId: COMPANY, chainId: chain.chainId, expectedDraftRevision: draft.revision, by: OWNER.personId, pinned: checked.pinned, problems: checked.problems, guardrailsRevision: checked.guardrailsRevision });
-  return chain.chainId;
-}
-
 /** Publishes the next version of an agent: its draft is saved with `overlay` and published. */
 export async function republishAgent(world: AutomationWorld, agentId: string, overlay: unknown): Promise<number> {
   const { resolveAgent } = await import("../../packages/broker/src/core/agents/store.js");
@@ -150,13 +130,4 @@ export async function republishAgent(world: AutomationWorld, agentId: string, ov
   const recipe = await resolveAgent(world.agents, COMPANY, agentId, "draft");
   const problems = await validateRecipeForCompany(world.agents.table, COMPANY, recipe);
   return (await world.agents.publish({ orgId: COMPANY, agentId: agentId, expectedDraftRevision: saved.revision, by: OWNER.personId, recipe, problems })).version;
-}
-
-/** Publishes the next version of a chain with `definition`. */
-export async function republishChain(world: AutomationWorld, chainId: string, definition: unknown): Promise<number> {
-  const { validateChainForPublish } = await import("../../packages/broker/src/core/chains/validate.js");
-  const draft = (await world.chains.getDraft(COMPANY, chainId))!;
-  const saved = await world.chains.saveDraft({ orgId: COMPANY, chainId: chainId, definition, expectedRevision: draft.revision, by: OWNER.personId });
-  const checked = await validateChainForPublish(world.roster, COMPANY, saved.definition);
-  return (await world.chains.publish({ orgId: COMPANY, chainId: chainId, expectedDraftRevision: saved.revision, by: OWNER.personId, pinned: checked.pinned, problems: checked.problems, guardrailsRevision: checked.guardrailsRevision })).version;
 }

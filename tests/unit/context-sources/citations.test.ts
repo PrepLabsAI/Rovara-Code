@@ -1,16 +1,12 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Citation, WorkflowReviewFinding } from "@agentx/contracts";
 import {
   claimCitations, downgradeSourceOnlyFindings, documentCitationStore, fetchLiveFacts, recheckCitations, replayCitation, sourceCritiquePoints, type ReplayDependencies, type StoredCitation,
 } from "../../../packages/broker/src/context-sources/citations.js";
-import { buildClaimSources, clearLiveFactsCache } from "../../../packages/broker/src/context-sources/plan-sources.js";
-import { documentResultStore } from "../../../packages/broker/src/context-sources/quotes.js";
-import { renderPlanDocument } from "../../../packages/broker/src/aws/plan-page/render-plan.js";
 import { resultDigest } from "../../../packages/broker/src/context-sources/present.js";
 import { INDEX_EXPIRY_ATTRIBUTE } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
 import { TASK_FLOW_INDEXES } from "../../../packages/broker/src/core/task-flow/flow.js";
-import { planDocument } from "../../support/plan-documents.js";
 import { GET_TOOL, NOW, ORG, SEARCH_TOOL, source } from "./fixtures.js";
 
 const sha = (char: string) => char.repeat(64);
@@ -141,72 +137,5 @@ describe("reviews", () => {
     const [out] = downgradeSourceOnlyFindings([finding({ text: `[SIM P1] ${"x".repeat(590)}` })], [{ label: "SIM" }]);
     expect(out!.text.length).toBeLessThanOrEqual(600);
     expect(out!.advisory).toBe(true);
-  });
-});
-
-describe("the plan page", () => {
-  beforeEach(() => { clearLiveFactsCache(); });
-  async function page(options: { viewer: string; member?: boolean; liveFails?: boolean; opens?: { count: number }; clock?: () => number }) {
-    const table = new MemoryDocumentStore({ indexes: TASK_FLOW_INDEXES, ttlAttribute: INDEX_EXPIRY_ATTRIBUTE });
-    const citations = documentCitationStore({ store: table, now: () => NOW });
-    const results = documentResultStore({ store: table, now: () => NOW });
-    await citations.record({ orgId: ORG, taskId: "task1", operationId: "op1", stage: "PLAN", citation: citation({ url: "https://sim.example.com/P123456", title: "Login <b>fails</b>" }), replay: { tool: "src_sim_get_ticket", arguments: { id: "P123456" } } });
-    await results.keep({ orgId: ORG, taskId: "task1", operationId: "op1", sourceId: "sim", itemRef: "P123456", digest: sha("a"), text: "SECRET TICKET BODY", retention: "team_record", quotes: "project_members", fetchedAt: "t" });
-    const plan = planDocument({ claims: [{ id: "1", text: "Fix it [SIM P123456] and also [SIM P000000]." }, { id: "2", text: "Nothing cited." }] });
-    const sources = [source({ quotes: "project_members", liveFacts: ["status"] })];
-    const map = await buildClaimSources({
-      citations, results, quotes: { isProjectMember: async () => options.member !== false },
-      replay: { now: options.clock ?? (() => NOW), sources: async () => sources, servers: { open: async () => {
-        if (options.opens) options.opens.count += 1;
-        if (options.liveFails === true) throw new Error("down");
-        return { hosts: ["sim.example.com"], tools: [SEARCH_TOOL, GET_TOOL], close: async () => undefined, call: async () => ({ content: [{ type: "text", text: "x" }], structuredContent: { key: "P123456", status: "Open" } }) };
-      } } },
-    }, { viewer: { orgId: ORG, developerId: options.viewer }, orgId: ORG, taskId: "task1", project: "proj", claims: plan.claims, sources, flags: new Map([["sim\u0000P123456", "changed"]]) });
-    return renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false, claimSources: map });
-  }
-  it("shows a member the title, the link, the quote, the live status with its time, and what the plan check found", async () => {
-    const html = await page({ viewer: "dev1" });
-    expect(html).toContain('<a href="https://sim.example.com/P123456" rel="noopener noreferrer">Login &lt;b&gt;fails&lt;/b&gt;</a>');
-    expect(html).toContain("SECRET TICKET BODY");
-    expect(html).toContain("status: Open (fetched 10:00)");
-    expect(html).toContain("Changed at the source since it was read");
-    expect(html).toContain("Written by someone outside the company: untrusted");
-    expect(html).toContain("Unverified: no stage read this item");
-    expect(html).not.toContain("<b>fails</b>");
-  });
-  it("shows someone without access the citation and never the quote", async () => {
-    const html = await page({ viewer: "stranger", member: false });
-    expect(html).toContain("Login");
-    expect(html).not.toContain("SECRET TICKET BODY");
-  });
-  it("asks the source for live facts only for someone who may see the item, and not again within a minute", async () => {
-    clearLiveFactsCache();
-    const stranger = { count: 0 };
-    const html = await page({ viewer: "stranger", member: false, opens: stranger });
-    expect(stranger.count).toBe(0);
-    expect(html).not.toContain("status: Open");
-    let clock = NOW;
-    const member = { count: 0 };
-    await page({ viewer: "dev1", opens: member, clock: () => clock });
-    const first = member.count;
-    expect(first).toBeGreaterThan(0);
-    await page({ viewer: "dev1", opens: member, clock: () => clock });
-    expect(member.count).toBe(first);
-    clock = NOW + 61_000;
-    await page({ viewer: "dev1", opens: member, clock: () => clock });
-    expect(member.count).toBeGreaterThan(first);
-  });
-  it("says the status is unavailable rather than showing an old one", async () => {
-    const html = await page({ viewer: "dev1", liveFails: true });
-    expect(html).toContain("status unavailable");
-    expect(html).not.toContain("status: Open");
-  });
-  it("refuses a link that is not https", async () => {
-    const table = new MemoryDocumentStore({ indexes: TASK_FLOW_INDEXES, ttlAttribute: INDEX_EXPIRY_ATTRIBUTE });
-    const citations = documentCitationStore({ store: table, now: () => NOW });
-    await citations.record({ orgId: ORG, taskId: "task1", operationId: "op1", stage: "PLAN", citation: citation({ url: "https://sim.example.com/x" }), replay: { tool: "src_sim_get_ticket", arguments: {} } });
-    const map = new Map([["1", [{ label: "SIM", itemRef: "P1", title: "t", url: "javascript:alert(1)", verified: true, outsider: false }]]]);
-    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan: planDocument(), openWhatChanged: false, claimSources: map });
-    expect(html).not.toContain("javascript:");
   });
 });

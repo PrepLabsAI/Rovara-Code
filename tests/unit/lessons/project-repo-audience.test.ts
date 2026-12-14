@@ -3,7 +3,6 @@
 // is a stand-in that restricts every place it is asked about with a restriction and has no record to say otherwise.
 import { describe, expect, it } from "vitest";
 import type { AccessCheckPort, TaskVisibilityPort } from "../../../packages/broker/src/lessons/access-port.js";
-import { learnedContextFromRefs } from "../../../packages/broker/src/lessons/deliver.js";
 import { loadLessonsForStage, type LoadDeps, type LoadRequest } from "../../../packages/broker/src/lessons/load.js";
 import { mentionsRepoPlace, repoOnlyScopes, viewedForLessons, withProjectRepoScopes } from "../../../packages/broker/src/lessons/project-repo-audience.js";
 import { promoteToRule } from "../../../packages/broker/src/lessons/promote.js";
@@ -149,17 +148,6 @@ describe("a lesson from a PR comment in a private project repository", () => {
     const viewer = (developerId: string) => ({ principals: [], groups: [], developerId });
     expect((await readVisible({ access: t.access, key: KEY, viewer: viewer("ann"), lessons: [prLesson], where: "t" })).map((l) => l.id)).toEqual(["les_prcomment1"]);
     expect(await readVisible({ access: t.access, key: KEY, viewer: viewer("z"), lessons: [prLesson], where: "t" })).toEqual([]);
-  });
-
-  it("delivery: the dispatcher's read delivers it, and stops when the repository leaves the project", async () => {
-    let current = new Set([REPO]);
-    const t = await setup(async () => current);
-    await t.put(prLesson);
-    const deps = { store: t.store, settings: settings(), access: t.access, identity: async () => ({ principals: [], groups: [] }), now: t.deps.now };
-    const refs = { v: 1 as const, orgId: WS, project: PROJECT, setVersion: 5, stage: "IMPLEMENT" as const, audience: { kind: "shared" as const }, taskId: "task-run", lessons: [{ id: "les_prcomment1", version: 1 }] };
-    expect((await learnedContextFromRefs(deps, refs))?.lessons.map((l) => l.id)).toEqual(["les_prcomment1"]);
-    current = new Set();
-    expect(await learnedContextFromRefs(deps, refs)).toBeUndefined();
   });
 
   it("the pull request list counts it everywhere, and names it only in repository A itself, for a private repository with every source task open to the project", async () => {

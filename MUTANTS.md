@@ -1134,7 +1134,6 @@ All of M1 to M24 above were run again after the refactor (the same mutations, ex
 | M42, `qualifyCurrent` | the proof never says a person is channel-only | `tests/contract/task-person-identity.test.ts` | red (1 of 6) |
 | M43, `taskPersonMayOwn` | the Slack-native task exemption is dropped | rules suite | red (1 of 29) |
 | M44, `planRevokeProjectAccess` | the removal plan says nothing of the channel | `tests/contract/admin-change-plans-access.test.ts` | red (1 of 12) |
-| M45, `task-person-runtime` | the hosted runtime proof does not say how access was granted | `tests/contract/task-person-runtime.test.ts` | red (1 of 40) |
 | M46, `developer-routes` | the route's identity proof does not say how access was granted | `tests/contract/developer-routes.test.ts` | red (1 of 48) |
 | M47, `resolveTaskListOwners` | the list owners count a channel-only owner as live | rules suite | red (1 of 29) |
 | M48, `reconcile` | a read's demotion of an owner with no grant of their own writes no audit event | rules suite | red (1 of 29) |

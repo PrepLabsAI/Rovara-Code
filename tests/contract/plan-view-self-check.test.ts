@@ -5,7 +5,6 @@ import { WorkflowSnapshotSchema, createWorkflowSnapshot, planQualityFinding, WOR
 import { NOT_CHECKED_SENTENCE, loadPlanSelfCheck, planSelfCheckKeyOf, readPlanSelfCheck } from "../../packages/broker/src/developer/plan-self-check.js";
 import { planCheckSummary } from "../../packages/broker/src/developer/plan-check-summary.js";
 import { structuredExtraLines, workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
-import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { readTaskPlanDocument } from "../../packages/broker/src/aws/task-plan-document.js";
 import { pageTask } from "../support/page-tasks.js";
 import { planDocument } from "../support/plan-documents.js";
@@ -66,20 +65,15 @@ describe("reading the stored self-check record (T5's contract)", () => {
 });
 
 describe("the direction of a check on the unchanged code", () => {
-
-  it("shows the direction on the card and the page", async () => {
+  it("shows the direction on the card", () => {
     const plan = backwardsPlan();
     const summary = planCheckSummary(plan);
     const card = structuredExtraLines({ claims: [], claimCount: 1, decisionCount: 0, tiny: false, checkLines: summary.lines, selfCheckLines: [] }, 900).join("\n");
-    // Owner pick 12 (row 191): the card says the check's plain name and that it runs its own command; the command is folded on the page, never in the sentence (a harmless command was read as [REDACTED]).
+    // Owner pick 12 (row 191): the card says the check's plain name and that it runs its own command; the command is never in the sentence (a harmless command was read as [REDACTED]).
     expect(card).toContain('Check "Retry is wired" runs its own command; proves claim 1; should pass now and after the change');
     expect(card).not.toContain("grep -c retry");
     expect(summary.checks[0]).toMatchObject({ label: "Retry is wired", does: "runs its own command", command: "grep -c retry src/pay.ts" });
     expect(summary.checks[0]!.line).not.toContain("grep");
-    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false });
-    expect(html).toContain('<details class="check-command"><summary>Command</summary><code>grep -c retry src/pay.ts</code></details>');
-    expect(html).toContain("should pass now and after the change");
-    expect(html).toContain("should fail now and pass after the change");
   });
 });
 
@@ -110,11 +104,6 @@ describe("DRYMSG: what the card says of a check the dry run did not try, or trie
     expect(withIt.checks[1]!.tried).toBe("tried on current code: passed, not as expected");
   });
 
-  it("shows an untried check on the task page too", async () => {
-    const view = readPlanSelfCheck(json({ tried: [{ checkId: "proposed-2", class: "not-checked" }] }), SHA);
-    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan: three(), openWhatChanged: false, selfCheck: view });
-    expect(html).toContain("not tried on current code: it needs tools the sandbox does not run");
-  });
 });
 
 describe("what the self-check found, on the card", () => {
@@ -153,13 +142,10 @@ describe("what the self-check found, on the card", () => {
 });
 
 describe("why Rovara sent the planner's first answer back (the findings stored with the revised plan)", () => {
-  it("is shown on the plan's summary and page when the record names them, and absent otherwise (an older record reads as before)", async () => {
+  it("is shown on the plan's summary when the record names them, and absent otherwise (an older record reads as before)", () => {
     const view = readPlanSelfCheck(json({ revisedFor: [lint, lint, uncovered] }), SHA);
     expect(view.revisedFor).toEqual([lint.ownerSentence, uncovered.ownerSentence]);
     expect(planCheckSummary(backwardsPlan(), { selfCheck: view }).revisedFor).toEqual([lint.ownerSentence, uncovered.ownerSentence]);
-    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan: backwardsPlan(), openWhatChanged: false, selfCheck: view });
-    expect(html).toContain("sent this plan back to the planner once before showing it");
-    expect(html).toContain(lint.ownerSentence.slice(0, 40));
     for (const plain of [readPlanSelfCheck(json(), SHA), readPlanSelfCheck(json({ revisedFor: [] }), SHA)]) {
       expect(plain).not.toHaveProperty("revisedFor");
       expect(planCheckSummary(backwardsPlan(), { selfCheck: plain })).not.toHaveProperty("revisedFor");
