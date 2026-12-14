@@ -161,7 +161,10 @@ describe("the proposal from detector candidates", () => {
     expect(s3!.connect).toEqual({ env: [], hostAliases: ["aws"] });
     expect(sqs!.connect).toEqual(NO_CONNECT);
     expect(dynamodb!.connect).toEqual(NO_CONNECT);
-    expect(s3).toMatchObject({ usedBy: ["integration"], reset: "fresh_per_round", seeds: [] });
+    // The emulator is put back between two checks of a round (beta smoke 1213: a second check met the first one's table); real software keeps its per-round start.
+    expect(s3).toMatchObject({ usedBy: ["integration"], reset: "between_checks", seeds: [] });
+    expect([sqs, dynamodb].map((entry) => entry!.reset)).toEqual(["between_checks", "between_checks"]);
+    expect(proposal.dependencies[0]).toMatchObject({ reset: "fresh_per_round" });
     // The whole proposal is an environment the contract accepts and the task flow can carry out.
     const environment = body(proposal.dependencies);
     expect(environmentUnusedReason(asEnvironment(environment), ON)).toBeUndefined();

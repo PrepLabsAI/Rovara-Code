@@ -31,6 +31,8 @@ export const USAGE_RECORD_USERS: readonly string[] = [
   "packages/contracts/src/evidence.ts", `${W}service-usage-record.ts`, `${W}test-services-run.ts`, `${W}verification/evidence-raw.ts`,
   // Code's broker keeps the test environment under core/test-env/: prove-from-setup-check.ts derives the two Prove steps from it
   "packages/broker/src/core/test-env/prove-from-setup-check.ts",
+  // EMULATOR 1213: reads the saved record back (strict schema, 256 KiB) for the proof and the pull request, and turns it into the evidence pack's own rows (`dependencyEvidenceOf`: the broker's pinned names and fixed words, never the record's text)
+  "packages/broker/src/core/proof/kept-test-services.ts",
 ];
 
 const SEALED_MODULES = /["'][^"']*\/(?:check-round-runners|service-usage-record)(?:\.js|\.ts)?["']/u;
