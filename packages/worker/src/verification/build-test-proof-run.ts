@@ -28,6 +28,8 @@ export interface NewTestsComparisonDependencies {
   rootPath: string;
   /** The original-code provider (the same the Check stage uses, with the candidate's report files discarded before each run). */
   originalCode?: ((repositories: OriginalCodeRepository[]) => OriginalCode) | undefined;
+  /** The candidate's structured reports from the runners (`workspace-reports.ts`), read when the comparison starts: the head rows the per-test and weakening readings use. Absent: the reports a command already writes, as before. */
+  headReports?: () => Parameters<typeof runTestProof>[0]["headReports"];
   /** Tests supply a fake. */
   runProof?: typeof runTestProof;
 }
@@ -46,6 +48,7 @@ export function newTestsComparison(dependencies: NewTestsComparisonDependencies)
       const proof = await run({
         plan: input.plan, newEntries: input.entries, runners: dependencies.runners, repositories, candidateDigest, rootPath: dependencies.rootPath,
         signal: input.signal, budgetMs: input.budgetMs, ...(dependencies.originalCode === undefined ? {} : { originalCode: dependencies.originalCode }),
+        ...((): Pick<Parameters<typeof runTestProof>[0], "headReports" | "untrustedReports"> => { const reports = dependencies.headReports?.(); return reports === undefined || reports.length === 0 ? {} : { headReports: reports, untrustedReports: true }; })(),
       });
       return { kind: "compared", proof };
     } catch (error) {

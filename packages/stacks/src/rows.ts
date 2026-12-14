@@ -6,7 +6,7 @@ import {
 import {
   cargoPrefetch, goPrefetch, gradlePrefetch, mavenPrefetch, npmOffline, npmPrefetch, pipOffline, pipPrefetch, pnpmOffline, pnpmPrefetch, readsDataDirectly, yarn1Offline, yarn1Prefetch,
 } from "./clean-round.js";
-import { CARGO_TEST, DOTNET_TEST, GO_TEST, GRADLE_TEST, JEST, MAVEN_SUREFIRE, NEXTEST, PHPUNIT, PYTEST, RSPEC, VITEST } from "./runners.js";
+import { CARGO_TEST, DOTNET_TEST, GO_TEST, GRADLE_TEST, JEST, MAVEN_SUREFIRE, NEXTEST, NODE_TEST, PHPUNIT, PYTEST, RSPEC, VITEST } from "./runners.js";
 import { DOTNET_TEST_PATHS, GO_TEST_PATHS, JS_TEST_PATHS, JVM_TEST_PATHS, PHP_TEST_PATHS, PYTHON_TEST_PATHS, RUBY_TEST_PATHS, RUST_TEST_PATHS } from "./test-paths.js";
 import type { HostsRow, StackRow, ToolsRow } from "./types.js";
 
@@ -27,7 +27,7 @@ const NO_TOOLS: ToolsRow = { versionFiles: [], chooser: undefined, pinKeyFiles: 
 const nodeRow = (id: "npm" | "yarn1" | "yarn-berry" | "pnpm" | "bun", parts: Pick<StackRow, "detect" | "install"> & { hosts?: HostsRow }): StackRow => ({
   id, language: "node", detect: parts.detect, install: parts.install,
   hosts: parts.hosts ?? { fetch: [...NODE_HOSTS], redirectsTo: [...NODE_REDIRECTS], workerOnly: [] },
-  tools: NODE_TOOLS, tests: { paths: JS_TEST_PATHS, runners: [VITEST, JEST] },
+  tools: NODE_TOOLS, tests: { paths: JS_TEST_PATHS, runners: [VITEST, JEST, NODE_TEST] },
 });
 
 const pythonRow = (id: "pip" | "uv" | "poetry" | "pipenv", parts: Pick<StackRow, "detect" | "install"> & { extraHosts?: readonly string[] }): StackRow => ({

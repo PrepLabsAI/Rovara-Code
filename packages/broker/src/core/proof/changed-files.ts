@@ -11,6 +11,8 @@ export const CHANGED_FILES_MAX = 200;
 /** The workspace diff's own notes that its list is not the whole change (a diff cut to fit, or a base commit that is gone so only uncommitted changes show). */
 const INCOMPLETE_NOTES = [/\[workspace diff truncated/u, /\[the commit this workspace was prepared at is not in this repository/u];
 
+/** A line a Rust source file adds that opens a test: `#[test]`, `#[tokio::test]` (and the other async runtimes' own), `#[rstest]`, `#[test_case(..)]`, or the `#[cfg(test)]` module that holds them. Rust keeps its unit tests beside the code, in the file itself. */
+const RUST_INLINE_TEST = /^\+\s*#\[(?:cfg\(test\)|(?:[\w]+::)*test(?:\([^)]*\))?|rstest|test_case\b[^\]]*)\]/u;
 /**
  * An added line that switches a test off: a skipped, pending or expected-to-fail test in the common frameworks (`it.skip`, `xit`, `@Disabled`, `t.Skip`, `pytest.skip(` and `pytest.mark.skip`, `skipif` and `xfail`, `@unittest.skip` and
  * `expectedFailure`, C#'s `[Ignore]`, JUnit's `enabled = false`).
@@ -288,6 +290,16 @@ function markRemovedTests(file: ChangedFileEntry, gone: boolean): void {
  * The files of a `workspace.diff` artifact: per repository a `## <name>` section with `### status` and `### diff`. Lines are counted only inside hunks. A file has no count when the diff gave no hunk for it
  * (a new file that Git does not track yet, a binary patch, a mode or name change alone). `complete` is false when the diff says it is cut, when its base is gone, or when it names as many files as are kept.
  */
+/** X3 Rust: remembers a Rust source file that adds a line opening a test. */
+function noteInlineTest(found: Set<ChangedFileEntry>, file: ChangedFileEntry, line: string): void {
+  if (file.path.endsWith(".rs") && RUST_INLINE_TEST.test(line)) found.add(file);
+}
+
+/** X3 Rust: a source file (not a test path) that adds tests beside its code counts as a test added. */
+function markInlineTests(file: ChangedFileEntry, found: ReadonlySet<ChangedFileEntry>): void {
+  if (found.has(file) && !isTestPath(file.path)) file.inlineTestsAdded = true;
+}
+
 export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; complete: boolean } {
   const tracked: ChangedFileEntry[] = [];
   const untracked: ChangedFileEntry[] = [];
@@ -301,6 +313,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   const ciScript = new Set<ChangedFileEntry>();
   const apiRoute = new Set<ChangedFileEntry>();
   const excluded = new Set<ChangedFileEntry>();
+  const inlineTests = new Set<ChangedFileEntry>();
   const created = new Set<ChangedFileEntry>();
   const definitions = new Map<ChangedFileEntry, TestDefinitions>();
   const removedOther = new Set<ChangedFileEntry>();
@@ -344,6 +357,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (line.startsWith("+")) {
       current.added = (current.added ?? 0) + 1;
       if (SKIP_MARKER.test(line)) skipped.add(current);
+      noteInlineTest(inlineTests, current, line);
       if (COVERAGE_PRAGMA.test(line) || excludesTests(line, current.path)) excluded.add(current);
       noteTestDefinition(definitions, current, line);
     } else if (line.startsWith("-")) {
@@ -362,6 +376,8 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (testCommand.has(file)) file.testCommandChanged = true;
     if (ciScript.has(file)) file.ciScriptChanged = true;
     if (excluded.has(file)) file.testsExcluded = true;
+    // X3 Rust: a source file that adds tests beside its code (`#[cfg(test)] mod tests`) adds tests, though its path is not a test path.
+    markInlineTests(file, inlineTests);
     // The public API (task P, blind test 02): a route or response model line changed, or a schema file did (not a test of one). A file in a schema folder with no changed line is only moved or re-moded.
     if (!isTestPath(file.path) && (apiRoute.has(file) || (API_SCHEMA_PATH.test(file.path.toLowerCase()) && ((file.added ?? 0) + (file.removed ?? 0) > 0)))) file.apiShapeChanged = true;
     const wasTest = file.renamedFrom !== undefined && isTestPath(file.renamedFrom);

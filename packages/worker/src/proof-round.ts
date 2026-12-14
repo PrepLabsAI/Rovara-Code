@@ -25,6 +25,8 @@ import { discardDependencies, ensureDependencies, forceRemove, placeDependencies
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, redactText, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
 import { runWithReport, type ReportFolders } from "./verification/runner-reports.js";
+import { isTestPath } from "./verification/test-paths.js";
+import { withInlineTestsOf } from "./verification/rust-inline-tests.js";
 
 const run = promisify(execFile);
 
@@ -522,6 +524,16 @@ async function layOver(candidateRoot: string, baseRoot: string, repositoryPath: 
   // Only a file: the overlay names the test files of the change, as the in-place swap it replaces did (original-code.ts `overlayTree`); a folder would carry whatever else is in it.
   if (!found.isFile()) throw new Error("a test path of the change is not a file");
   await mkdir(dirname(to), { recursive: true });
+  // X3 Rust: a source file whose tests live in the file itself is shown as the original file with the change's test blocks, never as the change's whole file (which would carry its code over the original code).
+  if (clean.endsWith(".rs") && !isTestPath(clean)) {
+    const original = await readFile(to, "utf8").catch(() => undefined);
+    if (original !== undefined) {
+      const merged = withInlineTestsOf(original, await readFile(from, "utf8"));
+      await rm(to, { recursive: true, force: true });
+      await writeFile(to, merged);
+      return;
+    }
+  }
   await rm(to, { recursive: true, force: true });
   await copyFile(from, to);
 }

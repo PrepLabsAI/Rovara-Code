@@ -101,6 +101,7 @@ import { codingRunBrowserRecipe, saveCodingRunBrowserEvidence, saveStageBrowserE
 import { checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutcome } from "./proof-pack.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
+import { headReportsOf, markedOriginalCode, runnersWith, workspaceReportsFor, type WorkspaceReports } from "./verification/workspace-reports.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
 import { hostedFakesLauncherFor } from "./general-fakes-hosted.js";
@@ -718,6 +719,9 @@ async function runTask(
   });
   const baseCheckRunners = dependencies.checkRunners ?? baseRunnersAt(canonicalRoot);
   const checkRunners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(codingFakesPlan, withTestServices(testServices, baseCheckRunners))));
+  // PROOF GAPS 1214: the build's "fail before, pass after" comparison runs on the agent's sandbox, not in the clean proof round, so the test runners are asked for their own reports here (`verification/workspace-reports.ts`). Only where the project's checks
+  // run in that sandbox with one check root: not in a dev container, the local shell, a sealed round with test services, a multi-repository round or runners a test injected, which keep the reports their commands already write.
+  const workspaceReports = workspaceReportsFor(checkRunners, canonicalRoot, { mode: invocation.payload.workflowMode, newTestsAsked: invocation.payload.checkReportNewTests, sandbox, devcontainer, testServices, localShell, injected: dependencies.checkRunners });
   const checkBudgetMs = dependencies.checkBudgetMs ?? (() => CHECK_ROUND_BUDGET_MS);
   let checkPlan: CheckPlan | undefined;
   let reportedChecks: CheckReport | undefined;
@@ -742,7 +746,7 @@ async function runTask(
     // Review Focus 5: a broker that sends no readiness leaves the agent's own commands.
     plan: () => (checkPlan = planChecks(readiness, recorder, checkHistory, invocation.payload.detectedChecks)),
     ...autoMutation.extension,
-    runners: checkRunners,
+    runners: runnersWith(workspaceReports, checkRunners),
     budgetMs: checkBudgetMs,
     signal: verificationStop.signal,
     recorder,
@@ -776,13 +780,13 @@ async function runTask(
     onDiagnostic,
     ...(dependencies.originalCode === undefined
       // REPORTS-FOLLOWUPS S2: a run on the original code first deletes the candidate's own report files (the round's results were read before it).
-      ? defaultOriginalCode(manifest, canonicalRoot, beforeOriginalRuns(checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); }))
+      ? defaultOriginalCode(manifest, canonicalRoot, markedOriginalCode(workspaceReports, beforeOriginalRuns(checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); })))
       : { originalCode: dependencies.originalCode }),
     // TE-C6: only when the plan says so (the broker sends the flag only to a worker that lists TASK_FLAKY_RERUN_FEATURE): a failing test of a test check that passed before is rerun once before the extra turn is decided.
     ...(invocation.payload.testEnvironment?.flakyRerun === true ? { flakyRerun: { rootPath: canonicalRoot, checks: invocation.payload.testEnvironment.checks } } : {}),
     // Fail before, pass after, part of Build: only the build step (IMPLEMENT). The project's own checks, run against the code as it was before the change; one extra turn at most.
     ...newTestsOption(invocation, {
-      manifest, canonicalRoot, candidateSweep, checkRunners, testProofOriginalCode: dependencies.testProofOriginalCode, readiness,
+      manifest, canonicalRoot, candidateSweep, checkRunners, workspaceReports, testProofOriginalCode: dependencies.testProofOriginalCode, readiness,
       toolCallsRemaining: () => loopGuard.callsRemaining,
       onTurn: () => { reportedChecks = undefined; buildTestProof = undefined; },
       onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
@@ -2758,14 +2762,14 @@ function cleanAssistantMessage(message: unknown): unknown {
 function newTestsOption(
   invocation: TaskRunInvocation,
   stage: {
-    manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners;
+    manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners; workspaceReports: WorkspaceReports | undefined;
     testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
     toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void; onProof: (proof: TestProof) => void;
   },
 ): Pick<VerificationOptions, "newTests"> {
   // Only a build run, and only when the broker said it reads `newTests` (its check report is strict: a broker that does not know the field refuses the report).
   if (invocation.payload.workflowMode !== "IMPLEMENT" || invocation.payload.checkReportNewTests !== true) return {};
-  const { manifest, canonicalRoot: root, candidateSweep, checkRunners, readiness } = stage;
+  const { manifest, canonicalRoot: root, candidateSweep, checkRunners, readiness, workspaceReports } = stage;
   const base = invocation.payload.workflowBase;
   return {
     newTests: {
@@ -2781,8 +2785,9 @@ function newTestsOption(
             })),
           };
         },
-        runners: checkRunners, rootPath: root,
-        originalCode: beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); }),
+        runners: runnersWith(workspaceReports, checkRunners), rootPath: root,
+        originalCode: markedOriginalCode(workspaceReports, beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); })),
+        ...headReportsOf(workspaceReports),
       }),
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,

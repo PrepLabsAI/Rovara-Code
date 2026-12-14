@@ -24,8 +24,9 @@ import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
 import { isTestPath } from "./test-paths.js";
+import { inlineChangeOf } from "./rust-inline-tests.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
-import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise } from "./test-report.js";
+import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise, type ParsedTestReport, type ReportedTest } from "./test-report.js";
 import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
 import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRecords, recordsOfReport, type ProofReportSource, type TestRecord } from "./test-proof-reports.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
@@ -73,6 +74,12 @@ export interface RunTestProofOptions {
    * own report. Absent (a coding run's sandbox, the local shell): the reports a command already writes, as before.
    */
   headReports?: readonly CommandRun[] | undefined;
+  /**
+   * The reports come from the agent's own sandbox (`workspace-reports.ts`), where the code under test runs in the same container and could have written them. Then they give per-test granularity on the candidate's side only, and are compared for
+   * weakening (a flag, which can only lower a verdict); the run on the original code is read as it was before (its output text, or the report its own command names), never from a report the sandbox could have written, so no
+   * "fails without the change" credit rests on one. Absent: the clean round's reports, which are trusted as before.
+   */
+  untrustedReports?: boolean | undefined;
 }
 
 interface ChangedTests {
@@ -102,6 +109,20 @@ function sortedAsTest(result: ChangedTests, path: string): boolean {
   return false;
 }
 
+/** Whether the candidate's version of a Rust source file adds or changes tests beside its code (`rust-inline-tests.ts`); when only its tests changed, it is not a changed code file (`sortedAsTest` counted it as one). */
+async function changedInlineTests(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">, path: string, status: string | undefined, result: ChangedTests): Promise<boolean> {
+  if (status === "D" || !path.endsWith(".rs")) return false;
+  try {
+    const candidate = await git(repository.directory, ["show", `${repository.candidateTreeSha}:${path}`], {}, false);
+    const original = status === "A" ? undefined : await git(repository.directory, ["show", `${repository.startCommit}:${path}`], {}, false).catch(() => undefined);
+    const change = inlineChangeOf(original, candidate);
+    if (change.tests && !change.code) result.source -= 1;
+    return change.tests;
+  } catch {
+    return false;
+  }
+}
+
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
   const result: ChangedTests = { paths: [], support: [], build: [], source: 0, present: [], added: 0, changed: 0, deleted: 0 };
@@ -109,7 +130,9 @@ export async function changedTestFiles(repository: Pick<TestProofRepository, "di
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
     const path = fields[index + 1]!;
-    if (path === "" || fromMode === GITLINK_MODE || toMode === GITLINK_MODE || !sortedAsTest(result, path)) continue;
+    if (path === "" || fromMode === GITLINK_MODE || toMode === GITLINK_MODE) continue;
+    // X3 Rust: a source file that adds or changes tests in the file itself (`#[cfg(test)] mod tests`) is a changed test file too; its code, if it changed, still counts as the change's code.
+    if (!sortedAsTest(result, path) && !(await changedInlineTests(repository, path, status, result))) continue;
     result.paths.push(path);
     if (status === "D") result.deleted += 1;
     else {
@@ -224,7 +247,8 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
   const weakening: Weakened = { compared: [], notCompared: [] };
   for (const { index, base } of pending) {
-    const found = await weakeningOf(base.checkId, ran.entries[runIndexes.indexOf(index)]!, reports.get(index), ran.oldReports.get(index), changedPresent, { root: options.rootPath, cwd: commands[index]!.cwd }, commands[index]!.args);
+    const found = await weakeningOf(base.checkId, ran.entries[runIndexes.indexOf(index)]!, reports.get(index), ran.oldReports.get(index), changedPresent, { root: options.rootPath, cwd: commands[index]!.cwd }, commands[index]!.args,
+      { head: views.headReports.get(base.checkId), side: ran.structured.get(index) });
     if ("reason" in found) weakening.notCompared.push({ checkId: base.checkId, reason: found.reason });
     else weakening.compared.push(found);
   }
@@ -323,10 +347,14 @@ interface PendingCheck { index: number; base: { checkId: string; label: string }
 
 /** What one run on the original code says per test: from the runners' structured reports (the clean round), else from the report the command itself writes; undefined when neither names the change's tests. */
 async function viewOf(context: ViewContext, index: number, run: OriginalRun, entry: CheckEntry): Promise<TestsView | undefined> {
-  const structured = structuredView(context.headReports.get(`readiness:${index}`), run.structured.get(index), context.changed.paths);
-  if (structured !== undefined) return structured;
-  if (entry.after !== "passed" && entry.after !== "failed") return undefined;
-  return legacyView(context.reports.get(index), run.oldReports.get(index), context.changed, entry.after === "passed", testIdResolver({ root: context.options.rootPath, cwd: context.commands[index]!.cwd }));
+  const head = context.headReports.get(`readiness:${index}`);
+  const legacy = (): Promise<TestsView | undefined> => (entry.after !== "passed" && entry.after !== "failed" ? Promise.resolve(undefined)
+    : legacyView(context.reports.get(index), run.oldReports.get(index), context.changed, entry.after === "passed", testIdResolver({ root: context.options.rootPath, cwd: context.commands[index]!.cwd })));
+  if (context.options.untrustedReports === true) {
+    // Reports the agent's sandbox could have written: what the command's own report file says comes first, as before; else the candidate's tests alone, with nothing read from the original code's side.
+    return (await legacy()) ?? structuredView(head, undefined, context.changed.paths);
+  }
+  return structuredView(head, run.structured.get(index), context.changed.paths) ?? legacy();
 }
 
 /** A file of a test id (`file::name`; a dotted module name for a collection error) against a changed test path relative to its repository: the same file, or one path ending with the other (a check's own folder, a Java package). */
@@ -435,21 +463,63 @@ function readingsOf(runIndexes: readonly number[], pending: readonly PendingChec
 }
 
 
+/** The runners' own structured reports of one check: the candidate's (the clean round's `head` row) and the run on the original code's. */
+interface StructuredSides { head: Extract<CommandRunReport, { state: "read" }> | undefined; side: CommandRunReport | undefined }
+
+const STRUCTURED_STATUS: Record<TestResultStatus, ReportedTest["status"]> = { passed: "passed", failed: "failed", skipped: "skipped", error: "errored" };
+
+/** The changed test path an id with no `::` names (a file that could not load is listed by its path, or by its dotted module name), by the same reading as `idInChanged`; undefined when it names none. */
+function changedPathOfId(id: string, paths: readonly string[]): string | undefined {
+  const file = /^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+$/u.test(id) ? id.replaceAll(".", "/") : id;
+  return paths.find((path) => [path, path.replace(/\.[^./]+$/u, "")].some((candidate) => candidate === file || candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`)));
+}
+
+/**
+ * A runner's structured report as the parsed report the weakening reading takes. The ids are already final (`file::name`); a test with no `::` has no file, except an id that names one of the change's test files (a file that did not
+ * load): that is the file's own entry, so it is not taken for an untouched test that errored.
+ */
+export function parsedOfStructured(report: Extract<CommandRunReport, { state: "read" }>, changedPaths: readonly string[] = []): ParsedTestReport {
+  const tests = report.tests.map((test): ReportedTest => {
+    const at = test.id.indexOf("::");
+    if (at > 0) return { file: test.id.slice(0, at), name: test.id.slice(at + 2), status: STRUCTURED_STATUS[test.status] };
+    const own = changedPathOfId(test.id, changedPaths);
+    return { ...(own === undefined ? {} : { file: own }), name: test.id, status: STRUCTURED_STATUS[test.status] };
+  });
+  const { passed, failed, skipped, error } = report.totals;
+  return { format: "junit", total: passed + failed + skipped + error, passed, failed, skipped, errored: error, tests };
+}
+
+/**
+ * Both sides' structured reports as parsed reports, or undefined when either is missing, was cut (a cut report would name a test missing that it only did not list), or the original code's run holds the very bytes of the candidate's
+ * (the runner wrote nothing of its own there).
+ */
+function structuredPair(sides: StructuredSides, changedPaths: readonly string[]): { before: ParsedTestReport; after: ParsedTestReport } | undefined {
+  const { head, side } = sides;
+  if (head === undefined || side === undefined || side.state !== "read" || head.truncated || side.truncated || side.digest === head.digest) return undefined;
+  return { before: parsedOfStructured(side, changedPaths), after: parsedOfStructured(head, changedPaths) };
+}
+
+/** The two parsed reports of the report file a check's own command names: the original code's and the candidate's; undefined when there is no such file on both sides (or the original run wrote the candidate's very bytes). */
+async function fileReportPair(report: ReportFile | undefined, old: ReadResult | undefined, context: TestIdContext): Promise<{ before: ParsedTestReport; after: ParsedTestReport } | undefined> {
+  if (report === undefined || report.spec.source !== "file" || (report.spec.kind !== "json" && report.spec.kind !== "junit") || report.before.state !== "ok" || old?.state !== "ok" || old.bytes.equals(report.before.bytes)) return undefined;
+  const was = parseTestReport(old.bytes.toString("utf8"), report.spec.kind);
+  const now = parseTestReport(report.before.bytes.toString("utf8"), report.spec.kind);
+  return was === undefined || now === undefined ? undefined : { before: await withTestIds(was, context), after: await withTestIds(now, context) };
+}
+
 /**
  * TE-B3: one check's skips among untouched tests (the original code's run, this code's run) and the tests that ran on the original code and are not in this code's report; or why they could not be compared. Only from two
  * real reports: the run on the original code must have ended (a timed-out run leaves a partial report, which would name every test it did not reach), written a report of its own (not the very bytes the candidate's run
  * wrote), and not look cut short (`originalRunLooksCut`: collection errors, a stop-at-first-failure option, far fewer untouched tests), because then a skip count or a missing test would only be the cut. Tests of the
  * change's own test files are not compared: the original run shows them as the change wrote them, and in the usual test-first case the new test fails to load there.
  */
-async function weakeningOf(checkId: string, oldEntry: CheckEntry, report: ReportFile | undefined, old: ReadResult | undefined, changedPaths: readonly string[], context: TestIdContext, args: readonly string[]): Promise<TestProofWeakening | { reason: TestProofNotComparedReason }> {
-  // Only a report file the command names is compared for skips and lost tests: a build tool's folder can keep the candidate's files of classes the old run did not reach, and an output is a cut tail.
-  if (report === undefined || report.spec.source !== "file" || (report.spec.kind !== "json" && report.spec.kind !== "junit") || report.before.state !== "ok" || old === undefined || old.state !== "ok" || old.bytes.equals(report.before.bytes)) return { reason: "no_report" };
+async function weakeningOf(checkId: string, oldEntry: CheckEntry, report: ReportFile | undefined, old: ReadResult | undefined, changedPaths: readonly string[], context: TestIdContext, args: readonly string[], structured?: StructuredSides): Promise<TestProofWeakening | { reason: TestProofNotComparedReason }> {
+  // Two sources of the two reports, the report file the check's own command names first (a build tool's folder can keep the candidate's files of classes the old run did not reach, and an output is a cut tail, so only a file is compared),
+  // else the runners' own structured reports of the clean round (P2) or the coding run's sandbox (`workspace-reports.ts`): the candidate's (`headReports`) and the run on the original code's. Both sides come from the same source.
+  const pair = (await fileReportPair(report, old, context)) ?? (structured === undefined ? undefined : structuredPair(structured, changedPaths));
+  if (pair === undefined) return { reason: "no_report" };
   if (oldEntry.after !== "passed" && oldEntry.after !== "failed") return { reason: "original_run_incomplete" };
-  const kind = report.spec.kind === "json" ? "json" : "junit";
-  const was = parseTestReport(old.bytes.toString("utf8"), kind);
-  const now = parseTestReport(report.before.bytes.toString("utf8"), kind);
-  if (was === undefined || now === undefined) return { reason: "no_report" };
-  const [before, after] = [await withTestIds(was, context), await withTestIds(now, context)];
+  const { before, after } = pair;
   if (originalRunLooksCut(before, after, changedPaths, args)) return { reason: "original_run_truncated" };
   const rise = skipRise(before, after, changedPaths);
   const absent = absentOnNew(before, after, changedPaths);
@@ -587,7 +657,7 @@ const ASSERT_THEN_WHERE = /^[^\S\n\r\u2028\u2029]*assert\b.+\n.*(?:where|Asserti
 const PYTEST_FAILED_ASSERT = /(?<![^\n])(?=([^\n]*?\bFAILED ))\1(?=([^\n]*?::))\2[^\n]* - (?:assert|AssertionError)/i;
 export const ASSERTION_FAILURE = [
   /AssertionError/, /\bexpected\b[\s\S]{0,160}?\b(?:to be|to equal|to deeply equal|to strictly equal|to match|to contain|to have|to throw|to include|received|but got|but was|actual)\b/i,
-  /^E\s+assert\b/m, ASSERT_THEN_WHERE, /--- FAIL: /, /\bExpected:?[\s\S]{0,200}\b(?:Actual|Received|Got):?/i, PYTEST_FAILED_ASSERT, /Assertion (?:failed|error)/i,
+  /^E\s+assert\b/m, ASSERT_THEN_WHERE, /--- FAIL: /, /\bExpected:?[\s\S]{0,200}\b(?:Actual|Received|Got):?/i, PYTEST_FAILED_ASSERT, /Assertion (?:failed|error)/i, /TestingLibraryElementError/,
 ];
 
 /** The verdict for a failure on the original code, from the check's output (and, when known, what the change added to the code). See the heuristic at the top of this file. */

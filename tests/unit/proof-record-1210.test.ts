@@ -166,7 +166,7 @@ describe("a requirement a check proves is proven, and one nothing covers is said
     // The same evidence with no reason it is doubted.
     const undoubted = (entry: typeof row & object) => entry.evidence.map((item) => { const kept = { ...item }; delete kept.notProvenReason; return kept; });
     const record = buildProofSummary({ table, checkResults: [{ checkId: "t1", status: "PASS" }] });
-    expect(record.requirements[0]).toMatchObject({ id: "1", status: "not_proven", evidence: [] });
+    expect(record.requirements[0]).toMatchObject({ id: "1", status: "not_proven", evidence: [{ kind: "check", label: "ran and passed; the plan check doubted this check: The new test passes", link: "" }] });
     expect(record.notChecked.map((gap) => gap.why).join(" ")).toContain("the plan check doubted the check that passed");
     expect(rowCountsAsProven({ ...row!, evidence: undoubted(row!), readOnly: true })).toBe(false);
     expect(rowCountsAsProven({ ...row!, result: "proven", evidence: undoubted(row!) })).toBe(true);

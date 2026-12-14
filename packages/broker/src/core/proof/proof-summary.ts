@@ -256,7 +256,8 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
     const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);
-    return { requirement: make(reading.status, pictures, undefined, undefined, { state: reading.state, why: reading.why }), why: reading.why };
+    // X11: a requirement that is not proven still lists the checks that passed for it (the pull request's row does), so the page never reads "Evidence: None" beside a pull request that names them. They are listed, not credited: the state and the reason stay.
+    return { requirement: make(reading.status, [...evidenceOf(row, link), ...pictures], undefined, undefined, { state: reading.state, why: reading.why }), why: reading.why };
   };
   // A failing assertion for the requirement: not proven, whatever else passed.
   if (verdictWhy(verdict) === ASSERTION_FAILED_WORDS) return unproven();

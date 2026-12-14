@@ -33,6 +33,8 @@ export const GO_FAIL_LINE = /--- FAIL: /;
 export const EXPECTED_ACTUAL = /\bExpected:?[\s\S]{0,200}\b(?:Actual|Received|Got):?/i;
 export const PYTEST_FAILED_ASSERTION = PYTEST_FAILED_ASSERT;
 export const ASSERTION_WORD = /Assertion (?:failed|error)/i;
+/** Testing Library's own failure when a query finds nothing (`Unable to find an accessible element with the role ...`): what a new React component test reads on the code that lacks the component or label. */
+export const TESTING_LIBRARY_ELEMENT = /TestingLibraryElementError/;
 
 // ---- missing names and modules (MISSING_NAME, MISSING_MODULE)
 export const NAME_NOT_A_FUNCTION = /([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)\b/gu;

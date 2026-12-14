@@ -1,0 +1,22 @@
+
+> fx-react-vite-ts@1.0.0 test
+> vitest run src/App.test.tsx
+
+ RUN  v5.1.2 /mnt/workspace/repo/fx-react-vite-ts
+
+ ❯ src/App.test.tsx (6 tests | 4 failed) 62ms
+   × App > shows a Search input above the list 5ms
+     → Unable to find an accessible element with the role "textbox" and name "Search"
+
+ FAIL  src/App.test.tsx > App > shows a Search input above the list
+TestingLibraryElementError: Unable to find an accessible element with the role "textbox" and name "Search"
+
+Here are the accessible roles:
+
+  heading:
+
+  Name "Pantry":
+  <h1 />
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 2 passed (6)

@@ -1,6 +1,7 @@
 // Spec 051 (FR-002 to FR-005): AgentX reruns the checks itself when the agent finishes. The project's readiness
 // commands when it has some, else the simple test commands the agent ran, each with its own timeout, within one
 // round's budget, and stopped at once by the round's signal.
+import { withProjectPython } from "./project-python.js";
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
@@ -542,9 +543,11 @@ export function createCheckRunners(options: CheckRunnerOptions): CheckRunners {
   canonicalRoot.catch(() => undefined);
   return {
     kind: devcontainer !== undefined ? "devcontainer" : sandboxCommands !== undefined ? "sandbox" : options.bashOperations !== undefined ? "devcontainer" : "local",
-    async runProjectCommand(command, signal, session) {
+    async runProjectCommand(planned, signal, session) {
       if (signal.aborted) throw new Error("aborted");
       const root = await canonicalRoot;
+      // A bare `python` is the project's environment's, when it has one (project-python.ts); a devcontainer has its own.
+      const command = devcontainer === undefined ? await withProjectPython(planned, root) : planned;
       try {
         const result = devcontainer !== undefined
           ? await runDevcontainerCommand(devcontainer.cli, devcontainer.target, command, signal, session)

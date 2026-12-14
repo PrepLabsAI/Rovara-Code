@@ -12,6 +12,8 @@ import { RunnerKillUnconfirmedError } from "../collected-process.js";
 import { assertNoEmbeddedRepositories } from "../git.js";
 import { addWorkTree, hiddenPathsOf } from "../isolated-git.js";
 import { runIsolatedGit, withIsolatedRepository } from "../isolated-repository.js";
+import { isTestPath } from "./test-paths.js";
+import { withInlineTestsOf } from "./rust-inline-tests.js";
 
 const MAX_GIT_OUTPUT_BYTES = 268_435_456;
 const GIT_TIMEOUT_MS = 10 * 60_000;
@@ -207,6 +209,19 @@ async function workingTree(directory: string): Promise<string> {
 }
 
 /**
+ * X3 Rust: a source file whose tests live in the file itself (`#[cfg(test)] mod tests`) is shown as the ORIGINAL file with the agent's test blocks, never as the agent's whole file (that would carry the change's code over the original
+ * code). The merged text's blob id, or undefined when the path is not such a file (a test path, another language, a file the original lacks, or one whose test blocks the agent did not write).
+ */
+async function inlineTestsBlob(directory: string, originalTree: string, agentBlob: string, path: string): Promise<string | undefined> {
+  if (!path.endsWith(".rs") || isTestPath(path)) return undefined;
+  const original = await git(directory, ["show", `${originalTree}:${path}`], {}, false).catch(() => undefined);
+  if (original === undefined) return undefined;
+  const candidate = await git(directory, ["cat-file", "blob", agentBlob], {}, false);
+  const merged = withInlineTestsOf(original, candidate);
+  return merged === candidate ? undefined : (await git(directory, ["hash-object", "-w", "--stdin"], {}, true, merged)).trim();
+}
+
+/**
  * The original tree with `paths` taken from the agent's tree: a path the agent's tree has (a file, in any directory) is set to the agent's version,
  * and one it lacks is removed. Built in a throwaway index, so the repository's own index is never touched. A submodule (gitlink) path is left as it is.
  */
@@ -222,7 +237,7 @@ async function overlayTree(directory: string, originalTree: string, agentTree: s
     }
     const [mode, type, oid] = entry.slice(0, entry.indexOf("\t")).split(" ");
     if (type !== "blob" || mode === GITLINK_MODE || oid === undefined) continue;
-    entries.push(`${mode} ${oid}\t${path}`);
+    entries.push(`${mode} ${await inlineTestsBlob(directory, originalTree, oid, path) ?? oid}\t${path}`);
   }
   return withIsolatedRepository(directory, "write", {}, async (repository) => {
     await repository.text(["read-tree", originalTree], { index: "temporary", maxBuffer: MAX_GIT_OUTPUT_BYTES });
