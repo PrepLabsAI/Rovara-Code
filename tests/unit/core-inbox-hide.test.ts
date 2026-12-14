@@ -7,7 +7,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, listSessions, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../packages/broker/src/core/sessions/access.js";
-import { INBOX_HIDES_MAX, readHides, HIDE_DISMISS_KEEP_SECONDS, HIDE_SNOOZE_MARGIN_SECONDS, INBOX_BAD_HIDE, INBOX_HIDE_NOT_ALLOWED, INBOX_HIDE_NOT_FOUND, INBOX_REQUEST_REUSED, eraseHideRows, inboxHideKey, inboxHidePartition, inboxIdOf, inboxHideRequestRow, inboxHideRow, inboxKey, inboxRow } from "../../packages/broker/src/core/notify/index.js";
+import { INBOX_HIDES_MAX, hideOptionsOf, readHides, HIDE_DISMISS_KEEP_SECONDS, HIDE_SNOOZE_MARGIN_SECONDS, INBOX_BAD_HIDE, INBOX_HIDE_NOT_ALLOWED, INBOX_HIDE_NOT_FOUND, INBOX_REQUEST_REUSED, eraseHideRows, inboxHideKey, inboxHidePartition, inboxIdOf, inboxHideRequestRow, inboxHideRow, inboxKey, inboxRow } from "../../packages/broker/src/core/notify/index.js";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 
 const ORG = TEST_COMPANY as OrgId;
@@ -93,7 +93,7 @@ async function setStatus(store: MemoryDocumentStore, sessionId: string, status: 
   await store.put({ item: { ...doc!, summary: summary as never } });
 }
 
-/** The owner with one task and its inbox row, ready to hide: waiting on him (`needs_you`, snooze only) or a failed run (`failed`, dismiss or snooze). */
+/** The owner with one task and its inbox row, ready to hide: waiting on him (`needs_you`, dismiss or snooze) or a failed run (`failed`, dismiss or snooze). */
 async function ownerWithOne(n = 1, kind: "needs_you" | "failed" = "needs_you") {
   const w = await world();
   const task = await addSession(w.store, n, { title: `Task ${String(n)}` });
@@ -219,7 +219,8 @@ describe("the ids the Inbox read returns", () => {
     const { w, task, atMs } = await ownerWithOne();
     const listed = (await w.list(OWNER)).body.items[0]!;
     expect(listed.id).toBe(`${task.sessionId}.needs_you.${String(atMs)}`);
-    expect((await w.hide(OWNER, [listed.id], { mode: "dismiss" })).body).toEqual({ error: { code: "CONFIG_INVALID", message: INBOX_HIDE_NOT_ALLOWED } });
+    expect((await w.hide(OWNER, [listed.id], { mode: "dismiss" })).body).toEqual({ hidden: [{ id: listed.id, mode: "dismiss" }] });
+    expect((await w.unhide(OWNER, [listed.id])).body).toEqual({ restored: [listed.id] });
     expect((await w.hide(OWNER, [listed.id])).body).toEqual({ hidden: [{ id: listed.id, mode: "snooze", until: new Date(NOW + DAY).toISOString() }] });
     expect((await w.list(OWNER, "?view=hidden")).body.items.map((item) => item.id)).toEqual([listed.id]);
     expect((await w.unhide(OWNER, [listed.id])).body).toEqual({ restored: [listed.id] });
@@ -407,7 +408,7 @@ describe("only the person's own items", () => {
 });
 
 describe("counts and money", () => {
-  it("never hides a limit stop by any mode, never dismisses an item waiting on the person, and counts only what is not hidden", async () => {
+  it("never hides a limit stop by any mode, lets an item waiting on the person be dismissed or snoozed, and counts only what is not hidden", async () => {
     const w = await world();
     const a = await addSession(w.store, 1);
     const b = await addSession(w.store, 2);
@@ -422,17 +423,15 @@ describe("counts and money", () => {
     const idB = idOf(b.sessionId, "needs_you", NOW - 2000);
     const idStop = idOf(stopped.sessionId, "paused", NOW - 1000);
     // The read says, per row, which hides it allows, so the client never guesses.
-    expect((await w.list(OWNER)).body.items.map((item) => [item.id, item.allowed])).toEqual([[idStop, { dismiss: false, snooze: false }], [idB, { dismiss: false, snooze: true }], [idA, { dismiss: false, snooze: true }]]);
+    expect((await w.list(OWNER)).body.items.map((item) => [item.id, item.allowed])).toEqual([[idStop, { dismiss: false, snooze: false }], [idB, { dismiss: true, snooze: true }], [idA, { dismiss: true, snooze: true }]]);
     // A limit stop: neither mode, alone or beside an item that could be hidden; nothing is written.
     for (const extra of [{ mode: "dismiss" }, { mode: "snooze", until: new Date(NOW + DAY).toISOString() }]) {
       for (const ids of [[idStop], [idA, idStop]]) {
         expect(await w.hide(OWNER, ids, extra), JSON.stringify([extra, ids])).toEqual({ status: 400, body: { error: { code: "CONFIG_INVALID", message: INBOX_HIDE_NOT_ALLOWED } } });
       }
     }
-    // An item waiting on the person: no dismiss.
-    expect((await w.hide(OWNER, [idA], { mode: "dismiss" })).body.error.message).toBe(INBOX_HIDE_NOT_ALLOWED);
     expect((await w.store.query({ pk: inboxHidePartition(ORG, OWNER_ID) })).items).toEqual([]);
-    // A snooze of it is allowed. It hides the row but does not read it, so the unread count does not move.
+    // An item waiting on the person can be snoozed. It hides the row but does not read it, so the unread count does not move.
     expect((await w.hide(OWNER, [idA])).body).toEqual({ hidden: [{ id: idA, mode: "snooze", until: new Date(NOW + DAY).toISOString() }] });
     const list = await w.list(OWNER);
     expect(list.body.unread).toBe(3);
@@ -467,19 +466,16 @@ describe("counts and money", () => {
     expect((await w.list(OWNER)).body.unread).toBe(0);
   });
 
-  it("ignores a stored hide its kind does not allow, from any path: a limit stop stays shown and counted, and an item waiting on the person is never dismissed", async () => {
+  it("ignores a stored hide its kind does not allow, from any path: a limit stop stays shown and counted whatever the mode", async () => {
     const w = await world();
-    const a = await addSession(w.store, 1);
     const stopped = await addSession(w.store, 2);
     await setStatus(w.store, stopped.sessionId, "paused");
-    await w.rowFor(OWNER_ID, a.sessionId, "needs_you", NOW - 2000);
     await w.rowFor(OWNER_ID, stopped.sessionId, "paused", NOW - 1000);
     // Rows written straight into the person's own partition, bypassing the route.
     for (const mode of ["dismiss", "snooze"] as const) {
       await w.store.put({ item: inboxHideRow({ orgId: ORG, developerId: OWNER_ID, sessionId: stopped.sessionId, kind: "paused", atMs: NOW - 1000, mode, untilMs: NOW + DAY, nowMs: NOW }) });
-      await w.store.put({ item: inboxHideRow({ orgId: ORG, developerId: OWNER_ID, sessionId: a.sessionId, kind: "needs_you", atMs: NOW - 2000, mode: "dismiss", nowMs: NOW }) });
       const list = await w.list(OWNER);
-      expect(list.body, mode).toMatchObject({ unread: 2, items: [{ id: idOf(stopped.sessionId, "paused", NOW - 1000) }, { id: idOf(a.sessionId, "needs_you", NOW - 2000) }] });
+      expect(list.body, mode).toMatchObject({ unread: 1, items: [{ id: idOf(stopped.sessionId, "paused", NOW - 1000) }] });
       expect(list.body.items.every((item) => item.hidden === undefined)).toBe(true);
       expect((await w.list(OWNER, "?view=hidden")).body.items).toEqual([]);
     }
@@ -569,5 +565,72 @@ describe("person erase", () => {
     expect((await w.store.query({ pk: inboxHidePartition(ORG, DANA_ID) })).items).toEqual([]);
     expect(await w.store.get(inboxHideKey(ORG, ERIN_ID, task.sessionId, "needs_you"))).toBeDefined();
     expect(await eraseHideRows(w.store, ORG, DANA_ID)).toBe(0);
+  });
+});
+
+describe("dismiss of an item waiting on the person", () => {
+  it("offers both snooze and dismiss on a needs_you row and none on a limit stop", async () => {
+    const w = await world();
+    const a = await addSession(w.store, 1);
+    const stopped = await addSession(w.store, 2);
+    await setStatus(w.store, stopped.sessionId, "paused");
+    await w.rowFor(OWNER_ID, a.sessionId, "needs_you", NOW - 2000);
+    await w.rowFor(OWNER_ID, stopped.sessionId, "paused", NOW - 1000);
+    expect(hideOptionsOf("needs_you")).toEqual({ dismiss: true, snooze: true });
+    expect(hideOptionsOf("paused")).toEqual({ dismiss: false, snooze: false });
+    const items = (await w.list(OWNER)).body.items;
+    expect(items.map((item) => [item.kind, item.allowed])).toEqual([["paused", { dismiss: false, snooze: false }], ["needs_you", { dismiss: true, snooze: true }]]);
+  });
+
+  it("hides it for that person only, and the server refuses the same hides a client could not offer (a limit stop, by either mode)", async () => {
+    const w = await world();
+    const task = await addSession(w.store, 1);
+    await w.rowFor(DANA_ID, task.sessionId, "needs_you", NOW - 1000);
+    await w.rowFor(ERIN_ID, task.sessionId, "needs_you", NOW - 1000);
+    w.m.grant(DANA_ID, "web");
+    w.m.grant(ERIN_ID, "web");
+    const id = idOf(task.sessionId, "needs_you", NOW - 1000);
+    expect((await w.hide(DANA, [id], { mode: "dismiss" })).body).toEqual({ hidden: [{ id, mode: "dismiss" }] });
+    expect((await w.list(DANA)).body.items).toEqual([]);
+    expect((await w.list(DANA, "?view=hidden")).body.items.map((item) => item.id)).toEqual([id]);
+    // Erin still sees it, with nothing hidden on it.
+    const erin = (await w.list(ERIN)).body.items;
+    expect(erin.map((item) => item.id)).toEqual([id]);
+    expect(erin[0]).not.toHaveProperty("hidden");
+    expect(await w.store.get(inboxHideKey(ORG, ERIN_ID, task.sessionId, "needs_you"))).toBeUndefined();
+    // A limit stop cannot be hidden by a direct call either.
+    const stopped = await addSession(w.store, 2);
+    await setStatus(w.store, stopped.sessionId, "paused");
+    await w.rowFor(OWNER_ID, stopped.sessionId, "paused", NOW - 500);
+    const stopId = idOf(stopped.sessionId, "paused", NOW - 500);
+    for (const extra of [{ mode: "dismiss" }, { mode: "snooze", until: new Date(NOW + DAY).toISOString() }]) {
+      expect((await w.hide(OWNER, [stopId], extra)).body).toEqual({ error: { code: "CONFIG_INVALID", message: INBOX_HIDE_NOT_ALLOWED } });
+    }
+    expect(await w.store.get(inboxHideKey(ORG, OWNER_ID, stopped.sessionId, "paused"))).toBeUndefined();
+  });
+
+  it("comes back with new activity on the task, and after 90 days", async () => {
+    const { w, task, id } = await ownerWithOne();
+    await w.hide(OWNER, [id], { mode: "dismiss" });
+    expect((await w.list(OWNER)).body.items).toEqual([]);
+    const row = await w.store.get(inboxHideKey(ORG, OWNER_ID, task.sessionId, "needs_you"));
+    expect(row).toMatchObject({ mode: "dismiss" });
+    expect(row!["expiresAtSec"]).toBe(Math.floor(NOW / 1000) + HIDE_DISMISS_KEEP_SECONDS);
+    // New activity on the task (a newer row) brings it back, unread.
+    await w.rowFor(OWNER_ID, task.sessionId, "needs_you", NOW - 1000);
+    const back = await w.list(OWNER);
+    expect(back.body.items.map((item) => item.id)).toEqual([idOf(task.sessionId, "needs_you", NOW - 1000)]);
+    expect(back.body.items[0]).not.toHaveProperty("hidden");
+  });
+
+  it("shows an item still waiting again once its 90-day dismiss has run out", async () => {
+    const { w, task, id } = await ownerWithOne();
+    await w.hide(OWNER, [id], { mode: "dismiss" });
+    // The inbox row itself lives 14 days, so keep it alive to show the hide is what ends.
+    await w.store.put({ item: { ...(await w.store.get(inboxKey(ORG, OWNER_ID, task.sessionId, "needs_you")))!, expiresAtSec: Math.floor(NOW / 1000) + 200 * 86_400 } });
+    w.clock.ms = NOW + 89 * DAY;
+    expect((await w.list(OWNER)).body.items).toEqual([]);
+    w.clock.ms = NOW + HIDE_DISMISS_KEEP_SECONDS * 1000 + 1000;
+    expect((await w.list(OWNER)).body.items.map((item) => item.id)).toEqual([id]);
   });
 });

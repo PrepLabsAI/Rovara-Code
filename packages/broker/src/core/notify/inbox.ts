@@ -47,7 +47,7 @@ export interface InboxItem {
   read: boolean;
   /** Set when the person hid this item (a dismiss, or a snooze that has not run out): what they chose, until when (a snooze), and since when. Only on the hidden list. */
   hidden?: { mode: "dismiss" | "snooze"; until?: string; since: string };
-  /** Which hides this item allows (`POST /v1/app/inbox/hide`): a limit stop neither, an item waiting on the person snooze only, any other both. Optional (Code API 1.28); the client shows only these. */
+  /** Which hides this item allows (`POST /v1/app/inbox/hide`): a limit stop neither, any other both. Optional (Code API 1.28); the client shows only these. */
   allowed?: HideOptions;
 }
 export interface InboxPage {

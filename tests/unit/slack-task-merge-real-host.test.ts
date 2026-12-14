@@ -6,131 +6,13 @@
 //   (b) the presser's own approval alone: refused with the plain words (the task is not ready), nothing is merged, nothing is written, no audit row.
 // The test fails with the hosted people line reverted (hosted-merge-deps.ts reading the identity port's own `createIdentityMergePeople`): (a) is then refused, the way the default rule answered before the fix.
 import { randomUUID } from "node:crypto";
-import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CODE_SETTINGS, MERGE_NOT_READY_MESSAGES as M, change, type ActionDescription, type ActionResult, type ActorRef, type AuditEvent, type AuditSink, type ConversationRef, type Principal } from "@agentx/contracts";
-import type { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { hostedMergeDependencies } from "../../packages/broker/src/aws/hosted-merge-deps.js";
-import { createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { MERGE_PRESSED_AUDIT, MERGE_RESULT_AUDIT, routeHostedMerge } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
-import { createTaskActionRoutes } from "../../packages/broker/src/core-host/task-action-routes.js";
-import { githubLinkReaderOver, linkGithubAccount } from "../../packages/broker/src/core/people/github-links.js";
+import { describe, expect, it } from "vitest";
+import { MERGE_NOT_READY_MESSAGES as M, type ActionDescription, type ActionResult } from "@agentx/contracts";
+import { MERGE_PRESSED_AUDIT, MERGE_RESULT_AUDIT } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { taskActionRefusalWords } from "../../packages/broker/src/plugins/channel/slack/task-actions.js";
-import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
-import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { CREATOR, world } from "../support/merge-real-host-world.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
-import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
-
-const CREATOR = "a".repeat(64), APPROVER = "b".repeat(64);
-const CREATOR_GITHUB = "424242";
-const TEAM = "T0TEAM0001";
-type Who = "creator" | "approver";
-const PERSON: Record<Who, string> = { creator: CREATOR, approver: APPROVER };
-const SLACK_USER: Record<Who, string> = { creator: "U0CREATOR1", approver: "U0APPROVER" };
-const at = "2026-11-24T10:00:00.000Z";
-const CONVERSATION: ConversationRef = { channel: "slack", tenant: TEAM, space: "C0CHANNEL1", thread: "1700000000.000100" };
-const actorOf = (who: Who): ActorRef => ({ channel: "slack", tenant: TEAM, userId: SLACK_USER[who] });
-const person = (personId: string): Principal => ({ companyId: ORG, personId, displayName: personId, provider: "rovara", roles: [] });
-
-/**
- * The hosted world: the task's creator (a member, the task's owner for the registry's rule), its stored owner id (the creator's per-task key, as production keeps it), a task People list with the creator as the one owner, the members and their GitHub links.
- * The pull request has ONE approval, from the fake host's reviewer `priya`, whose GitHub account is linked to the person `approvedBy` names.
- */
-async function world(approvedBy: "approver" | "creator") {
-  const w = await host();
-  const model = w.world.prs[0]!.model;
-  const priya = model.accounts.get("priya")!.hostUserId;
-  const members = [CREATOR, APPROVER];
-  await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set(["developerId"], CREATOR), change.set(["workflow", "ownerId"], taskOwnerKey(CREATOR, TASK_ID))] });
-  // Rovara's own record of the pull request and its workspace (the merge reads the base branch from it).
-  const home = { ownerKey: "owner-1", workspaceId: "ws-1" };
-  await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set(["ownerKey"], home.ownerKey)] });
-  const workspace = workspaceKey(ORG, home.workspaceId);
-  await w.h.store.put({ item: { ...workspace, entityType: "WORKSPACE", id: home.workspaceId, companyId: ORG, ownerKey: home.ownerKey } });
-  for (const pr of w.world.prs) await w.h.store.put({ item: {
-    ...pullRequestRecordKey(workspace, pr.repositoryId, pr.number), entityType: "PULL_REQUEST", workspaceId: home.workspaceId,
-    repository: pr.repositoryId, repositoryUrl: `https://github.com/acme/${pr.repositoryId}`, number: pr.number, url: pr.model.crUrl(String(pr.number)),
-    state: "open", headBranch: "rovara/test", baseBranch: "main", expectedHeadCommit: pr.head, title: "Change", body: "",
-    createdByOperationId: "11111111-1111-4111-8111-111111111111", updatedAt: new Date(w.clock.ms).toISOString(),
-  } });
-  // A person has ONE linked account: the reviewer's (priya's) belongs to whoever approved; the creator has an account of their own otherwise.
-  const link = (personId: string, githubUserId: string) => linkGithubAccount(w.h.store, { companyId: ORG, githubUserId, login: `login${githubUserId}`, personId, linkedAt: at });
-  await link(CREATOR, approvedBy === "creator" ? priya : CREATOR_GITHUB);
-  if (approvedBy === "approver") await link(APPROVER, priya);
-  const identity = createHostedIdentity({ membershipOf: async (id) => (members.includes(id) ? { companyId: ORG, role: "member" } : undefined), displayNameOf: async (id) => (members.includes(id) ? id : undefined), githubLinks: githubLinkReaderOver(w.h.store) });
-  w.registry.register("identity", "hosted", identity);
-  w.registry.register("approvers", "local", w.world.deps.approvers);
-  // The task People list as the state table holds it (the creator is the one owner), behind a client that answers only reads.
-  const peopleItem = { pk: `DEVTASK#${TASK_ID}`, sk: "PEOPLE", schemaVersion: 1, revision: 1, orphaned: false, people: [{ developerId: CREATOR, name: "Creator", role: "owner", method: "oidc" }] };
-  const taskPeople = { tableName: "state", documentClient: { send: vi.fn(async (command: unknown) => {
-    if (!(command instanceof GetCommand)) throw new Error("only reads");
-    const key = command.input.Key as { pk: string; sk: string };
-    return { Item: key.pk === peopleItem.pk && key.sk === peopleItem.sk ? peopleItem : undefined };
-  }) } };
-  // The runtime the registry works on: the harness flow, with the owner rule a hosted install gives (the person a task runs for), and an honest CI mode.
-  const deps = { ...w.h.deps, access: { ...w.h.deps.access, ownerActing: async (principal: Principal, task: { developerId: string; ownerKey: string }) => (principal.personId === task.developerId ? { actorId: task.ownerKey } : undefined) } };
-  const runtime = { companyId: ORG, flow: { ...w.h.flow, deps }, ciReporting: { honest: true, ciMode: async () => "their_ci_fix" as const } } as never;
-  // Order of events: the press is audited BEFORE GitHub is asked to merge.
-  const order: string[] = [];
-  const realMerge = model.merge.bind(model);
-  const merges = vi.spyOn(model, "merge").mockImplementation((...args: Parameters<typeof model.merge>) => { order.push("github.merge"); return realMerge(...args); });
-  const audit = deps.audit;
-  const record = audit.record.bind(audit);
-  (audit as { record: AuditSink["record"] }).record = async (event: AuditEvent) => { order.push(`audit:${event.action}`); await record(event); };
-  await w.world.seedTracking();
-  const merge = { projectGrantRole: async () => undefined, afterMerge: async () => undefined,
-    merge: (sink: AuditSink) => hostedMergeDependencies({ runtime, registry: w.registry, settings: undefined, defaults: DEFAULT_CODE_SETTINGS, now: () => w.clock.ms, policyHook: false, audit: sink, taskPeople }) };
-  const wiring = { origin: () => "https://api.example", taskActions: { roundCap: async () => undefined }, merge } as never;
-  // The chat seam as the hosted install has it: a Slack workspace is the company's, a Slack account is the person it was linked to.
-  const personOfUser = new Map<string, string>([[SLACK_USER.creator, CREATOR], [SLACK_USER.approver, APPROVER]]);
-  const threads = {
-    companyOf: async ({ channel, tenant }: { channel: string; tenant: string }) => (channel === "slack" && tenant === TEAM ? ORG : undefined),
-    adapterFor: (_companyId: string, channel: string) => (channel === "slack" ? ({ capabilities: { threads: true, buttons: 10, edits: false, maxTextLength: 3_000, proactive: true, taskActions: true }, projects: [], stepUp: [], deliver: async () => undefined } as never) : undefined),
-    personOf: async (_companyId: string, actor: ActorRef) => { const found = personOfUser.get(actor.userId); return found === undefined ? undefined : { personId: found, via: "signin" as const }; },
-  };
-  const routes = createTaskActionRoutes({
-    companyOf: async (caller) => (members.includes(caller.principal.personId) ? { companyId: ORG, role: "member" as const } : undefined),
-    mount: async () => ({ runtime, wiring }), now: () => w.clock.ms,
-    chat: { threads, proofKey: Buffer.alloc(32, 3), gateFor: () => { throw new Error("this world decides no plan"); } },
-  });
-  const caller = (personId: string) => ({ principal: person(personId) });
-  /** What the card offered the person (the merge button's binding), as the Slack card carries it. */
-  const offer = async (who: Who) => (await routes.taskActions(caller(PERSON[who]), TASK_ID))?.find((entry) => entry.id === "task.merge");
-  /** A press of the merge button by a Slack person: describe (the confirm), then perform with its digest and a request key per click. */
-  const describe = async (who: Who): Promise<ActionDescription> => {
-    const binding = (await offer(who))!.binding;
-    const answer = await routes.taskAction(caller(PERSON[who]), { mode: "describe", actionId: "task.merge", taskId: TASK_ID, binding, conversation: CONVERSATION, actor: actorOf(who) });
-    if (answer.mode !== "describe") throw new Error("expected a description");
-    return answer.description;
-  };
-  const perform = async (who: Who, confirmDigest?: string, requestKey: string = randomUUID(), shown?: unknown): Promise<ActionResult> => {
-    // `shown`: the binding the card carried when it was posted (a chat's retry of a click sends the card it was clicked on, not a fresh one).
-    const binding = shown ?? (await offer(who))!.binding;
-    const answer = await routes.taskAction(caller(PERSON[who]), { mode: "perform", actionId: "task.merge", taskId: TASK_ID, binding, confirmDigest, requestKey, conversation: CONVERSATION, actor: actorOf(who) });
-    if (answer.mode !== "perform") throw new Error("expected a result");
-    return answer.result;
-  };
-  /** The same merge as the web page asks it (GET: whether it would merge now, and why not), over the same dependencies. */
-  const webView = async (who: Who) => {
-    const path = `/v1/app/tasks/${TASK_ID}/merge`;
-    const result = await routeHostedMerge({ path, request: { method: "GET", path, headers: {} }, companyId: ORG, principal: person(PERSON[who]), role: "member", flow: deps, audit: deps.audit, now: () => w.clock.ms, webApp: true,
-      wiring: { projectGrantRole: async () => undefined, afterMerge: async () => undefined, merge: (sink) => merge.merge(sink) } });
-    return JSON.parse(result.body) as { mayMerge?: boolean; ready?: boolean; message?: string };
-  };
-  /** Every row of the store, whole: what "nothing was written" is compared against. */
-  const snapshot = async (): Promise<string> => {
-    const rows: unknown[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await (w.h.store as MemoryDocumentStore).scanPage({ limit: 500, ...(cursor === undefined ? {} : { cursor }) });
-      rows.push(...page.items);
-      cursor = page.cursor;
-    } while (cursor !== undefined);
-    return JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
-  };
-  return { ...w, merges, order, offer, describe, perform, webView, snapshot };
-}
 
 const okDescription = (description: ActionDescription) => { expect(description.status).toBe("ok"); return description as Extract<ActionDescription, { status: "ok" }>; };
 const refusedResult = (result: ActionResult) => { expect(result.status).toBe("refused"); return result as Extract<ActionResult, { status: "refused" }>; };
@@ -151,23 +33,26 @@ describe("the merge pressed from Slack, on the real hosted merge with the defaul
     const described = okDescription(await w.describe("creator"));
     expect(described.confirm).toMatchObject({ danger: true, button: "Merge" });
     expect(described.confirmDigest).toMatch(/^[0-9a-f]{64}$/u);
+    // The merge gate (owner 12-13): this task's proof names no requirement, so the confirm alone is not enough: the same tick every other route asks (the digest binds what the person saw).
+    expect(described.spec.fields).toMatchObject([{ id: "accept_unchecked", required: true, options: [{ value: "1", label: "I accept that no requirements were written for this change" }] }]);
     const before = await w.snapshot();
     expect(refusedResult(await w.perform("creator"))).toMatchObject({ reason: "needs_input", writes: "none" });
+    expect(refusedResult(await w.perform("creator", described.confirmDigest))).toMatchObject({ reason: "needs_input", writes: "none" });
     expect(w.merges).not.toHaveBeenCalled();
     expect(await w.snapshot()).toBe(before);
-    // The press with the confirm's digest merges, once.
+    // The press with the confirm's digest and the tick merges, once.
     const key = randomUUID();
     const card = (await w.offer("creator"))!.binding;
-    expect(await w.perform("creator", described.confirmDigest, key, card)).toMatchObject({ status: "done" });
+    expect(await w.perform("creator", described.confirmDigest, key, card, { accept_unchecked: "1" })).toMatchObject({ status: "done" });
     expect(w.merges).toHaveBeenCalledTimes(1);
     // The press is audited BEFORE GitHub is asked; the result is audited after, both through the Slack surface.
-    expect(w.order.indexOf(`audit:${MERGE_PRESSED_AUDIT}`)).toBeGreaterThanOrEqual(0);
-    expect(w.order.indexOf(`audit:${MERGE_PRESSED_AUDIT}`)).toBeLessThan(w.order.indexOf("github.merge"));
-    expect(w.order.indexOf("github.merge")).toBeLessThan(w.order.indexOf(`audit:${MERGE_RESULT_AUDIT}`));
+    // (The press that came without the tick was audited and refused by the merge core before GitHub was asked: its two rows come first.)
+    expect(w.order).toEqual([`audit:${MERGE_PRESSED_AUDIT}`, `audit:${MERGE_RESULT_AUDIT}`, `audit:${MERGE_PRESSED_AUDIT}`, "github.merge", `audit:${MERGE_RESULT_AUDIT}`]);
     const pressed = w.h.audit.filter((event) => event.action === MERGE_PRESSED_AUDIT);
-    expect(pressed).toHaveLength(1);
-    expect(pressed[0]).toMatchObject({ actor: { type: "person", id: CREATOR }, details: { via: "slack", basis: "task-owner" } });
-    expect(w.h.audit.find((event) => event.action === MERGE_RESULT_AUDIT)).toMatchObject({ details: { outcome: "merged", via: "slack" } });
+    expect(pressed).toHaveLength(2);
+    expect(w.h.audit.filter((event) => event.action === MERGE_RESULT_AUDIT)[0]).toMatchObject({ details: { outcome: "TASK_ACTION_NEEDS_INPUT" } });
+    expect(pressed[1]).toMatchObject({ actor: { type: "person", id: CREATOR }, details: { via: "slack", basis: "task-owner" } });
+    expect(w.h.audit.filter((event) => event.action === MERGE_RESULT_AUDIT)[1]).toMatchObject({ details: { outcome: "merged", via: "slack" } });
     // G1205-249: the press recorded the merge itself, so the card no longer offers Merge and the same click again has nothing to press: never a second merge (the route's own stored answer for a repeated request key is checked in hosted-merge-routes.test.ts).
     expect(await w.offer("creator")).toBeUndefined();
     expect(w.merges).toHaveBeenCalledTimes(1);
@@ -176,7 +61,7 @@ describe("the merge pressed from Slack, on the real hosted merge with the defaul
     const audited = w.h.audit.length;
     expect(refusedResult(await w.perform("creator", described.confirmDigest, key, card))).toMatchObject({ writes: "none" });
     expect(w.merges).toHaveBeenCalledTimes(1);
-    expect(w.h.audit.filter((event) => event.action === MERGE_PRESSED_AUDIT)).toHaveLength(1);
+    expect(w.h.audit.filter((event) => event.action === MERGE_PRESSED_AUDIT)).toHaveLength(2);
     expect(w.h.audit).toHaveLength(audited);
     expect(await w.snapshot()).toBe(afterMerge);
   });

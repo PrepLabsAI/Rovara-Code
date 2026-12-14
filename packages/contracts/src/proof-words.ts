@@ -5,6 +5,7 @@ import { standInProvenByNote } from "./sign-in-mark.js";
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
 import type { MergeProofStanding } from "./merge-proof-rules.js";
 import { redactText } from "./redaction.js";
+import { TEST_REQUIREMENT_WORDS } from "./test-requirement-proof.js";
 import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofCheck, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
 
 /**
@@ -284,7 +285,31 @@ export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: bool
   const counts = proofShownCounts(proof);
   const checks = checkCounts(proof).fail;
   const unchecked = options.noCi === true ? proof.checks.filter((check) => check.coversNoRequirement === true && (check.result === "could_not_run" || check.result === "failing_before")).map(noVerdictCheckWords) : [];
-  return { couldNotCheck: counts.couldNotCheck, ...(counts.notProven > 0 ? { notProvenCount: counts.notProven } : {}), failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}) };
+  // The merge gate (owner 2026-12-13): the merge ask table says "Review needed" in three more cases, and each asks the same tick: the plan names no requirement; every requirement is proven but a check gave no result (the no-CI ones already ride as
+  // `uncheckedChecks`, so only the others are added); and (in `NO_PROOF_RECORD_STANDING`) no record at all. A requirement not proven or couldn't be checked already asks it, so those two are only added where every requirement is proven.
+  // Where something failed the table says "Not safe to merge yet" (not "Review needed") and the person's reason is what Merge asks, so neither gap is added there.
+  const allProven = counts.proven === counts.total && counts.failed + checks === 0;
+  const noResult = allProven ? Math.max(0, noResultCheckCount(proof) - unchecked.length) : 0;
+  const pending = reviewPendingCount(proof);
+  return {
+    couldNotCheck: counts.couldNotCheck, ...(counts.notProven > 0 ? { notProvenCount: counts.notProven } : {}), failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}),
+    ...(pending > 0 ? { reviewPending: pending } : {}), ...(counts.total === 0 && counts.failed + checks === 0 ? { noRequirements: true as const } : {}), ...(noResult > 0 ? { noResultChecks: noResult } : {}),
+  };
+}
+
+/** How many checks gave no result (could not run, or were already failing before the change): the checks the merge ask table counts as "gave no result". */
+export function noResultCheckCount(proof: ProofSummary): number {
+  const counts = checkCounts(proof);
+  return counts.could_not_run + counts.failing_before;
+}
+
+/**
+ * How many requirements wait on the independent review of Rovara's test: a requirement not proven that carries the record's structural flag (`ProofRequirement.reviewPending`, set from the rule's reason `review_not_asked`), so a rewording of the
+ * displayed sentence never switches the merge refusal off. A record an older Code wrote has no flag: there the review's own "being asked" sentence, as that Code wrote it, still counts. The fallback can only add a refusal, never remove one.
+ */
+export function reviewPendingCount(proof: ProofSummary): number {
+  const asked = TEST_REQUIREMENT_WORDS.review_not_asked;
+  return consistentProof(proof).requirements.filter((requirement) => requirement.status !== "proven" && (requirement.reviewPending === true || requirement.reason?.trim().replace(/\.$/u, "") === asked)).length;
 }
 
 const lines = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
