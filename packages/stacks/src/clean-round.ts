@@ -34,7 +34,9 @@ export const GRADLE_PREFETCH_LINE = [
 ].join(" ");
 
 export const npmPrefetch = (pinned: boolean): readonly Step[] => [step("npm", pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund")];
-export const npmOffline = (pinned: boolean): readonly Step[] => [pinned ? step("npm", "ci", "--offline", "--no-audit", "--no-fund") : step("npm", "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund")];
+// `npm ci` refuses a repository with no lockfile (EUSAGE), so an unpinned round installs from the manifest and the prefetched cache with `npm install --offline`, writing no lockfile into the clean checkout
+// (W5 and W6, 14 Dec: every check, page check and picture of a manifest-only project read "did not run"). Lifecycle scripts: the same policy as the lockfile's `npm ci` line, which runs them, so neither path adds --ignore-scripts.
+export const npmOffline = (pinned: boolean): readonly Step[] => [pinned ? step("npm", "ci", "--offline", "--no-audit", "--no-fund") : step("npm", "install", "--offline", "--no-package-lock", "--no-audit", "--no-fund")];
 export const yarn1Prefetch = (): readonly Step[] => [step("yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1"))];
 export const yarn1Offline = (): readonly Step[] => [step("yarn", "install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1"))];
 export const pnpmPrefetch = (): readonly Step[] => [step("pnpm", "fetch", "--store-dir", cacheFolder("pnpm-store"))];

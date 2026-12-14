@@ -46,6 +46,13 @@ describe("2.1 the planner prompt asks for page checks only when the app starts",
     expect(PAGE_CHECKS_GUIDANCE).toMatch(/not the page's own title/u);
   });
 
+  // W6, 14 Dec beta: the approved plan added a Playwright devDependency and its own browser test, which the sandbox could not launch (no browser for that version, no download): no picture, no verdict.
+  it("steers the planner to Rovara's page checks and pictures, never a browser test of its own", () => {
+    expect(PAGE_CHECKS_GUIDANCE).toContain("never add a browser test of your own (Playwright, Puppeteer, Cypress or a browser download)");
+    expect(PAGE_CHECKS_GUIDANCE).toContain("cannot launch a browser a project installs");
+    expect(PAGE_CHECKS_GUIDANCE).toContain("`noCheck` kind \"appearance\"");
+  });
+
   it("no mention of page checks when the app is not known to start, in a design or a requirements document, or without the quality guidance", () => {
     for (const input of [
       { kind: "plan", path: "FULL", planQuality: true },

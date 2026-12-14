@@ -2,7 +2,8 @@
 // container over a clean checkout of the exact commits), never in the sandbox the agent worked in. Without such a round the pictures are kept and the checks are not sent to the capture.
 import { describe, expect, it } from "vitest";
 import type { PageCheck } from "@agentx/contracts";
-import { CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE, saveCodingRunBrowserEvidence, type BrowserStageOutcome, type StageBrowserEvidenceInput } from "../../packages/worker/src/browser-evidence-stage.js";
+import { CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE, codingPageChecksNotMadeSentence, saveCodingRunBrowserEvidence, type BrowserStageOutcome, type StageBrowserEvidenceInput } from "../../packages/worker/src/browser-evidence-stage.js";
+import { AgentFilesRestoreError } from "../../packages/worker/src/verification/original-code.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
 
 const pc1: PageCheck = { id: "pc1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: { text: "SHIPPED" } }] };
@@ -39,6 +40,41 @@ describe("a coding run's page checks", () => {
     expect(seen[0]).not.toHaveProperty("pageChecks");
     expect((seen[0]!["runners"] as CheckRunners).kind).toBe("sandbox");
     expect(progress).toContain(CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE);
+  });
+
+  // W6, 14 Dec beta: the clean round of a manifest-only npm project could not install, so its side was never made. That failure surfaced only inside the capture, as "the app did not start" on both sides: no verdict AND no picture.
+  it("a clean round whose side cannot be made: the pictures are still taken in the agent's sandbox, the checks are not judged, the run says why, and the round is closed", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const progress: string[] = [];
+    const outcome: BrowserStageOutcome = {};
+    let closed = 0;
+    const broken = { ...runners("clean-round"), sandboxName: async () => { throw new Error("Rovara did not run this check on a clean copy of the code: Rovara's offline install of the npm packages from its dependency store failed (exit 1): npm error code EUSAGE"); } } as unknown as CheckRunners;
+    await saveCodingRunBrowserEvidence({ ...stage([pc1], seen, progress), outcome, cleanRound: () => ({ runners: broken, close: async () => { closed += 1; } }) });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toHaveProperty("pageChecks");
+    expect(seen[0]!["runners"]).not.toBe(broken);
+    expect(closed).toBeGreaterThanOrEqual(1);
+    expect(outcome).toEqual({ saved: true, pageChecksJudged: false });
+    expect(progress).toContain(codingPageChecksNotMadeSentence("Rovara did not run this check on a clean copy of the code: Rovara's offline install of the npm packages from its dependency store failed (exit 1): npm error code EUSAGE"));
+    expect(progress.join("\n")).toContain("(Rovara's offline install of the npm packages from its dependency store failed (exit 1): npm error code EUSAGE), so it took the pictures");
+  });
+
+  it("the reason in the not-made sentence is redacted", () => {
+    const token = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+    expect(codingPageChecksNotMadeSentence(`Rovara did not run this check on a clean copy of the code: the install failed ${token}`)).not.toContain(token);
+  });
+
+  it("a fault that must stop the task while the round's side is made is thrown, never absorbed", async () => {
+    const unsafe = { ...runners("clean-round"), sandboxName: async () => { throw new AgentFilesRestoreError("not restored"); } } as unknown as CheckRunners;
+    await expect(saveCodingRunBrowserEvidence({ ...stage([pc1], [], []), cleanRound: () => ({ runners: unsafe, close: async () => undefined }) })).rejects.toBeInstanceOf(AgentFilesRestoreError);
+  });
+
+  it("a clean round whose side is made: the checks go to its runners", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const made = { ...runners("clean-round"), sandboxName: async () => "rovara-round-1" } as unknown as CheckRunners;
+    await saveCodingRunBrowserEvidence({ ...stage([pc1], seen, []), cleanRound: () => ({ runners: made, close: async () => undefined }) });
+    expect(seen[0]!["pageChecks"]).toEqual([pc1]);
+    expect(seen[0]!["runners"]).toBe(made);
   });
 
   it("a run with no page checks never makes a round (its pictures as before)", async () => {
