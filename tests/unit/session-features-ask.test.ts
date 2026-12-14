@@ -125,6 +125,19 @@ describe("asking about a task", () => {
   });
 });
 
+describe("whether Ask is on for a person (the task view's canAsk)", () => {
+  it("is yes only where a submit would be taken: a model is set up, the routes are on, and the person may ask; it asks the model nothing and writes nothing", async () => {
+    const w = await world();
+    expect(await w.ask.mayAsk(OWNER, ORG, SESSION)).toBe(true);
+    expect(w.calls, "no model call").toHaveLength(0);
+    expect(await w.ask.mayAsk(stranger, ORG, SESSION), "a person with no level on the task").toBe(false);
+    expect(await w.ask.mayAsk(OWNER, ORG, "ses_00000000000000000000"), "no such session").toBe(false);
+    expect(await (await world({ answerer: null })).ask.mayAsk(OWNER, ORG, SESSION), "no model set up").toBe(false);
+    expect(await (await world({ answerer: { available: async () => false, answer: async () => ({ text: "x", model: "m" }) } })).ask.mayAsk(OWNER, ORG, SESSION), "the model is not available now").toBe(false);
+    expect(await (await world({ enabled: false })).ask.mayAsk(OWNER, ORG, SESSION), "the flip-back setting").toBe(false);
+  });
+});
+
 describe("what a model is given about the task", () => {
   it("is the web tier: the request, the status, the owner's notes under a fixed label, the patches and the check tails, all fenced", async () => {
     const w = await world();

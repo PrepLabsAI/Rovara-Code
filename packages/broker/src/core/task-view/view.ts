@@ -154,6 +154,8 @@ const PLAN_UNREADABLE_WORDS = "Approve is off because Rovara could not read this
 const ALSO_DECIDES_WORDS = "You can also decide.";
 /** What the headline says of a pull request in a repository with no CI at all: Rovara's own checks and reviews are what there is, and nothing runs for anyone to wait on. */
 const NO_CI_WORDS = "No CI in this repo · Rovara's checks only";
+/** The same aside when the full one does not fit the headline beside the reason and next step (BETA 12-14, C-3: the headline of the grown-change stop was cut mid-sentence at "Rovara's..."). */
+const NO_CI_SHORT_WORDS = "No CI in this repo";
 
 /**
  * A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. A check that FAILED is not CI running, a repository with no CI has none to run, and while Rovara is still
@@ -333,7 +335,9 @@ function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | u
 
 function headlineOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
   const words = headlineWordsOf(status, stage, input, stop, gate);
-  return input.facts.noCi === true && (status === "needs_you" || status === "waiting" || status === "working") ? join(words, `${NO_CI_WORDS}.`) : words;
+  if (input.facts.noCi !== true || !(status === "needs_you" || status === "waiting" || status === "working")) return words;
+  // The no-CI aside is only added whole: the headline holds `TASK_VIEW_HEADLINE_MAX` characters and a cut one reads "Rovara's..." with the rest gone. The short aside when the full one does not fit; none when neither does.
+  return [NO_CI_WORDS, NO_CI_SHORT_WORDS].map((aside) => join(words, `${aside}.`)).find((whole) => chars(whole).length <= TASK_VIEW_HEADLINE_MAX) ?? words;
 }
 
 function headlineWordsOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {

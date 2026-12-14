@@ -264,6 +264,21 @@ export function createAsk(deps: AskDependencies) {
   }
 
   return {
+    /**
+     * Whether Ask is on for this person and this session NOW (the task view's `canAsk`): the Ask routes are served, a model is set up, and the person may ask (the same level rule `submit` judges by). Asks nothing of the model and spends nothing;
+     * a read that fails is "no". Never throws.
+     */
+    async mayAsk(principal: Principal, orgId: OrgId, sessionId: SessionId): Promise<boolean> {
+      if (deps.enabled === false || deps.answerer === undefined) return false;
+      try {
+        if (deps.answerer.available !== undefined && !(await deps.answerer.available())) return false;
+        await sessionFor(principal, orgId, sessionId, "ask");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
     /** A person who may ask (decisions 103, 104) asks about a task's session. Answers the Ask's id and that it is queued; the answer is read with `status`. A repeat of the same request is the same Ask and spends nothing. */
     async submit(principal: Principal, orgId: OrgId, sessionId: SessionId, value: unknown): Promise<AskStatus> {
       if (deps.enabled === false) throw routeNotServed();

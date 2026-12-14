@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, TASK_VIEW_TITLE_MAX, actionableProof, mergeAskOf, withMergeAsk, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, TASK_VIEW_TITLE_MAX, actionableProof, mergeAskOf, withMergeAsk, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewGrowthFindings, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { sourceOfRecord } from "../sources/registry.js";
 import { clip, stageOf } from "./view.js";
@@ -34,6 +34,10 @@ export interface TaskViewExtras {
   overrides?: TaskViewOverride[] | undefined;
   /** The model each step ran on (`viewStepsOf`). */
   steps?: TaskViewStep[] | undefined;
+  /** Whether Ask is on for this reader (`canAskOf`); absent when the deployment does not say. */
+  canAsk?: boolean | undefined;
+  /** What a grown change's reviews found, while that is the stop (`growthFindingsOf`). */
+  growthFindings?: TaskViewGrowthFindings | undefined;
 }
 
 /** Where the task was asked from, in the view's five words (the registry's reading, `sourceOfRecord`). */
@@ -162,7 +166,7 @@ export function assembleTaskView(record: TaskRecord, original: TaskViewCore, ext
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
     proofHere: proofHereOf(proof), updatedAt: record.updatedAt,
     // The members the page may add when it has them: left out (never null or empty) when this install does not serve them.
-    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs, overrides: extras.overrides, steps: extras.steps }),
+    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs, overrides: extras.overrides, steps: extras.steps, canAsk: extras.canAsk, growthFindings: extras.growthFindings }),
     ...(extras.card !== undefined || extras.cardUnavailable === undefined || core.wait?.code !== "PLAN_APPROVAL" ? {} : { cardUnavailable: extras.cardUnavailable }),
   };
 }
