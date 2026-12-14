@@ -41,6 +41,8 @@ export interface RunState {
   currentOps?: BashOperations | undefined;
   fileTarget?: ReturnType<TaskSandbox["fileOpsTarget"]> | undefined;
   unsubscribe?: (() => void) | undefined;
+  /** GET READY LOCAL AWS: stops the repository's test services start or round in progress (set while its services run). */
+  servicesAbort?: (() => Promise<void>) | undefined;
 }
 
 export interface RunContext {

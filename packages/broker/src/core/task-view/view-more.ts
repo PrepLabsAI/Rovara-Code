@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { OverrideRow } from "../task-flow/overrides.js";
@@ -32,8 +32,13 @@ export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined)
 
 /** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
 /** `noCi`: the repo has no CI, so a check that gave no verdict asks the tick too (`mergeProofStandingOf`). `countHeld`: the proof count waits on the code host's list of changed files; the inputs still show, the summary and the not-proven list wait with the count (review 1211). */
-export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean; noCi?: boolean } = {}): TaskViewMergeApproval | undefined {
-  if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
+export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean; noCi?: boolean; /** The task has no proof record at all: the merge asks the tick for that (`NO_PROOF_RECORD_STANDING`), so the page draws it. */ noRecord?: boolean | undefined } = {}): TaskViewMergeApproval | undefined {
+  if (core.action?.id !== "task.merge") return undefined;
+  if (proof === undefined) {
+    if (options.noRecord !== true) return undefined;
+    const fields = mergeProofInputsOf(NO_PROOF_RECORD_STANDING);
+    return { ...NO_PROOF_RECORD_STANDING, fields, form: fields.map(approvalFieldAsInputField) };
+  }
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof, { noCi: options.noCi });
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;

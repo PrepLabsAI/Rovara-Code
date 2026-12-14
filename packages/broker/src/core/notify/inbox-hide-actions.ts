@@ -60,7 +60,7 @@ function untilOf(mode: unknown, until: unknown, nowMs: number): number | undefin
 
 /**
  * Hides the person's own items from their inbox: `dismiss` until something new happens on the task, `snooze` until `until` (or something new). Every id must be an item the person can see now, or the whole call is
- * refused and nothing is written. Every id's kind must allow the mode (`hideOptionsOf`): a limit stop (`paused`) is never hidden and an item waiting on the person (`needs_you`) is only snoozed; one that does not
+ * refused and nothing is written. Every id's kind must allow the mode (`hideOptionsOf`): a limit stop (`paused`) is never hidden and every other kind can be dismissed or snoozed; one that does not
  * refuses the whole call, before anything is read or replayed.
  */
 export async function hideInboxItems(deps: HideDeps, who: InboxPerson, input: { requestId: string; ids: readonly unknown[]; mode: unknown; until?: unknown }): Promise<HideAnswer> {

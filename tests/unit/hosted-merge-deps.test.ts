@@ -87,7 +87,7 @@ describe("hosted merge dependencies", () => {
 
   // Owner 12-12: the merge door itself reads whether a pull request sits in a repository with no CI, so a press from any surface asks the tick for a check that gave no verdict and covers no requirement.
   describe("the proof the press reads names a no-CI repository's unchecked checks", () => {
-    const broken: ProofSummary = { ...EMPTY_PROOF, checks: [{ name: "The test suite", result: "could_not_run", reason: "missing DATABASE_URL", link: "", coversNoRequirement: true }] };
+    const broken: ProofSummary = { ...EMPTY_PROOF, requirements: [{ id: "1", text: "It works", status: "proven", state: "proven", provenBy: "test", evidence: [{ kind: "check", label: "unit test", link: "" }] }], checks: [{ name: "The test suite", result: "could_not_run", reason: "missing DATABASE_URL", link: "", coversNoRequirement: true }] };
     const pr = (repositoryId: string, number: number) => ({ repositoryId, number, url: `https://github.com/acme/${repositoryId}/pull/${String(number)}`, headSha: "a".repeat(40), required: true, state: "OPEN" });
     const tracking = (repositoryId: string, number: number, ci: "none" | "passing") => ({
       ...mergeTrackingKey(TASK, repositoryId, number), entityType: "MERGE_TRACKING", orgId: A, taskId: TASK, repositoryId, number, headSha: "a".repeat(40), draft: false, state: "open", baseBranch: "main", ci, ciBasis: "all_checks",
@@ -108,8 +108,8 @@ describe("hosted merge dependencies", () => {
     it("a task across a repository with CI and one without still asks (Rovara's checks are all the second has)", async () => {
       expect((await standingWith(["passing", "none"]))?.uncheckedChecks).toHaveLength(1);
     });
-    it("with CI: unchanged, nothing more is asked", async () => {
-      expect(await standingWith(["passing"])).toEqual({ couldNotCheck: 0, failed: 0 });
+    it("with CI: the check is not named, but every requirement proven with a check that gave no result still asks the one tick (the merge gate)", async () => {
+      expect(await standingWith(["passing"])).toEqual({ couldNotCheck: 0, failed: 0, noResultChecks: 1 });
     });
   });
 });

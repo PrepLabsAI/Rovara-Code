@@ -296,6 +296,13 @@ export const ENVIRONMENT_RUN_FEATURE = "task.environmentRun.v1" as const;
  * now). The broker sends a Continue, a start from a saved record or draft, or a run with a note only to such a worker; a plain first run keeps `ENVIRONMENT_RUN_FEATURE` alone.
  */
 export const ENVIRONMENT_RUN_V2_FEATURE = "task.environmentRun.v2" as const;
+/**
+ * GET READY LOCAL AWS (12-13): a worker that lists this reads `setupAgent.environmentRun.testServices` (per repository, the pinned test services plan: Rovara local AWS for a repository whose own files show AWS services) and runs
+ * that repository's test check in a sealed round against them. The broker adds the field only for a worker that lists this; any other worker is sent the run without it and runs every check as it always did. Never required.
+ */
+export const ENVIRONMENT_RUN_TEST_SERVICES_FEATURE = "task.environmentRun.testServices.v1" as const;
+/** The most dependencies one repository's plan holds (the plan's own bound, `TASK_DEPENDENCY_PLAN_MAX`). */
+export const SETUP_TEST_SERVICES_MAX = 16 as const;
 /** The features a worker must list to be sent a Get ready run: version 1 always; version 2 too for a Continue, a note, or a repository that starts from a saved record or an earlier draft. A plain first run from the scan keeps v1, so a worker started before the release still runs it. */
 export const environmentRunFeatures = (run: { continueOf?: string | undefined; note?: unknown; repos: ReadonlyArray<Readonly<Record<string, unknown> & { startedFrom: string }>> }): string[] =>
   run.continueOf !== undefined || run.note !== undefined || run.repos.some((entry) => entry.startedFrom === "record" || entry.startedFrom === "draft") ? [ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE] : [ENVIRONMENT_RUN_FEATURE];
@@ -365,6 +372,11 @@ export const SetupAgentWireSchema = z.object({
     repos: z.array(z.object({ repo: z.string().min(1).max(200), startedFrom: z.enum(["record", "draft", "scan", "none"]) }).strict()).min(1).max(32),
     /** SESSION-2: what the person who pressed typed with the press. DATA to the model, framed like a live message from a project administrator (`sender` is the same fixed label a live message has). */
     note: z.object({ text: z.string().min(1).max(500), sender: z.string().regex(/^person p_[0-9a-f]{6}$/u) }).strict().optional(),
+    /**
+     * GET READY LOCAL AWS: per repository, the services its test check runs against (pinned by the broker at the start; each is a `TaskDependencyPlan`, read again strictly by the worker with `TaskDependencyPlanSchema`: this module may import only zod,
+     * so the plan's schema cannot be named here). Only to a worker that lists `ENVIRONMENT_RUN_TEST_SERVICES_FEATURE`.
+     */
+    testServices: z.array(z.object({ repo: z.string().min(1).max(200), dependencies: z.array(z.record(z.string(), z.unknown())).min(1).max(SETUP_TEST_SERVICES_MAX) }).strict()).min(1).max(32).optional(),
   }).strict().optional(),
 }).strict();
 export type SetupAgentWire = z.infer<typeof SetupAgentWireSchema>;

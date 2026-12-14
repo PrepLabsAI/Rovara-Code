@@ -20,6 +20,8 @@ import { TASK_SANDBOX_IMAGE_ENVIRONMENT, gatewayEgressFor, sandboxNetworkFromEnv
 import type { RunNetwork } from "./setup-network.js";
 import { modelSpendIsMetered, invocationModelPrice } from "./model-price.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
+import { createEnvironmentTestServices, readServicesPlan } from "./environment-run-services-port.js";
+import { setupRepositoriesOf } from "./environment-manifest.js";
 
 export interface SetupInvocationDependencies {
   rootPath: string;
@@ -101,9 +103,13 @@ export async function runEnvironmentInvocation(
   const conversationId = invocation.payload.conversationId;
   const metered = modelSpendIsMetered(environment, invocation.payload, dependencies);
   const price = metered && environmentRun.ai !== "off" ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
+  // GET READY LOCAL AWS: the plan is read again strictly; one that does not read is none, and the run is a run without it.
+  const testServices = readServicesPlan(environmentRun.testServices);
+  const { testServices: _wire, ...environmentRunPlain } = environmentRun;
+  void _wire;
   const result = await runEnvironmentSession({
     rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
-    environmentRun, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall, registryCheck: manifest.registryCheck,
+    environmentRun: testServices === undefined ? environmentRunPlain : { ...environmentRunPlain, testServices }, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall, registryCheck: manifest.registryCheck,
     ports: {
       startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
       createSandbox: (network, spec) => (sharedNetwork !== undefined
@@ -111,6 +117,8 @@ export async function runEnvironmentInvocation(
         : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
       ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
       callback: dependencies.setupAgent!,
+      // GET READY LOCAL AWS: only a run that carries a services plan (the broker sends one only to a worker that lists the feature) can start any; every other run has no port and runs as it always did.
+      ...(testServices === undefined ? {} : { testServices: createEnvironmentTestServices({ operationId: invocation.operationId, rootPath: canonicalRoot, repositoryPaths: setupRepositoriesOf(canonicalRoot, manifest.repositories).map((repository) => repository.directory) }) }),
       locations: (repositories) => findPromptLocations(canonicalRoot, repositories), scanRepo: scanClone, appStart: appStartOfClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
       progress: async (message) => { await events.append("progress", { message }); },
       reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },

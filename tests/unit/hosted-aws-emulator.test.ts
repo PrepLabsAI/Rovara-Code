@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  AWS_EMULATOR_ENGINE_VERSION, CheckEntrySchema, checkEmulatorEngine, HOSTED_AWS_EMULATOR_DIGEST, OWNER_LIST_CATALOG_ENV, OWNER_LIST_FAMILIES, OWNER_LIST_REGISTRY, OWNER_STARTER_IMAGES, OwnerListEntrySchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE,
+  AWS_EMULATOR_ENGINE_VERSION, CheckEntrySchema, checkEmulatorEngine, HOSTED_AWS_EMULATOR_DIGEST, OWNER_LIST_CATALOG_ENV, OWNER_LIST_FAMILIES, OWNER_LIST_REGISTRY, OWNER_STARTER_IMAGES, OwnerListEntrySchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE,
   TestEnvironmentBodySchema, catalogPrepullList, hostedAwsEmulatorImage, hostedStarterEntries, hostedStarterImages, ownerCatalogOf, ownerImageReferences, ownerImageRequest,
   TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_SERVICES_PLAN_FEATURE, type CheckEntry, type ProjectCommand, type TaskDependencyPlan, type TestEnvTaskPlan,
 } from "@agentx/contracts";
@@ -162,16 +162,19 @@ describe("a hosted worker offers local AWS only when the emulator's copy arrived
     const features = testServicesAdvertisedFeatures(environment(arrived("postgres", "redis")), { catalog: new URL("file:///nonexistent/catalog.json"), prepull: new URL("file:///nonexistent/prepull.json") });
     expect(features).not.toContain(TEST_SERVICES_AWS_PLAN_FEATURE);
     expect(features).not.toContain(TEST_SERVICES_AWS_ALL_SERVICES_FEATURE);
+    // GET READY LOCAL AWS: a worker that cannot start the emulator never says it runs a Get ready test check against it.
+    expect(features).not.toContain(ENVIRONMENT_RUN_TEST_SERVICES_FEATURE);
   });
 
   it("with the emulator in its owner list: both AWS features (the image is the table's engine by construction)", () => {
     const features = testServicesAdvertisedFeatures(environment(arrived("postgres", "local-aws")), { catalog: new URL("file:///nonexistent/catalog.json"), prepull: new URL("file:///nonexistent/prepull.json") });
-    expect(features).toEqual(expect.arrayContaining([TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE]));
+    expect(features).toEqual(expect.arrayContaining([TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE]));
   });
 
   it("not when root says its image was not pulled, or test services were withheld", () => {
     const shipped = { catalog: new URL("file:///nonexistent/catalog.json"), prepull: new URL("file:///nonexistent/prepull.json") };
     expect(testServicesAdvertisedFeatures({ ...environment(arrived("postgres", "local-aws")), AGENTX_TEST_SERVICES_NOT_PULLED: "svc/local-aws" }, shipped)).not.toContain(TEST_SERVICES_AWS_PLAN_FEATURE);
+    expect(testServicesAdvertisedFeatures({ ...environment(arrived("postgres", "local-aws")), AGENTX_TEST_SERVICES_NOT_PULLED: "svc/local-aws" }, shipped)).not.toContain(ENVIRONMENT_RUN_TEST_SERVICES_FEATURE);
     expect(testServicesAdvertisedFeatures({ ...environment(arrived("postgres", "local-aws")), AGENTX_TEST_SERVICES_NOT_PULLED: "all" }, shipped)).toEqual([]);
   });
 });

@@ -22,6 +22,7 @@ import { awsCredentialNoteOf } from "./environment-aws-note.js";
 import { packageKeyAsk, packageKeyOfFailure, type PackageKeyRow } from "./package-key-files.js";
 import { proveAppStart, type AppStartFact } from "./environment-run-app.js";
 import { gradleMajorOf, otherGradle } from "@agentx/environment";
+import { endServices, sealedCheckOf, withServicesUsage, type RepoServices } from "./environment-run-services.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
 export const CHECK_SECONDS = 600;
@@ -49,6 +50,8 @@ interface Work {
   verified?: boolean;
   /** N3: the app start the clean copy saw answer 2xx. */
   app?: AppStartFact | undefined;
+  /** GET READY LOCAL AWS: the repository's test services (started by its first test check, ended before its row is made). */
+  services?: RepoServices | undefined;
 }
 const commitOf = (repository: SetupAgentRepository): string => repository.resolvedCommit!;
 
@@ -56,6 +59,13 @@ export async function runRepo(ctx: RunContext, repository: SetupAgentRepository)
   const scan = ctx.scans.get(repository.name)!;
   const work = workOf(scan, await savedLinesOf(ctx, repository.name));
   const aiStart = ctx.runSpendCents();
+  // GET READY LOCAL AWS: the repository's test services (when its test check ran against them) end on every way out, before the row is made, and their usage record goes on the row.
+  let row: SessionRow;
+  try { row = await runSteps(ctx, repository, work, aiStart); } finally { await endServices(ctx, work); }
+  return withServicesUsage(row, work);
+}
+
+async function runSteps(ctx: RunContext, repository: SetupAgentRepository, work: Work, aiStart: number): Promise<SessionRow> {
   // A repository that cannot be installed for want of a package token is marked before ANY command: no sandbox, no install, no check, no AI.
   const untested = ctx.packageKeys.get(repository.name)?.untested;
   if (untested !== undefined) { waitsForPackageToken(ctx, work, { host: untested.registryHost, scopes: untested.scopes, detail: untested.detail }); return rowOf(ctx, work, aiStart); }
@@ -154,7 +164,9 @@ function deterministicRunner(ctx: RunContext, repository: SetupAgentRepository, 
 async function runDeterministic(ctx: RunContext, repository: SetupAgentRepository, work: Work): Promise<void> {
   const runner = deterministicRunner(ctx, repository, work);
   await runInstall(ctx, runner, work);
-  if (work.failed.length === 0 && !work.trackedChanged) await runChecks(ctx, runner, work, repository.directory);
+  if (work.failed.length === 0 && !work.trackedChanged) await runChecks(ctx, runner, work, repository);
+  // GET READY LOCAL AWS: the services' record is read while they can still answer, before the sandbox whose disposal tears them down is closed (any path: an AI step, a code change, the clean copy).
+  await endServices(ctx, work);
 }
 
 async function runInstall(ctx: RunContext, runner: Runner, work: Work): Promise<void> {
@@ -182,13 +194,17 @@ async function runWithOtherGradle(ctx: RunContext, runner: Runner, work: Work, l
 }
 
 /** Each check once. A failing check is a recorded result; only "not found" is a setup problem. */
-async function runChecks(ctx: RunContext, runner: Runner, work: Work, directory: string): Promise<void> {
+async function runChecks(ctx: RunContext, runner: Runner, work: Work, repository: SetupAgentRepository): Promise<void> {
+  const directory = repository.directory;
   for (const check of work.checks) {
     if (ctx.over() || work.trackedChanged) return;
     const scanText = check.text;
-    const done = await runWithOtherGradle(ctx, runner, work, check, CHECK_SECONDS);
+    // GET READY LOCAL AWS: a test check of a repository with a services plan runs sealed against them; undefined (no plan, not a test, services refused): the check runs as it always did.
+    const sealed = await sealedCheckOf(ctx, repository, work, check, CHECK_SECONDS);
+    const done = sealed ?? await runWithOtherGradle(ctx, runner, work, check, CHECK_SECONDS);
     check.result = { status: done.timedOut ? "slow" : done.exitCode === 0 ? "passed" : "failed", seconds: done.seconds };
-    noteAwsCredentials(work, check, done);
+    // A refused services start already said why in its own note; the credential note would say a task's checks start local AWS, which this run just failed to do.
+    if (work.services?.state !== "refused") noteAwsCredentials(work, check, done);
     await noteTests(work, check, directory, done, scanText);
     if (!done.timedOut && NOT_FOUND_EXITS.has(done.exitCode)) { work.failed.push({ text: check.text, exitCode: done.exitCode, tail: done.tail }); return; }
   }

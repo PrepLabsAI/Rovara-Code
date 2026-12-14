@@ -78,13 +78,12 @@ export async function readHides(store: Pick<DocumentStore, "query">, who: { comp
 /** Which hides an item allows, by its kind (the client reads this on every row, so it never guesses). */
 export interface HideOptions { dismiss: boolean; snooze: boolean }
 const NO_HIDE: HideOptions = { dismiss: false, snooze: false };
-const SNOOZE_ONLY: HideOptions = { dismiss: false, snooze: true };
 const ANY_HIDE: HideOptions = { dismiss: true, snooze: true };
 /**
- * A limit stop (`paused`) can never be hidden: the task cannot spend until someone acts on it. An item waiting on the person (`needs_you`: a plan, design or requirements to approve, answers, a merge waiting on
- * them) can only be snoozed, so it always comes back. Everything else (`ready`, `failed`, `done`) can be dismissed or snoozed.
+ * A limit stop (`paused`) can never be hidden: the task cannot spend until someone acts on it. Everything else (`needs_you`: a plan, design or requirements to approve, answers, a merge waiting on the person;
+ * `ready`, `failed`, `done`) can be dismissed or snoozed. A dismissed item waiting on the person still comes back by itself with anything new on the task, and after `HIDE_DISMISS_KEEP_SECONDS`.
  */
-export const hideOptionsOf = (kind: string): HideOptions => (kind === "paused" ? NO_HIDE : kind === "needs_you" ? SNOOZE_ONLY : ANY_HIDE);
+export const hideOptionsOf = (kind: string): HideOptions => (kind === "paused" ? NO_HIDE : ANY_HIDE);
 export const hideAllowed = (kind: string, mode: HideMode): boolean => hideOptionsOf(kind)[mode];
 
 /**

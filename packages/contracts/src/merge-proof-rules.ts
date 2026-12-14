@@ -3,7 +3,10 @@
 //     that couldn't run or was already failing and that no requirement lists (`uncheckedChecks`, one line each: Rovara's checks are the only testing there);
 //   - a requirement that reads "Not proven" (owner 2026-12-13): the SAME tick, the same count line. One tick, one value (the sum of what couldn't be checked, what is not proven and the checks that gave no verdict);
 //   - a requirement that reads "Failed": Merge needs `failed_reason`, a reason of at least `MERGE_FAILED_REASON_MIN` characters ("why it is OK"), recorded with their name; "Ask Rovara to fix" is offered beside it;
-//   - a count that is not the count now (the proof changed since the person looked) is refused, as a changed head is.
+//   - a count that is not the count now (the proof changed since the person looked) is refused, as a changed head is;
+//   - (owner 2026-12-13, the merge gate) the SAME tick is also required where the merge ask table says "Review needed" but nothing above asks it: the plan names no requirement, every requirement is proven but a check gave no result, and a task with no proof
+//     record at all. Without it a direct API call, a typed Linear "merge confirm" or a stale Slack button would merge on the confirm alone;
+//   - a merge is refused outright (not an input: wait and try again) while a test review is still being asked, on every route.
 // The inputs are ONE list (`mergeProofInputsOf`) that the confirm the door describes, the task view's `mergeApproval.fields` and the core's own check all read, so none can ask for more or less than another. Pure and browser-safe.
 import type { PlanCardApprovalField } from "./plan-one-screen.js";
 
@@ -25,10 +28,38 @@ export type MergeProofStanding = {
   failedChecks?: number | undefined;
   /** No-CI repo only: one line for each check that couldn't run or was already failing and that covers no requirement. They are accepted by the same tick as `couldNotCheck`, which counts them (`uncheckedCount`). */
   uncheckedChecks?: string[] | undefined;
+  /** Requirements whose independent test review is still being asked ("Rovara's test is being reviewed"; absent: none). The merge is refused while any is, on every route (`MERGE_PROOF_WORDS.reviewPending`); the proof is not final until the review lands. */
+  reviewPending?: number | undefined;
+  /** The plan names no requirement, so nothing is proven (absent: it names some). The same tick accepts it. */
+  noRequirements?: true | undefined;
+  /** Every requirement is proven but this many checks gave no result (absent: none; a repo with no CI lists its own as `uncheckedChecks`, which this does not count again). The same tick accepts them. */
+  noResultChecks?: number | undefined;
+  /** The task has no proof record (not a 1.1.0 task, or no candidate yet). The same tick accepts it: nothing is known of the change's proof. */
+  noProofRecord?: true | undefined;
 };
 
+/** The standing of a task that has no proof record: nothing to count, and the merge asks the person's tick for that. */
+export const NO_PROOF_RECORD_STANDING: MergeProofStanding = Object.freeze({ couldNotCheck: 0, failed: 0, noProofRecord: true as const });
+
 /** What the one tick accepts: the requirements that couldn't be checked, the requirements that are not proven, and the checks that gave no verdict. The tick's value is this number. */
-export const uncheckedCount = (standing: MergeProofStanding): number => standing.couldNotCheck + (standing.notProvenCount ?? 0) + (standing.uncheckedChecks?.length ?? 0);
+export const uncheckedCount = (standing: MergeProofStanding): number =>
+  standing.couldNotCheck + (standing.notProvenCount ?? 0) + (standing.uncheckedChecks?.length ?? 0) + (standing.noRequirements === true ? 1 : 0) + (standing.noResultChecks ?? 0) + (standing.noProofRecord === true ? 1 : 0);
+
+/** The gaps the tick accepts beside the counts (`MergeProofStanding.noRequirements`, `noResultChecks`, `noProofRecord`), as the words' own input. */
+export type MergeAcceptGaps = { noRequirements?: boolean | undefined; noResultChecks?: number | undefined; noProofRecord?: boolean | undefined };
+const gapsOf = (standing: MergeProofStanding): MergeAcceptGaps => ({ noRequirements: standing.noRequirements === true, noResultChecks: standing.noResultChecks ?? 0, noProofRecord: standing.noProofRecord === true });
+
+/** The fixed words of each gap, in one voice: "no requirements were written for this change", "a check gave no result", "Rovara has no proof record for this change". */
+export const MERGE_GAP_WORDS = {
+  noRequirements: "no requirements were written for this change",
+  noResultChecks: (count: number): string => (count === 1 ? "a check gave no result" : `${String(count)} checks gave no result`),
+  noProofRecord: "Rovara has no proof record for this change",
+} as const;
+const gapWordsOf = (gaps: MergeAcceptGaps): string[] => [
+  ...(gaps.noRequirements === true ? [MERGE_GAP_WORDS.noRequirements] : []),
+  ...((gaps.noResultChecks ?? 0) > 0 ? [MERGE_GAP_WORDS.noResultChecks(gaps.noResultChecks!)] : []),
+  ...(gaps.noProofRecord === true ? [MERGE_GAP_WORDS.noProofRecord] : []),
+];
 
 const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
 
@@ -42,14 +73,18 @@ function requirementsAccepted(couldNot: number, notProven: number, alone: boolea
 const checksWords = (checks: number): string => (checks === 1 ? "1 check" : `${String(checks)} checks`);
 
 export const MERGE_PROOF_WORDS = {
-  acceptUnchecked: (count: number, checks = 0, notProven = 0): string => {
-    if (checks === 0) return `I accept that ${requirementsAccepted(count, notProven, true)}`;
-    return count + notProven === 0 ? `I accept merging without ${checks === 1 ? "it" : "them"}` : `I accept that ${requirementsAccepted(count, notProven, false)}, and merging without ${checksWords(checks)}`;
+  acceptUnchecked: (count: number, checks = 0, notProven = 0, gaps: MergeAcceptGaps = {}): string => {
+    const gapWords = gapWordsOf(gaps);
+    const accepted = [...(count + notProven > 0 ? [requirementsAccepted(count, notProven, checks === 0 && gapWords.length === 0)] : []), ...gapWords].join(" and ");
+    if (checks === 0) return `I accept that ${accepted}`;
+    return accepted === "" ? `I accept merging without ${checks === 1 ? "it" : "them"}` : `I accept that ${accepted}, and merging without ${checksWords(checks)}`;
   },
   failedReason: `Why is it OK to merge with a failed requirement or check? (at least ${String(MERGE_FAILED_REASON_MIN)} characters)`,
   askToFix: "Ask Rovara to fix",
   /** The refusals, in the words a person reads. */
-  needsAccept: (count: number, checks = 0, notProven = 0): string => `Tick the box to accept ${[...(count + notProven > 0 ? [`that ${requirementsAccepted(count, notProven, false)}`] : []), ...(checks > 0 ? [`merging without ${checksWords(checks)} that gave no verdict`] : [])].join(" and ")}, then merge.`,
+  needsAccept: (count: number, checks = 0, notProven = 0, gaps: MergeAcceptGaps = {}): string => `Tick the box to accept ${[...(count + notProven > 0 || gapWordsOf(gaps).length > 0 ? [`that ${[...(count + notProven > 0 ? [requirementsAccepted(count, notProven, false)] : []), ...gapWordsOf(gaps)].join(" and ")}`] : []), ...(checks > 0 ? [`merging without ${checksWords(checks)} that gave no verdict`] : [])].join(" and ")}, then merge.`,
+  /** A test review is still being asked: nothing is merged until it lands, whatever the person ticked (every route: the page, Today, a chat, a ticket, a direct call). */
+  reviewPending: "Rovara is still checking the tests; try again in a minute.",
   needsReason: `Say why it is OK to merge with a failed requirement or check (at least ${String(MERGE_FAILED_REASON_MIN)} characters), or ask Rovara to fix it.`,
   /** The typed reason is longer than the record keeps: it is refused, never cut. */
   reasonTooLong: `That reason is too long. Keep it to ${String(MERGE_FAILED_REASON_MAX)} characters or fewer.`,
@@ -61,6 +96,9 @@ export const MERGE_PROOF_WORDS = {
   needsPage: "A failed requirement or check needs a reason, which can't be typed here. Open the task page to merge it, or ask Rovara to fix it.",
 } as const;
 
+/** The words of every gap the standing's one tick accepts, in order (none: it accepts no gap). The audit, the confirm and the tick all say them from here. */
+export const mergeGapWordsOf = (standing: MergeProofStanding | undefined): string[] => (standing === undefined ? [] : gapWordsOf(gapsOf(standing)));
+
 /**
  * The inputs the merge needs of THIS standing: nothing for a clean proof; `accept_unchecked` (a tick whose `value` is the count, so a client never parses it from the label) while a requirement could not be checked or is not proven (or, with no CI, a check gave no verdict: its lines ride on the tick); `failed_reason` (text of at
  * least `MERGE_FAILED_REASON_MIN` characters) while one failed. Both can stand together.
@@ -69,7 +107,7 @@ export function mergeProofInputsOf(standing: MergeProofStanding | undefined): Pl
   if (standing === undefined) return [];
   const checks = standing.uncheckedChecks ?? [];
   return [
-    ...(uncheckedCount(standing) > 0 ? [{ id: "accept_unchecked" as const, kind: "tick" as const, label: MERGE_PROOF_WORDS.acceptUnchecked(standing.couldNotCheck, checks.length, standing.notProvenCount ?? 0), required: true, value: String(uncheckedCount(standing)), ...(checks.length > 0 ? { lines: checks } : {}) }] : []),
+    ...(uncheckedCount(standing) > 0 ? [{ id: "accept_unchecked" as const, kind: "tick" as const, label: MERGE_PROOF_WORDS.acceptUnchecked(standing.couldNotCheck, checks.length, standing.notProvenCount ?? 0, gapsOf(standing)), required: true, value: String(uncheckedCount(standing)), ...(checks.length > 0 ? { lines: checks } : {}) }] : []),
     ...(standing.failed > 0 ? [{ id: "failed_reason" as const, kind: "text" as const, label: MERGE_PROOF_WORDS.failedReason, required: true, min: MERGE_FAILED_REASON_MIN }] : []),
   ];
 }
@@ -78,15 +116,17 @@ export function mergeProofInputsOf(standing: MergeProofStanding | undefined): Pl
 export type MergeProofAnswer = { acceptUnchecked?: number | undefined; failedReason?: string | undefined };
 
 /**
- * Judges a press against the standing now: undefined when it may go on, else the refusal words and its kind (`needs_input`: an input is missing; `changed`: the count is not the count now). A tick that names a different count than the
+ * Judges a press against the standing now: undefined when it may go on, else the refusal words and its kind (`pending`: a test review is still being asked; `needs_input`: an input is missing; `changed`: the count is not the count now). A tick that names a different count than the
  * count now is `changed`, never accepted; a reason shorter than the minimum (spaces left out at the ends) is missing.
  */
-export function mergeProofRefusal(standing: MergeProofStanding | undefined, answer: MergeProofAnswer): { kind: "needs_input" | "changed"; words: string } | undefined {
+export function mergeProofRefusal(standing: MergeProofStanding | undefined, answer: MergeProofAnswer): { kind: "needs_input" | "changed" | "pending"; words: string } | undefined {
   if (standing === undefined) return undefined;
+  // A test review still being asked comes first: the proof is not final, so no tick or reason of the person's can stand for it (they try again in a minute and read the finished proof).
+  if ((standing.reviewPending ?? 0) > 0) return { kind: "pending", words: MERGE_PROOF_WORDS.reviewPending };
   const unchecked = uncheckedCount(standing);
   if (unchecked === 0 && answer.acceptUnchecked !== undefined && answer.acceptUnchecked !== 0) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
   if (unchecked > 0) {
-    if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck, standing.uncheckedChecks?.length ?? 0, standing.notProvenCount ?? 0) };
+    if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck, standing.uncheckedChecks?.length ?? 0, standing.notProvenCount ?? 0, gapsOf(standing)) };
     if (answer.acceptUnchecked !== unchecked) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
   }
   return standing.failed > 0 ? failedReasonRefusal(answer.failedReason) : undefined;
