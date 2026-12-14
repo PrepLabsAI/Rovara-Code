@@ -153,7 +153,7 @@ describe("the broker reads back what the run's test services were", () => {
 describe("1. the proof: an emulator-provided service counts as the condition being present", () => {
   it("a condition that only says a service Rovara provided is there is Rovara's; a failure of it is still the test's to create", () => {
     const provided = ["s3", "dynamodb", "sqs"];
-    for (const condition of ["the bucket, table and queue are initialised before the tests", "the local AWS endpoint is running", "the notes-index table exists in DynamoDB", "S3 is reachable at AWS_ENDPOINT_URL", "the queue is empty at the start"]) {
+    for (const condition of ["the bucket, table and queue are initialised before the tests", "the local AWS endpoint is running", "the notes-index table exists in DynamoDB", "S3 is reachable at AWS_ENDPOINT_URL", "the DynamoDB table is created", "the emulator is running and healthy"]) {
       expect(providedConditionOf(condition, provided), condition).toBe(true);
     }
     for (const condition of ["S3 is unreachable", "the DynamoDB table is missing", "the queue send fails with an error", "AWS_ENDPOINT_URL is not set", "the emulator is down", "SQS times out"]) {
@@ -164,6 +164,20 @@ describe("1. the proof: an emulator-provided service counts as the condition bei
     expect(providedConditionOf("the bucket, table and queue are initialised before the tests", [])).toBe(false);
     // An unrelated condition is not waived by the emulator.
     expect(providedConditionOf("the user is signed in as an admin", provided)).toBe(false);
+  });
+
+  it("REVIEW 1213: what is IN a provided service, or its state beyond being there, is still the test's to create (no false Proven)", () => {
+    const provided = ["s3", "dynamodb", "sqs", "kms"];
+    for (const condition of [
+      "an object with the same key already exists in the bucket", "the table already holds an item with the same id", "the queue contains a poison message", "the message has been received more than 3 times",
+      "the item version is stale", "the conditional write conflicts", "the uploaded object is larger than 5 MB", "the DynamoDB scan returns more than one page", "AWS credentials are expired", "the bucket has versioning enabled",
+      "the queue is empty at the start", "the cart has no items", "the table is sorted by date", "the cache key exists", "the item exists in the table", "the AWS region is eu-west-1", "the S3 bucket does not exist",
+    ]) {
+      expect(providedConditionOf(condition, provided), condition).toBe(false);
+    }
+    const diff = `--- test/notes.test.js\n${TEST_PATCH}`;
+    const existing = { condition: "an object with the same key already exists in the bucket", line: null };
+    expect(conditionsAnswerOf([existing], diff, "When an object with the same key already exists, the upload is skipped", false, provided)).toMatchObject({ pass: false, gap: "condition_not_created" });
   });
 
   it("the rule: the smoke's condition fails question 1 without the emulator (the bug) and passes with it; a failure condition still needs its line", () => {
