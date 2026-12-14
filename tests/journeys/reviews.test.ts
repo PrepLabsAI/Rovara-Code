@@ -16,6 +16,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { REASON_WORDS, STATUS_LINES, WORKFLOW_BLOCK_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, openReviewFindings, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 import { FIND_TESTS_NOTE } from "../../packages/broker/src/core/build-step/prompts.js";
 import { createJourneyWorld, type JourneyWorld } from "./harness/hosted-core.js";
+import { MAYA, bearerFor } from "../support/developer-task-broker.js";
 import { findings, reviewerSteps, type ReviewerScript } from "./harness/reviews.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 import { planUntilCard, startTask } from "./harness/task.js";
@@ -170,6 +171,17 @@ describe("journey 14: reviews in depth", () => {
     // Confirmed without the tick: refused, nothing written.
     const noTick = await world.maya("POST", door, { requestId, values, confirmed: true, confirmDigest: asked.body.confirmDigest });
     expect({ status: noTick.status, code: (noTick.body.error as { code: string }).code }).toEqual({ status: 400, code: "TASK_ACTION_NEEDS_INPUT" });
+    expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
+    // K1 (review): the same person through the same door with the Rovara CLI's own token (a signed-in person, not the web app's client), tick and reason included, is not the page: the web app's client comes only from the verified
+    // client's registration, never from a header the caller sends (an origin, a user agent or a made-up "web app" header). Refused in the fixed words, nothing written.
+    const asTool = async (body: unknown) => {
+      const response = await world.handler({ version: "2.0", rawPath: door, rawQueryString: "", headers: { authorization: await bearerFor(MAYA), origin: "https://cloud.example.com", "user-agent": "Mozilla/5.0", "x-rovara-web-app": "true", "x-rovara-client": "web-app" }, body: JSON.stringify(body), requestContext: { requestId: randomUUID(), http: { method: "POST" } } });
+      return { status: response.statusCode, body: JSON.parse(response.body) as Record<string, unknown> };
+    };
+    const toolAsked = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" } });
+    expect(toolAsked.status, JSON.stringify(toolAsked.body).slice(0, 400)).toBe(200);
+    const tool = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" }, confirmed: true, confirmDigest: toolAsked.body.confirmDigest });
+    expect({ status: tool.status, code: (tool.body.error as { code?: string } | undefined)?.code, said: JSON.stringify(tool.body).includes("Security findings can be accepted only on the task page.") }).toEqual({ status: 403, code: "TASK_ACTION_NEEDS_WEB", said: true });
     expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
     // With the tick (the page's own client): accepted, the draft pull request is due, and the view's overrides say who and why.
     const done = await world.maya("POST", door, { requestId, values: { ...values, security_ack: "accept_risk" }, confirmed: true, confirmDigest: asked.body.confirmDigest });

@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_PROOF, TaskViewMergeApprovalSchema, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
 import { describeAction, performRegistryAction, type ActionCaller, type ActionEnv } from "../../packages/broker/src/core/task-actions/index.js";
-import { overridesOf } from "../../packages/broker/src/core/task-flow/overrides.js";
+import { overridesOf, type OverrideRow } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { acceptedFindingsOf, mergeApprovalOf, viewOverridesOf } from "../../packages/broker/src/core/task-view/view-more.js";
 import { PARSER, TASK_ID, TOKEN, accessWithoutOwners, blockedReview, code, codingOperations, parserId, report, seed, stateOf, taskOf, tokenId, type Seeded } from "../support/task-actions-world.js";
 
@@ -117,6 +117,15 @@ describe("K4: an accepted finding is recorded in the overrides", () => {
     const shown = viewOverridesOf(rows)!;
     expect(shown.map((row) => row.kind).sort()).toEqual(["finding_accept", "security_finding_accept"]);
     expect(shown.every((row) => row.by !== "" && row.at !== "" && row.reason !== "")).toBe(true);
+  });
+
+  it("shows the newest 20 overrides, oldest first, so many accepted findings never hide a later security accept", () => {
+    const row = (index: number, kind: OverrideRow["kind"] = "finding_accept"): OverrideRow => ({ kind, taskId: TASK_ID, requestId: `r.${String(index)}`, personId: "p", name: "Abhi", reason: `reason ${String(index)}`, at: `2026-12-13T00:00:${String(index).padStart(2, "0")}.000Z` });
+    const rows = [...Array.from({ length: 24 }, (_, index) => row(index)), row(30, "security_finding_accept")];
+    const shown = viewOverridesOf(rows)!;
+    expect(shown).toHaveLength(20);
+    expect(shown.at(-1)).toMatchObject({ kind: "security_finding_accept", reason: "reason 30" });
+    expect(shown[0]).toMatchObject({ reason: "reason 5" });
   });
 
   it("records nothing for a fix", async () => {

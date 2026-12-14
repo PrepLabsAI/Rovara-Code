@@ -132,7 +132,8 @@ function questionChoices(wait: TaskViewCore["wait"]): Pick<TaskViewNeeds, "optio
  * (a reason is redacted when it is kept, and never trusted from a row). No finding, no digest and no person id. The caller passes them only to a reader of the task view; none: nothing is added.
  */
 export function viewOverridesOf(rows: readonly OverrideRow[]): TaskViewOverride[] | undefined {
-  const shown = rows.slice(0, 20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
+  // The newest 20 (still oldest first): accepted findings can be many (up to 20 a press, K4), and they must never push a later "Approved anyway" or security accept off the page.
+  const shown = rows.slice(-20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
   return shown.length === 0 ? undefined : shown;
 }
 
