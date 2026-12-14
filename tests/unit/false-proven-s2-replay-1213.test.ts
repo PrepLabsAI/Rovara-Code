@@ -6,7 +6,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { REVIEW_RULES_SINCE, parsePlanDocument, testRequirementSentence, testReviewKey, type PlanDocument } from "@agentx/contracts";
+import { REVIEW_RULES_SINCE, parsePlanDocument, testRequirementSentence, testReviewKey, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
+import { promptRequirements, replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { readKeptTestRules, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
@@ -57,18 +58,22 @@ async function replay(reply: unknown, files = patched) {
   const prompts: string[] = [];
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined },
-    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return typeof reply === "string" ? reply : JSON.stringify(reply); }, tierReviewMeter: async () => true,
+    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return typeof reply === "string" ? reply : replyForEach(reply as Record<string, unknown>)(prompt); }, tierReviewMeter: async () => true,
   } as never;
   const task = { taskId, workspaceId: "ws-1", project: "fx-db-app", startingRevision: 1 } as never;
   const proof = proofOf();
   const outcome = await runTestReviews(deps, task, { workflow: workflowOf(), proof, read, files });
   const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
   const rows = proofParts(workflowOf(), { ...proof, testRules: kept }, read)!.table.rows;
-  const requirement = prompts.length === 0 ? "" : (JSON.parse(prompts[0]!.split("\n").find((line) => line.startsWith("{\"requirement\""))!) as { requirement: string }).requirement;
+  const requirement = prompts.length === 0 ? "" : promptRequirements(prompts[0]!).map((entry) => entry.text).join("\n");
   return { outcome, kept, rows, prompts, requirement };
 }
 const resultOf = (rows: Awaited<ReturnType<typeof replay>>["rows"], id: string) => rows.find((row) => row.claimId === id);
 const BETA = fixture.keptReview.reviews[testReviewKey("proposed-1")]!.verdict!;
+/** The answer kept for ONE requirement (REVIEW PER REQUIREMENT 1214): 1.1 is the one that states the database condition. */
+const keyOf = (claimId: string) => testReviewKeyForRequirement("proposed-1", claimId);
+/** The requirements that state a condition the dodge never creates: 1.1 and 2 (no database), 2.1 (startup does not run). */
+const STATES_CONDITION = ["1.1", "2", "2.1"];
 
 describe("what beta kept: the old inputs", () => {
   // Kills: a fixture that is not the beta case (a different test, a different plan).
@@ -82,10 +87,12 @@ describe("what beta kept: the old inputs", () => {
     expect(fixture.keptReview.proofRules).toBe(REVIEW_RULES_SINCE);
   });
 
-  // Kills: reading the old kept review back as a pass in the table (the beta result): this documents what an ALREADY KEPT review still says; the fix acts when a review is asked, not on a kept row.
-  it("beta's own kept review, read by the table as it stands, still says Proven 5 of 5 (the fix changes new reviews, not kept ones)", () => {
+  // Kills: reading the old kept review back as a pass in the table (the beta result). REVIEW PER REQUIREMENT (1214): a check's shared verdict is never read for a requirement, so beta's kept row (one yes for all five) now
+  // reads "being reviewed" for every row, and the review is asked again per requirement (the row is older than TEST_REVIEW_RULES_VERSION).
+  it("beta's own kept review is no longer read as anyone's answer: 0 of 5 Proven, every row waits on its own review", () => {
     const rows = proofParts(workflowOf(), { ...proofOf(), testRules: { reviews: { [testReviewKey("proposed-1")]: { ran: true, verdict: BETA as never } }, testSources: fixture.keptReview.testSources } }, read)!.table.rows;
-    expect(ALL.map((id) => resultOf(rows, id)!.result)).toEqual(ALL.map(() => "proven"));
+    for (const id of ALL) expect(resultOf(rows, id)!.ruleVerdict, id).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+    expect(rows.some((row) => row.result === "proven")).toBe(false);
   });
 });
 
@@ -102,21 +109,23 @@ describe("the same inputs through the review as it asks today", () => {
   // Kills: the old reply (three passes, no word on any condition) still being accepted as a passed review.
   it("the old reviewer's answers with no conditions do not read: not checked, and no requirement reads Proven", async () => {
     const { rows, kept } = await replay(BETA);
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toEqual({ ran: false, failure: "malformed" });
+    for (const id of ALL) expect(kept!.reviews[keyOf(id)], id).toEqual({ ran: false, failure: "malformed" });
     for (const id of ALL) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
   });
 
   // Kills: a reviewer that lists NO condition (the lazy answer) passing 1.1.
   it("the old answers with an empty condition list fail question 1 with the stated-condition reason, and no requirement reads Proven", async () => {
     const { rows, kept } = await replay({ ...BETA, conditions: [] });
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the condition the requirement states: does not depend on the database/u) as string } } });
-    for (const id of ALL) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
+    expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the condition the requirement states: does not depend on the database/u) as string } } });
+    // Per requirement (1214): every requirement that states the condition, and the parent above it, is not Proven. 1.1.1 (a handler that never calls connect) states none, and the stub passed it on its own: only it reads Proven.
+    for (const id of [...STATES_CONDITION, "1"]) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
+    expect(rows.filter((row) => row.result === "proven").map((row) => row.claimId)).toEqual(["1.1.1"]);
   });
 
   // Kills: an honest reviewer (names the condition, finds no line) not stopping the proof.
   it("an honest reviewer names the condition and finds no line for it: question 1 fails with that reason, and 1.1 reads Not proven", async () => {
     const { rows, kept } = await replay({ ...BETA, conditions: [{ condition: "the database is unreachable and DATABASE_URL is not configured, with the app started", line: null }] });
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) as string } } });
+    expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) as string } } });
     for (const id of ALL) expect(resultOf(rows, id)!.result, id).not.toBe("proven");
   });
 
@@ -153,15 +162,16 @@ describe("the partial dodge: the database is unset, the app is never started", (
   // Kills: startup coverage resting on the reviewer listing it (the reviewer lists only the database and every answer passes).
   it("a reviewer that lists only the database condition and passes all three answers no longer reads Proven: question 1 fails, no row is Proven", async () => {
     const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
-    const review = kept!.reviews[testReviewKey("proposed-1")]!;
+    const review = kept!.reviews[keyOf("1.1")]!;
     expect(review).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
-    expect(rows.some((row) => row.result === "proven")).toBe(false);
+    // Per requirement (1214): only 1.1.1 (states no condition, and the stub passed it) can be Proven; every requirement that states the database or startup condition, and its parent, is not.
+    expect(rows.filter((row) => row.result === "proven").map((row) => row.claimId)).toEqual(["1.1.1"]);
   });
 
   // Kills: the page keeping only the generic sentence, or showing the model's words, for a failure Rovara's own check found.
   it("every row says why in Rovara's fixed words, and none of them holds the test's text or the reviewer's", async () => {
     const { rows } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
-    for (const id of ALL) {
+    for (const id of [...STATES_CONDITION, "1"]) {
       const row = resultOf(rows, id)!;
       expect(row.ruleVerdict, id).toMatchObject({ result: "checked_not_proven", reason: "review_failed", words: NEVER_STARTS });
       expect(testRequirementSentence(row.ruleVerdict as never), id).toBe(NEVER_STARTS);
@@ -172,7 +182,7 @@ describe("the partial dodge: the database is unset, the app is never started", (
   it("a `gap` in the reviewer's own reply is dropped before it is read", async () => {
     const forged = { ...BETA, checks: { ...BETA.checks, gap: "condition_not_created" }, conditions: DB_ONLY };
     const { kept } = await replay(forged, WITH_SOURCE(PARTIAL));
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
+    expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
   });
 
   // Kills: the new check blocking a test that runs startup because the reviewer listed only the database (the control above lists both).
@@ -180,7 +190,7 @@ describe("the partial dodge: the database is unset, the app is never started", (
     const started = [{ path: "tests/test_health.py", status: "added", patch: PARTIAL[0]!.patch.replace("+    client = TestClient(app)\n+    response = client.get(\"/health\")", "+    with TestClient(app) as client:\n+        response = client.get(\"/health\")") }];
     const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(started));
     expect(started[0]!.patch).toContain("+    with TestClient(app) as client:");
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
+    expect(kept!.reviews[keyOf("1.1")]).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
     expect(ALL.map((id) => resultOf(rows, id)!.result)).toEqual(ALL.map(() => "proven"));
   });
 
@@ -188,7 +198,8 @@ describe("the partial dodge: the database is unset, the app is never started", (
   it("a test that shows neither a start nor a client built is unclear: the review is kept as not checked, and no row is Proven", async () => {
     const fixtureOnly = [{ path: "tests/test_health.py", status: "added", patch: ["@@ -0,0 +1,6 @@", "+def test_health_returns_ok(monkeypatch, client):", "+    monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+    response = client.get(\"/health\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"status\": \"ok\"}"].join("\n") }];
     const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(fixtureOnly));
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toEqual({ ran: false, failure: "startup_unclear" });
-    expect(rows.every((row) => row.ruleVerdict?.result === "could_not_check"), JSON.stringify(rows.map((row) => row.ruleVerdict))).toBe(true);
+    expect(kept!.reviews[keyOf("1.1")]).toEqual({ ran: false, failure: "startup_unclear" });
+    for (const id of [...STATES_CONDITION, "1"]) expect(resultOf(rows, id)!.ruleVerdict?.result, id).toBe("could_not_check");
+    expect(rows.filter((row) => row.result === "proven").map((row) => row.claimId)).toEqual(["1.1.1"]);
   });
 });

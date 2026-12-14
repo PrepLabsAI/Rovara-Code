@@ -264,7 +264,7 @@ export interface TestRequirementInput {
   changedTests: readonly ChangedTestSource[];
   /** The non-test files the change touched. */
   changedSources: readonly string[];
-  /** The independent review of each test check, under `testReviewKey(checkId)` (`reviewRovaraTest`, once per check; older rows keep one per claim id). A check with no entry was not asked. */
+  /** The independent review's answer for each requirement on each test check, under `testReviewKeyForRequirement(checkId, claimId)` (`reviewRovaraTest` answers per requirement id). A requirement with no entry was not asked. */
   reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
   /**
    * PER-TEST PROOF (owner 2026-12-13): the plan's links from a requirement to its own tests (`checks.provesTests`): a test file, a test name or `file::name`. A requirement with links is judged by the items of ITS tests only, so an extra new test that passes
@@ -480,8 +480,8 @@ export function linkedTestItemsOf(links: readonly string[] | undefined, items: r
 }
 
 /**
- * Where the PER-REQUIREMENT review of one check is kept (per-test proof, owner 2026-12-13): a requirement read from its own linked tests is reviewed on its own, told exactly which tests are its proof, so one review of a check never
- * answers for a requirement whose tests it was not asked about. A requirement read from the whole check keeps the check's review (`testReviewKey`).
+ * Where the review's answer for ONE requirement on one check is kept (per-test proof 1213; every requirement since REVIEW PER REQUIREMENT 1214): the reviewer answers each requirement it is shown by its id, and the answer is kept
+ * under this key, so no answer ever stands for a requirement it was not given. A requirement read from its own linked tests is reviewed on its own, told exactly which tests are its proof.
  */
 export const testReviewKeyForRequirement = (checkId: string, claimId: string): string => `check:${checkId}#claim:${claimId}`;
 
@@ -514,21 +514,19 @@ function refusalVerdict(input: TestRequirementInput): Verdict | undefined {
 export const REVIEW_NOT_SET_UP_FAILURES: ReadonlySet<string> = new Set(["no_reviewer", "no_meter", "no_model"]);
 
 /**
- * Where the review of one test check is kept in `reviews`: the review is of Rovara's TEST, asked once per check that carries it (owner 1212), and its verdict applies to every requirement that check covers, named or
- * inherited. A review kept under a requirement's own id (rows written before 1212) still answers for that requirement.
+ * The key a review of one test check was kept under before REVIEW PER REQUIREMENT (1214): one verdict for every requirement the check covered, whether it was shown them or not. It is NEVER read as a requirement's review
+ * (`reviewVerdict` reads `testReviewKeyForRequirement` only), and a row that still holds one is older than `TEST_REVIEW_RULES_VERSION` and is asked again. Kept only so a reader can name what an old row held.
  */
 export const testReviewKey = (checkId: string): string => `check:${checkId}`;
-
-/** The review that answers for one check of a requirement: the check's own, else one kept under the requirement's id (older rows). */
-const reviewOfCheck = (input: TestRequirementInput, checkId: string, claimId: string): TestReviewOutcome | undefined => input.reviews[testReviewKey(checkId)] ?? input.reviews[claimId];
 
 /**
  * T6: the independent review of every test check linked to the requirement. Every other rule has to pass first, so a test that fails them is never paid for a review. The weakest review wins: a review that failed, then one
  * that could not run, then one not asked yet; only when every linked test passed its review is the requirement Proven.
  */
 function reviewVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput, provenReason: TestRequirementReason): { verdict: Verdict; review?: TestReviewOutcome } {
-  // A check read from the requirement's own linked tests answers only through the review asked for THIS requirement and those tests: never the check's shared review, never an older row's.
-  const reviews = checkIds.map((checkId) => (linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId) === undefined ? reviewOfCheck(input, checkId, claimId) : input.reviews[testReviewKeyForRequirement(checkId, claimId)]));
+  // REVIEW PER REQUIREMENT (1214): a requirement answers only through the answer the reviewer gave for ITS id, on each of its checks: never another requirement's answer, never a check's shared verdict, never an older row's.
+  // A requirement the reviewer was not shown, or did not answer, has no entry here and reads "not asked" or "couldn't check", never Proven.
+  const reviews = checkIds.map((checkId) => input.reviews[testReviewKeyForRequirement(checkId, claimId)]);
   const failed = reviews.find((review) => review?.ran === true && !testReviewPasses(review.verdict));
   if (failed !== undefined) return { verdict: verdictOf("checked_not_proven", "review_failed"), review: failed };
   const notRun = reviews.find((review) => review?.ran === false);

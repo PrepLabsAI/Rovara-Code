@@ -70,6 +70,12 @@ export const PLAN_QUALITY_CODES = [
    * Shown on the card, never blocks and is not revised by itself (an older worker's plan parser would refuse the member).
    */
   "proves-tests-missing",
+  /**
+   * REVIEW PER REQUIREMENT (complete retest 1214, fix 2): a claim that names code structure (a file, "uses strings.Fields", "delegates to", "`__all__` gains", "the comment is updated") is linked to a check that runs a test of the
+   * code. A behaviour test does not check how the code is written, so the review fails that claim (W3, W4, W5, X5, X9). Such a claim is a design note or a fact read from the file, not a test-proved requirement. Shown on the card;
+   * the planner revises the plan once for it.
+   */
+  "implementation-claim-test-linked",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -126,6 +132,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "process-claim-test-linked": true,
   "plan-too-big": false,
   "proves-tests-missing": false,
+  "implementation-claim-test-linked": true,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -466,6 +473,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} names a file in the code instead of what a person can see or do.`,
         planner: `claim-names-path: ${idList(input.claimIds)} is a level 1 requirement that names a file path. Write it as what a person can see or do, with no file paths and no function names; the path belongs in a level 3 claim or in \`filesChanged\`.`,
+      };
+    case "implementation-claim-test-linked":
+      return {
+        owner: `${claimWords(input.claimIds)} says how the code is written, not what it does, but a test of the code's behaviour is planned as its proof. A behaviour test does not check how the code is written, so its review cannot pass it.`,
+        planner: `implementation-claim-test-linked: ${idList(input.claimIds)} names code structure (a file, a function or module used, a helper delegated to, an export list, a comment) and a check that runs a test is named for it in proves. Rewrite it as behaviour a test can observe and keep it on the test, or move the structure into filesChanged or a decision and remove it from that test check's proves (a file check may prove a comment or a constant).`,
       };
     case "proves-tests-missing":
       return {

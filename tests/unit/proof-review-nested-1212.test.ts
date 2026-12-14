@@ -7,7 +7,8 @@
 // Each case names the mutant it kills.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, type PlanDocument } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
+import { askedTextsFor, reviewedFor, replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
 import { testRequirementProofOf, testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
@@ -74,16 +75,24 @@ describe("issue 1: one rule for every row a new test carries", () => {
   });
 
   // Kills: the parts never becoming Proven once the test passed its review (the fix over-blocking).
-  it("once the test passed its one review, every row it covers is Proven", () => {
-    const rows = rowsOf(live({ [testReviewKey("proposed-1")]: REVIEWED }));
+  it("once the test's review passed every row it covers (each answered by its id), every row is Proven", () => {
+    const rows = rowsOf(live(reviewedFor("proposed-1", ALL, REVIEWED)));
     expect(rows.map((row) => [row.claimId, row.result])).toEqual(ALL.map((id) => [id, "proven"]));
   });
 
-  // Kills: an older row's review kept under a requirement id proving a part it was never asked about.
-  it("a review kept under one requirement's id (older rows) answers for that requirement only", () => {
-    const rows = rowsOf(live({ "1": REVIEWED, "1.1": REVIEWED }));
+  // Kills: an older row's review (kept under a bare requirement id, or the check's one shared verdict) proving anything: REVIEW PER REQUIREMENT (1214) reads only an answer given for the requirement's own id.
+  it("a review kept under a bare requirement id or the check's shared key (older rows) answers for nobody", () => {
+    for (const reviews of [{ "1": REVIEWED, "1.1": REVIEWED }, { [testReviewKey("proposed-1")]: REVIEWED }]) {
+      const rows = rowsOf(live(reviews));
+      for (const row of rows) expect(row.ruleVerdict, row.claimId).toMatchObject({ reason: "review_not_asked" });
+      expect(rows.some((row) => row.result === "proven")).toBe(false);
+    }
+  });
+
+  // Kills: an answer for one part proving a part it was not given (1214).
+  it("an answer kept for one part answers for that part only; a parent is no better than its parts", () => {
+    const rows = rowsOf(live(reviewedFor("proposed-1", ["1", "1.1"], REVIEWED)));
     expect(rows.find((row) => row.claimId === "1.1.1")).toMatchObject({ result: "passed", ruleVerdict: { reason: "review_not_asked" } });
-    // A parent is no better than its parts.
     expect(rows.find((row) => row.claimId === "1")!.result).toBe("passed");
   });
 
@@ -101,10 +110,10 @@ describe("issue 2: an install that cannot review says why", () => {
   // Kills: "not set up" reading as "nobody has reviewed" or as an outage.
   it("no reviewer, no meter or no model reads 'isn't set up for this project'; an outage still reads 'could not be reviewed'", () => {
     for (const failure of ["no_reviewer", "no_meter", "no_model"]) {
-      const row = rowsOf(live({ [testReviewKey("proposed-1")]: { ran: false, failure } })).find((entry) => entry.claimId === "1.1.1")!;
+      const row = rowsOf(live(reviewedFor("proposed-1", ALL, { ran: false, failure }))).find((entry) => entry.claimId === "1.1.1")!;
       expect(row.ruleVerdict, failure).toMatchObject({ result: "could_not_check", reason: "review_not_set_up", words: "Couldn't check: Rovara's test review isn't set up for this project" });
     }
-    const outage = testRequirementProofOf({ claims: [{ claimId: "c", text: "x", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "proves_change", reason: "assertion_failed_on_old" }], weakening: [], changedTests: [{ path: "t.py", source: "" }], changedSources: [], reviews: { c: { ran: false, failure: "unavailable" } } });
+    const outage = testRequirementProofOf({ claims: [{ claimId: "c", text: "x", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "proves_change", reason: "assertion_failed_on_old" }], weakening: [], changedTests: [{ path: "t.py", source: "" }], changedSources: [], reviews: { "check:k#claim:c": { ran: false, failure: "unavailable" } } });
     expect(outage[0]).toMatchObject({ reason: "review_not_checked" });
   });
 });
@@ -117,13 +126,13 @@ function world(over: { meter?: false; reviewer?: false } = {}) {
   const metered: Array<{ taskId: string; purpose: string }> = [];
   let context: ProofContext | undefined = proof;
   let clock = Date.parse(now);
-  const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the status and body" }, failsForRightReason: { pass: true, reason: "the route was missing on the old code" }, real: { pass: true, reason: "calls the real app" }, conditions: [] });
+  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status and body" }, failsForRightReason: { pass: true, reason: "the route was missing on the old code" }, real: { pass: true, reason: "calls the real app" }, conditions: [] });
   const deps: Record<string, unknown> = {
     store, companyId: ORG, now: () => new Date(clock), log: () => undefined,
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
     codeHosts: {}, projects: { revision: async () => undefined },
     designReview: { proofContext: async () => context },
-    ...(over.reviewer === false ? {} : { tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply; } }),
+    ...(over.reviewer === false ? {} : { tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply(prompt); } }),
     ...(over.meter === false ? {} : { tierReviewMeter: async (request: { taskId: string; purpose: string }) => { metered.push({ taskId: request.taskId, purpose: request.purpose }); return true; } }),
   };
   const task = { taskId, workspaceId: "ws-1", project: "fx-db-app", startingRevision: 1 };
@@ -143,9 +152,9 @@ async function published(w: ReturnType<typeof world>, verifiedAt = now) {
 const openWorkflow = () => workflowOf({ pullRequests: [{ repositoryId: "fx-db-app", number: 3, url: "https://github.com/acme/fx-db-app/pull/3", headSha: "f".repeat(40), candidateDigest: CODE.digest, required: true, state: "OPEN" }] } as never);
 const taskOf = (w: ReturnType<typeof world>) => ({ ...(w.task as object), workflow: openWorkflow() }) as never;
 
-describe("runTestReviews asks ONE review per test, and its verdict answers for every row the test covers", () => {
+describe("runTestReviews asks ONE review per test, answered per row: each answer stands for its own row", () => {
   // Kills: one review per requirement row (six paid calls for one test), or the parts left out of the verdict, or a review charged outside the task's meter.
-  it("one metered review for the one test check; all six rows read Proven from it", async () => {
+  it("one metered review for the one test check; all six rows read Proven from their own answers", async () => {
     const w = world();
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("reviewed");
     expect(w.prompts).toHaveLength(1);
@@ -154,22 +163,22 @@ describe("runTestReviews asks ONE review per test, and its verdict answers for e
     for (const text of ["The response status is 200", "The body is", "The test asserts the version value"]) expect(w.prompts[0]).toContain(text);
     expect(w.prompts[0]).toContain("assertion_failed_on_old");
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(Object.keys(kept!.reviews)).toEqual([testReviewKey("proposed-1")]);
+    expect(Object.keys(kept!.reviews).sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => [row.claimId, row.result])).toEqual(ALL.map((id) => [id, "proven"]));
     // Settled: asked again, nothing is sent.
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
     expect(w.prompts).toHaveLength(1);
   });
 
-  // Kills: the cap counting rows: a test that covers 20 requirements must cost one review, not 20 (and never run into the 16-call cap).
-  it("a test that covers 20 rows runs exactly one review and proves all 20", async () => {
+  // Kills: the cap counting rows: a test that covers 20 requirements must cost a call per 10 requirements (REVIEW PER REQUIREMENT 1214: split, never cut), not 20 (and never run into the 16-call cap).
+  it("a test that covers 20 rows runs two calls of 10 (every requirement shown whole) and proves all 20", async () => {
     const claims = Array.from({ length: 20 }, (_, index) => ({ id: String(index + 1), text: `GET /version answers case ${String(index + 1)}` }));
     const wide: PlanDocument = { ...PLAN, claims, checks: { ...PLAN.checks!, proves: { "proposed-1": claims.map((claim) => claim.id) } } };
     const context: ProofContext = { ...proof, plan: wide };
     const w = world();
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof: context, read: files, files: patched })).toBe("reviewed");
-    expect(w.prompts).toHaveLength(1);
-    expect(w.metered).toHaveLength(1);
+    expect(w.prompts).toHaveLength(2);
+    expect(w.metered).toHaveLength(2);
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
     const rows = proofParts(workflowOf(), { ...context, testRules: kept }, files)!.table.rows;
     expect(rows).toHaveLength(20);
@@ -177,9 +186,9 @@ describe("runTestReviews asks ONE review per test, and its verdict answers for e
   });
 
   // Kills: a failed review of the test proving some of the rows it covers.
-  it("a test that fails its review proves none of the rows it covers", () => {
+  it("a test that fails its review for every row proves none of them", () => {
     const failed: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(false), real: answer(true) } };
-    const rows = rowsOf(live({ [testReviewKey("proposed-1")]: failed }));
+    const rows = rowsOf(live(reviewedFor("proposed-1", ALL, failed)));
     expect(rows.map((row) => row.ruleVerdict!.reason)).toEqual(ALL.map(() => "review_failed"));
     expect(rows.some((row) => row.result === "proven")).toBe(false);
   });
@@ -190,7 +199,7 @@ describe("runTestReviews asks ONE review per test, and its verdict answers for e
     await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
     expect(w.prompts).toHaveLength(0);
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(kept!.reviews[testReviewKey("proposed-1")]).toEqual({ ran: false, failure: "no_meter" });
+    for (const id of ALL) expect(kept!.reviews[testReviewKeyForRequirement("proposed-1", id)], id).toEqual({ ran: false, failure: "no_meter" });
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.ruleVerdict!.reason)).toEqual(ALL.map(() => "review_not_set_up"));
   });
 });
@@ -240,8 +249,8 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
   it("a kept row that stays unsettled with nothing owed is looked at a bounded number of times", async () => {
     const w = world();
     const workspace = await published(w);
-    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now,
-      reviews: { "1": { ran: false, failure: "outage" }, [testReviewKey("proposed-1")]: REVIEWED as never }, attempts: { "1": 1, [testReviewKey("proposed-1")]: 1 }, testSources: [] as never } });
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, askedTexts: askedTextsFor("proposed-1", PLAN), candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: { "1": { ran: false, failure: "outage" }, ...reviewedFor("proposed-1", ALL, REVIEWED) }, attempts: { "1": 1, ...Object.fromEntries(ALL.map((id) => [testReviewKeyForRequirement("proposed-1", id), 1])) }, testSources: [] as never } });
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
     for (let index = 0; index < TEST_REVIEW_SWEEPS_MAX + 3; index += 1) await verifyPublishedChanges(w.deps, taskOf(w));
@@ -268,8 +277,8 @@ describe("one asker per test review: a claim written before the call", () => {
     const w = world();
     let open: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { open = resolve; });
-    const reply = JSON.stringify({ checks: answer(true), failsForRightReason: answer(true), real: answer(true), conditions: [] });
-    (w.deps as unknown as Record<string, unknown>)["tierReviewCall"] = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); await gate; return reply; };
+    const reply = replyForEach({ checks: answer(true), failsForRightReason: answer(true), real: answer(true), conditions: [] });
+    (w.deps as unknown as Record<string, unknown>)["tierReviewCall"] = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); await gate; return reply(prompt); };
     const first = runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
@@ -305,7 +314,7 @@ describe("one asker per test review: a claim written before the call", () => {
     (w.store as { get: unknown }).get = async (key: Parameters<typeof get>[0]) => {
       if (key.sk === testReviewsKey(workspace, CODE.digest).sk && reads++ === 0) {
         const answer = await get(key);
-        await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now, reviews: { [testReviewKey("proposed-1")]: REVIEWED as never }, attempts: { [testReviewKey("proposed-1")]: 1 }, testSources: [] } });
+        await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, askedTexts: askedTextsFor("proposed-1", PLAN), candidateDigest: CODE.digest, reviewedAt: now, reviews: reviewedFor("proposed-1", ALL, REVIEWED) as never, attempts: Object.fromEntries(ALL.map((id) => [testReviewKeyForRequirement("proposed-1", id), 1])), testSources: [] } });
         return answer;
       }
       return get(key);
@@ -319,7 +328,7 @@ describe("the requirements shown to the reviewer are redacted", () => {
   // Kills: the requirement list only escaped: a key a person pasted into the task reaches the reviewer's prompt.
   it("a key in a requirement's words never reaches the prompt", () => {
     const key = ["AK", "IA", "Z7Q3".repeat(4)].join("");
-    const prompt = testReviewPrompt({ requirement: `- The deploy uses ${key} to sign in`, testDiff: TEST_PATCH, results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
+    const prompt = testReviewPrompt({ requirements: [{ id: "1", text: `The deploy uses ${key} to sign in` }], testDiff: TEST_PATCH, results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
     expect(prompt).not.toContain(key);
     expect(prompt).toContain("The deploy uses");
   });

@@ -10,7 +10,7 @@ const REVIEWED: TestReviewOutcome = { ran: true, verdict: { checks: answer, fail
 const PROVES = { checkId: "k1", verdict: "proves_change" as const, reason: "assertion_failed_on_old" as const };
 const claimOf = (text: string): TestRequirementClaim => ({ claimId: "c1", text, visual: isVisualRequirement(text), refusal: isRefusalRequirement(text) });
 const verdictOf = (text: string, test: ChangedTestSource, changedSources: string[]) => {
-  const input: TestRequirementInput = { claims: [claimOf(text)], checkProves: { k1: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" }], proofItems: [PROVES], weakening: [], changedTests: [test], changedSources, reviews: { c1: REVIEWED } };
+  const input: TestRequirementInput = { claims: [claimOf(text)], checkProves: { k1: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" }], proofItems: [PROVES], weakening: [], changedTests: [test], changedSources, reviews: { "check:k1#claim:c1": REVIEWED } };
   return testRequirementProofOf(input)[0]!;
 };
 

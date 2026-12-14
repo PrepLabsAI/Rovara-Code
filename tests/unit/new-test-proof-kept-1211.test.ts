@@ -6,6 +6,7 @@
 // carries is Proven only when the test failed on the original code, passes now AND passed its review; until the review is in it reads "Rovara's test is being reviewed", never "can't prove it".
 // Also: a planner-written check with an invisible character (a zero-width joiner, a direction mark) is refused when the plan is read.
 import { describe, expect, it } from "vitest";
+import { replyForEach } from "../support/test-review-replies.js";
 import { PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, WorkflowBuiltinCheckInputSchema, hasHiddenCharacter, proposedCheckProblem, proposedCheckTextIssues, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
@@ -78,7 +79,7 @@ async function world(saved: Array<{ operationId: string; content: unknown; creat
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,
     artifacts: { get: async (key: string) => objects.get(key) },
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
-    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply; },
+    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return replyForEach(JSON.parse(reply) as Record<string, unknown>)(prompt); },
     tierReviewMeter: async () => true,
   };
   const location = await workspaceKeys(deps, WORKSPACE);
@@ -135,7 +136,7 @@ describe("beta 1211: a new test that fails on the original code and passes now",
     const second = await world([{ operationId: BUILD_OP, content: MEASURED, createdAt: "2026-12-12T02:10:50.000Z" }]);
     const proof = await proofWithKeptTestRules(second.deps, second.task, faked, PROOF);
     expect(proof?.checkDependencies?.get("proposed-1")).toEqual([{ dependencyId: "general_fake", trust: "made_by_rovara" }]);
-    expect(requirementSummaryOf(proofParts(faked, { ...proof!, testRules: { reviews: { "1": { ran: true, verdict: { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } } } }, testSources: [] } }, FILES))!.proven).toBe(0);
+    expect(requirementSummaryOf(proofParts(faked, { ...proof!, testRules: { reviews: { "check:proposed-1#claim:1": { ran: true, verdict: { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } } } }, testSources: [] } }, FILES))!.proven).toBe(0);
   });
 
   it("owner decision 12-13: a check an approved fake drafted from public API docs answered carries the service, so it is added evidence the table can prove with; another Rovara-made fake beside it keeps it out", async () => {
