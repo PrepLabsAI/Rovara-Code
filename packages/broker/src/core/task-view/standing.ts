@@ -46,7 +46,7 @@ function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): b
  * the view are the same lines of the same rule either way.
  */
 export interface StandingOptions {
-  offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged and whose reader may merge it). */ rowProof?: true;
+  offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged). */ rowProof?: true;
   /**
    * TODAY-SPEED 1214: a list row asks for its standing without the deep reads for a task that finished (merged or closed) and has not changed for this long (milliseconds). Such a row can only read "Merged" or "Closed" and offers nothing, so
    * the rule is run on the stored record alone (no merge tracking, dispatch, wait or People reads: about nine reads a row on beta, for rows nobody acts on). Absent: every row reads its facts, as before.

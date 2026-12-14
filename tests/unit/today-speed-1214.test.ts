@@ -1,12 +1,12 @@
 // TODAY-SPEED 1214 (Cloud #614, Code's side): the Today list's row standing costs about ten reads a row on a loaded beta, so a page of 50 took 8.5 to 12 s with the money left out. What this pins, one piece each:
 //   - a task that finished (merged or closed) and has not changed for a week is a row read from its record alone (`settledAfterMs`); a live row, and a finished row changed more recently, still read their facts;
 //   - a list row is never asked for the take-over offer (no gate of the view draws it, and it reads the People list's subject registry and the creator's record for every row);
-//   - a row asks for its merge proof only when it can ask for a merge (it waits to be merged and its reader holds the Merge move);
+//   - every row that waits to be merged still reads its proof counts (the chips show them to every reader), but once per task at its revision for a request, whoever asks;
 //   - a task's standing for one reader is kept in the request's read memo under a name that changes with the task's revision and change time and with how it was asked.
 import { describe, expect, it } from "vitest";
 import { WorkflowSnapshotSchema, type DocumentStore } from "@agentx/contracts";
 import { actionsFor, type ActionCaller, type PeopleHost } from "../../packages/broker/src/core/task-actions/index.js";
-import { standingMemoName, rowAsksForMerge } from "../../packages/broker/src/core-host/task-action-routes.js";
+import { standingMemoName, rowProofMemoName, rowWaitsForMerge } from "../../packages/broker/src/core-host/task-action-routes.js";
 import { memoizedRead, withRequestReadMemo } from "../../packages/broker/src/core/request-read-memo.js";
 import { taskStandingFor } from "../../packages/broker/src/core/task-view/index.js";
 import { TASK_ID, blockedReview, code, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
@@ -86,14 +86,24 @@ describe("a list row is never asked for the take-over offer", () => {
   });
 });
 
-describe("the merge proof is read only for a row that can ask for the merge", () => {
-  const wait = { code: "READY_TO_MERGE", role: "task owner" } as never;
-  it("needs the wait AND the reader's Merge move", () => {
-    expect(rowAsksForMerge({ wait, action: { id: "task.merge", label: "Merge", allowed: true } })).toBe(true);
-    // A reader with no Merge button (another person, or a task owner whose merge is not on offer) never asks for it.
-    expect(rowAsksForMerge({ wait, action: undefined })).toBe(false);
-    expect(rowAsksForMerge({ wait, action: { id: "task.close", label: "Close", allowed: true } })).toBe(false);
-    expect(rowAsksForMerge({ wait: undefined, action: { id: "task.merge", label: "Merge", allowed: true } })).toBe(false);
+describe("the merge proof is read for every row that waits to be merged, once per task for a request", () => {
+  const task = { taskId: TASK_ID, workflow: { revision: 4 } as never, updatedAt: "2026-12-01T10:00:00.000Z" };
+  it("any row that waits to be merged asks for it, whatever its reader's moves; any other row does not", () => {
+    expect(rowWaitsForMerge({ wait: { code: "READY_TO_MERGE", role: "task owner" } as never })).toBe(true);
+    expect(rowWaitsForMerge({ wait: { code: "PLAN_APPROVAL", role: "task owner" } as never })).toBe(false);
+    expect(rowWaitsForMerge({ wait: undefined })).toBe(false);
+  });
+
+  it("the name follows the task's revision and change time, not the reader, so two readers of one row share one read", async () => {
+    const name = rowProofMemoName(task);
+    expect(rowProofMemoName({ ...task })).toBe(name);
+    expect(rowProofMemoName({ ...task, workflow: { revision: 5 } as never })).not.toBe(name);
+    expect(rowProofMemoName({ ...task, updatedAt: "2026-12-02T10:00:00.000Z" })).not.toBe(name);
+    expect(rowProofMemoName({ ...task, taskId: "00000000-0000-4000-8000-000000000001" })).not.toBe(name);
+    let reads = 0;
+    const read = async () => { reads += 1; return { proof: { level: "proven" }, noCi: false }; };
+    await withRequestReadMemo(async () => { await memoizedRead(name, read); await memoizedRead(name, read); await memoizedRead(rowProofMemoName({ ...task, workflow: { revision: 5 } as never }), read); });
+    expect(reads).toBe(2);
   });
 });
 

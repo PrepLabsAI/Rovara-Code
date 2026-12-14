@@ -369,8 +369,12 @@ function pressTimer(log: TaskActionRoutesOptions["log"], actionId: string): { st
 export const standingMemoName = (input: { companyId: string; personId: string; role: string | undefined; task: Pick<TaskRecord, "taskId" | "workflow" | "updatedAt"> & { closedAt?: string | undefined }; options?: StandingOptions | undefined }): string =>
   ["standing", input.companyId, input.personId, input.role ?? "", input.task.taskId, input.task.workflow?.revision ?? "", input.task.updatedAt, input.task.closedAt ?? "", input.options?.offers ?? "", input.options?.rowProof === true, input.options?.forms === true, input.options?.settledAfterMs ?? ""].join("\u0000");
 
-/** Whether a list row asks for the merge (it waits to be merged and its reader holds the Merge move): the only row whose proof counts are read. */
-export const rowAsksForMerge = (view: Pick<TaskStanding["view"], "wait" | "action">): boolean => view.wait?.code === "READY_TO_MERGE" && view.action?.id === "task.merge";
+/** Whether a list row waits to be merged: the only row whose proof counts are read (for every reader, whatever their moves: the chips show them to all). */
+export const rowWaitsForMerge = (view: Pick<TaskStanding["view"], "wait">): boolean => view.wait?.code === "READY_TO_MERGE";
+
+/** The name a task's proof reads (the proof summary and the no-CI mark) are kept under in a request's read memo: the proof is the task's, not the reader's, so it is read once per task at its revision and change time, whoever asks. */
+export const rowProofMemoName = (task: Pick<TaskRecord, "taskId" | "workflow" | "updatedAt">): string =>
+  ["rowproof", task.taskId, task.workflow?.revision ?? "", task.updatedAt].join("\u0000");
 
 export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
   /**
@@ -431,11 +435,14 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
   /** A task's standing for this reader, and (for a list row that asked for its proof) the proof counts of a pull request that waits to be merged. */
   async function standingServed(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions): Promise<TaskStanding | undefined> {
     const served = await standingOf(target, membership, deployed, task, standingOptions);
-    // W1211 D5: a list row that waits to be merged carries the proof summary's counts (one proof read per merge ask, never per row). TODAY-SPEED 1214: only a row that can ask for the merge (its reader holds the Merge move): the proof and the no-CI mark change nothing for a row with no Merge button (`withMergeAsk` leaves it as it is).
-    if (served === undefined || standingOptions?.rowProof !== true || !rowAsksForMerge(served.view)) return served;
+    // W1211 D5: a list row that waits to be merged carries the proof summary's counts.
+    if (served === undefined || standingOptions?.rowProof !== true || !rowWaitsForMerge(served.view)) return served;
     // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
-    const proof = await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined);
-    const noCi = (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
+    // TODAY-SPEED 1214: every row that waits to be merged reads it (the chips show the counts to every reader), once per task for a request: the proof and the no-CI mark are the task's, whoever asks.
+    const { proof, noCi } = await memoizedRead(rowProofMemoName(task), async () => ({
+      proof: await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined),
+      noCi: (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true,
+    }));
     const row = mergeRowOf(served.view, proof, { noCi });
     return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
   }
