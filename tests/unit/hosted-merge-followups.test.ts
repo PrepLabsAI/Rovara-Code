@@ -66,7 +66,9 @@ async function hookedRoute(mode: "allow" | "deny" | "no-answer" | "unaskable" | 
   };
   w.registry.register("identity", "test", identity as never);
   const runtime = { companyId: ORG, flow: w.h.flow, ciReporting: { honest: true, ciMode: async () => "their_ci_fix" as const } } as never;
-  const shown = { expectedHeads: w.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })), risk: riskOfTask((await w.world.task()).workflow, []).level };
+  const shown = { expectedHeads: w.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })), risk: riskOfTask((await w.world.task()).workflow, []).level,
+    // This world's proof names no requirement, so Merge asks the one tick for that (the merge gate, owner 12-13); these tests are about who may merge, so the person ticks it.
+    acceptUnchecked: 1 };
   const call = async (presser = PRESSER, body: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
     const path = `/v1/app/tasks/${TASK_ID}/merge`;
     const result = await routeHostedMerge({ path, request: { method: "POST", path, headers, body: JSON.stringify({ requestId: randomUUID(), ...shown, ...body }) },

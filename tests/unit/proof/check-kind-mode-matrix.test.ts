@@ -8,8 +8,8 @@
 //   - Command checks: the REAL `selectedCheckCommands` (what both builders send as `readiness`).
 //   - Scenarios and the baseline scan: read from the builders' source (they ride the e2e round the CHECKS builder admits, and the baseline request the coding builder makes).
 //   - Static (file-read) checks: judged by the broker from the saved diff at proof time, in no run: carried in every mode.
-//   Not covered until P1 (the pack's ledger exists): the worker side ("clean round available / not available", fake runners, reading the pack). The dimension used instead is the dispatch's WORLD: which seams exist (a saved
-//   recipe, evidence capture, an app that starts, the AI source). P1 turns the "reported" half of this test into a read of the ledger.
+//   Not covered yet (P4 moves the producer into one function): the worker side ("clean round available / not available", fake runners, reading the pack). The dimension used instead is the dispatch's WORLD: which seams exist (a saved
+//   recipe, evidence capture, an app that starts, the AI source). Since P1 the "reported" half of a browser kind reads the broker's ledger (`ledgerPartOf`): a check not sent has a "couldn't run" row with a fixed reason.
 //
 // Modes and the dispatch each one is: coding run end, builder's extra turn and the coding stage's own self-check ride the IMPLEMENT dispatch (`startImplementation`); the checks run, a retry and an automatic fix's rerun ride
 // the CHECKS dispatch (`startChecksRerun`).
@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { canonicalPlanJson, workflowSelectedChecks, type PlanDocument, type WorkflowCheckPolicy } from "@agentx/contracts";
 import { browserEvidencePart, browserNotRunOf } from "../../../packages/broker/src/core/build-step/browser-evidence-part.js";
+import { ledgerPartOf } from "../../../packages/broker/src/core/build-step/ledger-part.js";
 import { promptChecksPart } from "../../../packages/broker/src/core/build-step/prompt-checks-part.js";
 import { selectedCheckCommands } from "../../../packages/broker/src/core/build-step/prompts.js";
 import { signedInAppOf } from "../../../packages/broker/src/core/proof/signed-in-app.js";
@@ -43,25 +44,17 @@ export const KNOWN_DROPS: ReadonlyArray<{ kind: Kind; builder: Builder; world: W
   { kind: "signed_in_check", builder: "IMPLEMENT", world: "ready", why: "signedInMember returns {} unless the mode is CHECKS; no reason is kept", until: "P5" },
   { kind: "signed_in_check", builder: "IMPLEMENT", world: "no_ai_source", why: "signedInMember returns {} unless the mode is CHECKS; no reason is kept", until: "P5" },
   { kind: "signed_in_check", builder: "IMPLEMENT", world: "recipe_needs_sign_in", why: "a recipe with a sign-in is no recipe in a coding run; nothing sent, and no reason is asked for a recipe that exists", until: "P5" },
-  { kind: "signed_in_check", builder: "IMPLEMENT", world: "capture_off", why: "keepEvidence is not wired: payload {} and browserNotRunOf returns undefined", until: "P1" },
-  { kind: "signed_in_check", builder: "IMPLEMENT", world: "no_recipe_silent", why: "no recipe and no couldntCheck reason: nothing sent and nothing kept", until: "P1" },
-  // A CHECKS run with no recipe, or a recipe that needs a sign-in, or capture off: the member is skipped and (where a recipe was sent) the reason is never asked.
+  // A recipe that needs a sign-in: the member is skipped and, because a recipe was sent, the reason is never asked.
   { kind: "signed_in_check", builder: "CHECKS", world: "recipe_needs_sign_in", why: "signedInMember: recipe.signIn !== undefined returns {}; the recipe was sent, so no not-run reason is asked", until: "P4" },
-  { kind: "signed_in_check", builder: "CHECKS", world: "capture_off", why: "keepEvidence is not wired: signedInMember is skipped and no reason is kept", until: "P1" },
-  { kind: "signed_in_check", builder: "CHECKS", world: "no_recipe_silent", why: "no recipe and no couldntCheck reason: nothing sent and nothing kept", until: "P1" },
   { kind: "page_check", builder: "IMPLEMENT", world: "recipe_needs_sign_in", why: "a recipe with a sign-in is no recipe in a coding run; nothing sent, and no reason is asked for a recipe that exists", until: "P5" },
-  { kind: "page_check", builder: "IMPLEMENT", world: "capture_off", why: "keepEvidence is not wired: payload {} and browserNotRunOf returns undefined (run-task.ts `evidenceCapture` guards the worker side too)", until: "P1" },
-  { kind: "page_check", builder: "IMPLEMENT", world: "no_recipe_silent", why: "no recipe and no couldntCheck reason: pageChecksMember sends nothing and nothing is kept", until: "P1" },
   { kind: "page_check", builder: "CHECKS", world: "recipe_needs_sign_in", why: "pageChecksMember: recipe.signIn !== undefined sends no page checks; the recipe was sent, so no not-run reason is asked", until: "P4" },
-  { kind: "page_check", builder: "CHECKS", world: "capture_off", why: "keepEvidence is not wired: no capture flag, no member, no reason", until: "P1" },
-  { kind: "page_check", builder: "CHECKS", world: "no_recipe_silent", why: "no recipe and no couldntCheck reason: pageChecksMember sends nothing and nothing is kept", until: "P1" },
   // The coding dispatch never calls promptChecksPart (only startChecksRerun does) and keeps no reason either.
   ...WORLDS.map((world) => ({ kind: "prompt_check" as const, builder: "IMPLEMENT" as const, world, why: "startImplementation does not call promptChecksPart; AI behaviour checks ride a CHECKS dispatch only", until: "P5" })),
   // Scenarios run in the e2e round the CHECKS builder admits (`workflow.e2e.required`); the coding dispatch carries none.
   ...WORLDS.map((world) => ({ kind: "scenario" as const, builder: "IMPLEMENT" as const, world, why: "scenarios run in the e2e round of a CHECKS stage; the coding dispatch carries none", until: "P5" })),
 ];
-/** The size of the list on 12-13. A bigger list fails here; a smaller one is the point (lower this number in the same change that deletes a row). */
-export const KNOWN_DROP_CEILING = 26;
+/** The size of the list after P1 (26 on 12-13 before it; P1 removed the 8 rows for a check dropped with the capture off or with no recipe and no reason). A bigger list fails here; a smaller one is the point (lower this number in the same change that deletes a row). */
+export const KNOWN_DROP_CEILING = 18;
 
 // ---------- the worlds ----------
 const RECIPE = { startCommand: "npm run start", port: 4317, routes: [], mask: [] } as never;
@@ -100,8 +93,11 @@ async function browserProbe(builder: Builder, world: World): Promise<Record<"pag
   };
   const part = await browserEvidencePart(deps, task, builder, workflow);
   const reason = await browserNotRunOf(deps, task, workflow, { dispatch: { payload: part.payload } });
-  const outcomeOf = (carried: boolean): Outcome => (carried ? "carried" : reason !== undefined ? "reported" : "dropped");
-  return { page_check: outcomeOf(part.payload.browserEvidencePageChecks !== undefined), signed_in_check: outcomeOf(part.payload.browserEvidenceSignedIn !== undefined) };
+  // P1: the ledger the broker keeps for this dispatch (the REAL `ledgerPartOf`): a check it did not send has a "couldn't run" row with a fixed reason.
+  const { ledger } = await ledgerPartOf(deps, task, workflow, { dispatch: { payload: part.payload } } as never);
+  const said = (kind: "page_check" | "signed_in_check"): boolean => ledger.rows.some((row) => row.kind === kind && row.status === "couldnt_run" && row.reason !== undefined);
+  const outcomeOf = (carried: boolean, kind: "page_check" | "signed_in_check"): Outcome => (carried ? "carried" : reason !== undefined || said(kind) ? "reported" : "dropped");
+  return { page_check: outcomeOf(part.payload.browserEvidencePageChecks !== undefined, "page_check"), signed_in_check: outcomeOf(part.payload.browserEvidenceSignedIn !== undefined, "signed_in_check") };
 }
 
 async function promptProbe(builder: Builder, world: World): Promise<Outcome> {
@@ -183,9 +179,11 @@ describe("check kind x run mode matrix (ONE-PROOF-PATH-DESIGN-1213 section 4.1)"
     expect(BUILDER_OF).toEqual({ coding_run: "IMPLEMENT", extra_turn: "IMPLEMENT", checks_run: "CHECKS", retry: "CHECKS", autofix: "CHECKS" });
   });
 
-  it("the probes can tell carried from dropped: a plan with a page check in a ready world is carried, with the capture off it is not", async () => {
+  it("the probes can tell carried, reported and dropped: a page check in a ready world is carried, with the capture off it is reported (P1), with a sign-in recipe it is still dropped", async () => {
     expect((await browserProbe("CHECKS", "ready")).page_check).toBe("carried");
-    expect((await browserProbe("CHECKS", "capture_off")).page_check).toBe("dropped");
+    expect((await browserProbe("CHECKS", "capture_off")).page_check).toBe("reported");
+    expect((await browserProbe("CHECKS", "no_recipe_silent")).signed_in_check).toBe("reported");
+    expect((await browserProbe("CHECKS", "recipe_needs_sign_in")).page_check).toBe("dropped");
     expect((await browserProbe("CHECKS", "no_recipe_reason_known")).page_check).toBe("reported");
     expect(await promptProbe("CHECKS", "no_ai_source")).toBe("reported");
     expect(await promptProbe("CHECKS", "ready")).toBe("carried");

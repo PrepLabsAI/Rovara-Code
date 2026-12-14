@@ -1,11 +1,12 @@
 // Lane L10, the build step: the approved coding plan, read back and checked against the digest the approval recorded (Cloud's `approvedCodingPlan`). The structured plan reader is the
 // public `loadWorkflowDocument` (it takes a read function, so it needs no object store of its own): a structured plan is given as its Markdown copy, a Markdown plan as it was saved.
-import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type ExpectedTestChange, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_PLAN_MAX_BYTES, agentXError, type LedgerRow, type ExpectedTestChange, type PlanDocument, type PlanSetupChanges, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
 import { pageChecksDigestOf, signedInChecksDigestOf } from "../proof/page-checks-digest.js";
+import { completeLedger, plannedChecksOf } from "../proof/proof-ledger.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { ArtifactReader, TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -87,11 +88,11 @@ export async function planBaseRunsOf(artifacts: ArtifactReader | undefined, work
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"]): Promise<ProofContext | undefined> {
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"]): Promise<ProofContext | undefined> {
   const base = proofContextOf(fromDesign, plan);
   if (base === undefined) return undefined;
   // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
-  const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }), ...(promptChecks === undefined ? {} : { promptChecks }), ...(browserNotRun === undefined ? {} : { browserNotRun }), ...(pictures === undefined || pictures.length === 0 ? {} : { pictures }) };
+  const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }), ...(promptChecks === undefined ? {} : { promptChecks }), ...(browserNotRun === undefined ? {} : { browserNotRun }), ...(pictures === undefined || pictures.length === 0 ? {} : { pictures }), ...(ledger === undefined ? {} : { ledger }) };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
 }
@@ -109,6 +110,19 @@ export async function pageAssertionsOfTask(deps: Pick<TaskFlowDeps, "browserEvid
 /** The fixed reason the browser run took no picture for the task's current code (`browserEvidence.notRunOf`), or undefined (it took some, says nothing, or the read fails). Never throws. */
 export async function browserNotRunOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string): Promise<ProofContext["browserNotRun"]> {
   try { return await deps.browserEvidence?.notRunOf?.(task, candidateDigest); } catch { return undefined; }
+}
+
+/**
+ * ONE-PROOF-PATH P1: the completed ledger of the approved plan's checks for the task's current code: one row per planned check (page, signed-in, AI behaviour), ran or could not run with a fixed reason. A check the kept ledger
+ * has no row for reads "the run did not report this check"; with no ledger kept at all, "this worker didn't report which checks ran", or (an install that keeps no run evidence) "this install does not keep run evidence". Undefined when the
+ * plan holds none of those checks. Never throws.
+ */
+export async function proofLedgerOfTask(deps: Pick<TaskFlowDeps, "browserEvidence" | "keepEvidence">, task: TaskRecord, candidateDigest: string, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<LedgerRow[] | undefined> {
+  const planned = plannedChecksOf(plan?.structured);
+  if (planned.length === 0) return undefined;
+  let record;
+  try { record = await deps.browserEvidence?.ledgerOf?.(task, candidateDigest); } catch { record = undefined; }
+  return completeLedger(planned, record, { captureOff: deps.keepEvidence === undefined });
 }
 
 /**

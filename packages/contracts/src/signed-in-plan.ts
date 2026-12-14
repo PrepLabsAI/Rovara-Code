@@ -13,6 +13,7 @@
 import { z } from "zod";
 import { isBrowserEvidenceRoute } from "./browser-evidence.js";
 import { E2E_SIGNED_IN_ROLES } from "./e2e-node.js";
+import { LEDGER_VERDICT_WORDS, isLedgerVerdictReason, type LedgerVerdictReason } from "./proof-ledger.js";
 import { PAGE_EXPECTATIONS_MAX, PageExpectationSchema, isPositivePageExpectation, type PageAssertion } from "./page-checks.js";
 import { AuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
@@ -128,7 +129,7 @@ export const SIGNED_IN_ROWS_MAX = SIGNED_IN_CHECKS_MAX;
 
 // ---- the verdict of a requirement
 
-export type SignedInProofReason = SignedInReason | "worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned";
+export type SignedInProofReason = SignedInReason | "worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned" | LedgerVerdictReason;
 export interface SignedInRequirementVerdict { claimId: string; result: ScenarioProofResult; reason: SignedInProofReason; /** How the check signed in; set for a stand-in, so that no surface words it as the real service. */ signIn?: SignInMark }
 
 const OWN_WORDS: Readonly<Record<"worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned", string>> = {
@@ -140,6 +141,8 @@ const OWN_WORDS: Readonly<Record<"worker_cannot_run" | "check_shape" | "too_many
 };
 /** The fixed sentence of a signed-in verdict; a "couldn't check" reads "Couldn't check: ..." like the other kinds. */
 export function signedInProofWords(reason: SignedInProofReason): string {
+  // P1: a planned check no run took, with the ledger's reason (`proof-ledger.ts`).
+  if (isLedgerVerdictReason(reason)) return LEDGER_VERDICT_WORDS[reason];
   return reason in OWN_WORDS ? OWN_WORDS[reason as keyof typeof OWN_WORDS] : SIGNED_IN_WORDS[reason as SignedInReason];
 }
 export const SIGNED_IN_PROOF_LABEL = "Browser check as a test admin and a test member";

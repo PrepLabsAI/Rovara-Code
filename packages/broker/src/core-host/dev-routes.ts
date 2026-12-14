@@ -95,7 +95,7 @@ import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./pro
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
-import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -761,7 +761,9 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, record).catch(() => undefined))?.noCi === true;
   // K4: the findings accepted for this code ride on the merge card, so the person merging sees them even when someone else accepted them. A read that fails leaves them out.
   const acceptedFindings = acceptedFindingsOf(await overridesOf(flow.store, record.taskId).catch(() => []), record.workflow?.candidate?.digest);
-  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi }) };
+  // A task with no proof record at all is asked the same tick (`NO_PROOF_RECORD_STANDING`); a record that could not be read now is not "no record" (the merge refuses it as unreadable).
+  const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
 }
 
 /**
