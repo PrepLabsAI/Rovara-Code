@@ -106,7 +106,7 @@ export interface TaskTestEnvironment {
   forStart(input: { project: string; taskId: string; /** The project's stored definition: where its repositories sit, for the services the task's checks need (AUTO-SERVICES). */ definition?: { repositories: readonly unknown[] } }): Promise<{ pin?: TransactItem; environment?: TestEnvironmentBody; /** More items for the start's transaction: the services the task's checks start. */ extra?: TransactItem[] }>;
   /** `CHECKS` runs get the full plan (their first commands must be the environment's checks); `IMPLEMENT` gets only the dependency plan, and only when the environment has dependencies. A plan that cannot be built throws a fixed sentence (the caller blocks the step with it). */
   stepPlan(input: { project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }): Promise<StepTestPlan | undefined>;
-  /** GET READY LOCAL AWS: per repository of the run, the Rovara local AWS plan its test check runs against (pinned now from the signed catalog), or undefined when no repository of the run needs it. Never throws. */
+  /** GET READY LOCAL AWS: per repository of the run, the Rovara local AWS plan its test check runs against (pinned now by digest from the install's catalog, the same source a task's plan uses), or undefined when no repository of the run needs it. Never throws. */
   getReadyServices?(input: { project: string; definition: { repositories: readonly unknown[] }; repos: readonly string[] }): Promise<Array<{ repo: string; dependencies: TaskDependencyPlan[] }> | undefined>;
 }
 

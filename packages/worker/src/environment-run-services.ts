@@ -59,6 +59,12 @@ function refuse(work: ServicesWork, reason: string, usage?: TestServicesUsageRec
   if (work.outcome === "ok") { work.outcome = "limits"; work.reason ??= "not_checked"; }
 }
 
+/** A check's limit, never more than the wall clock the run has left (the governor's cap wins, exactly as the setup shell caps every command it runs). */
+function withinWallClock(ctx: RunContext, seconds: number): number {
+  const left = ctx.governor.secondsLeft();
+  return Math.max(1, Math.min(seconds, Number.isFinite(left) ? Math.floor(left) : seconds));
+}
+
 /**
  * The sealed run of a repository's test check, or undefined when the check is to run as it always did (see the top of the file). Starts the repository's services the first time one of its test checks asks. A start that
  * fails, or a round that cannot run, ends the repository's use of the services (`refused`, with the note) and answers undefined: the check then runs the ordinary way.
@@ -68,7 +74,7 @@ export async function sealedCheckOf(ctx: RunContext, repository: SetupAgentRepos
   if (dependencies === undefined || check.kind !== "test" || work.services?.state === "refused") return undefined;
   let command: ReturnType<typeof parseCommandLine>;
   const cwd = relative(ctx.input.rootPath, repository.directory) || ".";
-  try { command = parseCommandLine(check.text, cwd, seconds); } catch { return undefined; }
+  try { command = parseCommandLine(check.text, cwd, withinWallClock(ctx, seconds)); } catch { return undefined; }
   const sandbox = ctx.state.sandbox;
   if (work.services === undefined) {
     if (sandbox === undefined) return undefined;

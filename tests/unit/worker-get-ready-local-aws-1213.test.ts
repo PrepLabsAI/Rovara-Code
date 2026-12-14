@@ -171,6 +171,16 @@ describe("an AWS project", () => {
     expect(RepoResultBodySchema.safeParse(row).success).toBe(true);
   });
 
+  it("a sealed test check never runs longer than the run's wall clock has left (the setup shell's own cap)", async () => {
+    const long = await world({ plan: [{ repo: "web", dependencies: PLAN }], port: {} });
+    await runEnvironmentSession(long.input);
+    expect(long.sealedRuns[0]?.timeoutSeconds).toBe(600);
+    const short = await world({ plan: [{ repo: "web", dependencies: PLAN }], port: {} });
+    await runEnvironmentSession({ ...short.input, limits: { ...short.input.limits, wallClockMin: 2 } });
+    expect(short.sealedRuns[0]?.timeoutSeconds).toBeGreaterThan(0);
+    expect(short.sealedRuns[0]?.timeoutSeconds).toBeLessThanOrEqual(120);
+  });
+
   it("a failing test is still a recorded result, not a setup problem: the row is ok with the failed check and the services' record", async () => {
     const w = await world({ plan: [{ repo: "web", dependencies: PLAN }], port: { sealedExit: 1 } });
     await runEnvironmentSession(w.input);

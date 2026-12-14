@@ -1,11 +1,11 @@
-// GET READY LOCAL AWS (12-13), the broker side: at Get ready start the services plan of each repository whose own files show AWS services is pinned from the signed catalog and kept on the run (only Rovara local AWS, per repository);
+// GET READY LOCAL AWS (12-13), the broker side: at Get ready start the services plan of each repository whose own files show AWS services is pinned by digest from the install's catalog (hosted: the owner starter list) and kept on the run (only Rovara local AWS, per repository);
 // a project that needs none has no plan and its run is exactly what it was. The plan goes on the setup invocation only to a worker that lists the feature (tests/contract/ec2-dispatch.test.ts), and the row keeps the usage record.
 import { describe, expect, it } from "vitest";
 import { ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SetupAgentWireSchema, TestServicesUsageRecordSchema, UnitProfileSchema, WORKER_INVOCATION_FEATURES, type OrgId, type ProjectProfile, type UnitServices } from "@agentx/contracts";
 import { DEPENDENCY_DETECTOR_NAMES, readUnitServices, runDetectors, type RepositoryReader } from "@agentx/environment";
 import { createTaskTestEnvironment } from "../../packages/broker/src/core/test-env/seam.js";
 import { hostedServiceCatalog } from "../../packages/broker/src/aws/hosted-test-services.js";
-import { hostedStarterEntries, ownerCatalogOf, ownerStarterEntries } from "@agentx/contracts";
+import { HOSTED_AWS_EMULATOR_DIGEST, hostedStarterEntries, ownerCatalogOf, ownerStarterEntries } from "@agentx/contracts";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
 import { readServicesPlan } from "../../packages/worker/src/environment-run-services-port.js";
 import { startEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
@@ -60,6 +60,22 @@ describe("the services plan pinned at Get ready start", () => {
     expect(readServicesPlan([{ repo: SERVICE, dependencies: [{ id: "aws-s3" }] }])).toBeUndefined();
     expect(readServicesPlan([{ repo: SERVICE, dependencies: dependencies.map((dependency) => ({ ...dependency, surprise: true })) }])).toBeUndefined();
     expect(readServicesPlan(undefined)).toBeUndefined();
+  });
+
+  it("with the hosted install's own catalog (the owner starter list compiled into the release) the plan pins HOSTED_AWS_EMULATOR_DIGEST from the install's private registry, never a tag: the same source a task's plan uses", async () => {
+    const catalog = await hostedServiceCatalog(ON)!();
+    const h = await bench({ project: SERVICE, env: ON, serviceCatalog: async () => catalog });
+    const units = [UnitProfileSchema.parse({ path: ".", language: ["python"], services: await servicesOf(AWS_FILES) })];
+    expect(await writeProjectProfile(h.store, TEST_ORG, SERVICE, { projectId: SERVICE, version: 1, updatedAt: "2026-12-12T10:00:00Z", units }, undefined)).toBe(true);
+    const plan = await createTaskTestEnvironment(h.deps, { orgId: TEST_ORG }).getReadyServices!({ project: SERVICE, definition: SINGLE, repos: [SERVICE] });
+    expect(HOSTED_AWS_EMULATOR_DIGEST).toMatch(/^[a-f0-9]{64}$/u);
+    const dependencies = plan![0]!.dependencies;
+    expect(dependencies.length).toBeGreaterThan(0);
+    for (const dependency of dependencies) {
+      expect(dependency.digest).toBe(HOSTED_AWS_EMULATOR_DIGEST);
+      expect(dependency.repository).toMatch(/^svc\//u);
+      expect(JSON.stringify(dependency)).not.toMatch(/:latest|docker\.io|ghcr\.io|public\.ecr\.aws/u);
+    }
   });
 
   it("a project that needs no AWS has no plan: a database-only project, a project with no services, an install with test services off, no catalog, a dev container", async () => {
@@ -136,9 +152,10 @@ describe("pressing Get ready", () => {
 
 describe("the row keeps what the services did", () => {
   const USAGE = TestServicesUsageRecordSchema.parse({ schemaVersion: 1, dependencies: [{ id: "aws-s3", started: true, healthy: true, startMs: 900, resetCount: 1 }], unknownCalls: { domains: [], otherCount: 0 } });
-  const rowOf = async (extra: Record<string, unknown>) => {
+  const PLANNED = [{ repo: "api", dependencies: [{ id: "aws-s3", name: "Rovara local AWS" }, { id: "aws-dynamodb", name: "Rovara local AWS" }] as never }];
+  const rowOf = async (extra: Record<string, unknown>, plan: typeof PLANNED | null = PLANNED) => {
     const w = await sessionWorld();
-    const { started } = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
+    const { started } = await startEnvironmentSession({ ...w.deps, ...(plan === null ? {} : { testServices: async () => plan }) }, PROJECT, { requestId: REQUEST });
     await w.record(started.taskId, report("api", COMMIT_API, extra));
     return (await w.store.get(environmentRepoRowKey({ orgId: ORG, project: PROJECT, taskId: started.taskId }, "api")))?.["row"] as Record<string, unknown>;
   };
@@ -151,5 +168,14 @@ describe("the row keeps what the services did", () => {
     expect(bad).toMatchObject({ repo: "api", outcome: "ok", verified: true });
     const none = await rowOf({});
     expect(none).not.toHaveProperty("testServicesUsage");
+  });
+  it("a record is kept only for a repository the run pinned a plan for, naming only that plan's services (a worker cannot claim services the broker never planned)", async () => {
+    const unplanned = await rowOf({ testServicesUsage: USAGE }, null);
+    expect(unplanned).not.toHaveProperty("testServicesUsage");
+    expect(unplanned).toMatchObject({ repo: "api", outcome: "ok", verified: true });
+    const otherRepo = await rowOf({ testServicesUsage: USAGE }, [{ repo: "web", dependencies: PLANNED[0]!.dependencies }]);
+    expect(otherRepo).not.toHaveProperty("testServicesUsage");
+    const forged = TestServicesUsageRecordSchema.parse({ ...USAGE, dependencies: [...USAGE.dependencies, { id: "postgres", started: true, healthy: true, startMs: 10, resetCount: 0 }] });
+    expect(await rowOf({ testServicesUsage: forged })).not.toHaveProperty("testServicesUsage");
   });
 });

@@ -379,11 +379,22 @@ export const REPORTED_APP_START = z.object({
 /** PR-5: the tool versions the run's commands used, by tool (`{ node: "24", java: "17" }`). Short words and numbers only: a value is the worker's fixed table, never repository text, and is checked again here. */
 export const REPORTED_TOOLCHAIN = z.record(z.string().regex(/^[a-z][a-z0-9-]{0,19}$/u), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._;,<>= -]{0,63}$/u)).refine((used) => Object.keys(used).length <= 8, "at most 8 tools");
 /** What the run saw, kept on the row: N3, an app start only on a row that is itself verified (the clean copy proved the install and the checks first); PR-5, the versions the run's commands used (the profile's `toolchainUsed`). */
-function reportedFacts(body: Pick<RepoResultBody, "app" | "verified" | "toolchain" | "testServicesUsage">, refused: boolean): { app?: RepoResultBody["app"]; toolchain?: RepoResultBody["toolchain"]; testServicesUsage?: TestServicesUsageRecord } {
-  // GET READY LOCAL AWS: what the repository's test services did, kept as the worker reported it once it reads as the contract's record (anything else is left out; the row stands without it).
-  const usage = body.testServicesUsage === undefined ? undefined : TestServicesUsageRecordSchema.safeParse(body.testServicesUsage);
-  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }), ...(usage?.success === true ? { testServicesUsage: usage.data } : {}) };
+function reportedFacts(body: Pick<RepoResultBody, "app" | "verified" | "toolchain" | "testServicesUsage">, refused: boolean, plannedServices: readonly string[] | undefined): { app?: RepoResultBody["app"]; toolchain?: RepoResultBody["toolchain"]; testServicesUsage?: TestServicesUsageRecord } {
+  const usage = usageOfRow(body.testServicesUsage, plannedServices);
+  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }), ...(usage === undefined ? {} : { testServicesUsage: usage }) };
 }
+/**
+ * GET READY LOCAL AWS: what the repository's test services did, kept as the worker reported it only when it reads as the contract's record AND the run pinned a services plan for this repository AND every dependency the
+ * record names is one of that plan's (a worker cannot claim services the broker never planned). Anything else is left out; the row stands without it.
+ */
+function usageOfRow(reported: unknown, plannedServices: readonly string[] | undefined): TestServicesUsageRecord | undefined {
+  if (reported === undefined || plannedServices === undefined) return undefined;
+  const usage = TestServicesUsageRecordSchema.safeParse(reported);
+  return usage.success && usage.data.dependencies.every((dependency) => plannedServices.includes(dependency.id)) ? usage.data : undefined;
+}
+/** The ids of the services plan the run pinned for this repository at its start, or undefined (none). */
+const plannedServicesOf = (task: Partial<TaskRecord> | undefined, repo: string): string[] | undefined =>
+  task?.environmentRun?.testServices?.find((entry) => entry.repo === repo)?.dependencies.map((dependency) => dependency.id);
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
@@ -452,7 +463,7 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   const pinned = pinnedFor(task, body);
   // The first row stands: a repeat is answered before anything is scanned (a scan that is not `read` is not remembered, so a repeat would pay the host calls again).
   if (await deps.store.get(environmentRepoRowKey(run, body.repo)) !== undefined) return { stored: false, repeated: true };
-  const row = await rowOf(deps, run, body, pinned, task?.environmentRunImage);
+  const row = await rowOf(deps, run, body, pinned, task?.environmentRunImage, plannedServicesOf(task, body.repo));
   const written = await deps.store.put({
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
     condition: when.absent(),
@@ -489,7 +500,7 @@ function pinnedFor(task: (StoredDocument & Partial<TaskRecord>) | undefined, bod
 }
 
 /** The row to keep: the reported lines with the broker's sources, how they compare with the saved record the run was pinned to, and what the row was made against. */
-async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined): Promise<Record<string, unknown>> {
+async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined, plannedServices: readonly string[] | undefined): Promise<Record<string, unknown>> {
   // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
   const scan = body.startedFrom === "none" ? undefined : await scanOfRow(deps, run, body);
   const base = await baseRecordOf(deps.store, run, body.repo, pinned.base);
@@ -504,7 +515,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
     verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
-    ...reportedFacts(body, refused),
+    ...reportedFacts(body, refused, plannedServices),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }

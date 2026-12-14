@@ -245,7 +245,7 @@ async function placedAtGetReady(deps: TestEnvPlanDeps, options: { detectAtStart?
 /**
  * GET READY LOCAL AWS (12-13): the services a Get ready run's test check of each repository runs against, pinned at the run's start. Only Rovara local AWS (backing `emulated`) is carried: that is what a Get ready run starts
  * for a repository whose own files show AWS services (the facts are the profile's, or the detectors run over the default-branch files now, exactly as a task's start reads them). Every other dependency is left out, so a
- * repository that needs no AWS has no entry and its run is byte for byte what it was. The plan is pinned from the signed catalog by digest like any task's (`taskDependencyPlansOf`); a catalog that cannot pin it, a dev container
+ * repository that needs no AWS has no entry and its run is byte for byte what it was. The plan is pinned by digest from the install's catalog (`deps.serviceCatalog`; hosted: the owner starter list compiled into the release, `HOSTED_AWS_EMULATOR_DIGEST` in the install's private registry) exactly like any task's (`taskDependencyPlansOf`); a catalog that cannot pin it, a dev container
  * and any failure give nothing. Never throws.
  */
 export async function getReadyServicesOf(
