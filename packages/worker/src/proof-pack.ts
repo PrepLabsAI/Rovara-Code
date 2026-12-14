@@ -2,7 +2,7 @@
 // (`checks.json`, `test-proof.json`, `evidence-raw.json`, which stay for one release so an older broker keeps reading what it knows). The pack's ledger has one row for every check this run was SENT: it ran, or it could not run with a
 // fixed reason. The worker reports facts; the broker adds the rows only it can know (a check it did not send), completes the ledger against the plan and words the verdict (`broker/core/proof/proof-ledger.ts`).
 // Pure builder + one best-effort saver: a fault saving the pack is a progress line and never changes a result.
-import { PROOF_PACK_ARTIFACT, PROOF_PACK_SCHEMA_VERSION, ProofPackV3Schema, createCandidateManifest, testsRanCountOf, type CandidateRepository, type CheckEntry, type CouldntRunReason, type LedgerRow, type ProofPackV3 } from "@agentx/contracts";
+import { PROOF_PACK_ARTIFACT, PROOF_PACK_MAX_BYTES, PROOF_PACK_SCHEMA_VERSION, ProofPackV3Schema, createCandidateManifest, testsRanCountOf, type CandidateRepository, type CheckEntry, type CommandRun, type CouldntRunReason, type LedgerRow, type ProofPackV3, type TestResultStatus } from "@agentx/contracts";
 
 /** What the browser evidence stage did, for the ledger (an out-parameter the stage fills in; defined here, not in the stage, so this file imports nothing of the run's own graph): whether the upload was accepted, and (a coding run) whether the page checks were judged on a clean copy. */
 export interface BrowserStageOutcome { saved?: boolean; pageChecksJudged?: boolean }
@@ -23,6 +23,8 @@ export interface ProofPackFacts {
   browser: { attempted: boolean; notAttempted?: CouldntRunReason | undefined; saved?: boolean | undefined; pageChecksJudged?: boolean | undefined };
   /** The run was stopped (a cancel, a stop, the time limit). */
   stopped: boolean;
+  /** P2: what the project's test runners said for each command of the clean round (`proof-round.ts` `reports()`). Absent or empty: the run made no clean round, or no command had a runner row. */
+  commandRuns?: readonly CommandRun[] | undefined;
 }
 
 const MAX_ROWS = 200;
@@ -58,6 +60,29 @@ function sentCheckRowsOf(facts: ProofPackFacts): LedgerRow[] {
   ];
 }
 
+/** What the pack leaves room for besides the runs' reports (the ledger of 200 rows, the bound facts). */
+const PACK_ROOM_BYTES = 64 * 1024;
+
+/**
+ * The command runs within the pack's size cap. The totals of a report always stay; when the tests do not fit, the passed ones go first, then the skipped, then the failed, then the errored (so what is kept is what the next step most needs), and
+ * a report that lost any test says `truncated`. Pure.
+ */
+export function fitCommandRuns(runs: readonly CommandRun[], budgetBytes: number = PROOF_PACK_MAX_BYTES - PACK_ROOM_BYTES): CommandRun[] {
+  let kept: CommandRun[] = runs.map((run) => run);
+  const size = (): number => Buffer.byteLength(JSON.stringify(kept), "utf8");
+  const without = (status: TestResultStatus): void => {
+    kept = kept.map((run) => {
+      if (run.report.state !== "read" || !run.report.tests.some((test) => test.status === status)) return run;
+      return { ...run, report: { ...run.report, tests: run.report.tests.filter((test) => test.status !== status), truncated: true } };
+    });
+  };
+  for (const status of ["passed", "skipped", "failed", "error"] as const) {
+    if (size() <= budgetBytes) break;
+    without(status);
+  }
+  return kept;
+}
+
 /** The pack for a run. Pure. The kind of a command row is the worker's best knowledge (`verified_command`); the broker re-kinds it from the task's policy when it keeps the ledger. */
 export function buildProofPackV3(facts: ProofPackFacts): ProofPackV3 {
   const rows: LedgerRow[] = [...facts.checks.filter((entry) => entry.source === "project").map((entry) => commandRowOf(entry, facts.stopped)), ...sentCheckRowsOf(facts)];
@@ -71,6 +96,8 @@ export function buildProofPackV3(facts: ProofPackFacts): ProofPackV3 {
     testsRan: counts.length === 0 ? { head: null, base: null, source: "none" } : { head: Math.max(...counts), base: null, source: "summary_line" },
     // Not measured by this writer: the weakened-suite facts come from the run on the original code (P3) and from the broker's own reading of the diff.
     weakening: { weakenedTestFiles: null, skipRise: null, lostTests: null },
+    // P2: recorded, never read by a verdict (P3 reads them).
+    ...(facts.commandRuns === undefined || facts.commandRuns.length === 0 ? {} : { commandRuns: fitCommandRuns(facts.commandRuns) }),
   };
 }
 
@@ -88,12 +115,12 @@ export async function saveProofPackV3(facts: ProofPackFacts | undefined, deps: {
 
 /** The facts of a verification run (`runChecksStage`): the project's checks it ran and the browser, signed-in and AI behaviour checks it was sent. */
 export function checksRunFacts(input: {
-  candidateDigest: string; entries: ProofPackFacts["checks"]; stopped: boolean; browserSaved: boolean | undefined; signedInRunners: readonly unknown[];
+  candidateDigest: string; entries: ProofPackFacts["checks"]; stopped: boolean; browserSaved: boolean | undefined; signedInRunners: readonly unknown[]; commandRuns?: readonly CommandRun[] | undefined;
   payload: { browserEvidencePageChecks?: ReadonlyArray<{ id: string }> | undefined; browserEvidenceSignedIn?: { checks: ReadonlyArray<{ id: string }> } | undefined; promptChecks?: { checks?: ReadonlyArray<{ id: string }> | undefined } | undefined };
 }): ProofPackFacts {
   const { payload } = input;
   return {
-    candidateDigest: input.candidateDigest, checks: input.entries, stopped: input.stopped, browser: { attempted: input.browserSaved !== undefined, saved: input.browserSaved },
+    candidateDigest: input.candidateDigest, checks: input.entries, stopped: input.stopped, browser: { attempted: input.browserSaved !== undefined, saved: input.browserSaved }, commandRuns: input.commandRuns,
     pageChecks: payload.browserEvidencePageChecks?.map((check) => check.id),
     signedIn: payload.browserEvidenceSignedIn === undefined ? undefined : { checks: payload.browserEvidenceSignedIn.checks.map((check) => check.id), runnerAvailable: input.signedInRunners.some((runner) => runner !== undefined) },
     promptChecks: payload.promptChecks?.checks === undefined ? undefined : { checks: payload.promptChecks.checks.map((check) => check.id), attempted: !input.stopped },

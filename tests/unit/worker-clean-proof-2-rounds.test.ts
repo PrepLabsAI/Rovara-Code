@@ -366,10 +366,15 @@ describe("a hosted worker's round mounts a folder the host's Docker sees (the re
     await round.runners.runProjectCommand(command("echo", ["hi"]), SIGNAL);
     const roundRun = runsNamed(fake.calls, "-round-")[0]!;
     const binds = roundRun.flatMap((arg, at) => (roundRun[at - 1] === "--volume" ? [arg] : [])).filter((bind) => !bind.endsWith(":ro"));
-    expect(binds).toHaveLength(1);
+    // The checkout, and (P2) the folder the runners' reports are written to: both made the same way, in the shared folder, each bound at its own path.
+    expect(binds).toHaveLength(2);
     const [from, to] = binds[0]!.split(":");
     expect(from).toBe(to);
     expect(from!.startsWith(`${join(runtimeRoot, "tmp")}/proof-`)).toBe(true);
+    const [reportsFrom, reportsTo] = binds[1]!.split(":");
+    expect(reportsFrom).toBe(reportsTo);
+    expect(reportsFrom!.startsWith(`${join(runtimeRoot, "tmp")}/reports-`)).toBe(true);
+    expect(reportsFrom!.endsWith("/r")).toBe(true);
     await round.close();
   });
 

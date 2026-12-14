@@ -5,6 +5,7 @@
 // Field names agree with the suite-pass lane (#2160): `testsRan` is "at least how many tests the runner's own summary line says passed" (`testsRanCountOf`, the same name as on a check result), and the weakened-suite fact is
 // `weakenedTestFiles` (`{ repository, path }`, the same shape as `ProofTableInput.weakenedTestFiles`); a run that reads as weakened is `run_suite_weakened` in `run-record-proof.ts`.
 import { z } from "zod";
+import { CommandRunsSchema } from "./proof-reports.js";
 
 /** The worker file the proof pack is written to, beside `checks.json`, `test-proof.json` and `evidence-raw.json` (which are still written for one release, so an older broker keeps reading what it knows). */
 export const PROOF_PACK_ARTIFACT = "proof-pack.json";
@@ -95,6 +96,8 @@ export const ProofPackV3Schema = z.object({
     skipRise: z.number().int().min(0).max(1_000_000).nullable(),
     lostTests: z.array(z.string().min(1).max(500)).max(100).nullable(),
   }).strict(),
+  /** P2: the project's test runners' own structured reports, one row per command run in the clean round (`proof-reports.ts`). Absent: this writer asked for none (a run with no clean round, or an older worker). P3 reads them; no verdict does yet. */
+  commandRuns: CommandRunsSchema.optional(),
 }).strict();
 export type ProofPackV3 = z.infer<typeof ProofPackV3Schema>;
 

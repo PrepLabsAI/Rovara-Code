@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { availableParallelism, totalmem } from "node:os";
 import { lstat, mkdir, realpath, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { openDirectory } from "./candidate-fs.js";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { agentXError, type ProjectCommand } from "@agentx/contracts";
 import { createLocalBashOperations, type BashOperations } from "@earendil-works/pi-coding-agent";
 import { runtimeFor } from "./runtime-select.js";
@@ -281,6 +281,8 @@ export interface TaskSandboxRunInput {
    */
   modelBlock?: ModelHostBlock;
   /** TOOL-STORE: the machine's tool store (tool-store.ts), mounted READ-ONLY at its own path. Absent: no store on this machine. */
+  /** A clean proof round (P2): a folder of the round's own that the container also mounts, writable, at its own path. It is where a test runner is asked to write its report; the checkout stays the only other writable mount. */
+  reportsPath?: string | undefined;
   toolStore?: string | undefined;
 }
 
@@ -304,7 +306,13 @@ function memoryArgs(hostMemoryBytes: number): string[] {
 /** TOOL-STORE: the `--volume` value of the machine's tool store, read-only at its own path (none when there is no store). */
 export const toolStoreVolumes = (toolStore: string | undefined): string[] => (toolStore === undefined ? [] : [`${toolStore}:${toolStore}:ro`]);
 
-/** The `docker run` arguments of a sandbox (R56). The workspace is the only mount, at its own path. */
+/** A round's report folder as a `--volume` source: an absolute path of Rovara's own making, with nothing in it docker would read as another option of the volume (`:` or `,`). */
+function reportsVolumePath(path: string): string {
+  if (!isAbsolute(path) || /[:,\0]/u.test(path)) throw agentXError("CONFIG_INVALID", "a round's report folder must be an absolute path without ':' or ','");
+  return path;
+}
+
+/** The `docker run` arguments of a sandbox (R56). The workspace is the only mount, at its own path (a clean proof round also mounts its report folder, and every sandbox the tool store, read only). */
 export function taskSandboxRunArgs(input: TaskSandboxRunInput): string[] {
   return [
     "run", "--detach",
@@ -326,6 +334,7 @@ export function taskSandboxRunArgs(input: TaskSandboxRunInput): string[] {
     "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges",
     "--volume", `${input.rootPath}:${input.rootPath}`,
+    ...(input.reportsPath === undefined ? [] : ["--volume", `${reportsVolumePath(input.reportsPath)}:${input.reportsPath}`]),
     ...toolStoreVolumes(input.toolStore).flatMap((volume) => ["--volume", volume]),
     ...input.maskedPaths.flatMap((path) => ["--tmpfs", `${path}:${MASK_OPTIONS}`]),
     "--workdir", input.rootPath,
@@ -367,6 +376,8 @@ export interface TaskSandboxOptions {
    * (it takes the helper down). A sandbox that cannot join the helper's network is removed and its start fails: it never runs with a block that points nowhere. `dispose()` takes the helper down after the sandbox.
    */
   modelBlock?: { block: ModelHostBlock; role?: "working" | "check"; attach?(container: string): Promise<void>; teardown?(): Promise<void> };
+  /** A clean proof round's report folder (see `TaskSandboxRunInput.reportsPath`). Absent: the workspace is the only mount, as for every other sandbox. */
+  reportsPath?: string;
   /** Where the sandbox reports what it does not fail on; default: one JSON line on the worker's log. */
   log?: (event: Record<string, unknown>) => void;
   /** Tests only: the folder the install step's token file lives in (default `/run/rovara-install`). No sandbox starts while anything is in it (install-secrets.ts). */
@@ -585,7 +596,7 @@ export class TaskSandbox {
       }
     }
     const result = await this.docker.run(
-      taskSandboxRunArgs({ name: this.name, taskId: this.options.taskId, image, rootPath: root, maskedPaths, ...(gateway === undefined && dns !== undefined ? { dns } : {}), ...(resolvConfPath === undefined ? {} : { resolvConfPath, hostsPath: this.gatewayHostsPath! }), ...(this.options.network === undefined ? {} : { network: this.options.network }), ...(sharedNetwork === undefined ? {} : { sharedNetwork }), ...(this.options.modelBlock === undefined ? {} : { modelBlock: this.options.modelBlock.block }), toolStore }),
+      taskSandboxRunArgs({ name: this.name, taskId: this.options.taskId, image, rootPath: root, maskedPaths, ...(gateway === undefined && dns !== undefined ? { dns } : {}), ...(resolvConfPath === undefined ? {} : { resolvConfPath, hostsPath: this.gatewayHostsPath! }), ...(this.options.network === undefined ? {} : { network: this.options.network }), ...(sharedNetwork === undefined ? {} : { sharedNetwork }), ...(this.options.modelBlock === undefined ? {} : { modelBlock: this.options.modelBlock.block }), reportsPath: this.options.reportsPath, toolStore }),
       { timeoutMs: SANDBOX_START_TIMEOUT_MS },
     ).catch(async (error: unknown) => {
       await this.removeGatewayResolverFile();
@@ -698,7 +709,7 @@ function logEvent(event: Record<string, unknown>): void {
 }
 
 /** The sandbox for a selection, or undefined for the local shell (refused on the EC2 runtime). */
-export function taskSandboxFor(selection: TaskShellSelection, input: { rootPath: string; taskId: string; /** A clean proof round's container keeps the working sandbox's blocked model names (no helper network, no teardown). */ modelBlock?: { block: ModelHostBlock } }): TaskSandbox | undefined {
+export function taskSandboxFor(selection: TaskShellSelection, input: { rootPath: string; taskId: string; /** A clean proof round's container keeps the working sandbox's blocked model names (no helper network, no teardown). */ modelBlock?: { block: ModelHostBlock }; /** A clean proof round's report folder (`TaskSandboxOptions.reportsPath`). */ reportsPath?: string }): TaskSandbox | undefined {
   if (selection.kind === "local") {
     assertLocalTaskExecutionAllowed(process.env, { explicit: true });
     return undefined;

@@ -59,12 +59,12 @@ function notMeasured(notes: string[], note: string, partial: Partial<ReportFolde
 /** Whether the resolved path `real` lies inside the resolved workspace root. */
 const within = (real: string, realRoot: string): boolean => real === realRoot || real.startsWith(realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`);
 
-type FileRead = { text: string; size: number } | "unreadable" | "too_large" | "not_regular" | "over_budget" | "outside";
+export type FileRead = { text: string; size: number } | "unreadable" | "too_large" | "not_regular" | "over_budget" | "outside";
 /**
  * The text of the regular file `path` (opened without following a link), or why not. `remaining` is what is left of the folder's byte total: a file that is larger, or that grows past it while it is read, is
  * `over_budget` and is not read in full. With `realRoot` (the resolved workspace root) the opened file must be inside it (see the header).
  */
-async function readReportFile(path: string, limits: { remaining: number; realRoot?: string }): Promise<FileRead> {
+export async function readReportFile(path: string, limits: { remaining: number; realRoot?: string }): Promise<FileRead> {
   let handle;
   try {
     handle = await open(path, NO_FOLLOW);

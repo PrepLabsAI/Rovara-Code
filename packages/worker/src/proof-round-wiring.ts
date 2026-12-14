@@ -3,7 +3,7 @@
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { CheckRunners } from "./verification/checks.js";
-import { joinProofNotes, notCleanNoteOf, type CheckEntry } from "@agentx/contracts";
+import { joinProofNotes, notCleanNoteOf, type CheckEntry, type CommandRun } from "@agentx/contracts";
 import type { CandidateRepositoryIdentity, CandidateRepositoryInput } from "./verification/candidate.js";
 import { createProofRound, type ProofRound, type ProofRepository } from "./proof-round.js";
 import type { CleanRoundRoots, TestServicesRun } from "./test-services-run.js";
@@ -64,10 +64,10 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
  * model host), but is NOT on the helper's network and does not own the helper (the working sandbox does): the names then point at an address nothing answers, which is "blocked by name". The prefetch is blocked the same way: Gradle's
  * prefetch runs the side's own build logic (the candidate's, for the candidate side) with the network, and it must never reach a model host the working sandbox could not.
  */
-export function roundSandboxFactory(input: Pick<ProofRoundWiring, "sandbox" | "operationId">, shell: TaskShellSelection): (rootPath: string, purpose: "round" | "prefetch" | "install") => TaskSandbox {
-  return (rootPath, purpose) => {
+export function roundSandboxFactory(input: Pick<ProofRoundWiring, "sandbox" | "operationId">, shell: TaskShellSelection): (rootPath: string, purpose: "round" | "prefetch" | "install", extras?: { reportsPath?: string }) => TaskSandbox {
+  return (rootPath, purpose, extras) => {
     const block = input.sandbox?.modelHostBlock();
-    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }) });
+    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }), ...(extras?.reportsPath === undefined ? {} : { reportsPath: extras.reportsPath }) });
     if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
     return made;
   };
@@ -112,6 +112,8 @@ export interface StageProof {
    */
   services: { roots: CleanRoundRoots } | { notClean: string } | undefined;
   sayNotes(): Promise<void>;
+  /** P2: the project's test runners' own reports, per command run in the clean round (none when the stage made no round). */
+  reports(): CommandRun[];
   close(): Promise<void>;
 }
 
@@ -129,6 +131,7 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
       for (const message of notes.slice(said)) await input.say(message);
       said = notes.length;
     },
+    reports: () => (round === undefined ? [] : round.reports()),
     async close() { if (round !== undefined) await round.close(); },
   };
 }
