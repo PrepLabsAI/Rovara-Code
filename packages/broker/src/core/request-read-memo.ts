@@ -37,11 +37,13 @@ export function forgetRequestReads(): void {
   scope.getStore()?.reads.clear();
 }
 
-/** The records a row's checks ask for over and over: a task's own record and People list, a person's project grant in a company, and a workspace's record. */
+/** The records a row's checks ask for over and over: a task's own record and People list, a person's project grant in a company, a person's company membership, and a workspace's record. */
 export function isMemoizedRecord(key: DocumentKey): boolean {
   const { pk, sk } = key;
   if (typeof pk !== "string" || typeof sk !== "string") return false;
   if (pk.startsWith("DEVTASK#")) return sk === "META" || sk === "PEOPLE";
+  // U1 (the front door): a person's live company membership (the sign-in table's `COMPANY_MEMBER#<person>` / `COMPANY`). Every check of a row (its money, its readable, its standing, its queue) asked it again: about 14 reads a row on beta.
+  if (pk.startsWith("COMPANY_MEMBER#")) return sk === "COMPANY";
   if (!pk.startsWith("ORG#")) return false;
   if (sk === "META") return /^ORG#[^#]+#WORKSPACE#[^#]+$/u.test(pk);
   return sk.startsWith("PROJECT#") && /^ORG#[^#]+#MEMBER#[^#]+$/u.test(pk);
@@ -103,7 +105,8 @@ export interface CommandSender { send(command: never, options?: never): Promise<
 export function memoizingClient(client: CommandSender, classify: (command: unknown) => ClientCommandKind): { send(command: unknown, options?: unknown): Promise<unknown> } {
   const existing = wrappers.get(client);
   if (existing !== undefined) return existing;
-  const send = client.send.bind(client) as (command: unknown, options?: unknown) => Promise<unknown>;
+  // The client's own `send` is looked up at each command, never kept from the moment of wrapping: whatever stands in for it later (a test's spy that makes one read fail, an instrumented client) is what the wrapper sends through.
+  const send = (command: unknown, options?: unknown): Promise<unknown> => client.send(command as never, options as never);
   const wrapped = {
     send: (command: unknown, options?: unknown): Promise<unknown> => {
       if (scope.getStore() === undefined) return send(command, options);
