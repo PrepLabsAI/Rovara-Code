@@ -3,13 +3,14 @@
 // `TaskRowView` (this plus the id and version), so a list row and the task page read the SAME status and headline, and can never disagree. Display contract, read TOLERANTLY (P4). Pure zod, browser-safe.
 import { z } from "zod";
 import { TaskAdminWaitSchema, TASK_MOVE_WHO, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_OUTCOMES, TASK_VIEW_SECONDARY_MAX, TASK_VIEW_STAGES, TASK_VIEW_STATUSES, type TaskView } from "./task-view.js";
+import { MergeAskSchema } from "./merge-ask.js";
 import { PersonRefSchema, TaskViewActionSchema } from "./task-view-action.js";
 import { listOf, maybe, shortText } from "./tolerant-read.js";
 import { TaskWaitSchema, TypedStopSchema } from "./typed-stop.js";
 import { PROOF_LEVELS, type ProofLevel, type ProofShownCounts } from "./proof-record.js";
 
 /** What the projector decides: the members of a task view that depend on the reader and the task's standing, and nothing the record alone holds. */
-export type TaskViewCore = Pick<TaskView, "stage" | "status" | "outcome" | "headline" | "move" | "action" | "secondary" | "stop" | "wait" | "firstStepStarted" | "starting" | "queue" | "adminWait">;
+export type TaskViewCore = Pick<TaskView, "stage" | "status" | "outcome" | "headline" | "move" | "action" | "secondary" | "stop" | "mergeAsk" | "wait" | "firstStepStarted" | "starting" | "queue" | "adminWait">;
 
 /** W1211 D5: the proof of a row that waits to be merged, as the task page's proof summary counts it. Only on a READY_TO_MERGE row, so a list costs one proof read per merge ask, not per row. */
 export type TaskRowProof = { level: ProofLevel; counts: ProofShownCounts };
@@ -30,6 +31,7 @@ export const TaskRowViewSchema: z.ZodType<TaskRowView, unknown> = z.looseObject(
   action: maybe(TaskViewActionSchema),
   secondary: listOf(TaskViewActionSchema, TASK_VIEW_SECONDARY_MAX),
   stop: maybe(TypedStopSchema),
+  mergeAsk: maybe(MergeAskSchema),
   wait: maybe(TaskWaitSchema),
   firstStepStarted: maybe(z.boolean()),
   starting: maybe(z.boolean()),

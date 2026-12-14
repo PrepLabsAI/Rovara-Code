@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_PROOF, ModelRegisterEntrySchema, ModelRegisterSchema, ProjectProfileSchema, ProofSummarySchema, STOP_CODES, STOP_CODE_GROUPS, STOP_GROUP_FIXERS, StopError, TaskViewSchema,
+  EMPTY_PROOF, ModelRegisterEntrySchema, ModelRegisterSchema, ProjectProfileSchema, ProofSummarySchema, STOP_CODES, STOP_CODE_GROUPS, STOP_GROUP_FIXERS, StopError, TASK_VIEW_TITLE_MAX, TaskViewSchema,
   TypedStopSchema, WAIT_CODES, listOf, missingCapabilities, modelOfferedFor, parseTaskView, proofLevelFor, shortText, stopGroupOf, taskStatusFor, type TaskStatusFacts, type TaskViewStatus,
 } from "@agentx/contracts";
 import { z } from "zod";
@@ -48,7 +48,7 @@ describe("TaskView: a tolerant read", () => {
 
   it("keeps the action when the decoration is malformed or too long (P2)", () => {
     const view = parseTaskView({
-      ...baseView, headline: "x".repeat(400), title: "y".repeat(200), cost: { spentUsd: "lots" }, wait: { code: "SOMETHING_NEW" }, proof: { level: "bogus" },
+      ...baseView, headline: "x".repeat(400), title: "y".repeat(400), cost: { spentUsd: "lots" }, wait: { code: "SOMETHING_NEW" }, proof: { level: "bogus" },
       prs: [{ repo: "web", url: "https://example.test/pr/1", number: 1, state: "open", checks: "pass" }, { repo: "" }], secondary: [action, { id: "Bad Id" }, action, action],
       proofHere: 7,
     });
@@ -56,7 +56,7 @@ describe("TaskView: a tolerant read", () => {
     expect(view!.action).toEqual(action);
     expect([...view!.headline]).toHaveLength(140);
     expect(view!.headline.endsWith("…")).toBe(true);
-    expect([...view!.title]).toHaveLength(80);
+    expect([...view!.title]).toHaveLength(TASK_VIEW_TITLE_MAX);
     expect(view!.cost).toBeUndefined();
     expect(view!.wait).toBeUndefined();
     expect(view!.proof).toEqual(EMPTY_PROOF);

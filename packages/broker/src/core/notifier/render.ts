@@ -100,10 +100,18 @@ function stopDetail(view: TaskView): string | undefined {
 }
 
 /**
+ * Whether a merge may be pressed from a chat or a ticket: only a fully proven pull request (the merge ask table, `view.mergeAsk`). Anything else, and a view that does not say, opens the task, where the proof and the required accept tick are.
+ */
+const mergeInOnePress = (view: TaskView): boolean => view.mergeAsk?.oneTap === true;
+/** The words of an action's link button: a merge that opens the task for its review says so ("Review and merge"), never "Merge". */
+const linkLabelOf = (view: TaskView, action: TaskViewAction): string => (action.id === "task.merge" && !mergeInOnePress(view) ? view.mergeAsk?.openLabel ?? "Review and merge" : action.label);
+
+/**
  * Whether a plan's Approve is decided on the Rovara page rather than by a button (the old card never offered one): a high risk plan (it asks for a line on why), a plan that leaves parts of the request out (it asks for an
  * acceptance), one that raises the run limit, or a card that could not be read. The press the button would send has none of those inputs, so the door would refuse it. The card carries the door's own list of inputs.
  */
 const approveNeedsPage = (view: TaskView, action: TaskViewAction): boolean => {
+  if (action.id === "task.merge") return !mergeInOnePress(view);
   if (action.id !== "plan.approve") return false;
   const card = view.card;
   return card === undefined || card.risk.word === "High" || (card.notInPlan?.length ?? 0) > 0 || (card.approval.fields ?? []).some((field) => field.required);
@@ -128,7 +136,7 @@ function actionPart(view: TaskView, action: TaskViewAction, primary: boolean, ct
   const button = pressButton(view, action, primary);
   if (button !== undefined) return { button };
   const url = https(ctx.pageLinkFor?.(action)) ?? https(ctx.taskUrl);
-  return url === undefined ? { words: fit(actionWords(action), counter, 300) } : { button: { type: "link", label: action.label.slice(0, 75), url, actionId: "rovara_open_task" } };
+  return url === undefined ? { words: fit(actionWords(action), counter, 300) } : { button: { type: "link", label: linkLabelOf(view, action).slice(0, 75), url, actionId: "rovara_open_task" } };
 }
 
 /** The buttons of a message and the words for the actions that cannot be one: the view's action and its secondary ones, then the task page's own link. */
@@ -222,7 +230,8 @@ const doneBody = (view: TaskView, counter: Counter): string => {
  */
 function doItWords(view: TaskView, ctx: RenderContext, page: string | undefined): string {
   const act = view.action;
-  return act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+  const label = act === undefined ? "" : linkLabelOf(view, act);
+  return act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${label}: open the task in Rovara.` : linkLine(label, https(ctx.pageLinkFor?.(act)) ?? page);
 }
 
 /**
