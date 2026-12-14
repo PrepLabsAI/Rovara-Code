@@ -107,7 +107,10 @@ describe("every surface that draws the view says the answer", () => {
     const seen = { version: 1, status: "working" as const, stage: "plan" as const, headline: working.headline, code: undefined, actionId: undefined, at: 0 };
     const notices = decideNotices({ prev: seen, next: view, target: "slack", ctx, now: 1 });
     expect(notices.length).toBeGreaterThan(0);
-    for (const notice of notices) if (notice.target === "slack") expect(notice.message.text).toContain(ANSWER);
+    // The reply that notifies holds the answer; the status message it follows only points to it (the same words are never in the thread twice).
+    const posts = notices.flatMap((notice) => (notice.target === "slack" && notice.mode === "post" ? [notice.message.text] : []));
+    expect(posts.length).toBeGreaterThan(0);
+    for (const text of posts) expect(text).toContain(ANSWER);
     void rest;
   });
 

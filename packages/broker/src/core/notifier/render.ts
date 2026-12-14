@@ -30,8 +30,13 @@ export interface RenderContext {
   pageWords?: string | undefined;
   /** Where the plan (or the requirements, or the design) the task waits on can be read: the Slack Canvas made for it, or its page. Said only while the view carries the plan card. */
   documentUrl?: string | undefined;
-  /** The message is the status line the loud reply of the same change follows: its buttons are on that reply (one place to press, one mention), so this one carries none. */
+  /**
+   * The message is the status line the loud reply of the same change follows. Everything a person reads or presses is on that reply (the headline, the questions, the plan's link, the buttons, the one mention), so this one says only the
+   * status word and where to look, with the steps: the same words are never in the thread twice for one change (beta 2026-12-14: every "Needs you" was posted twice, one plain and one with the mention).
+   */
   actionsBelow?: true | undefined;
+  /** The questions Rovara asked (Understand), for a chat message while the task waits for answers: said in the thread so the numbered-answer form can be used. Read by the host from the task's record, never from the view. */
+  questions?: readonly QuestionLine[] | undefined;
   /** The overrides told in this task (a plan approved anyway, a hold released): one line each, said once to the chat. */
   overrides?: Array<{ id: string; line: string }> | undefined;
   /** The notes kept on the task for a person on the web (an admin's reminder, an admin's stop): told once each. */
@@ -39,6 +44,9 @@ export interface RenderContext {
   /** A ticket's own facts (the Linear sink's comment mode): the level, the task log, the stop the workflow is blocked on. */
   ticket?: TicketFacts | undefined;
 }
+
+/** One question Rovara asked: its text, its options (the lettered answers a reply may pick) and the one it recommends. */
+export interface QuestionLine { text: string; options?: ReadonlyArray<{ id: string; label: string }> | undefined; recommended?: string | undefined }
 
 export interface RenderedMessage {
   /** The plain form: the notification and what an adapter shows where it cannot show parts. */
@@ -197,8 +205,39 @@ export function answerLines(view: Pick<TaskView, "answer">, counter: { cut: numb
 const slackInert = (text: string): string => text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
 const linearInert = (text: string): string => text.split("\n").map((line) => inertTicketLine(line, 2_000)).join("\n");
 
+/**
+ * The questions Rovara asked, as the section a chat thread carries while the task waits for them, with the way to answer in the words the thread's own hints use ("Mention @Rovara in this thread"). One question takes the whole reply; more take
+ * one numbered line each (`answersFromReply`), an option by its letter or its words, and `your call` for any. Undefined when there is none. The text is the model's, so it goes through `inert`.
+ */
+export function questionLines(questions: readonly QuestionLine[] | undefined, counter: Counter, inert: (text: string) => string = (text) => text): string | undefined {
+  if (questions === undefined || questions.length === 0) return undefined;
+  const how = questions.length === 1
+    ? "To answer, mention @Rovara in this thread with your answer (an option's letter or your own words, or `your call`), or answer on the task page."
+    : "To answer, mention @Rovara in this thread with one numbered line for each question, like `1. a` or `2. your own words` (`your call` is an answer), or answer on the task page.";
+  const lines = questions.flatMap((question, index) => [
+    `${String(index + 1)}. ${inert(question.text)}`,
+    ...(question.options === undefined ? [] : [`    ${question.options.map((option) => `${option.id}) ${inert(option.label)}${option.id === question.recommended ? " (recommended)" : ""}`).join("   ")}`]),
+  ]);
+  return fit([questions.length === 1 ? "The question:" : "The questions:", ...lines, how].join("\n"), counter, ANSWER_SECTION_MAX);
+}
+
+/** The status message of a change the loud reply follows: the status word, a pointer to that reply, and the steps. No headline, no link and no button: those are said once, on the reply. */
+function renderStatusLine(view: TaskView, status: string, counter: Counter): RenderedMessage {
+  const lead = `${status}: see the message below.`;
+  const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
+  const parts: MessagePart[] = [{ type: "section", text: lead }, ...(meta.length === 0 ? [] : [{ type: "context" as const, text: fit(meta.join("\n"), counter) }])];
+  return { text: lead, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
+}
+
+/** The questions section of a message, only while the task asks for a person (a view that is not asking says none, whatever the host passed). */
+const askedSectionOf = (view: TaskView, ctx: RenderContext, counter: Counter): string | undefined => (view.status === "needs_you" ? questionLines(ctx.questions, counter, slackInert) : undefined);
+
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
+  return ctx.actionsBelow === true ? renderStatusLine(view, statusWordOf(view), { cut: 0 }) : renderFullMessage(view, ctx);
+}
+
+function renderFullMessage(view: TaskView, ctx: RenderContext): RenderedMessage {
   const counter: Counter = { cut: 0 };
   const status = statusWordOf(view);
   const lead = `${view.status === "needs_you" && ctx.mention !== undefined ? `${ctx.mention} ` : ""}${status}: ${fit(view.headline, counter)}`;
@@ -213,17 +252,18 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   if (adminsLine !== undefined) parts.push({ type: "section", text: fit(adminsLine, counter) });
   const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
+  const asked = askedSectionOf(view, ctx, counter);
+  if (asked !== undefined) parts.push({ type: "section", text: asked });
   const documentLine = documentLineOf(view, ctx);
   if (documentLine !== undefined) parts.push({ type: "context", text: documentLine });
   const page = https(ctx.taskUrl);
   const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
   said.unshift(...hostHeldLines(view));
   for (const words of said) parts.push({ type: "context", text: words });
-  const shown = ctx.actionsBelow === true ? [] : buttons;
-  if (shown.length > 0) parts.push({ type: "actions", actions: shown });
+  if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
   const pageNote = pageNoteOf(ctx, page, counter);
-  if (pageNote !== undefined) parts.splice(shown.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
-  const plain = [lead, detail, answered, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
+  if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
+  const plain = [lead, detail, answered, adminsLine, asked, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }
 

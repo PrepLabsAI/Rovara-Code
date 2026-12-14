@@ -977,7 +977,12 @@ async function coreHint(dependencies: SlackRouterDependencies, log: SlackIngress
   if (answer.core !== true) return undefined;
   if (answer.notice === "mention_to_answer") return await answerHint(dependencies, log, mention, taskId);
   if (answer.notice !== "decision_typed") return undefined;
-  if (!isPlainMentionCopy(mention)) await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf("decision_typed", answer.link));
+  // Said IN the thread, where the owner who typed the word and everyone reading it can see it (a private note was invisible to the person's own check, and a typed word that gets no visible answer reads as ignored). The broker answers
+  // this only to the person the task runs for, so it is never said to a stranger; the mention's plain copy stays quiet (one answer).
+  if (!isPlainMentionCopy(mention)) {
+    log("thread_note.decision_typed", { eventId: mention.eventId, taskId });
+    await post(dependencies, log, mention.thread, threadInputWordsOf("decision_typed", answer.link), "decision_typed.reply_failed");
+  }
   return respond(200, { ok: true });
 }
 

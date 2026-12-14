@@ -236,7 +236,8 @@ export interface CoreTaskEntry {
   /**
    * S1: what one core task offers this person now (the task action registry, `core/task-actions`). `undefined`: the deployment does not serve the registry for them. Absent: the deployment serves no registry.
    */
-  taskActions?(caller: CoreEntryCaller, taskId: string): Promise<ActionOffer[] | undefined>;
+  /** `place`: the chat or ticket the offers are read for (a press from it): the offers then include a plan's own moves, which only a chat's plan host serves. Absent: the web's list. */
+  taskActions?(caller: CoreEntryCaller, taskId: string, place?: { conversation: ConversationRef; actor: ActorRef }): Promise<ActionOffer[] | undefined>;
   /**
    * S1: a chat press of a task action, or the describe of one (the form and the confirm it needs), in process (no HTTP request is made or faked). The caller is the person the broker resolved from the chat account; the core resolves the
    * account again, checks the workspace, binds the surface from the verified chat (never from the press) and judges the press (who, when, revision, confirm digest) before any write. A refusal is an answer; a throw means nothing was done.
@@ -283,7 +284,7 @@ const isStart = (request: BrokerRequest): boolean => request.method === "POST" &
  */
 export function coreTaskEntryFrom(
   routes: { route(request: BrokerRequest, caller: DeployedCaller): Promise<BrokerResponse | undefined>; taskMoney?(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1 } | undefined>; taskReadable?(caller: DeployedCaller, taskId: string): Promise<boolean>; taskStanding?(caller: DeployedCaller, taskId: string, options?: StandingOptions): Promise<TaskStanding | undefined>; taskQueue?(caller: DeployedCaller, taskId: string): Promise<QueueBlock | undefined>;
-    /** S1: the task action registry (core-host/task-action-routes.ts). */ taskActions?(caller: DeployedCaller, taskId: string): Promise<ActionOffer[] | undefined>; taskAction?(caller: DeployedCaller, input: TaskActionInput): Promise<TaskActionAnswer> },
+    /** S1: the task action registry (core-host/task-action-routes.ts). */ taskActions?(caller: DeployedCaller, taskId: string, place?: { conversation: ConversationRef; actor: ActorRef }): Promise<ActionOffer[] | undefined>; taskAction?(caller: DeployedCaller, input: TaskActionInput): Promise<TaskActionAnswer> },
   deployedCallerOf: (caller: CoreEntryCaller) => Promise<DeployedCaller | undefined>,
   /** L4-U5b: the deployment's thread recording, asked with the caller as the core knows them (`deployedCallerOf`). Absent: the entry has no `recordThread`. */
   recordThread?: (deployed: DeployedCaller, input: { taskId: string; conversation: ConversationRef; actor: ActorRef }) => Promise<boolean>,
@@ -300,11 +301,11 @@ export function coreTaskEntryFrom(
   const taskAction = routes.taskAction?.bind(routes);
   return {
     ...(taskActions === undefined ? {} : {
-      async taskActions(caller: CoreEntryCaller, taskId: string) {
+      async taskActions(caller: CoreEntryCaller, taskId: string, place?: { conversation: ConversationRef; actor: ActorRef }) {
         let deployed: DeployedCaller | undefined;
         try { deployed = await deployedCallerOf(caller); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
         if (deployed === undefined) return undefined;
-        try { return await taskActions(deployed, taskId); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
+        try { return await taskActions(deployed, taskId, place); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
       },
     }),
     ...(taskAction === undefined ? {} : {
@@ -471,6 +472,6 @@ export async function involvedOnCore(entry: CoreTaskEntry | undefined, request: 
  * fails when `coreTaskEntryFrom`, the interface and the root's wrapper disagree).
  */
 export function taskActionMethodsOf(entry: CoreTaskEntry): Pick<CoreTaskEntry, "taskActions" | "taskAction"> {
-  return { ...(entry.taskActions === undefined ? {} : { taskActions: (caller: CoreEntryCaller, taskId: string) => entry.taskActions!(caller, taskId) }),
+  return { ...(entry.taskActions === undefined ? {} : { taskActions: (caller: CoreEntryCaller, taskId: string, place?: { conversation: ConversationRef; actor: ActorRef }) => entry.taskActions!(caller, taskId, place) }),
     ...(entry.taskAction === undefined ? {} : { taskAction: (caller: CoreEntryCaller, input: TaskActionInput) => entry.taskAction!(caller, input) }) };
 }

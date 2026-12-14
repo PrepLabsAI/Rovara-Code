@@ -42,7 +42,8 @@ export function parseTicketCommand(text: string): TicketCommand | undefined {
 
 /** What the door is (the same two methods Slack's press calls). */
 export interface TicketPressDoor {
-  taskActions(caller: PressCaller, taskId: string): Promise<ActionOffer[] | undefined>;
+  /** `place`: where the comment was written (the ticket as a chat thread), so the offers are the ones this press will make (a plan's Approve is one only for a chat's plan host). */
+  taskActions(caller: PressCaller, taskId: string, place?: { conversation: PressInput["conversation"]; actor: PressInput["actor"] }): Promise<ActionOffer[] | undefined>;
   taskAction(caller: PressCaller, input: PressInput): Promise<{ mode: "describe"; description: ActionDescription } | { mode: "perform"; result: ActionResult }>;
 }
 export interface PressCaller { developerId: string; sessionId: string; name: string }
@@ -126,7 +127,7 @@ export async function pressFromTicketComment(door: TicketPressDoor, input: Ticke
   if (command === undefined) return { outcome: "not_a_command" };
   if (input.caller === undefined) return refusedOutcome(input.unconfirmed === true ? "not_confirmed" : "not_linked");
   const place = { conversation: { channel: input.connector, tenant: input.tenant, space: input.ticket.container, thread: input.ticket.key }, actor: { channel: input.connector, tenant: input.tenant, userId: input.accountId } };
-  const offers = await door.taskActions(input.caller, input.taskId);
+  const offers = await door.taskActions(input.caller, input.taskId, place);
   if (offers === undefined) return refusedOutcome("not_found");
   const offer = offerFor(command, offers);
   if (offer === undefined) return refusedOutcome("not_offered", "none", command.id);

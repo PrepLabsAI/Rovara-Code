@@ -1694,7 +1694,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
     mount: async (companyId) => { const target = await mount(companyId); return { runtime: target.runtime, wiring: target.wiring }; },
   });
   return {
-    taskActions: (caller, taskId) => taskActionRoutes.taskActions(caller, taskId),
+    taskActions: (caller, taskId, place) => taskActionRoutes.taskActions(caller, taskId, place),
     taskAction: (caller, input) => taskActionRoutes.taskAction(caller, input),
     taskStanding: (caller, taskId, standingOptions) => taskActionRoutes.taskStanding(caller, taskId, standingOptions),
     taskQueue: (caller, taskId) => taskActionRoutes.taskQueue(caller, taskId),

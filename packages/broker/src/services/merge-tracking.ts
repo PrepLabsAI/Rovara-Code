@@ -388,6 +388,12 @@ export interface MergeTrackingServiceOptions {
   repositoryEdges?: ((task: MergeTask) => unknown) | undefined;
   /** L4-LM1c: told when a pass sees a head a person pushed (learning from people's edits to Rovara's pull requests). Absent: nothing is told. */
   humanEdit?: HumanEditSink | undefined;
+  /**
+   * Told right after a sweep row's pass changed what the task's view reads (a tracking item written: CI settled, the pull request ready or not, a head moved). The merge wait is read from those items, so no task record changes
+   * when "Ready to merge" becomes true; without this, a chat or ticket thread heard of it only at the session sweep's next visit to the task (6.5 to 7.5 minutes after the web page showed it, beta 2026-12-14). Best effort and
+   * time-bounded by the sweep: a throw is logged, never a failed row.
+   */
+  onChanged?: ((taskId: string) => Promise<void>) | undefined;
   /** Milliseconds since the epoch. The host's clock, so a test can move it. */
   now: () => number;
   log?: Log;
@@ -930,7 +936,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       return true;
     }
     // Did the pass change anything? Its tracking item's version moves whenever it wrote.
-    await settle(row, outcome.result, await trackingVersions(row.taskId) !== versionBefore, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt }, outcome.recheckAt);
+    const changed = await trackingVersions(row.taskId) !== versionBefore;
+    await settle(row, outcome.result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt }, outcome.recheckAt);
+    await tellChanged(row.taskId, changed, pass.readsEnd);
     if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") return true;
     if (await pauseForRateReserve()) { scan.complete = false; return true; }
     return false;
@@ -995,6 +1003,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // What the pass had and what it read, in counts only: a pass that reads one row of ten (beta 2026-12-13) shows as that, not only as "deferred".
     log({ component: "merge_tracking", event: "sweep.pass", candidates: rows.length, fresh: rows.filter((row) => isFresh(row, passAt)).length, slots, attempted, deferred: rows.length - reached });
     return { attempted };
+  };
+
+  /** The host is told a row's tracking changed (never a failed row: a throw is logged). */
+  const tellChanged = async (taskId: string, changed: boolean, readsEnd: number): Promise<void> => {
+    if (!changed || options.onChanged === undefined || now() >= readsEnd) return;
+    try { await options.onChanged(taskId); } catch (error) { log({ component: "merge_tracking", event: "sweep.change_not_told", taskId, error: error instanceof Error ? error.name : "unknown" }); }
   };
 
   /** The versions of the task's tracking items and its workflow, as one string: it changes whenever a pass wrote something. */

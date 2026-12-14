@@ -29,8 +29,20 @@ const RetryItemSchema = z.object({ retryVersion: z.number().int().nonnegative(),
 export const retryKey = (taskId: string, binding: Pick<Binding, "kind" | "ref">): DocumentKey => ({ pk: `DEVTASK#${taskId}`, sk: `NOTIFYRETRY#${binding.kind}#${placeOf(binding as Binding)}` });
 const RETRY_KEPT_SECONDS = 7 * 86_400;
 
+/** The item that says one loud notice (one task, place and notice key: its state and revision) was taken by a run. */
+export const noticeClaimKey = (taskId: string, binding: Pick<Binding, "kind" | "ref">, noticeKey: string): DocumentKey => ({ pk: `DEVTASK#${taskId}`, sk: `NOTIFYMSG#${binding.kind}#${placeOf(binding as Binding)}#${createHash("sha256").update(noticeKey, "utf8").digest("base64url").slice(0, 24)}` });
+/** A claim whose run never finished its send (a crash between the claim and the post) can be taken again after this long. */
+export const NOTICE_CLAIM_STALE_MS = 10 * 60_000;
+
 export function documentSeenStore(store: Pick<DocumentStore, "get" | "put" | "delete">, now: () => number): SeenStore {
   return {
+    // One loud notice is sent once however many runs overlap (a change event and the sweep read the same old `Seen` and would each post it): the first to claim it sends, the rest skip. Taken again only when the claim is stale.
+    async claim(taskId, binding, noticeKey) {
+      const at = now();
+      const written = await store.put({ item: { ...noticeClaimKey(taskId, binding, noticeKey), entityType: "TASK_NOTICE_CLAIM", taskId, claimedAt: at, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(at / 1000) + RETRY_KEPT_SECONDS }, condition: when.or(when.absent(), when.lt("claimedAt", at - NOTICE_CLAIM_STALE_MS)) });
+      return written.applied;
+    },
+    async release(taskId, binding, noticeKey) { await store.delete({ key: noticeClaimKey(taskId, binding, noticeKey) }); },
     async read(taskId, binding) {
       const item = await store.get(seenKey(taskId, binding));
       const parsed = item === undefined ? undefined : SeenItemSchema.safeParse(item);

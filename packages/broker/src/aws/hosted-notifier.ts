@@ -16,10 +16,12 @@ import { readTask } from "../core/task-flow/reads.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
 import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
+import type { QuestionLine } from "../core/notifier/render.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { taskKey } from "../core/task-flow/keys.js";
+import { waitingForAnswers } from "../core/sessions/steer.js";
 import { threadDocumentLink, type ThreadDocumentDeps } from "../core-host/thread-documents.js";
-import type { PlanCardView, WorkflowSnapshot } from "@agentx/contracts";
+import type { PlanCardView, TaskView, WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
@@ -55,6 +57,19 @@ export interface HostedNotifierInputs {
 
 /** Where a task stands for its owner, with the plan card while the plan waits (the card tells a chat message whether Approve is a button). */
 export type OwnerStanding = TaskStanding & { card?: PlanCardView | undefined };
+
+/** The questions Rovara asked while the task waits for the answers, as a chat message says them (text, lettered options, the one it recommends). Nothing when the task is not waiting for answers. */
+function questionsOf(view: TaskView, workflow: WorkflowSnapshot): { questions?: QuestionLine[] } {
+  const asked = workflow.intent?.assessment;
+  if (view.wait?.code !== "QUESTION" || !waitingForAnswers(workflow) || asked?.kind !== "questions") return {};
+  return { questions: asked.questions.map((question) => ({ text: question.text, options: question.options, recommended: question.recommended })) };
+}
+
+/** What a chat message is given besides the view: the questions asked and the plan's document link; nothing when there is neither. */
+function chatContextOf(asked: { questions?: QuestionLine[] }, documentUrl: string | undefined): { questions?: QuestionLine[]; documentUrl?: string } | undefined {
+  const context = { ...asked, ...(documentUrl === undefined ? {} : { documentUrl }) };
+  return Object.keys(context).length === 0 ? undefined : context;
+}
 
 /** The one notifier for one company. `notify` never throws and says nothing for a task it cannot read. */
 export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
@@ -111,13 +126,15 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
         const ticket = await ticketFactsOf(view, binding);
         return ticket === undefined ? undefined : { ticket };
       }
-      if (binding.kind !== "slack" || inputs.documents === undefined) return undefined;
+      if (binding.kind !== "slack") return undefined;
       const task = await store.get(taskKey(view.id));
       const workflow = task?.["workflow"] as WorkflowSnapshot | undefined;
       if (task === undefined || task["companyId"] !== companyId || workflow === undefined) return undefined;
+      // The questions Rovara asked, said in the thread while the task waits for the answers (the numbered-answer reply is unusable when the thread never shows them). Read from the task's record, never from the view.
+      const asked = questionsOf(view, workflow);
       const sessionId = typeof task["sessionId"] === "string" ? task["sessionId"] : undefined;
-      const found = await threadDocumentLink(inputs.documents, { taskId: view.id, title: typeof task["title"] === "string" ? task["title"] : "Plan" }, workflow, binding.conversation.space, binding.conversation.tenant, sessionId === undefined ? undefined : sessionPageUrl(inputs.origin(), sessionId));
-      return found.url === undefined ? undefined : { documentUrl: found.url };
+      const found = inputs.documents === undefined ? undefined : await threadDocumentLink(inputs.documents, { taskId: view.id, title: typeof task["title"] === "string" ? task["title"] : "Plan" }, workflow, binding.conversation.space, binding.conversation.tenant, sessionId === undefined ? undefined : sessionPageUrl(inputs.origin(), sessionId));
+      return chatContextOf(asked, found?.url);
     },
     seen: documentSeenStore(store, inputs.now),
     sinks: {
