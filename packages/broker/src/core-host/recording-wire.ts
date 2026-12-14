@@ -1,5 +1,6 @@
 import type { AnswerModelTurn } from "../core/answers/ports.js";
-export const ASTRA = "gpt-6.3-astra";
+import { RECORDING_ANSWERS_MODEL as ASTRA } from "@agentx/contracts";
+export { ASTRA };
 export const RECORDING_PATH = "/v1/answers/openai/recording";
 
 type Turn = Pick<AnswerModelTurn, "system" | "transcript" | "maxOutputTokens" | "recording">;

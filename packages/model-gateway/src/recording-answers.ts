@@ -1,5 +1,6 @@
 // This route is specific to the signed answers purpose. No provider URLs, arbitrary files, tools or stored state.
 // Reuse the Responses guard for every text/image part. Only this adapter can add audio, from fixed-rate PCM.
+import { RECORDING_ANSWERS_MODEL as RECORDING_MODEL } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { type GuardFailure, type ModelLimitsSource } from "./guard.js";
 import { headersOk, jsonBody } from "./learning-openai.js";
 import { guardOpenAiResponses } from "./product-openai.js";
@@ -7,7 +8,7 @@ import type { RouteCall } from "./server.js";
 
 const invalid: GuardFailure = { ok: false, status: 400, code: "invalid_request", message: "Recording not allowed" };
 const allowed = new Set(["system", "transcript", "frames", "pcm", "model", "maxTokens"]);
-export const RECORDING_MODEL = "gpt-6.3-astra";
+export { RECORDING_MODEL };
 const rate = 16_000;
 function wave(pcm: unknown): { url: string; tokens: number } | undefined {
   if (typeof pcm !== "string" || pcm.length > 1_920_000 || pcm.length < 216 || pcm.length % 4 !== 0) return undefined;

@@ -7,7 +7,7 @@
 // (tests/contract/model-policy-derived.test.ts) regenerates the text in memory and requires it to equal the committed file, so a change to the policy fails CI until this has been run again.
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { RELEASE_MODEL_REGISTER, releaseFlatPricedModels, releaseHeldModels, releaseSeedLists, type ReleaseModelRegister } from "../packages/contracts/src/release-model-register.js";
+import { RECORDING_ANSWERS_MODEL, RELEASE_MODEL_REGISTER, releaseFlatPricedModels, releaseHeldModels, releaseSeedLists, type ReleaseModelRegister } from "../packages/contracts/src/release-model-register.js";
 
 export const MODEL_POLICY_GENERATED_FILE = new URL("../packages/gateway-client/src/rovara-ai-models.ts", import.meta.url);
 
@@ -26,6 +26,8 @@ export function renderModelPolicySource(register: ReleaseModelRegister = RELEASE
     `export const ROVARA_AI_US_MODELS: string = ${JSON.stringify(seeds.claude)};`,
     "/** DEC 243c: the other Bedrock coding models Rovara's AI offers, through Converse, each named exactly by the id called, in policy order. */",
     `export const ROVARA_AI_US_CONVERSE_MODELS: string = ${JSON.stringify(seeds.converse)};`,
+    "/** The opt-in recording Answers model. The gateway still checks the source and price. */",
+    `export const RECORDING_ANSWERS_MODEL: string = ${JSON.stringify(RECORDING_ANSWERS_MODEL)};`,
     "/** The models priced at one rate across the whole context window. */",
     `export const POLICY_FLAT_PRICED_MODELS: readonly string[] = ${JSON.stringify(releaseFlatPricedModels(register))};`,
     "/** The models the policy holds back (not offered), in policy order. */",

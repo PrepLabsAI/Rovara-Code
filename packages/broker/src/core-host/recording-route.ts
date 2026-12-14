@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { AGENTX_NAME_PATTERN, RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { AGENTX_NAME_PATTERN, errorBody, RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { HostedAnswersWiring } from "./answer-routes.js";
 import { AnswerModelRefused, type AnswerModel, type AnswerModelReply } from "../core/answers/ports.js";
@@ -31,7 +31,7 @@ const instructions = [
 const json = (statusCode: number, value: unknown): BrokerResponse => ({
   statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value),
 });
-const fail = (status: number, code: string, message: string) => json(status, { error: { code, message } });
+const fail = (status: number, code: string, message: string) => json(status, errorBody({ code, message }));
 const unavailable = () => fail(503, "RUNTIME_UNAVAILABLE", "A recording draft is unavailable. Write the request instead.");
 const missing = () => fail(404, "NOT_FOUND", "project not found");
 const invalid = () => fail(400, "CONFIG_INVALID", "Check the selected frames, narration and notes.");

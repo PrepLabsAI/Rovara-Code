@@ -15,6 +15,9 @@
 //  - the install default (ROVARA_CORE_AGENT_MODEL) is the build default; a release writes it, and the broker replaces a hand-set unqualified one (installDefaultReplacement).
 //  - ratings are the stop-gap first guess per job (not measured); a stored rating the gateway sends always wins over a row here.
 
+/** Opt-in recording analysis with an approved workspace source. Agent defaults and model availability are managed separately. */
+export const RECORDING_ANSWERS_MODEL = "gpt-6.3-astra";
+
 /** The variable Rovara's own release (beta or production) sets on the broker and the dispatcher: the one thing that says "this is a Rovara hosted environment". A self-hosted install of public Code never carries it. */
 export const RELEASE_ENVIRONMENT_VARIABLE = "ROVARA_RELEASE_ENVIRONMENT";
 /** The Rovara release environments. They share this policy; the names are only for telling a hosted function from a self-hosted install. */
