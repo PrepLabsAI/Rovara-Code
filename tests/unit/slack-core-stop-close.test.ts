@@ -25,7 +25,7 @@ const DIGEST = "a".repeat(64);
 const described = (fields: unknown[] = []) => ({ mode: "describe" as const, description: { status: "ok" as const, label: "Close task", spec: { fields }, confirm: { title: "Close this task", lines: [], button: "Close task", danger: true }, confirmDigest: DIGEST, binding: { revision: 3 } } });
 const performed = (result: Record<string, unknown>) => ({ mode: "perform" as const, result });
 
-interface World { offers?: string[] | undefined; status?: string | undefined; describe?: unknown; perform?: unknown }
+interface World { offers?: string[] | undefined; status?: string | undefined; /** The standing read answers nothing (a person who may not read the task, another company's task). */ unreadable?: true; describe?: unknown; perform?: unknown }
 
 /** A core entry: the offers a place reads, the Slack task action door (describe, perform), the task's standing, and the plain route (the core's cancel, and the web's door, which a stop must NOT use). */
 function entryOf(world: World) {
@@ -39,7 +39,7 @@ function entryOf(world: World) {
     },
     ...(world.offers === undefined ? {} : { taskActions: async (_caller: unknown, _taskId: string, at?: unknown) => { offerReads.push(at); return world.offers!.map((id) => offer(id, 3)); } }),
     taskAction: async (_caller: unknown, input: Record<string, unknown>) => { doorCalls.push(input); return input.mode === "describe" ? (world.describe ?? described()) : (world.perform ?? performed({ status: "done" })); },
-    ...(world.status === undefined ? {} : { taskStanding: async () => ({ view: { status: world.status } }) }),
+    ...(world.unreadable === true ? { taskStanding: async () => undefined } : world.status === undefined ? {} : { taskStanding: async () => ({ view: { status: world.status } }) }),
   } as unknown as CoreTaskEntry;
   return { entry, routed, doorCalls, offerReads };
 }
@@ -142,6 +142,17 @@ describe("a typed stop on a core task with neither Stop nor Close offered", () =
     const { entry, routed } = entryOf({ offers: [], status: "working" });
     expect(await stop(entry)).toEqual({ outcome: "CANCEL_REQUESTED", taskId: TASK });
     expect(routed.map((call) => call.path)).toEqual([`/v1/dev/tasks/${TASK}/cancel`]);
+  });
+
+  it("a person who may not read the task (no standing: another company's or a private task) is never told it ended or waits, and gets no page link: the core's own stop answers", async () => {
+    for (const offers of [[], undefined]) {
+      const { entry, routed, doorCalls } = entryOf({ offers, unreadable: true });
+      const told = await stop(entry);
+      expect(told).toEqual({ outcome: "CANCEL_REQUESTED", taskId: TASK });
+      expect(JSON.stringify(told)).not.toMatch(/ALREADY_ENDED|OWNER_ONLY|pageUrl/u);
+      expect(routed.map((call) => call.path)).toEqual([`/v1/dev/tasks/${TASK}/cancel`]);
+      expect(doorCalls).toEqual([]);
+    }
   });
 
   it("where the offers cannot be read, a waiting status alone does not say the person may not close (the core's stop runs)", async () => {
