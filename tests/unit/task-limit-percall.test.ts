@@ -114,13 +114,23 @@ describe("every model call is checked against the task's limit BEFORE it is made
     expect(message.stopReason).toBe("error");
     const stop = budgetExhaustedFromMarker(message.errorMessage)!.stop;
     expect(stop).toMatchObject({ limit: "project_task", spentMicros: 0, limitMicros: 10_000 });
+    // TODAY-SPEED 1214: the check is BEFORE the call, so the stop carries what the call was estimated to need (more than the room that was left).
+    expect(stop.nextMicros, JSON.stringify(stop)).toBeGreaterThan(10_000);
     expect(budgetExhaustedFromMarker(message.errorMessage)!.message).toContain("under $0.01 spent of $0.01");
   });
   it("the task's own cap (not the project's) is its own stop", async () => {
     const { call, gateway } = await chain({ capMicros: 10_000, spentMicros: 7_798, project: false });
     const message = await call();
     expect(gateway).not.toHaveBeenCalled();
-    expect(budgetExhaustedFromMarker(message.errorMessage)!.stop).toMatchObject({ limit: "task", spentMicros: 7_798, limitMicros: 10_000 });
+    const stop = budgetExhaustedFromMarker(message.errorMessage)!.stop;
+    expect(stop).toMatchObject({ limit: "task", spentMicros: 7_798, limitMicros: 10_000 });
+    expect(stop.nextMicros, JSON.stringify(stop)).toBeGreaterThan(10_000 - 7_798);
+  });
+  it("a task that has already spent its whole limit is a stop real spend reached: no estimate on it", async () => {
+    const { call } = await chain({ capMicros: 10_000, spentMicros: 10_000, project: false });
+    const stop = budgetExhaustedFromMarker((await call()).errorMessage)!.stop;
+    expect(stop).toMatchObject({ limit: "task", spentMicros: 10_000, limitMicros: 10_000 });
+    expect(stop.nextMicros).toBeUndefined();
   });
   it("with plenty of room the call is sent exactly as before: the model's own maximum, nothing tightened", async () => {
     const { call, gateway, modelMax, sentMax } = await chain({ capMicros: 1_000_000_000, spentMicros: 0, project: true });

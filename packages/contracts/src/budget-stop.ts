@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { BUDGET_LIMIT_KINDS, budgetExhaustedWords, type BudgetLimitKind } from "./developer-tasks-node.js";
 import { formatUsdMicros } from "./model-egress/cost.js";
-import { isMoneyMicros, limitAmountWords, spentAmountWords, spentOfLimitWords, withFigureWords } from "./money-words.js";
+import { isMoneyMicros, limitAmountWords, nextStepAmountWords, spentAmountWords, spentOfLimitWords, withFigureWords } from "./money-words.js";
 
 export const STOP_LIMITS = [...BUDGET_LIMIT_KINDS, "other"] as const;
 export type StopLimit = (typeof STOP_LIMITS)[number];
@@ -13,7 +13,8 @@ export const StopLimitSchema = z.enum(STOP_LIMITS);
  * `overMicros`: a call on the customer's OWN key is checked after it runs (OPENROUTER-LIVE), so a limit can be passed by what that call really cost; the gateway says by how much (`error.overMicros`, spent minus the limit) and
  * the stop carries it, so the words can say it ("went $X over"). Optional and additive: a reader that does not know it reads the limit alone (and an older broker shows the generic words).
  */
-export interface Stop { limit: StopLimit; overMicros?: number; /** PRICING-REVIEW-1202 PR2: what the task had spent and the limit it was held to when it stopped (micro-dollars), only for the task's own limits (`task`, `project_task`): the words then say "($4.98 spent of $5.00)". Both or neither. */ spentMicros?: number; limitMicros?: number }
+export interface Stop { limit: StopLimit; overMicros?: number; /** PRICING-REVIEW-1202 PR2: what the task had spent and the limit it was held to when it stopped (micro-dollars), only for the task's own limits (`task`, `project_task`): the words then say "($4.98 spent of $5.00)". Both or neither. */ spentMicros?: number; limitMicros?: number;
+  /** TODAY-SPEED 1214: what the NEXT step would have cost (micro-dollars, an estimate), when the stop came from that estimate BEFORE anything was spent (the pre-call check refused a call that could carry the task past its limit). Only with the task's own figures; absent for a stop that real spend reached. */ nextMicros?: number }
 /** The limits whose figures a person may be shown with the stop: the task's own (a company's or a person's month is not that task's to know, Z160). */
 export const STOP_FIGURE_LIMITS: readonly StopLimit[] = ["task", "project_task", "keep_going"];
 /** The most an over-limit figure may be (a safe, believable bound: $1,000,000 in micro-dollars). */
@@ -26,10 +27,10 @@ const isBudgetLimitKind = (value: unknown): value is BudgetLimitKind => typeof v
 /** The stop a worker's result carries, read tolerantly: a limit this release does not know is `other` (still a stop), and anything that is not a stop with a limit is none. */
 export function readStop(value: unknown): Stop | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const { limit, overMicros, spentMicros, limitMicros } = value as { limit?: unknown; overMicros?: unknown; spentMicros?: unknown; limitMicros?: unknown };
+  const { limit, overMicros, spentMicros, limitMicros, nextMicros } = value as { limit?: unknown; overMicros?: unknown; spentMicros?: unknown; limitMicros?: unknown; nextMicros?: unknown };
   if (typeof limit !== "string") return undefined;
   const kind = isStopLimit(limit) ? limit : "other";
-  const figures = STOP_FIGURE_LIMITS.includes(kind) && isMoneyMicros(spentMicros) && isMoneyMicros(limitMicros) ? { spentMicros, limitMicros } : {};
+  const figures = STOP_FIGURE_LIMITS.includes(kind) && isMoneyMicros(spentMicros) && isMoneyMicros(limitMicros) ? { spentMicros, limitMicros, ...(isMoneyMicros(nextMicros) && nextMicros > 0 ? { nextMicros } : {}) } : {};
   return validOver(overMicros) && kind !== "other" ? { limit: kind, overMicros, ...figures } : { limit: kind, ...figures };
 }
 
@@ -47,6 +48,11 @@ export const stopWords = (stop: Stop): string => (stop.overMicros === undefined 
 export function limitStopHeadline(stop: Stop | undefined, showFigures: boolean): string {
   if (stop?.limit === "planning") return "Stopped: planning reached its spending limit.";
   const limit = showFigures ? limitAmountWords(stop?.limitMicros) : undefined, spent = showFigures ? spentAmountWords(stop?.spentMicros) : undefined;
+  // TODAY-SPEED 1214 (beta retest: "reached this task's $0.10 spending limit (spent under $0.01)" contradicted itself): a stop the estimate made before anything was spent says so, and what the next step would cost, never a "reached" with almost nothing spent.
+  if (stop?.nextMicros !== undefined) {
+    const next = showFigures ? nextStepAmountWords(stop.nextMicros) : undefined;
+    return `Stopped before starting: this task's ${limit === undefined ? "spending " : `${limit} `}limit is below what the next step would cost${next === undefined ? "" : ` (${next})`}.`;
+  }
   return `Stopped: reached this task's ${limit === undefined ? "" : `${limit} `}spending limit${limit === undefined || spent === undefined ? "" : ` (spent ${spent})`}.`;
 }
 
@@ -84,7 +90,7 @@ export const sameStopWords = (words: string | undefined, stop: Stop, current: st
  * The stop a blocked workflow carries (`workflow.stop`), read tolerantly: only while the step is BLOCKED with that stop's own words (`blockReason`). A workflow that moved on, or was blocked again for another reason, has none,
  * whatever a record left behind says. Every writer and reader of the field goes through this, so a stale stop is never shown.
  */
-export function workflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined }): Stop | undefined {
+export function workflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined; nextMicros?: number | undefined } | undefined }): Stop | undefined {
   const stop = readStop(workflow.stop);
   return stop !== undefined && workflow.state === "BLOCKED" && sameStopWords(workflow.blockReason, stop) ? stop : undefined;
 }
@@ -102,7 +108,7 @@ function legacyStopWords(stop: Stop): string | undefined {
   return withFigureWords(`Stopped: this task reached its own spending limit. ${LEGACY_TASK_ACTION}`, spentOfLimitWords(stop.spentMicros, stop.limitMicros));
 }
 /** The task-limit or planning stop of a workflow blocked by the words those stops had before the one ceiling (see `legacyStopWords`); undefined for any other block. */
-export function legacyWorkflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined }): Stop | undefined {
+export function legacyWorkflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined; nextMicros?: number | undefined } | undefined }): Stop | undefined {
   const stop = readStop(workflow.stop);
   return stop !== undefined && workflow.state === "BLOCKED" && sameStopWords(workflow.blockReason, stop, legacyStopWords(stop)) ? stop : undefined;
 }

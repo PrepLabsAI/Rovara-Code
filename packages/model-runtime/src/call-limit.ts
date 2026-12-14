@@ -116,12 +116,13 @@ export class CallLimitGuard {
     if (limit !== this.seen) { this.seen = limit; this.since = 0; }
     this.first ??= limit.spentMicros;
     const spent = Math.max(limit.spentMicros + this.since, this.first + this.own);
-    const stop = (): never => { throw new ModelBudgetExhaustedError(limit.project ? "project_task" : "task", undefined, { spentMicros: spent, limitMicros: limit.capMicros }); };
+    // TODAY-SPEED 1214: this is the check BEFORE the call, so the stop carries what the call was estimated to need (`nextMicros`): the words then say "before starting" and the estimate, never "reached" with almost nothing spent.
+    const stop = (nextMicros?: number): never => { throw new ModelBudgetExhaustedError(limit.project ? "project_task" : "task", undefined, { spentMicros: spent, limitMicros: limit.capMicros, ...(nextMicros === undefined || nextMicros <= 0 || spent >= limit.capMicros ? {} : { nextMicros }) }); };
     const thinking = usableThinking(call.thinkingBudget);
     const wanted = wantedOutputTokens(call, thinking);
     const rates = dearestRates(call.rates);
     if (rates === undefined) {
-      if (spent + UNKNOWN_RATES_CALL_MICROS > limit.capMicros) stop();
+      if (spent + UNKNOWN_RATES_CALL_MICROS > limit.capMicros) stop(UNKNOWN_RATES_CALL_MICROS);
       return { maxTokens: wanted, wantedMaxTokens: wanted, limited: false };
     }
     // Rates are dollars per million tokens, which is micro-dollars per token: the call's input costs tokens x rate, rounded up to the micro-dollar.
@@ -131,7 +132,7 @@ export class CallLimitGuard {
     const maxTokens = Math.min(wanted, fits);
     // A thinking call needs room for the smallest budget AND the floor's answer.
     const floor = thinking === undefined ? OUTPUT_FLOOR_TOKENS : MIN_THINKING_TOKENS + OUTPUT_FLOOR_TOKENS;
-    if (!(maxTokens >= Math.min(floor, wanted))) stop();
+    if (!(maxTokens >= Math.min(floor, wanted))) stop(inputMicros + Math.ceil(Math.min(floor, wanted) * rates.output));
     if (maxTokens >= wanted) return { maxTokens, wantedMaxTokens: wanted, limited: false };
     // Tightened: the thinking gets its budget, but never more than leaves the floor's answer; the request then asks for the rest, so Pi's sum is exactly the cap.
     return { maxTokens, wantedMaxTokens: wanted, limited: true, ...(thinking === undefined ? {} : { thinkingTokens: Math.max(MIN_THINKING_TOKENS, Math.min(thinking, maxTokens - OUTPUT_FLOOR_TOKENS)) }) };

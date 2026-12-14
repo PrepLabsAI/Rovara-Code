@@ -305,6 +305,7 @@ function moveOf(status: TaskViewStatus, input: ViewInput, holder: RoleKey | "ci"
   }
 }
 
+const PRE_CALL_RAISE_NEXT = "Raise the limit, or close the task.";
 /**
  * A task held at its own spending limit says which limit and what was spent (to a reader who may see the task's money: its owner or an admin), then the one move that works: the button's own words, never the generic "Retry it, or ask for changes"
  * (beta 2026-12-13). A reader offered no way to raise the limit is told only of the close.
@@ -313,7 +314,9 @@ function limitLineOf(input: ViewInput): { reason: string; next: string; nextOthe
   const workflow = input.facts.workflow!;
   const stop = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow) ?? readStop(workflow.stop);
   const lines = offerOf(input.actions, ["task.keep-going", "task.continue"]) !== undefined ? STATUS_LINES.pausedAtLimit : STATUS_LINES.pausedAtLimitNoRoom;
-  return { reason: limitStopHeadline(stop, input.readerIsOwner === true || input.readerIsAdmin === true), next: lines.next, nextOthers: lines.nextOthers };
+  // The headline holds 140 characters: the pre-call sentence ("Stopped before starting: ... (about $3.41).") is longer than the actual-spend one, so its move is said shorter, or "or close the task." would be cut off.
+  const next = stop?.nextMicros !== undefined && lines === STATUS_LINES.pausedAtLimit ? PRE_CALL_RAISE_NEXT : lines.next;
+  return { reason: limitStopHeadline(stop, input.readerIsOwner === true || input.readerIsAdmin === true), next, nextOthers: lines.nextOthers };
 }
 
 /** What a decision gate says when a person's Stop is also on the task: the decision's own words, not the Stop's ("Retry it" would point at a button the reader does not have). */

@@ -34,6 +34,7 @@ import { hostedMergePressAsPerson, hostedMergeReadiness, hostedMergeStanding, ty
 import type { CompanyMembership, CoreDevWiring, DeployedCaller, DeployedDecisionCaller } from "./dev-routes.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { memoizedRead } from "../core/request-read-memo.js";
 import { WEB_APPROVAL_REASON } from "../core/design-review/approval.js";
 import { withSharedDocumentLoads } from "../developer/plan-document-reader.js";
 
@@ -364,6 +365,13 @@ function pressTimer(log: TaskActionRoutesOptions["log"], actionId: string): { st
   };
 }
 
+/** The name a task's standing for one reader is kept under in a request's read memo: the reader, the task at its revision and change time, and how the standing was asked (the offers, the proof, the forms, the settled age). */
+export const standingMemoName = (input: { companyId: string; personId: string; role: string | undefined; task: Pick<TaskRecord, "taskId" | "workflow" | "updatedAt"> & { closedAt?: string | undefined }; options?: StandingOptions | undefined }): string =>
+  ["standing", input.companyId, input.personId, input.role ?? "", input.task.taskId, input.task.workflow?.revision ?? "", input.task.updatedAt, input.task.closedAt ?? "", input.options?.offers ?? "", input.options?.rowProof === true, input.options?.forms === true, input.options?.settledAfterMs ?? ""].join("\u0000");
+
+/** Whether a list row asks for the merge (it waits to be merged and its reader holds the Merge move): the only row whose proof counts are read. */
+export const rowAsksForMerge = (view: Pick<TaskStanding["view"], "wait" | "action">): boolean => view.wait?.code === "READY_TO_MERGE" && view.action?.id === "task.merge";
+
 export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
   /**
    * The door's presses by person, task, action and request id: a press that is still running, or that was made (done, started, replayed), is answered again to the same press, so a double press acts once even when the task has moved
@@ -420,6 +428,18 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     return { fence: found.via === "link" ? [channelLinkFence(companyId, actor, found.personId)] : [] };
   }
 
+  /** A task's standing for this reader, and (for a list row that asked for its proof) the proof counts of a pull request that waits to be merged. */
+  async function standingServed(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions): Promise<TaskStanding | undefined> {
+    const served = await standingOf(target, membership, deployed, task, standingOptions);
+    // W1211 D5: a list row that waits to be merged carries the proof summary's counts (one proof read per merge ask, never per row). TODAY-SPEED 1214: only a row that can ask for the merge (its reader holds the Merge move): the proof and the no-CI mark change nothing for a row with no Merge button (`withMergeAsk` leaves it as it is).
+    if (served === undefined || standingOptions?.rowProof !== true || !rowAsksForMerge(served.view)) return served;
+    // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
+    const proof = await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined);
+    const noCi = (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
+    const row = mergeRowOf(served.view, proof, { noCi });
+    return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
+  }
+
   return {
     /** What one task offers this person now (the registry's `actionsFor`), or undefined when the deployment does not serve the registry for this person's company. */
     async taskActions(deployed: DeployedCaller, taskId: string): Promise<ActionOffer[] | undefined> {
@@ -439,14 +459,9 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       if (membership === undefined) return undefined;
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
-      const served = task === undefined || task.companyId !== membership.companyId ? undefined : await standingOf(target, membership, deployed, task, standingOptions);
-      // W1211 D5: a list row that waits to be merged carries the proof summary's counts (one proof read per merge ask, never per row).
-      if (served === undefined || standingOptions?.rowProof !== true || served.view.wait?.code !== "READY_TO_MERGE") return served;
-      // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
-      const proof = await proofSummaryOfTask(target.runtime.flow.deps, task!, task!.workflow).catch(() => undefined);
-      const noCi = (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task!).catch(() => undefined))?.noCi === true;
-      const row = mergeRowOf(served.view, proof, { noCi });
-      return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
+      if (task === undefined || task.companyId !== membership.companyId) return undefined;
+      // TODAY-SPEED 1214: within one request (a list, a task read) a task's standing for one reader is worked out once: the same task at the same revision and change time, asked the same way, is answered from the request's own read (a write empties it).
+      return memoizedRead(standingMemoName({ companyId: membership.companyId, personId: deployed.principal.personId, role: membership.role, task, options: standingOptions }), () => standingServed(target, membership, deployed, task, standingOptions));
     },
 
     /**

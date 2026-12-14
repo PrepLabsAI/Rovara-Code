@@ -182,6 +182,8 @@ export const submitSlackTaskPeopleRole = (deps: DeveloperTaskRouteDependencies, 
 export const submitSlackTaskOwnership = (deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, taskId: string,
   input: { requestId: string; expectedPeopleRevision: number }) => commitSlackTaskOwnership(taskPeopleEffectsDependencies(deps), caller, taskId, input);
 
+/** TODAY-SPEED 1214: a row that finished (merged or closed) and has not changed for this long is shown from its record alone, with none of the deep reads of a live row. */
+const SETTLED_ROW_MS = 7 * 24 * 60 * 60 * 1000;
 /** A list read that takes this long is logged (`developer.task_list_timing`). */
 const SLOW_LIST_MS = 1_000;
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -562,7 +564,7 @@ async function listStartupView(deps: DeveloperTaskRouteDependencies, caller: Dev
  * a membership read that FAILED is the retryable 503 (membership-read.ts), never a row with no status as if there were none.
  */
 async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: Pick<DeveloperTaskRecord, "taskId" | "workflow">): Promise<Pick<DeveloperTaskListDetail, "standing" | "statusView" | "view">> {
-  const served = await deps.coreTasks?.taskStanding?.(caller, task.taskId, { offers: "decision-only", rowProof: true }).catch(orIfNotMembershipFailure(undefined));
+  const served = await deps.coreTasks?.taskStanding?.(caller, task.taskId, { offers: "decision-only", rowProof: true, settledAfterMs: SETTLED_ROW_MS }).catch(orIfNotMembershipFailure(undefined));
   if (served === undefined) return {};
   const standing = TaskRowStandingSchema.safeParse(rowStandingOf(served.standing));
   const statusView = TaskStatusSchema.safeParse(served.statusView);

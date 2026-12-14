@@ -2356,7 +2356,7 @@ export function skipPlanRevision(currentInput: unknown, input: { expectedRevisio
 }
 
 /** Blocks the current step with `reason`; `regressedChecks` names the tests a review-only rerun found regressed. */
-export function blockWorkflow(currentInput: unknown, reason: string, now: string, detail: { regressedChecks?: readonly string[]; noChangeFindings?: NoChangeFindings | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined;
+export function blockWorkflow(currentInput: unknown, reason: string, now: string, detail: { regressedChecks?: readonly string[]; noChangeFindings?: NoChangeFindings | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined; nextMicros?: number | undefined } | undefined;
   failedE2ERound?: { status: "FAILED"; candidateDigest: string; roundId: string; groupRunIds: readonly string[]; admissionSha256: string; evidenceSha256: string };
   /** The typed stop of this block (code, cause, who can fix it, action), kept beside its reason; an earlier block's typed stop never carries over. */
   typedStop?: TypedStop | undefined } = {}): WorkflowSnapshot {

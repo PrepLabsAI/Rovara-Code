@@ -101,6 +101,19 @@ describe("a refusal at the task's own row says what the task spent and its limit
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task)")?.message).not.toContain("spent");
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) spent 1 of")).toBeUndefined();
   });
+  // TODAY-SPEED 1214: a stop the pre-call check made (before the call, on an estimate) also carries what the next call was estimated to cost.
+  it("the marker carries the pre-call estimate beside the figures and reads back the same stop; the words stay the same and the estimate is for the headline", () => {
+    const marker = budgetExhaustedMarker("task", undefined, { spentMicros: 3_000, limitMicros: 100_000, nextMicros: 3_410_000 });
+    expect(marker).toBe("AI budget exhausted v1 (task) spent 3000 of 100000 next 3410000");
+    const error = budgetExhaustedFromMarker(marker);
+    expect(error?.stop).toEqual({ limit: "task", spentMicros: 3_000, limitMicros: 100_000, nextMicros: 3_410_000 });
+    expect(error?.message).toContain("(under $0.01 spent of $0.10)");
+    // A marker with no estimate is unchanged, and an estimate with no figures is not a marker.
+    expect(budgetExhaustedMarker("task", undefined, { spentMicros: 3_000, limitMicros: 100_000 })).toBe("AI budget exhausted v1 (task) spent 3000 of 100000");
+    // An estimate with no figures beside it is not a marker of this version, and carries nothing.
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) next 3410000")?.stop.nextMicros).toBeUndefined();
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) spent 3000 of 100000 next")).toBeUndefined();
+  });
   it("a limit that is not the task's own never carries figures, even if a marker says so", () => {
     expect(budgetExhaustedFromMarker("AI budget exhausted v1 (org) spent 1000000 of 2000000")?.stop).toEqual({ limit: "org" });
   });

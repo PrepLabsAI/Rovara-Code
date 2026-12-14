@@ -79,7 +79,7 @@ export async function keepGoingOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "t
  */
 export function keepGoingStopOf(stop: Stop | undefined): Stop | undefined {
   if (stop === undefined || !OWN_LIMIT_STOPS.has(stop.limit)) return undefined;
-  return readStop({ limit: "keep_going", ...(stop.overMicros === undefined ? {} : { overMicros: stop.overMicros }), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? {} : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros }) });
+  return readStop({ limit: "keep_going", ...(stop.overMicros === undefined ? {} : { overMicros: stop.overMicros }), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? {} : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros, ...(stop.nextMicros === undefined ? {} : { nextMicros: stop.nextMicros }) }) });
 }
 
 /**

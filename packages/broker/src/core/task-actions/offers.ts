@@ -40,7 +40,7 @@ export async function stateOffers(env: ActionEnv | OfferCapabilities, task: Task
 }
 
 /** What this person may do with the task now: the entries offered by the state whose rule the person satisfies. */
-export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, known?: Standing): Promise<ActionOffer[]> {
+export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, known?: Standing, options: { row?: true } = {}): Promise<ActionOffer[]> {
   // `known`: the standing the caller already read for this person and task (the standing's own call), so it is not read twice.
   const standing = known ?? await standingOf(env.deps, caller, task);
   // The plan decisions are read live by their own function, once for the three entries, and only for a task whose state offers them (`when` is pure over the stored task until a plan waits): a running task asks nothing more.
@@ -51,6 +51,8 @@ export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: Tas
     return await decidesPlan;
   };
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map(async (entry) => {
+    // TODAY-SPEED 1214: a list row (`row`) is never offered the take-over: no gate of the task view reads it, and its `when` reads the People list's registry and the creator's record for every row.
+    if (options.row === true && entry.who === "take-over") return undefined;
     // The merge standing is a read of its own (the pull request's people and the project's admins): it is asked only for a task whose state offers the merge at all (`when` is pure over the stored task for that entry), never for every task read.
     const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : entry.who === "plan-decider" ? await mayDecidePlanNow(entry) : satisfies(entry.who, standing);
     return may ? offerOf(env, task, entry, caller) : undefined;

@@ -46,19 +46,37 @@ function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): b
  * the view are the same lines of the same rule either way.
  */
 export interface StandingOptions {
-  offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged). */ rowProof?: true;
+  offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged and whose reader may merge it). */ rowProof?: true;
+  /**
+   * TODAY-SPEED 1214: a list row asks for its standing without the deep reads for a task that finished (merged or closed) and has not changed for this long (milliseconds). Such a row can only read "Merged" or "Closed" and offers nothing, so
+   * the rule is run on the stored record alone (no merge tracking, dispatch, wait or People reads: about nine reads a row on beta, for rows nobody acts on). Absent: every row reads its facts, as before.
+   */
+  settledAfterMs?: number;
   /** JOURNEY-CODE: the page's own read asks each action of the view for its form (`TaskViewAction.fields`); a list row, the notifier and a chat card never do, so they pay no read for it. */
   forms?: true;
 }
 
 /** The facts and the offers: both at once (the task read), or the offers only once the state says they matter (a row). */
 async function factsAndOffers(env: ActionEnv, caller: ActionCaller, task: TaskRecord, standing: Standing, extra: ExtraFacts, options: StandingOptions): Promise<{ facts: StandingFacts; actions: ActionOffer[] }> {
+  const settled = settledFactsOf(task, options, (env.deps.now?.() ?? new Date()).getTime());
+  if (settled !== undefined) return { facts: settled, actions: [] };
   if (options.offers !== "decision-only") {
     const [facts, actions] = await Promise.all([standingFactsOf(env.deps, task, extra), actionsFor(env, caller, task, standing)]);
     return { facts, actions };
   }
   const facts = await standingFactsOf(env.deps, task, extra);
-  return { facts, actions: viewNeedsOffers(stateOf(facts)) ? await actionsFor(env, caller, task, standing) : [] };
+  // A row never draws the take-over offer (no gate of the view uses it) and it costs reads a row (the People list's subject registry, the creator's record): left out of a row's offers.
+  return { facts, actions: viewNeedsOffers(stateOf(facts)) ? await actionsFor(env, caller, task, standing, { row: true }) : [] };
+}
+
+/** A finished task's facts from its record alone: a row that is merged or closed and unchanged for the options' `settledAfterMs` (see `StandingOptions.settledAfterMs`). The record's own facts are all its pill needs. */
+function settledFactsOf(task: TaskRecord, options: StandingOptions, nowMs: number): StandingFacts | undefined {
+  if (options.settledAfterMs === undefined || options.offers !== "decision-only") return undefined;
+  const changed = Date.parse(task.updatedAt);
+  if (!Number.isFinite(changed) || nowMs - changed < options.settledAfterMs) return undefined;
+  const facts: StandingFacts = { workflow: task.workflow, closed: task.closedAt !== undefined, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false };
+  const pill = stateOf(facts).pill;
+  return pill === "merged" || pill === "closed" ? facts : undefined;
 }
 
 export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, extra: ExtraFacts = {}, options: StandingOptions = {}): Promise<TaskStanding | undefined> {

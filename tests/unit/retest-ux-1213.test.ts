@@ -1,11 +1,11 @@
 // Beta retest 2026-12-13 afternoon (R1213-RT1): a task held at its own spending limit names the limit and the spend, offers no Retry that cannot work, and never reads "$0.00" for a few thousandths of a dollar.
 import { describe, expect, it } from "vitest";
-import { CHECKS_NOT_PASSED_REASON, STATUS_LINES, checkFailedUnexplainedWords, limitStopHeadline, sameStopWords, spentOfLimitWords, stopWords, workflowStopOf, type ActionOffer } from "@agentx/contracts";
+import { CHECKS_NOT_PASSED_REASON, STATUS_LINES, checkFailedUnexplainedWords, limitStopHeadline, nextStepAmountWords, readStop, sameStopWords, spentOfLimitWords, stopWords, workflowStopOf, type ActionOffer } from "@agentx/contracts";
 import { projectTaskViewCore, stateOf, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
 
 const offer = (id: string, label = id): ActionOffer => ({ id, label, risk: "routine", needsDialog: false, binding: { revision: 5 } }) as ActionOffer;
 const base: Omit<StandingFacts, "workflow"> = { closed: false, budgetPaused: false, failedPrepare: false, needsPerson: true, planRevisionsUsed: 0, failedChecks: false };
-const atLimit = (figures?: { spentMicros: number; limitMicros: number }): StandingWorkflow => {
+const atLimit = (figures?: { spentMicros: number; limitMicros: number; nextMicros?: number }): StandingWorkflow => {
   const stop = { limit: "keep_going" as const, ...figures };
   return { stage: "IMPLEMENT", state: "BLOCKED", path: "QUICK", definitionVersion: "1.1.0", revision: 5, blockReason: stopWords(stop), stop };
 };
@@ -42,6 +42,42 @@ describe("R1213-RT1: the spending-limit stop says which limit and what was spent
     expect(limitStopHeadline({ limit: "planning" }, true)).toBe("Stopped: planning reached its spending limit.");
     expect(limitStopHeadline({ limit: "keep_going", spentMicros: 5_000_000, limitMicros: 5_000_000 }, true)).toBe("Stopped: reached this task's $5.00 spending limit (spent $5.00).");
     expect(limitStopHeadline({ limit: "keep_going" }, true)).toBe("Stopped: reached this task's spending limit.");
+  });
+});
+
+// TODAY-SPEED 1214 (beta retest C1214-12): "Stopped: reached this task's $0.10 spending limit (spent under $0.01)" read as a contradiction. A stop the estimate made before anything was spent says so; real spend keeps the actual-spend words.
+describe("C1214-12: a stop from the estimate before spending says it stopped before starting", () => {
+  const preCall = { spentMicros: 3_000, limitMicros: 100_000, nextMicros: 3_410_000 };
+  it("the owner reads the limit and what the next step would cost, then the one move that works", () => {
+    const { core } = viewOf(atLimit(preCall), { offers: ["task.keep-going", "task.close"], owner: true, needed: true });
+    expect(core.headline).toBe("Stopped before starting: this task's $0.10 limit is below what the next step would cost (about $3.41). Raise the limit, or close the task.");
+    expect(core.headline.length).toBeLessThanOrEqual(140);
+    expect(core.headline).not.toMatch(/reached|spent|Retry|blocked/iu);
+  });
+  it("a reader who may not see the task's money reads no figure, and the same honest sentence", () => {
+    const { core } = viewOf(atLimit(preCall), { offers: [] });
+    expect(core.headline).toBe("Stopped before starting: this task's spending limit is below what the next step would cost. Waiting for the task owner.");
+  });
+  it("the words alone: a small estimate reads under a cent, and real spend keeps its own words", () => {
+    expect(limitStopHeadline({ limit: "keep_going", ...preCall }, true)).toBe("Stopped before starting: this task's $0.10 limit is below what the next step would cost (about $3.41).");
+    expect(limitStopHeadline({ limit: "keep_going", spentMicros: 3_000, limitMicros: 100_000, nextMicros: 3_000 }, true)).toBe("Stopped before starting: this task's $0.10 limit is below what the next step would cost (under $0.01).");
+    expect(limitStopHeadline({ limit: "keep_going", spentMicros: 38_000, limitMicros: 100_000 }, true)).toBe("Stopped: reached this task's $0.10 spending limit (spent $0.04).");
+    expect(limitStopHeadline({ limit: "planning", ...preCall }, true)).toBe("Stopped: planning reached its spending limit.");
+  });
+  it("the estimate rides only with the task's own figures, and only when it is a believable amount", () => {
+    expect(readStop({ limit: "task", ...preCall })).toEqual({ limit: "task", ...preCall });
+    expect(readStop({ limit: "task", nextMicros: 3_410_000 })).toEqual({ limit: "task" });
+    expect(readStop({ limit: "org", ...preCall })).toEqual({ limit: "org" });
+    for (const bad of [0, -1, 1.5, "5", 2e12]) expect(readStop({ limit: "task", spentMicros: 1, limitMicros: 2, nextMicros: bad })).toEqual({ limit: "task", spentMicros: 1, limitMicros: 2 });
+    expect(nextStepAmountWords(3_410_000)).toBe("about $3.41");
+    expect(nextStepAmountWords(4_000)).toBe("under $0.01");
+    expect(nextStepAmountWords(-1)).toBeUndefined();
+  });
+  it("the stop's stored words do not change, so a task already blocked is still the same stop", () => {
+    const stop = { limit: "keep_going" as const, ...preCall };
+    expect(stopWords(stop)).toBe(stopWords({ limit: "keep_going", spentMicros: 3_000, limitMicros: 100_000 }));
+    expect(sameStopWords(stopWords(stop), stop)).toBe(true);
+    expect(workflowStopOf(atLimit(preCall))).toMatchObject({ limit: "keep_going", nextMicros: 3_410_000 });
   });
 });
 

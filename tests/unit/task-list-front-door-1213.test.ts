@@ -68,9 +68,15 @@ describe("the task list's front door: 30 open tasks", () => {
     expect(rowsOf(noMoney).every((row) => row["view"] !== undefined && row["standing"] !== undefined)).toBe(true);
     expect(rowsOf(withMoney).some((row) => row["money"] !== undefined || row["runLimitUsd"] !== undefined)).toBe(true);
     expect(rowsOf(noMoney).some((row) => row["money"] !== undefined || row["costUsd"] !== undefined || row["runLimitUsd"] !== undefined)).toBe(false);
-    // The pin: reads a row (both tables), without the cost: 12.5 here (a ledger of three model calls; on beta each ledger is hundreds of entries read 200 a query, so the cost is the bulk of a row there). Every read is counted,
+    // The pin: reads a row (both doors of the table, so a document client read that the store's wire carries on counts twice), without the cost: 9.5 here (12.5 before TODAY-SPEED 1214: a row's own People list was asked for the
+    // take-over offer a row never draws (the registry's subject row and the creator's record), and the task record and People list were read once through the document client and again through the store). Every read is counted,
     // also those the request memo's client sends on (review 12-13: the memo's wrapper had kept the table's `send` from before this counter stood in, so its reads were neither counted nor delayed).
-    expect(noMoney.reads / ROWS, JSON.stringify(noMoney.shapes, null, 1)).toBeLessThanOrEqual(13);
+    expect(noMoney.reads / ROWS, JSON.stringify(noMoney.shapes, null, 1)).toBeLessThanOrEqual(10);
+    // A row reads no People subject row and no creator's record (the take-over offer is never asked for a row), and the task record and its People list are read once for the request, however many doors ask.
+    expect(Object.keys(noMoney.shapes).filter((shape) => shape.includes("PERSON_SUBJECT") || shape.includes("DEVELOPER## | META") && shape.startsWith("GetItem")), JSON.stringify(noMoney.shapes)).toEqual([]);
+    expect(noMoney.shapes["GetItemCommand state DEVTASK## | META"] ?? 0, JSON.stringify(noMoney.shapes)).toBeLessThanOrEqual(ROWS + 1);
+    expect(noMoney.shapes["GetItemCommand state DEVTASK## | PEOPLE"] ?? 0, JSON.stringify(noMoney.shapes)).toBeLessThanOrEqual(ROWS + 1);
+    expect(noMoney.shapes["GetCommand signin DEVELOPER## | META"] ?? 0, JSON.stringify(noMoney.shapes)).toBeLessThanOrEqual(4);
     expect(noMoney.reads, `with ${JSON.stringify(withMoney.byTable)}, without ${JSON.stringify(noMoney.byTable)}`).toBeLessThan(withMoney.reads * 0.65);
     // The person's membership is read a few times for the request, never once for each check of each row.
     expect(noMoney.shapes["GetCommand signin COMPANY_MEMBER## | COMPANY"] ?? 0, JSON.stringify(noMoney.shapes)).toBeLessThanOrEqual(4);
@@ -78,5 +84,32 @@ describe("the task list's front door: 30 open tasks", () => {
     const slow = await counting(world, READ_DELAY_MS, () => list(`detail=1&limit=${String(ROWS)}&money=0`));
     expect(rowsOf(slow)).toHaveLength(ROWS);
     expect(slow.ms, `${String(Math.round(slow.ms))} ms for ${String(slow.reads)} reads`).toBeLessThan(LOAD_BUDGET_MS);
+  }, 300_000);
+
+  it("TODAY-SPEED 1214: a task merged more than a week ago is a row read from its record alone; one merged yesterday still reads its facts", async () => {
+    world = await createJourneyWorld({ page: true });
+    const first = await startTask(world, { instructions: "Task number one" });
+    await planUntilCard(world, first);
+    copiesOf(world, first, ROWS - 1);
+    const db = world.harness.db;
+    const metas = db.find((row: Record<string, unknown>) => String(row["pk"]).startsWith("DEVTASK#") && row["sk"] === "META") as Array<Record<string, unknown>>;
+    const mergedAt = (daysAgo: number): void => {
+      for (const row of metas) db.set({ ...row, updatedAt: new Date(Date.now() - daysAgo * 86_400_000).toISOString(), workflow: { ...(row["workflow"] as Record<string, unknown>), stage: "MERGED", state: "COMPLETE", outcome: "MERGED" } });
+    };
+    const list = () => world!.maya("GET", `/v1/dev/tasks?detail=1&limit=${String(ROWS)}&money=0`);
+    const rowsOf = (answer: { result: { body: Record<string, unknown> } }) => answer.result.body["tasks"] as Array<Record<string, unknown>>;
+    mergedAt(10);
+    const old = await counting(world, 0, list);
+    mergedAt(1);
+    const recent = await counting(world, 0, list);
+    // Both read "Merged" for every row; the old rows cost a few reads a row (the record and the checks that decide whether the person lists it), the recent ones their facts as well.
+    for (const answer of [old, recent]) {
+      expect(rowsOf(answer)).toHaveLength(ROWS);
+      expect(rowsOf(answer).every((row) => (row["standing"] as { pill?: { key?: string } } | undefined)?.pill?.key === "merged" || JSON.stringify(row["standing"]).includes("merged")), JSON.stringify(rowsOf(answer)[0])).toBe(true);
+      expect(rowsOf(answer).every((row) => (row["view"] as { status?: string } | undefined)?.status === "done")).toBe(true);
+    }
+    expect(old.reads / ROWS, JSON.stringify(old.shapes, null, 1)).toBeLessThanOrEqual(8);
+    expect(old.reads, `old ${JSON.stringify(old.shapes)} recent ${JSON.stringify(recent.shapes)}`).toBeLessThan(recent.reads);
+    expect(Object.keys(old.shapes).filter((shape) => shape.includes("WORKFLOW_DISPATCH"))).toEqual([]);
   }, 300_000);
 });
