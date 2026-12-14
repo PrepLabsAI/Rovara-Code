@@ -86,7 +86,7 @@ import { verifyProjectSetupCapability } from "./project-setup-capability.js";
 import { issueProjectSetupCapability } from "./project-setup-capability.js";
 import { deriveProjectSetupSourceSmoke } from "../e2e/project-setup-source-smoke.js";
 import { e2eRegisteredRuntimeKey, readReadyE2ERuntimeProfiles } from "./e2e-runtime-readiness.js";
-import { CoreRawAnswer, isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop } from "./slack-core-stop.js";
+import { CoreRawAnswer, isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop, type CoreThreadStopOutcome } from "./slack-core-stop.js";
 import {
   TERMINAL, getItem, issueCapability, operationKey, operationRecord, outboxRecord, publicOperation, requestCancellation, requireOperation,
   type CallbackClaims, type OperationRecord,
@@ -5061,7 +5061,7 @@ async function recordSlackDirectMessage(dependencies: AwsBrokerDependencies, eve
   return coreDirectMessage(dependencies.developer.coreTasks, { ...event, companyOf: async () => dependencies.workspaces?.requireCompany(event.teamId), caller: () => companySlackCaller(dependencies, thread, event.userId) });
 }
 
-async function stopSlackThreadTask(dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent): Promise<TaskCancellation | CoreStopOutcome | { outcome: "NOT_OWNER" }> {
+async function stopSlackThreadTask(dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent): Promise<TaskCancellation | CoreThreadStopOutcome | { outcome: "NOT_OWNER" }> {
   const thread = SlackThreadSchema.parse(event.thread);
   const requester = SlackRequesterSchema.parse({ teamId: thread.teamId, userId: event.userId });
   const caller = await companySlackCaller(dependencies, thread, requester.userId);

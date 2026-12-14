@@ -174,10 +174,13 @@ function actionsOfMessage(view: TaskView, ctx: RenderContext, counter: Counter, 
   return { buttons, said };
 }
 
-/** "The plan: <link>" (the Slack Canvas made for it, or its page) while the view carries the plan card, and only for a plain https address. */
+/** The document's own label on a chat line: the requirements, the design, or the plan (RR1214-6: requirements were called "The plan"). */
+const DOCUMENT_LINE_LABEL = { requirements: "The requirements", design: "The design", plan: "The plan" } as const;
+
+/** "The plan: <link>" (the Slack Canvas made for it, or its page) while the view carries the plan card, labelled by what the card is (`The requirements:`, `The design:`, `The plan:`), and only for a plain https address. */
 function documentLineOf(view: TaskView, ctx: RenderContext): string | undefined {
   const document = view.card === undefined ? undefined : https(ctx.documentUrl);
-  return document === undefined ? undefined : `The plan: ${document}`;
+  return document === undefined || view.card === undefined ? undefined : `${DOCUMENT_LINE_LABEL[view.card.kind]}: ${document}`;
 }
 
 /** The one sentence for a move that needs the page ("Approve anyway", "Release the hold"), with the task's link. */

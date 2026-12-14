@@ -121,6 +121,15 @@ describe("N4: the plan's document link is in the plan message", () => {
     expect(renderMessage(at({ card: card() }), { documentUrl: "http://insecure.example/plan" }).text).not.toContain("insecure");
   });
 
+  it("RR1214-6: the link is labelled by what the card is: the requirements, the design or the plan", () => {
+    const url = "https://example.slack.com/docs/F0123456789";
+    const line = (kind: "requirements" | "design" | "plan") => renderMessage(at({ status: "needs_you", stage: "plan", card: card({ kind, label: `${kind} to approve` }), headline: "Ready." }), { documentUrl: url }).text;
+    expect(line("requirements")).toContain(`The requirements: ${url}`);
+    expect(line("requirements")).not.toContain("The plan:");
+    expect(line("design")).toContain(`The design: ${url}`);
+    expect(line("plan")).toContain(`The plan: ${url}`);
+  });
+
   it("the notifier asks the host for the document only for a message about a plan that is about to be sent, and a failure leaves the message owed", async () => {
     const sent: string[] = [];
     const sink: Sink = { send: async (_binding, notice) => { if (notice.target === "slack") sent.push(notice.message.text); } };
