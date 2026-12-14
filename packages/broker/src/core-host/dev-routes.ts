@@ -4,7 +4,7 @@ import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js
 import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
-import type { SessionId, EvidenceView, ProofSummary, TaskView, TaskViewCore, TaskViewMergeApproval, WorkflowDecisionRequest } from "@agentx/contracts";
+import type { EvidenceView, ProofSummary, TaskView, TaskViewCore, TaskViewMergeApproval, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
@@ -691,7 +691,7 @@ async function canMessageOf(target: Mounted, record: TaskRecord, caller: Deploye
 async function canAskOf(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<boolean> {
   const ask = target.wiring.ask;
   if (ask === undefined || record.closedAt !== undefined) return false;
-  return ask.mayAsk(taskCallerOf(caller).principal, target.runtime.companyId, taskSessionId(record.taskId) as SessionId).catch(() => false);
+  return ask.mayAsk(taskCallerOf(caller).principal, target.runtime.companyId, taskSessionId(record.taskId)).catch(() => false);
 }
 
 async function messageMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {

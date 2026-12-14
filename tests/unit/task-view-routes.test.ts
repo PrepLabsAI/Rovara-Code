@@ -125,7 +125,7 @@ describe("GET /v1/dev/tasks/{taskId}/view", () => {
     const theirs = await world.viewRoute(world.other("a-colleague", "member"));
     if (theirs!.statusCode === 200) expect((JSON.parse(theirs!.body) as { view: { canAsk?: boolean } }).view.canAsk, "a reader the Ask refuses").toBe(false);
     const record = (await world.store.get(taskKey(world.taskId)))!;
-    await world.store.put({ item: { ...record, closedAt: "2026-12-14T00:00:00.000Z" } as never });
+    await world.store.put({ item: { ...record, closedAt: "2026-12-14T00:00:00.000Z" } });
     expect(await viewOf(), "a closed task cannot be asked about").toBe(false);
   });
 
@@ -183,7 +183,7 @@ describe("GET /v1/dev/tasks/{taskId}/view", () => {
     await world.world.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(world.taskId, "demo", 7), entityType: "MERGE_TRACKING", ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: "2026-11-09T07:00:00.000Z" })) as never });
     await world.put(WorkflowSnapshotSchema.parse({ ...merging(), flow: flow("2 findings, 1 must be fixed") }));
     const rolePk = `ORG#${FAKE_COMPANY}#TIER_REVIEW_CALLS#${world.taskId}`;
-    const row = (role: string, extra: Record<string, unknown>) => world.world.store.put({ item: { pk: rolePk, sk: `RESULT#${head}#standard#${role}`, entityType: "TIER_REVIEW_CALLS", companyId: FAKE_COMPANY, taskId: world.taskId, head, level: `standard#${role}`, at: "2026-11-09T07:00:00.000Z", ...extra } as never });
+    const row = (role: string, extra: Record<string, unknown>) => world.world.store.put({ item: { pk: rolePk, sk: `RESULT#${head}#standard#${role}`, entityType: "TIER_REVIEW_CALLS", companyId: FAKE_COMPANY, taskId: world.taskId, head, level: `standard#${role}`, at: "2026-11-09T07:00:00.000Z", ...extra } });
     await row("code_review", { findings: 2, mustFix: 1, items: [{ role: "code_review", text: "The retry loop never stops (src/retry.ts:9)" }] });
     await row("security_review", { findings: 0, mustFix: 0 });
     const { view } = JSON.parse((await world.viewRoute())!.body) as { view: { status: string; headline: string; wait?: { code: string }; growthFindings?: unknown } };

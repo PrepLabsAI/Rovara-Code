@@ -127,8 +127,8 @@ describe("the headline of the grown change's stop is never cut", () => {
   it("the full aside is kept where it fits, and left out where neither fits (never half of it)", () => {
     const plain = headlineView({ noCi: true }, "standard").core;
     expect(plain.headline.endsWith("No CI in this repo.")).toBe(true);
-    const ready = projectTaskViewCore({ facts: { closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true, noCi: true } as StandingFacts,
-      state: stateOf({ closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true, noCi: true } as StandingFacts), needed: true, actions: [offer("task.merge")], owner: { id: "dev-1", name: "Ada" }, readerIsOwner: true });
+    const readyFacts = { closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true, noCi: true } as StandingFacts;
+    const ready = projectTaskViewCore({ facts: readyFacts, state: stateOf(readyFacts), needed: true, actions: [offer("task.merge")], owner: { id: "dev-1", name: "Ada" }, readerIsOwner: true });
     expect(ready.headline, "a short headline keeps the full aside").toContain("No CI in this repo · Rovara's checks only.");
     const long = headlineView({ noCi: true, growthOwed: { level: "standard", state: "needs_you", words: "w", reason: "r".repeat(90), next: GROWTH_WORDS.nextRetry } as never }).core;
     expect(long.headline.length).toBeLessThanOrEqual(TASK_VIEW_HEADLINE_MAX);
