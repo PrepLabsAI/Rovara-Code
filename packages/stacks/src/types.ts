@@ -4,7 +4,7 @@
 
 export type StackId =
   | "npm" | "yarn1" | "yarn-berry" | "pnpm" | "bun"
-  | "pip" | "uv" | "poetry" | "pipenv"
+  | "pip" | "uv" | "poetry" | "pyproject" | "pipenv"
   | "go" | "cargo" | "maven" | "gradle" | "composer" | "bundler" | "dotnet";
 
 export type StackLanguage = "node" | "python" | "go" | "rust" | "java" | "php" | "ruby" | "dotnet";
@@ -100,7 +100,7 @@ export interface TestPathRule {
   readonly lists: readonly ("shared" | "compiled")[];
 }
 
-export type RunnerId = "pytest" | "vitest" | "jest" | "go-test" | "gradle-test" | "maven-surefire" | "cargo-test" | "nextest" | "dotnet-test" | "phpunit" | "rspec";
+export type RunnerId = "pytest" | "vitest" | "jest" | "node-test" | "go-test" | "gradle-test" | "maven-surefire" | "cargo-test" | "nextest" | "dotnet-test" | "phpunit" | "rspec";
 export type ReportReaderId = "junit" | "vitest-json" | "jest-json" | "gotest-json" | "libtest-json" | "trx" | "rspec-json" | "records-folder";
 
 /** A command as a runner row reads and rewrites it. */

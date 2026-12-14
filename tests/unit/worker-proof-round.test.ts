@@ -431,3 +431,66 @@ describe("P2: the project's test runners' own reports, recorded per check and si
     await built.round.close();
   });
 });
+
+describe("Python project environments in the clean round (uv, Poetry, pyproject only): a .venv from the store, never the workspace's", () => {
+  /** The same repository with its Node files swapped for a Python project's, committed as the candidate (the base commit keeps its own files). */
+  async function pythonCandidate(files: Record<string, string>): Promise<void> {
+    await run(workspace, "rm", "-q", "-f", "package.json", "package-lock.json");
+    for (const [path, text] of Object.entries(files)) await put(path, text);
+    await run(workspace, "add", "-A");
+    await run(workspace, "commit", "-q", "-m", "python");
+    commits = { base: commits.base, candidate: await run(workspace, "rev-parse", "HEAD"), candidateTree: await run(workspace, "rev-parse", "HEAD^{tree}") };
+  }
+  const execLines = (built: Built): string[] => built.fake.calls.filter((args) => args[0] === "exec").map((args) => args.join(" "));
+  const PROJECT = "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+
+  it("uv: the data comes from the store (never the workspace's own uv cache or .venv), `uv sync --frozen --offline` runs before the first check, and the check finds a .venv of the round's own", async () => {
+    await pythonCandidate({ "pyproject.toml": PROJECT, "uv.lock": "version = 1\n" });
+    await put(".venv/bin/pytest", "TAMPERED");
+    await put(".agentx-cache/uv-cache/wheels/x", "TAMPERED");
+    const built = await build({ prefetchFor: () => storeData({ "uv-cache/wheels/x": "trusted wheel" }) });
+    await built.round.runners.runProjectCommand(command(".venv/bin/pytest", ["-q"]), SIGNAL);
+    const root = built.made.find((entry) => entry.purpose === "round")!.root;
+    expect(await readFile(join(root, ".agentx-cache", "uv-cache", "wheels", "x"), "utf8")).toBe("trusted wheel");
+    await expect(stat(join(root, ".venv", "bin", "pytest"))).rejects.toThrow();
+    const lines = execLines(built);
+    const install = lines.findIndex((line) => line.includes("uv sync --frozen --offline"));
+    const check = lines.findIndex((line) => line.includes(".venv/bin/pytest"));
+    expect(install).toBeGreaterThanOrEqual(0);
+    expect(check).toBeGreaterThan(install);
+    // The workspace's own files are untouched.
+    expect(await readFile(join(workspace, ".venv", "bin", "pytest"), "utf8")).toBe("TAMPERED");
+    await built.round.close();
+  });
+
+  it("Poetry: the install line makes .venv from the frozen requirements the prefetch wrote and uv's cache, offline", async () => {
+    await pythonCandidate({ "pyproject.toml": "[tool.poetry]\nname = \"demo\"\n", "poetry.lock": "# lock\n" });
+    const built = await build({ prefetchFor: () => storeData({ "uv-cache/wheels/x": "w", "poetry-frozen/requirements.txt": "pytest==9.2.0\n", "poetry-frozen/python-version": "3.12\n" }) });
+    await built.round.runners.runProjectCommand(command(".venv/bin/pytest", ["-q"]), SIGNAL);
+    const root = built.made.find((entry) => entry.purpose === "round")!.root;
+    expect(await readFile(join(root, ".agentx-cache", "poetry-frozen", "requirements.txt"), "utf8")).toBe("pytest==9.2.0\n");
+    const install = execLines(built).find((line) => line.includes("uv pip install --offline"));
+    expect(install).toBeDefined();
+    expect(install).toContain("poetry-frozen");
+    expect(install).toContain("$d/requirements.txt");
+    await built.round.close();
+  });
+
+  it("pyproject only (a [project] table, no lockfile, no requirements): an unpinned `uv sync --offline` makes the .venv", async () => {
+    await pythonCandidate({ "pyproject.toml": PROJECT });
+    const built = await build({ prefetchFor: () => storeData({ "uv-cache/wheels/x": "w" }) });
+    await built.round.runners.runProjectCommand(command(".venv/bin/pytest", ["-q"]), SIGNAL);
+    expect(execLines(built).some((line) => /uv sync --offline/u.test(line) && !line.includes("--frozen"))).toBe(true);
+    expect(built.round.notes().join(" ")).toContain("came from its manifest, not a lockfile");
+    await built.round.close();
+  });
+
+  it("a Python project whose install fails is a check that did not run, with the reason (the build step then falls back and says so)", async () => {
+    await pythonCandidate({ "pyproject.toml": PROJECT, "uv.lock": "version = 1\n" });
+    const reason = "installing the Python packages (uv) in a clean container failed (exit 2): no matching distribution";
+    const built = await build({ prefetchFor: () => ({ run: async () => ({ ok: false as const, reason }) }) });
+    await expect(built.round.runners.runProjectCommand(command(".venv/bin/pytest", []), SIGNAL)).rejects.toThrow(reason);
+    expect(containerRuns(built, "round")).toEqual([]);
+    await built.round.close();
+  });
+});

@@ -68,6 +68,8 @@ describe("table 6: runner recognition", () => {
     ["mvn -B test", "maven-surefire"], ["./mvnw test", "maven-surefire"], ["mvn test -DskipTests", undefined], ["mvn package", undefined], ["mvn -B -q dependency:go-offline", undefined],
     ["cargo test", "cargo-test"], ["cargo +nightly test", "cargo-test"], ["cargo build", undefined], ["cargo nextest run", "nextest"],
     ["dotnet test", "dotnet-test"], ["dotnet build", undefined], ["phpunit", "phpunit"], ["php artisan test", "phpunit"], ["php index.php", undefined], ["rspec", "rspec"],
+    ["uv run pytest -q", "pytest"], ["poetry run pytest -q tests/test_stats.py", "pytest"], ["uv run --with pytest-cov pytest", "pytest"], ["pipenv run python -m pytest", "pytest"], ["uv run python script.py", undefined], ["poetry install", undefined], ["uv sync", undefined],
+    ["node --test", "node-test"], ["node --test test/index.test.js", "node-test"], ["node index.js", undefined],
   ];
   for (const [line, expected] of CASES) {
     it(`${line}`, async () => {
@@ -82,7 +84,9 @@ describe("table 6: runner recognition", () => {
     for (const line of ["mocha", "tox", "nox", "ctest", "python -m unittest", "node --test", "make test", "rake test", "rake spec", "npm test", "composer test"]) {
       expect(isTestRunnerCommand(line.split(" ")), line).toBe(true);
     }
-    expect(RUNNERS_WITHOUT_ROWS).toHaveLength(11);
+    // `node --test` has a row now (NODE_TEST): the ten that remain are modelled by no row.
+    expect(RUNNERS_WITHOUT_ROWS).toHaveLength(10);
+    expect(RUNNERS_WITHOUT_ROWS).not.toContain("node --test");
   });
   it("a package-manager script that is exactly `vitest run` is the vitest runner, read from the side's own package.json", async () => {
     const side: SideFiles = { read: (path) => Promise.resolve(path === "package.json" ? JSON.stringify({ scripts: { test: "vitest run --coverage", unit: "jest --ci", lint: "eslint ." } }) : undefined) };
@@ -186,9 +190,9 @@ describe("table 6: each runner's summary wording is what `showsTestsRan` reads, 
   });
   it("every stack row names the runners its row type owns", () => {
     const ids = (stack: StackId): string[] => stackRowOf(stack).tests.runners.map((runner) => runner.id);
-    expect(ids("npm")).toEqual(["vitest", "jest"]);
+    expect(ids("npm")).toEqual(["vitest", "jest", "node-test"]);
     expect(ids("pip")).toEqual(["pytest"]);
     expect(ids("cargo")).toEqual(["cargo-test", "nextest"]);
-    expect(allRunners.map((runner) => runner.id).sort()).toEqual(["cargo-test", "dotnet-test", "go-test", "gradle-test", "jest", "maven-surefire", "nextest", "phpunit", "pytest", "rspec", "vitest"]);
+    expect(allRunners.map((runner) => runner.id).sort()).toEqual(["cargo-test", "dotnet-test", "go-test", "gradle-test", "jest", "maven-surefire", "nextest", "node-test", "phpunit", "pytest", "rspec", "vitest"]);
   });
 });

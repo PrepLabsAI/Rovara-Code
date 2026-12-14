@@ -5,7 +5,7 @@ import {
   ASSERTION_ERROR, ASSERTION_WORD, CANNOT_FIND_MODULE, CANNOT_IMPORT_NAME, COLLECTION_ERROR, COMPILED_MISSING_NAME_PATTERNS, COMPILER_ERROR, EXPECTED_ACTUAL, EXPECTED_TO_BE, FAILED_TO_RESOLVE, GO_BUILD_ERROR, GO_FAIL_LINE,
   GO_UNDEFINED, GO_UNDEFINED_NAME, MISSING_MODULE_NODE, MISSING_MODULE_PYTHON, MISSING_MODULE_VITE, MODULE_NOT_FOUND, NAME_NOT_A_FUNCTION, NAME_NOT_DEFINED, NAMED_EXPORT_MISSING, NO_ATTRIBUTE, NO_EXPORTED_MEMBER,
   NO_EXPORT_NAMED, NO_SUCH_FILE, NOT_A_FUNCTION, NOT_EXPORTED, PYTEST_ASSERT_WHERE, PYTEST_E_ASSERT, PYTEST_FAILED_ASSERTION, PYTHON_IMPORT_ERROR, PYTHON_NAME_NOT_DEFINED, REFERENCE_ERROR, SUITE_FAILED_TO_RUN,
-  SYNTAX_ERROR, TS_ERROR,
+  SYNTAX_ERROR, TESTING_LIBRARY_ELEMENT, TS_ERROR,
 } from "./failure-words.js";
 import type { CommandLike, FallbackWords, RunnerRow, SideFiles } from "./types.js";
 
@@ -92,9 +92,28 @@ const MISSING_MODULE_JS = [MISSING_MODULE_NODE, MISSING_MODULE_VITE];
 const PYTEST_OWN_REPORT = /^(?:--junit-?xml(?:=.*)?|no:junitxml)$/u;
 const pytestOwnsReport = (command: CommandLike): boolean => namesAny([...command.args, ...(command.env?.["PYTEST_ADDOPTS"] ?? "").split(/\s+/u)], PYTEST_OWN_REPORT);
 
+const PYTEST_MODULES: ReadonlySet<string> = new Set(["pytest", "py.test"]);
+const isPytestProgram = (command: CommandLike): boolean => PYTEST_MODULES.has(programNameOf(command.executable)) || pythonModule(command, PYTEST_MODULES);
+/** The environment tools that run a program of the project's own environment: `uv run`, `poetry run`, `pipenv run`, `pdm run`, `rye run`. */
+const PYTHON_RUN_WRAPPERS: ReadonlySet<string> = new Set(["uv", "poetry", "pipenv", "pdm", "rye"]);
+/** The wrappers' own options that take a value (`uv run --with pkg --python 3.12 pytest`), so a value is never taken for the program. */
+const PYTHON_WRAPPER_VALUE_FLAGS: ReadonlySet<string> = new Set(["--with", "--with-requirements", "--with-editable", "-p", "--python", "--project", "--directory", "--env-file", "--group", "--extra", "--package", "--index", "--index-url", "--no-binary-package", "--cache-dir", "--config-file"]);
+/** `uv run pytest ...`, `poetry run python -m pytest ...`: the wrapper's `run`, its own options, then the runner. The wrapper hands its environment on, so the report variable reaches pytest. */
+function pytestThroughWrapper(command: CommandLike): boolean {
+  if (!PYTHON_RUN_WRAPPERS.has(programNameOf(command.executable))) return false;
+  const run = command.args.indexOf("run");
+  if (run < 0 || command.args.slice(0, run).some((word) => !word.startsWith("-") && !PYTHON_WRAPPER_VALUE_FLAGS.has(word))) return false;
+  const after = command.args.slice(run + 1);
+  let index = 0;
+  while (index < after.length && after[index]!.startsWith("-") && after[index] !== "--") index += PYTHON_WRAPPER_VALUE_FLAGS.has(after[index]!) ? 2 : 1;
+  if (after[index] === "--") index += 1;
+  const program = after[index];
+  return program !== undefined && isPytestProgram({ executable: program, args: after.slice(index + 1) });
+}
+
 export const PYTEST: RunnerRow = {
   id: "pytest",
-  matches: async (command) => ["pytest", "py.test"].includes(programNameOf(command.executable)) || pythonModule(command, new Set(["pytest", "py.test"])),
+  matches: async (command) => isPytestProgram(command) || pytestThroughWrapper(command),
   report: {
     how: "env", read: "junit", file: "report.xml", allows: async (command) => !pytestOwnsReport(command),
     // The proof shell already sets `PYTEST_ADDOPTS=-p no:cacheprovider` (proof-tools.ts); a variable the command sets replaces it, so this keeps that and adds the report. A command that sets its own value keeps its words and gets only the report.
@@ -141,7 +160,7 @@ export const VITEST: RunnerRow = {
     summary: [/^\s*Tests\s+(?:\d+ failed \| )?\d+ passed\b/u],
     missingName: [...MISSING_NAME_JS, ...MISSING_MODULE_JS],
     loadFailure: [CANNOT_FIND_MODULE, FAILED_TO_RESOLVE, NO_EXPORT_NAMED, MODULE_NOT_FOUND, SYNTAX_ERROR, TS_ERROR, NOT_EXPORTED, NOT_A_FUNCTION, REFERENCE_ERROR, NO_SUCH_FILE],
-    assertion: [ASSERTION_ERROR, EXPECTED_TO_BE, ASSERTION_WORD],
+    assertion: [ASSERTION_ERROR, EXPECTED_TO_BE, ASSERTION_WORD, TESTING_LIBRARY_ELEMENT],
   },
 };
 
@@ -156,6 +175,41 @@ export const JEST: RunnerRow = {
     summary: [/^\s*Tests:\s+(?:\d+ failed, )?\d+ passed\b/u],
     missingName: [...MISSING_NAME_JS, MISSING_MODULE_NODE],
     loadFailure: [CANNOT_FIND_MODULE, MODULE_NOT_FOUND, SYNTAX_ERROR, TS_ERROR, SUITE_FAILED_TO_RUN, NOT_A_FUNCTION, REFERENCE_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_ERROR, EXPECTED_TO_BE, ASSERTION_WORD, TESTING_LIBRARY_ELEMENT],
+  },
+};
+
+/** The node:test runner's flag, as a package script writes it: `node --test` first, then plain words (a path, a glob, a name pattern). */
+const NODE_TEST_SCRIPT = /^node(?:\s+--[\w-]+(?:=\S+)?)*\s+--test(?=\s|$)/u;
+const NODE_OWN_REPORTER = /^--test-reporter(?:=.*)?$/u;
+const nodeOwnsReport = (command: CommandLike, script: string | undefined): boolean => namesAny([...command.args, ...(script?.split(/\s+/u) ?? []), ...(command.env?.["NODE_OPTIONS"] ?? "").split(/\s+/u)], NODE_OWN_REPORTER);
+const isNodeTestWords = (words: readonly string[]): boolean => words.includes("--test") && !words.slice(0, words.indexOf("--test")).some((word) => !word.startsWith("-"));
+
+/**
+ * node:test (Node 20 and later). The report is asked for in `NODE_OPTIONS` (an option placed after a script's own words would go to the test file, not to the runner), kept beside the TAP the check always printed (a non-terminal run's default
+ * reporter), so every reader of the check's output sees what it always saw. The JUnit file names no test file (its class is `test`), so a test is told by its name. A command or script that names a reporter of its own is left as it is.
+ */
+export const NODE_TEST: RunnerRow = {
+  id: "node-test",
+  matches: async (command, side) => (programNameOf(command.executable) === "node" && isNodeTestWords(command.args)) || (isPackageManager(command) && NODE_TEST_SCRIPT.test((await packageScript(command, side))?.trim() ?? "")),
+  report: {
+    how: "env", read: "junit", file: "node.xml",
+    allows: async (command, side) => {
+      const script = isPackageManager(command) ? await packageScript(command, side) : undefined;
+      // The variable reaches every node the script starts, so the script need not be only the runner; it must be this folder's own (a flag that moves the script's package would read the wrong package.json).
+      if (isPackageManager(command) && (command.args.some((word) => REDIRECTING_FLAGS.has(word) || word.startsWith("--workspace=") || word.startsWith("--prefix=") || word.startsWith("--filter=")) || script === undefined)) return false;
+      return !nodeOwnsReport(command, script);
+    },
+    apply: (command, nonceDir) => {
+      const own = command.env?.["NODE_OPTIONS"];
+      const flags = `--test-reporter=tap --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=${nonceDir}/node.xml`;
+      return { ...command, env: { ...command.env, NODE_OPTIONS: own === undefined || own.trim() === "" ? flags : `${own} ${flags}` } };
+    },
+  },
+  fallback: {
+    summary: [/^# pass [1-9]\d*\b/mu],
+    missingName: [...MISSING_NAME_JS, MISSING_MODULE_NODE],
+    loadFailure: [CANNOT_FIND_MODULE, MODULE_NOT_FOUND, SYNTAX_ERROR, NOT_EXPORTED, NOT_A_FUNCTION, REFERENCE_ERROR, NO_SUCH_FILE],
     assertion: [ASSERTION_ERROR, EXPECTED_TO_BE, ASSERTION_WORD],
   },
 };
@@ -279,4 +333,4 @@ export const RSPEC: RunnerRow = {
 };
 
 /** What `contracts/src/test-command.ts` `isTestRunnerCommand` recognises as a test run that no runner row models yet (T2d decides): runners by name, wrapper tools, and build-tool test targets. */
-export const RUNNERS_WITHOUT_ROWS: readonly string[] = ["mocha", "tox", "nox", "ctest", "python -m unittest", "node --test", "npm/pnpm/yarn/bun/composer test", "make test", "make check", "rake test", "rake spec"];
+export const RUNNERS_WITHOUT_ROWS: readonly string[] = ["mocha", "tox", "nox", "ctest", "python -m unittest", "npm/pnpm/yarn/bun/composer test", "make test", "make check", "rake test", "rake spec"];

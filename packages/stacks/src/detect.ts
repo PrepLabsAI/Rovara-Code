@@ -52,6 +52,8 @@ export interface CleanRoundFacts {
   readonly packageManager?: string;
   /** The text of yarn.lock when there is one. */
   readonly yarnLock?: string;
+  /** The text of pyproject.toml when there is one (a `[project]` table is what a pyproject-only recipe installs). */
+  readonly pyproject?: string;
 }
 export interface CleanRoundChoice {
   /** The rows that get a plan, in table order. */
@@ -81,6 +83,14 @@ function corepackRefusal(facts: CleanRoundFacts, chosen: StackId | undefined): s
   return recipe !== undefined && (recipe === chosen || recipe === "npm") ? undefined : `packageManager ${name}@${major}`;
 }
 
+/** The one Python row of the clean round: the first lockfile in clean-round order (uv.lock, poetry.lock, requirements.txt), else a pyproject.toml with a `[project]` table (uv without a lock); undefined when there is none. */
+function chosenPythonOfCleanRound(facts: CleanRoundFacts): StackId | undefined {
+  const rows = STACK_ROWS.filter((row) => row.language === "python" && row.install.prefetch !== undefined).sort(byPrecedence("cleanRound"));
+  const locked = rows.find((row) => row.detect.lockfiles.some((name) => facts.paths.includes(name)));
+  if (locked !== undefined) return locked.id;
+  return facts.paths.includes("pyproject.toml") && /^\[project\]/mu.test(facts.pyproject ?? "") ? "pyproject" : undefined;
+}
+
 /** What `planDependencies` plans for a checkout's top folder (private-registry refusals are not modelled: they read the lockfile's hosts). */
 export function cleanRoundChoice(facts: CleanRoundFacts): CleanRoundChoice {
   const chosen = chosenNodeOfCleanRound(facts);
@@ -88,11 +98,8 @@ export function cleanRoundChoice(facts: CleanRoundFacts): CleanRoundChoice {
   const refused = refusedFile ?? corepackRefusal(facts, chosen)
     ?? (chosen === "yarn1" && (/^__metadata:/mu.test(facts.yarnLock ?? "") || facts.paths.includes(".yarnrc.yml")) ? "a Yarn 2 or later yarn.lock" : undefined);
   if (refused !== undefined) return { plans: [], refusedFor: refused };
-  const plans: StackId[] = [];
-  for (const row of STACK_ROWS) {
-    if (row.install.prefetch === undefined) continue;
-    if (row.language === "node" && row.id !== chosen) continue;
-    if ([...row.detect.lockfiles, ...row.detect.manifests].some((name) => facts.paths.includes(name))) plans.push(row.id);
-  }
-  return { plans };
+  const python = chosenPythonOfCleanRound(facts);
+  // One Node and one Python recipe per repository (`chosenNodeOf` and `chosenPythonOf` in dependency-store.ts).
+  const planned = (row: StackRow): boolean => (row.language === "node" ? row.id === chosen : row.language === "python" ? row.id === python : [...row.detect.lockfiles, ...row.detect.manifests].some((name) => facts.paths.includes(name)));
+  return { plans: STACK_ROWS.filter((row) => row.install.prefetch !== undefined && planned(row)).map((row) => row.id) };
 }

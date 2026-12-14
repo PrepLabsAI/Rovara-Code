@@ -97,6 +97,15 @@ function repositoriesOf(input: ProofRoundWiring, root: string): ProofRepository[
   return repositories.length === 0 ? "the task has no repository to check out" : repositories;
 }
 
+/** CLEAN BUILD PROOF: the round of a coding run's comparison, made once the candidate is committed (verification/clean-build-proof.ts): `proofRoundOrReason` for the candidate it is given. */
+export const cleanRoundMakerOf = (input: Omit<ProofRoundWiring, "candidate">) => (candidate: ProofRoundWiring["candidate"]): ReturnType<typeof proofRoundOrReason> => proofRoundOrReason({ ...input, candidate });
+
+/** The image a task sandbox starts from (the invocation's choice, else this worker's environment), or undefined when the shell is not a sandbox or names none. */
+export function taskImageOf(shell: TaskShellSelection): string | undefined {
+  const image = shell.kind === "sandbox" ? shell.image ?? (shell.environment ?? process.env)[TASK_SANDBOX_IMAGE_ENVIRONMENT] : undefined;
+  return image === undefined || image === "" ? undefined : image;
+}
+
 /** The proof round of this stage, or undefined when the stage's checks do not run in a plain task sandbox (they then run as before). */
 export function proofRoundFor(input: ProofRoundWiring): ProofRound | undefined {
   const made = proofRoundOrReason(input);

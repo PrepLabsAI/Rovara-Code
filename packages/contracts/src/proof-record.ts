@@ -100,6 +100,11 @@ export type ProofSummary = {
    */
   aiBehaviour?: string | undefined;
   /**
+   * X11: the test proof's lines, exactly as the pull request says them ("Test proof: 2 checks fail on the original code and pass now", "New tests did not prove the change: ..."), so the task page reads the same fact as the pull request and never
+   * "none was shown to fail" beside a pull request that says two did. Absent: no test proof for this code.
+   */
+  testProof?: string[] | undefined;
+  /**
    * PROMPT-CHECKS (the view contract's `proof.promptChecks`): the "AI behaviour checks" block under the Proof table, WITHOUT answers or inputs (`withAnswers: false`: counts, fixed words, the judge's name), so every reader of the record may see
    * it. Absent: no AI behaviour check ran or was due.
    */
@@ -132,6 +137,7 @@ export const ProofSummarySchema: z.ZodType<ProofSummary, unknown> = z.looseObjec
   candidate: maybe(CandidateSchema),
   summary: maybe(SummaryLineSchema),
   aiBehaviour: maybe(z.string().min(1).max(300)),
+  testProof: listOf(shortText(300), 5).transform((lines) => (lines.length === 0 ? undefined : lines)),
   // Kept loose here (the view's own schema reaches the prompt-change detector, which is not browser-safe): a reader parses it with `PromptChecksViewSchema` (prompt-checks-view.ts).
   promptChecks: maybe(z.custom<ProofPromptChecksBlock>((value) => typeof value === "object" && value !== null && !Array.isArray(value))),
 });

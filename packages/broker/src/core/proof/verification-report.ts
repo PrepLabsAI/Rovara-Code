@@ -45,6 +45,8 @@ export interface ChangedFileEntry {
   renamedFrom?: string | undefined;
   added?: number | undefined;
   removed?: number | undefined;
+  /** X3 Rust: a source file (not a test path) the change adds tests to in the file itself: `#[test]` functions or a `#[cfg(test)]` module. It counts as a test added. */
+  inlineTestsAdded?: true | undefined;
   /** A test file the change deletes, or only takes lines out of (Plan 6 Task 16): what a fix that hides a failure by removing its test looks like. */
   testsRemoved?: true | undefined;
   /** Fable 1213B P1-1: a test file the change deletes, or moves out of the test paths (a narrower fact than `testsRemoved`, which also marks a test file that loses more lines than it gains). */
@@ -105,6 +107,9 @@ const failedBefore = (result: { status: string; alreadyFailing?: true | undefine
  * that failed because its program or command couldn't run, never started or gave no answer is "not checked": the code isn't at fault, and nothing says it passed.
  * A review-only change is not checked, with the plan's reason. Required browser and API checks that no round qualified or failed for this code were not admitted.
  */
+/** A file that adds a test: a test path, or a Rust source file with tests beside its code; a file the change only trimmed or deleted adds none (when the line counts are not known the file counts). */
+const addsTest = (file: ChangedFileEntry): boolean => (isTestPath(file.path) || file.inlineTestsAdded === true) && !(file.added !== undefined && file.added <= 0);
+
 export function verificationReport(workflow: WorkflowSnapshot, changedFiles: readonly ChangedFileEntry[], project: VerificationProject): VerificationReport {
   const currentDigest = workflow.candidate?.digest;
   const recorded = workflow.verification !== undefined && currentDigest !== undefined && workflow.verification.candidateDigest === currentDigest ? workflow.verification : undefined;
@@ -167,7 +172,7 @@ export function verificationReport(workflow: WorkflowSnapshot, changedFiles: rea
   for (const file of changedFiles) {
     if (testsAdded.length >= TESTS_ADDED_MAX) break;
     // A file the change only trimmed or deleted added no test. When the line counts are not known the file counts.
-    if (!isTestPath(file.path) || (file.added !== undefined && file.added <= 0)) continue;
+    if (!addsTest(file)) continue;
     const entry = { repository: oneLine(file.repository, LABEL_MAX, "repository"), path: oneLine(file.path, PATH_MAX, "path") };
     const key = `${entry.repository}\u0000${entry.path}`;
     if (seen.has(key)) continue;
