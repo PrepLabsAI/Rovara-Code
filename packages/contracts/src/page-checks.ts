@@ -11,6 +11,7 @@
 //   5. The assertions are the approved plan's, frozen with its digest. Nothing here reads one from anywhere else, and nothing here can change one.
 // Browser-safe and pure: nothing here imports a Node module, reads a file or runs anything.
 import { z } from "zod";
+import { LEDGER_VERDICT_WORDS, type LedgerVerdictReason } from "./proof-ledger.js";
 import { BROWSER_EVIDENCE_NOT_RUN_WORDS, BROWSER_EVIDENCE_ROUTES_MAX, isBrowserEvidenceRoute, type BrowserEvidenceAssertionResult } from "./browser-evidence.js";
 
 /** Checks a plan may carry, expectations in one check, and assertions in one run (the executor's plan holds the same most). */
@@ -186,7 +187,7 @@ export type PageCheckProofResult = (typeof PAGE_CHECK_PROOF_RESULTS)[number];
 
 /** Why a requirement has its result: a fixed code, so a sentence is never built from a page's, a check's or a requirement's own words. These are the scenario rule's codes (`SCENARIO_PROOF_REASONS`) that a page check can reach. */
 export const PAGE_CHECK_PROOF_REASONS = ["failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "does_not_name_requirement", "base_not_run", "needs_sign_in", "app_not_started", "no_page_to_open"] as const;
-export type PageCheckProofReason = (typeof PAGE_CHECK_PROOF_REASONS)[number];
+export type PageCheckProofReason = (typeof PAGE_CHECK_PROOF_REASONS)[number] | LedgerVerdictReason;
 
 /** The fixed sentences: the same words the scenario rule uses for the same reasons. */
 export const PAGE_CHECK_PROOF_WORDS: Readonly<Record<PageCheckProofReason, string>> = {
@@ -201,6 +202,8 @@ export const PAGE_CHECK_PROOF_WORDS: Readonly<Record<PageCheckProofReason, strin
   // The browser run was never asked for, and the pack says why (`browserEvidenceNotRunLine`): the same fixed words, here beside the requirement.
   app_not_started: `Couldn't check: ${BROWSER_EVIDENCE_NOT_RUN_WORDS.app_not_started}`,
   no_page_to_open: `Couldn't check: ${BROWSER_EVIDENCE_NOT_RUN_WORDS.no_page_to_open}`,
+  // P1: a planned check that no run took, and the ledger says why (`proof-ledger.ts`).
+  ...LEDGER_VERDICT_WORDS,
 };
 
 /** What the executor said of one assertion on each side of the run. A missing row is `not_run`. */

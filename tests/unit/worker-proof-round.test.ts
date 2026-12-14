@@ -55,7 +55,7 @@ async function makeRepository(root: string): Promise<typeof commits> {
 }
 
 /** A Docker that records every call, keeps which containers exist, and answers `inspect` from that (a container is "running" until `rm`). */
-function fakeDocker(behaviour: { neverGone?: boolean } = {}) {
+function fakeDocker(behaviour: { neverGone?: boolean; onExec?: (args: readonly string[]) => Promise<{ exitCode: number; stdout: string } | undefined> } = {}) {
   const calls: string[][] = [];
   const containers = new Map<string, { running: boolean }>();
   const nameOf = (args: readonly string[]): string => args[args.indexOf("--name") + 1]!;
@@ -65,6 +65,7 @@ function fakeDocker(behaviour: { neverGone?: boolean } = {}) {
       const [verb, noun] = args;
       if (verb === "network" && noun === "inspect") return { exitCode: 0, stdout: "bridge {} false", stderr: "" };
       if (verb === "run") { containers.set(nameOf(args), { running: true }); return { exitCode: 0, stdout: "id\n", stderr: "" }; }
+      if (verb === "exec" && behaviour.onExec !== undefined) { const answered = await behaviour.onExec(args); if (answered !== undefined) return { ...answered, stderr: "" }; }
       if (verb === "kill") return { exitCode: 0, stdout: "", stderr: "" };
       if (verb === "rm") { if (behaviour.neverGone !== true) for (const name of args.slice(2)) containers.delete(name); return { exitCode: 0, stdout: "", stderr: "" }; }
       if (verb === "inspect") {
@@ -78,12 +79,12 @@ function fakeDocker(behaviour: { neverGone?: boolean } = {}) {
   return { docker, calls, containers, runs, indexOf: (verb: string, name: string): number => calls.findIndex((args) => args[0] === verb && args.includes(name)) };
 }
 
-interface Built { round: ProofRound; fake: ReturnType<typeof fakeDocker>; agent: TaskSandbox; made: Array<{ root: string; purpose: string }>; scratches: string[]; progress: string[] }
+interface Built { round: ProofRound; fake: ReturnType<typeof fakeDocker>; agent: TaskSandbox; made: Array<{ root: string; purpose: string; reportsPath?: string }>; scratches: string[]; progress: string[] }
 
-async function build(over: Partial<ProofRoundOptions> = {}, dockerBehaviour: { neverGone?: boolean } = {}): Promise<Built> {
+async function build(over: Partial<ProofRoundOptions> = {}, dockerBehaviour: Parameters<typeof fakeDocker>[0] = {}): Promise<Built> {
   const fake = fakeDocker(dockerBehaviour);
   const environment = { AGENTX_TOOL_STORE: toolStore, AGENTX_WORKER_PROCESS_SCOPE: "container" } as NodeJS.ProcessEnv;
-  const sandbox = (rootPath: string, taskId: string): TaskSandbox => new TaskSandbox({ rootPath, taskId, docker: fake.docker, image: IMAGE, environment, log: () => undefined });
+  const sandbox = (rootPath: string, taskId: string, reportsPath?: string): TaskSandbox => new TaskSandbox({ rootPath, taskId, docker: fake.docker, image: IMAGE, environment, log: () => undefined, ...(reportsPath === undefined ? {} : { reportsPath }) });
   const agent = sandbox(workspace, "agent");
   await agent.start();
   const made: Built["made"] = [];
@@ -95,7 +96,7 @@ async function build(over: Partial<ProofRoundOptions> = {}, dockerBehaviour: { n
   const round = createProofRound({
     rootPath: workspace, repositories: [repository], agentSandbox: agent, image: IMAGE, dependencyRoot: join(toolStore, "deps-root"),
     scratch: async (prefix) => { const folder = await mkdtemp(join(base, prefix)); scratches.push(folder); return folder; },
-    newSandbox: (rootPath, purpose) => { made.push({ root: rootPath, purpose }); return sandbox(rootPath, purpose); },
+    newSandbox: (rootPath, purpose, extras) => { made.push({ root: rootPath, purpose, ...(extras?.reportsPath === undefined ? {} : { reportsPath: extras.reportsPath }) }); return sandbox(rootPath, purpose, extras?.reportsPath); },
     prefetchFor: () => storeData({ "npm/_cacache/content-v2/sha512/bb": "trusted tarball" }),
     progress: (message) => progress.push(message),
     ...over,
@@ -149,7 +150,10 @@ describe("the agent's sandbox is stopped, and the round starts in a new containe
     expect(name).not.toBe(agentName);
     const root = built.made.find((entry) => entry.purpose === "round")!.root;
     expect(root.startsWith(workspace)).toBe(false);
-    expect(volumesOf(round!)).toEqual([`${root}:${root}`, `${toolStore}:${toolStore}:ro`]);
+    // The checkout, the round's own folder for the runners' reports (P2; never the worker's), and the read-only store: nothing else.
+    const reports = built.made.find((entry) => entry.purpose === "round")!.reportsPath!;
+    expect(reports.startsWith(workspace)).toBe(false);
+    expect(volumesOf(round!)).toEqual([`${root}:${root}`, `${reports}:${reports}`, `${toolStore}:${toolStore}:ro`]);
     for (const refused of ["--pid", "--ipc", "--uts", "--volumes-from", "--privileged", "--userns", "--cap-add", "--network=host"]) expect(round).not.toContain(refused);
     expect(round).toEqual(expect.arrayContaining(["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "4096"]));
     expect(round!.join(" ")).not.toContain(workspace);
@@ -372,6 +376,58 @@ describe("review fixes", () => {
     const refusal = built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
     await expect(refusal).rejects.toBeInstanceOf(CheckNotRunError);
     await expect(refusal).rejects.toThrow("this repository needs a private registry Rovara has no token for in a clean proof round (npm.pkg.github.com)");
+    await built.round.close();
+  });
+});
+
+describe("P2: the project's test runners' own reports, recorded per check and side", () => {
+  const sample = (name: string): Promise<string> => readFile(join(process.cwd(), "tests/fixtures/runner-reports", name), "utf8");
+  /** A runner in the round's container: `npm test` (the repository's script is `vitest run`) writes the JSON report to the folder Rovara named and exits 1; any other command exits 0. */
+  const runnerExec = async (args: readonly string[]): Promise<{ exitCode: number; stdout: string } | undefined> => {
+    const named = args.find((word) => word.startsWith("--outputFile.json="));
+    if (named === undefined) return undefined;
+    await writeFile(named.slice("--outputFile.json=".length), await sample("vitest-mixed.json"));
+    return { exitCode: 1, stdout: "" };
+  };
+
+  it("records the head side, the original code with the new tests, and the original code as it was, each under the check it ran for; the check's own result is the runner's exit code", async () => {
+    const built = await build({}, { onExec: runnerExec });
+    const asked = built.round.runners;
+    asked.beginCheck!("readiness:0");
+    const head = await asked.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    expect(head.exitCode).toBe(1);
+    await asked.originalCode!([{ directory: workspace, commit: commits.base, overlay: ["tests/new.test.ts"] }]).run(async () => {
+      asked.beginCheck!("readiness:0");
+      expect((await asked.runProjectCommand(command("npm", ["test"]), SIGNAL)).exitCode).toBe(1);
+    });
+    await asked.originalCode!([{ directory: workspace, commit: commits.base, overlay: [] }]).run(async () => {
+      asked.beginCheck!("readiness:0");
+      await asked.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    });
+    const rows = built.round.reports();
+    expect(rows.map((row) => `${row.checkId} ${row.side} ${String(row.exitCode)} ${row.report.state === "read" ? row.report.kind : row.report.reason}`)).toEqual([
+      "readiness:0 head 1 vitest-json", "readiness:0 base_with_new_tests 1 vitest-json", "readiness:0 base_control 1 vitest-json",
+    ]);
+    const first = rows[0]!.report;
+    expect(first.state === "read" && first.totals).toEqual({ passed: 1, failed: 1, skipped: 1, error: 0 });
+    // The folder of every side's reports is the round's own, and goes with it.
+    const folders = built.made.filter((entry) => entry.purpose === "round").map((entry) => entry.reportsPath!);
+    expect(new Set(folders).size).toBe(3);
+    await built.round.close();
+    for (const folder of folders) await expect(stat(folder)).rejects.toThrow();
+  });
+
+  it("a command with no check named, and a second run of the same check, leave no extra row; a command no runner names leaves none", async () => {
+    const built = await build({}, { onExec: runnerExec });
+    const asked = built.round.runners;
+    await asked.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    asked.beginCheck!("readiness:1");
+    await asked.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    asked.beginCheck!("readiness:1");
+    await asked.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    asked.beginCheck!("readiness:2");
+    await asked.runProjectCommand(command("npm", ["run", "lint"]), SIGNAL);
+    expect(built.round.reports().map((row) => row.checkId)).toEqual(["readiness:1"]);
     await built.round.close();
   });
 });

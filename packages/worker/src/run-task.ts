@@ -98,6 +98,7 @@ import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { BrowserEvidenceWorkInput, collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
 import { codingRunBrowserRecipe, saveCodingRunBrowserEvidence, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
+import { checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutcome } from "./proof-pack.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
@@ -1637,16 +1638,18 @@ async function runTask(
       // TE-H1 browser evidence at the end of a coding run: asked for only when the broker sent the recipe (its feature is ready on this worker, or it would not have). The same capture the CHECKS stage runs, on the final tree.
       const codingRecipe = codingRunBrowserRecipe(invocation.payload);
       const captureBrowserEvidence = codingRecipe === undefined ? undefined
-        : async (candidate: readonly CandidateRepository[]): Promise<void> => {
+        : async (candidate: readonly CandidateRepository[]): Promise<BrowserStageOutcome> => {
+          const outcome: BrowserStageOutcome = {};
           const repositories = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep);
           // The page checks are judged only in a clean proof round (never in the sandbox the agent worked in); the pictures as before.
           await saveCodingRunBrowserEvidence({
             cleanRound: () => proofRoundFor({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
               testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); } }),
-            recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+            outcome, recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
             discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
             docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
           });
+          return outcome;
         };
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
@@ -1962,6 +1965,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     // Proof and evidence (wire-proof): the checks' own test reports are read before TESTPROOF runs the original code. Only when the broker asked (its proof switch is on); informational.
     // The baseline run of a scanner on the original code (P4) takes time from the same budget the test proof below has.
     const evidenceStarted = Date.now();
+    let browserSaved: boolean | undefined;
     // REPORTS-FOLLOWUPS S2: every run on the original code first deletes the candidate's own report files (the reports the round produced were read above). The original-code round trip leaves a hidden report alone, so
     // without this a before run could meet the candidate's report on disk.
     const discardReports = async (): Promise<void> => { await discardCheckReports(readiness, canonicalRoot, repositories).catch(() => undefined); };
@@ -1976,7 +1980,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
         baseline: { runners, signal: stop.signal, budgetMs: roundBudgetMs - roundSpentMs - edgesSpentMs, originalCode: proofOriginalCode } });
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
-        await saveStageBrowserEvidence({
+        browserSaved = await saveStageBrowserEvidence({
           recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, signedIn: invocation.payload.browserEvidenceSignedIn, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
           docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
@@ -2046,6 +2050,9 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     }
     // AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): the plan's own inputs on the old and the new code, or a look at the real diff. Never a block (verification/prompt-check-step.ts).
     candidateAfter = await runPromptChecksStep({ payload: invocation.payload.promptChecks, host: dependencies.promptChecksHost, status, repositories, candidateBefore, candidateAfter, sandboxName: sandbox?.name, remainingMs: roundBudgetMs - (Date.now() - roundStarted), signal: stop.signal, artifactSink: dependencies.artifactSink, events });
+    // ONE-PROOF-PATH P1: the pack's ledger of the checks this run was sent (beside the files above, which stay for one release).
+    await saveProofPackV3(checksRunFacts({ candidateDigest: createCandidateManifest(candidateBefore).digest, entries: round.entries, stopped: stop.signal.aborted, browserSaved, payload: invocation.payload,
+      signedInRunners: [dependencies.signedInUnitRunner, dependencies.signedInRunnerFor], commandRuns: proof.reports() }), { sink: dependencies.artifactSink, progress: (message) => events.append("progress", { message }) });
     await events.append("result", {
       status: "SUCCEEDED", conversationId: invocation.payload.conversationId, workflowMode: "CHECKS", checks: compact,
       workflowCandidateRepositories: candidateBefore,
@@ -2461,7 +2468,7 @@ interface FinishImplementContext extends FinishContext {
    * TE-H1: takes the before and after pictures of the changed pages of the final candidate (only when the broker sent the recipe to this run and the feature is ready; absent otherwise). Best effort: it never throws, except for the
    * faults that must stop the task (the files could not be put back), and its time is bounded by the capture's own limits.
    */
-  captureBrowserEvidence: ((candidate: readonly CandidateRepository[]) => Promise<void>) | undefined;
+  captureBrowserEvidence: ((candidate: readonly CandidateRepository[]) => Promise<BrowserStageOutcome>) | undefined;
 }
 
 /**
@@ -2559,7 +2566,10 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
   }
   // TE-H1 browser evidence: the pictures of the final candidate, after the final checks and everything that reads the code, and before the result is sent (the broker keeps the evidence when it records the result). A failing run of the checks has
   // no evidence kept, so it is not photographed. Nothing here changes the result: a capture that fails is a progress line.
-  if (captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted) await captureBrowserEvidence(workflowCandidateRepositories);
+  const browserOutcome = captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted ? await captureBrowserEvidence(workflowCandidateRepositories) : undefined;
+  // ONE-PROOF-PATH P1: the pack's ledger of the checks this run was sent (beside the files above, which stay for one release).
+  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: invocation.payload.browserEvidencePageChecks?.map((check) => check.id) }),
+    { sink: artifactSink, progress: (message) => emit("progress", { message }) });
   const checksCandidateAtResult = readReportedChecksCandidate();
   await emit("result", {
     status: "SUCCEEDED",

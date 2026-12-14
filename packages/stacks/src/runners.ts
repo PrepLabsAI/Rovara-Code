@@ -1,0 +1,282 @@
+// The test runners a stack uses: how a command is recognised as that runner, how Rovara asks it for a structured report in the clean round (design 2.2; NEW data, no code asks yet: step P2 does), and the wording a
+// check's output is read by without a report. Recognition reads the command's own program and arguments (the DIRECT form: `uv run pytest`, `npm test` and the other wrappers are `isTestRunnerCommand`'s reading,
+// which keeps its own table until T2d; `RUNNERS_WITHOUT_ROWS` names what that reading knows and no row has).
+import {
+  ASSERTION_ERROR, ASSERTION_WORD, CANNOT_FIND_MODULE, CANNOT_IMPORT_NAME, COLLECTION_ERROR, COMPILED_MISSING_NAME_PATTERNS, COMPILER_ERROR, EXPECTED_ACTUAL, EXPECTED_TO_BE, FAILED_TO_RESOLVE, GO_BUILD_ERROR, GO_FAIL_LINE,
+  GO_UNDEFINED, GO_UNDEFINED_NAME, MISSING_MODULE_NODE, MISSING_MODULE_PYTHON, MISSING_MODULE_VITE, MODULE_NOT_FOUND, NAME_NOT_A_FUNCTION, NAME_NOT_DEFINED, NAMED_EXPORT_MISSING, NO_ATTRIBUTE, NO_EXPORTED_MEMBER,
+  NO_EXPORT_NAMED, NO_SUCH_FILE, NOT_A_FUNCTION, NOT_EXPORTED, PYTEST_ASSERT_WHERE, PYTEST_E_ASSERT, PYTEST_FAILED_ASSERTION, PYTHON_IMPORT_ERROR, PYTHON_NAME_NOT_DEFINED, REFERENCE_ERROR, SUITE_FAILED_TO_RUN,
+  SYNTAX_ERROR, TS_ERROR,
+} from "./failure-words.js";
+import type { CommandLike, FallbackWords, RunnerRow, SideFiles } from "./types.js";
+
+/** The file name of a program (`./gradlew` -> `gradlew`, `/usr/bin/python3.11` -> `python3.11`), lower case, without a Windows suffix. */
+export const programNameOf = (program: string): string => program.slice(program.lastIndexOf("/") + 1).toLowerCase().replace(/\.(?:cmd|bat|exe)$/u, "");
+
+/** The words that are neither flags nor flags' values (`--` ends the flags). */
+function positionals(args: readonly string[], valueFlags: ReadonlySet<string>): string[] {
+  const found: string[] = [];
+  let index = 0;
+  while (index < args.length) {
+    const word = args[index]!;
+    if (word === "--") { found.push(...args.slice(index + 1)); break; }
+    if (word.startsWith("-") && word !== "-") index += valueFlags.has(word) ? 2 : 1;
+    else { found.push(word); index += 1; }
+  }
+  return found;
+}
+const NONE: ReadonlySet<string> = new Set();
+const GRADLE_VALUE_FLAGS: ReadonlySet<string> = new Set(["-p", "--project-dir", "-c", "--settings-file", "-b", "--build-file", "-g", "--gradle-user-home", "-I", "--init-script", "--console", "--warning-mode", "-x", "--exclude-task", "--tests", "--include-build", "--project-cache-dir"]);
+const MAVEN_VALUE_FLAGS: ReadonlySet<string> = new Set(["-pl", "-f", "-P", "-T", "-s", "-rf", "-t", "-l", "-gs", "-b"]);
+const CARGO_VALUE_FLAGS: ReadonlySet<string> = new Set(["-Z", "--config", "--manifest-path", "-C"]);
+const GO_VALUE_FLAGS: ReadonlySet<string> = new Set(["-C"]);
+
+/** `python [flags] -m <module>` for one of `modules` (the interpreter's own flags come first; a script name ends the search). */
+function pythonModule(command: CommandLike, modules: ReadonlySet<string>): boolean {
+  if (!/^python[\d.]*$/u.test(programNameOf(command.executable))) return false;
+  const args = command.args;
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word === "-m") return modules.has(args[index + 1] ?? "");
+    if (word.startsWith("-m") && !word.startsWith("--")) return modules.has(word.slice(2));
+    if (word === "-X" || word === "-W") index += 1;
+    else if (!word.startsWith("-") || word === "-c") return false;
+  }
+  return false;
+}
+
+/** The script a package manager would run for `test` or `run <name>`, by reading the side's package.json. */
+async function packageScript(command: CommandLike, side: SideFiles): Promise<string | undefined> {
+  if (!["npm", "pnpm", "yarn", "bun"].includes(programNameOf(command.executable))) return undefined;
+  const rest = positionals(command.args, new Set(["--prefix", "-C", "--filter", "-F", "--workspace", "-w", "--cwd", "--dir", "--cache"]));
+  const name = rest[0] === "run" || rest[0] === "run-script" ? rest[1] : rest[0];
+  if (name === undefined) return undefined;
+  try {
+    const scripts = (JSON.parse(await side.read("package.json") ?? "{}") as { scripts?: Record<string, unknown> }).scripts;
+    const script = scripts?.[name];
+    return typeof script === "string" ? script : undefined;
+  } catch { return undefined; }
+}
+
+const withArgs = (command: CommandLike, extra: readonly string[]): CommandLike => ({ ...command, args: [...command.args, ...extra] });
+/** `extra` placed before the first `--`: the words after it belong to a program the tool runs (dotnet's run settings, a test binary), not to the tool. */
+const beforeDashes = (command: CommandLike, extra: readonly string[]): CommandLike => {
+  const at = command.args.indexOf("--");
+  return at < 0 ? withArgs(command, extra) : { ...command, args: [...command.args.slice(0, at), ...extra, ...command.args.slice(at)] };
+};
+/** The index of the n-th word that is neither a flag nor a flag's value, or -1. */
+function positionalIndex(args: readonly string[], valueFlags: ReadonlySet<string>, n: number): number {
+  let index = 0;
+  let seen = 0;
+  while (index < args.length) {
+    const word = args[index]!;
+    if (word === "--") return -1;
+    if (word.startsWith("-") && word !== "-") index += valueFlags.has(word) ? 2 : 1;
+    else { if (seen === n) return index; seen += 1; index += 1; }
+  }
+  return -1;
+}
+/** An npm script that is the runner and only plain words after it (`vitest run --config x`): arguments appended to a script go to the END of its line, so a script with `&&`, `|`, `;`, a redirect or a substitution would hand them to another program. */
+const PLAIN_TAIL = /^[\w\s@./=:,+-]*$/u;
+const isPlainRunnerScript = (script: string, runner: RegExp): boolean => { const found = runner.exec(script.trim()); return found !== null && PLAIN_TAIL.test(script.trim().slice(found[0].length)); };
+/** Flags of a package manager that move the script's package away from the folder the command runs in: the script read from this folder's package.json would be the wrong one. */
+const REDIRECTING_FLAGS = new Set(["--prefix", "-C", "--workspace", "-w", "--workspaces", "--filter", "-F", "--cwd", "--dir", "-r", "--recursive"]);
+const namesAny = (words: readonly string[], pattern: RegExp): boolean => words.some((word) => pattern.test(word));
+/** `npm` needs `--` before flags meant for the script; the others pass them through. */
+const forwarded = (command: CommandLike, extra: readonly string[]): CommandLike => (programNameOf(command.executable) === "npm" && !command.args.includes("--") ? withArgs(command, ["--", ...extra]) : withArgs(command, extra));
+const isPackageManager = (command: CommandLike): boolean => ["npm", "pnpm", "yarn", "bun"].includes(programNameOf(command.executable));
+const noWords: Pick<FallbackWords, "summary" | "missingName" | "loadFailure" | "assertion"> = { summary: [], missingName: [], loadFailure: [], assertion: [] };
+
+const MISSING_NAME_JS = [NAME_NOT_A_FUNCTION, NAME_NOT_DEFINED, NAMED_EXPORT_MISSING, NO_EXPORTED_MEMBER];
+const MISSING_MODULE_JS = [MISSING_MODULE_NODE, MISSING_MODULE_VITE];
+
+const PYTEST_OWN_REPORT = /^(?:--junit-?xml(?:=.*)?|no:junitxml)$/u;
+const pytestOwnsReport = (command: CommandLike): boolean => namesAny([...command.args, ...(command.env?.["PYTEST_ADDOPTS"] ?? "").split(/\s+/u)], PYTEST_OWN_REPORT);
+
+export const PYTEST: RunnerRow = {
+  id: "pytest",
+  matches: async (command) => ["pytest", "py.test"].includes(programNameOf(command.executable)) || pythonModule(command, new Set(["pytest", "py.test"])),
+  report: {
+    how: "env", read: "junit", file: "report.xml", allows: async (command) => !pytestOwnsReport(command),
+    // The proof shell already sets `PYTEST_ADDOPTS=-p no:cacheprovider` (proof-tools.ts); a variable the command sets replaces it, so this keeps that and adds the report. A command that sets its own value keeps its words and gets only the report.
+    apply: (command, nonceDir) => {
+      const own = command.env?.["PYTEST_ADDOPTS"];
+      return { ...command, env: { ...command.env, PYTEST_ADDOPTS: own === undefined || own.trim() === "" ? `--junitxml=${nonceDir}/report.xml -p no:cacheprovider` : `${own} --junitxml=${nonceDir}/report.xml` } };
+    },
+  },
+  fallback: {
+    summary: [/^(?:=+\s*)?(?:\d+ \w+(?:, )?)+ in \d+(?:\.\d+)?s\b/u],
+    missingName: [CANNOT_IMPORT_NAME, NO_ATTRIBUTE, PYTHON_NAME_NOT_DEFINED, MISSING_MODULE_PYTHON],
+    loadFailure: [PYTHON_IMPORT_ERROR, SYNTAX_ERROR, COLLECTION_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_ERROR, PYTEST_E_ASSERT, PYTEST_ASSERT_WHERE, PYTEST_FAILED_ASSERTION, ASSERTION_WORD],
+  },
+};
+
+const scriptIsVitest = (script: string | undefined): boolean => script !== undefined && /^vitest run(?:\s|$)/u.test(script.trim());
+const scriptIsJest = (script: string | undefined): boolean => script !== undefined && /^jest(?:\s|$)/u.test(script.trim());
+
+/** Whether Rovara's flags reach the runner for this command: the runner is the command, or an npm script that is the runner and plain words, in this folder's package.json, and nothing already names a report. */
+async function jsFlagsReach(command: CommandLike, side: SideFiles, runner: RegExp, ownReport: RegExp): Promise<boolean> {
+  let words = [...command.args];
+  if (isPackageManager(command)) {
+    if (command.args.some((word) => REDIRECTING_FLAGS.has(word) || word.startsWith("--workspace=") || word.startsWith("--prefix=") || word.startsWith("--filter="))) return false;
+    const script = await packageScript(command, side);
+    if (script === undefined || !isPlainRunnerScript(script, runner)) return false;
+    words = [...words, ...script.split(/\s+/u)];
+  }
+  return !namesAny(words, ownReport);
+}
+const VITEST_OWN_REPORT = /^--(?:outputFile(?:\.\w+)?(?:=.*)?|json|reporter=(?:json|junit)\b.*)$/u;
+const JEST_OWN_REPORT = /^--(?:outputFile(?:=.*)?|json|testResultsProcessor(?:=.*)?)$/u;
+const hasReporterFlag = (words: readonly string[]): boolean => words.some((word) => word === "--reporter" || word.startsWith("--reporter="));
+
+export const VITEST: RunnerRow = {
+  id: "vitest",
+  matches: async (command, side) => programNameOf(command.executable) === "vitest" || (isPackageManager(command) && scriptIsVitest(await packageScript(command, side))),
+  report: {
+    how: "args", read: "vitest-json", file: "vitest.json", allows: (command, side) => jsFlagsReach(command, side, /^vitest run(?=\s|$)/u, VITEST_OWN_REPORT),
+    // The default reporter stays unless the command names reporters of its own (then its own stay and only the JSON one is added).
+    apply: (command, nonceDir) => (isPackageManager(command) ? forwarded : beforeDashes)(command, [...(hasReporterFlag(command.args) ? [] : ["--reporter=default"]), "--reporter=json", `--outputFile.json=${nonceDir}/vitest.json`]),
+  },
+  fallback: {
+    summary: [/^\s*Tests\s+(?:\d+ failed \| )?\d+ passed\b/u],
+    missingName: [...MISSING_NAME_JS, ...MISSING_MODULE_JS],
+    loadFailure: [CANNOT_FIND_MODULE, FAILED_TO_RESOLVE, NO_EXPORT_NAMED, MODULE_NOT_FOUND, SYNTAX_ERROR, TS_ERROR, NOT_EXPORTED, NOT_A_FUNCTION, REFERENCE_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_ERROR, EXPECTED_TO_BE, ASSERTION_WORD],
+  },
+};
+
+export const JEST: RunnerRow = {
+  id: "jest",
+  matches: async (command, side) => programNameOf(command.executable) === "jest" || (isPackageManager(command) && scriptIsJest(await packageScript(command, side))),
+  report: {
+    how: "args", read: "jest-json", file: "jest.json", allows: (command, side) => jsFlagsReach(command, side, /^jest(?=\s|$)/u, JEST_OWN_REPORT),
+    apply: (command, nonceDir) => (isPackageManager(command) ? forwarded : beforeDashes)(command, ["--json", `--outputFile=${nonceDir}/jest.json`]),
+  },
+  fallback: {
+    summary: [/^\s*Tests:\s+(?:\d+ failed, )?\d+ passed\b/u],
+    missingName: [...MISSING_NAME_JS, MISSING_MODULE_NODE],
+    loadFailure: [CANNOT_FIND_MODULE, MODULE_NOT_FOUND, SYNTAX_ERROR, TS_ERROR, SUITE_FAILED_TO_RUN, NOT_A_FUNCTION, REFERENCE_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_ERROR, EXPECTED_TO_BE, ASSERTION_WORD],
+  },
+};
+
+export const GO_TEST: RunnerRow = {
+  id: "go-test",
+  matches: async (command) => programNameOf(command.executable) === "go" && positionals(command.args, GO_VALUE_FLAGS)[0] === "test",
+  report: {
+    how: "stdout_json", read: "gotest-json",
+    // `-json` goes right after `test` (not at the end, where `-args` or a package list may be, and not at `args[0]`, which `go -C dir test` has as a flag).
+    apply: (command) => {
+      const at = positionalIndex(command.args, GO_VALUE_FLAGS, 0);
+      return at < 0 || command.args.includes("-json") ? command : { ...command, args: [...command.args.slice(0, at + 1), "-json", ...command.args.slice(at + 1)] };
+    },
+  },
+  fallback: {
+    summary: [/^ok\s+\S+\s+[\d.]+s\b(?!.*no test files)/u, /^\s*--- PASS: /mu],
+    missingName: [GO_UNDEFINED_NAME],
+    loadFailure: [COMPILER_ERROR, GO_BUILD_ERROR, GO_UNDEFINED, NO_SUCH_FILE],
+    assertion: [GO_FAIL_LINE, EXPECTED_ACTUAL],
+  },
+};
+
+/** The folder Gradle always writes for the test task, read as a folder of per-test records. */
+export const GRADLE_TEST: RunnerRow = {
+  id: "gradle-test",
+  matches: async (command) => {
+    const name = programNameOf(command.executable);
+    return (/^gradle\d*$/u.test(name) || name === "gradlew") && positionals(command.args, GRADLE_VALUE_FLAGS).some((word) => /^(?:[\w.-]*:)*test$/u.test(word));
+  },
+  report: { how: "default_folder", read: "records-folder", apply: (command) => command },
+  fallback: {
+    // Gradle prints a count only when a test failed (`12 tests completed, 1 failed`); a clean run prints none, so a passing run has no summary line to read.
+    summary: [/^\d+ tests? completed, \d+ failed$/u],
+    missingName: [...COMPILED_MISSING_NAME_PATTERNS],
+    loadFailure: [COMPILER_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_ERROR, EXPECTED_ACTUAL],
+  },
+};
+
+export const MAVEN_SUREFIRE: RunnerRow = {
+  id: "maven-surefire",
+  matches: async (command) => {
+    const name = programNameOf(command.executable);
+    return ["mvn", "mvnw", "mvnd"].includes(name) && !command.args.some((word) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/u.test(word)) && positionals(command.args, MAVEN_VALUE_FLAGS).includes("test");
+  },
+  report: { how: "default_folder", read: "records-folder", apply: (command) => command },
+  fallback: {
+    summary: [/^\[INFO\] Tests run: \d+/u],
+    missingName: [...COMPILED_MISSING_NAME_PATTERNS],
+    loadFailure: [COMPILER_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_ERROR, EXPECTED_ACTUAL],
+  },
+};
+
+const cargoSubcommand = (command: CommandLike): string[] => positionals(command.args, CARGO_VALUE_FLAGS).filter((word) => !word.startsWith("+"));
+
+export const CARGO_TEST: RunnerRow = {
+  id: "cargo-test",
+  matches: async (command) => programNameOf(command.executable) === "cargo" && cargoSubcommand(command)[0] === "test",
+  // A libtest JSON report needs a nightly toolchain (`-Z unstable-options --format json`): no report on the image's stable Rust.
+  report: undefined,
+  fallback: {
+    summary: [/^test result: ok\./u],
+    missingName: [...COMPILED_MISSING_NAME_PATTERNS],
+    loadFailure: [COMPILER_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_WORD, EXPECTED_ACTUAL],
+  },
+};
+
+export const NEXTEST: RunnerRow = {
+  id: "nextest",
+  matches: async (command) => programNameOf(command.executable) === "cargo" && cargoSubcommand(command)[0] === "nextest" && cargoSubcommand(command)[1] === "run",
+  // Needs cargo-nextest in the tool store and a Rovara-owned config that defines a JUnit profile (step T5). `--profile rovara` alone would be refused ("profile not found") on a repository that has no such profile, so P2 does not add it: `allows` is false until T5.
+  report: { how: "args", read: "junit", allows: async () => false, apply: (command) => withArgs(command, ["--profile", "rovara"]) },
+  fallback: { ...noWords, missingName: [...COMPILED_MISSING_NAME_PATTERNS], loadFailure: [COMPILER_ERROR, NO_SUCH_FILE] },
+};
+
+/** A project that names a `trx` logger, or a results folder, owns its report; any other logger stays and Rovara's is added beside it. Only the words before `--` are dotnet's own. */
+const dotnetOwnsReport = (all: readonly string[]): boolean => { const at = all.indexOf("--"); const args = at < 0 ? all : all.slice(0, at); return args.some((word, index) => word === "--results-directory" || word.startsWith("--results-directory=") || /^(?:--logger|-l)=?.*trx/u.test(word) || ((word === "--logger" || word === "-l") && /trx/u.test(args[index + 1] ?? ""))); };
+
+export const DOTNET_TEST: RunnerRow = {
+  id: "dotnet-test",
+  matches: async (command) => programNameOf(command.executable) === "dotnet" && positionals(command.args, NONE)[0] === "test",
+  // One `.trx` per test project in a folder of Rovara's own (`LogFileName` would make a solution's projects write the SAME file, so only the last one would be there).
+  report: { how: "args", read: "trx", allows: async (command) => !dotnetOwnsReport(command.args), apply: (command, nonceDir) => beforeDashes(command, ["--logger", "trx", "--results-directory", nonceDir]) },
+  fallback: {
+    summary: [/\bPassed:\s+[1-9]\d*\b/u],
+    missingName: [...COMPILED_MISSING_NAME_PATTERNS],
+    loadFailure: [COMPILER_ERROR, NO_SUCH_FILE],
+    assertion: [ASSERTION_WORD, EXPECTED_ACTUAL],
+  },
+};
+
+const phpIsArtisan = (command: CommandLike): boolean => programNameOf(command.executable) === "php" && positionals(command.args, NONE)[0] === "artisan";
+
+export const PHPUNIT: RunnerRow = {
+  id: "phpunit",
+  matches: async (command) => {
+    if (programNameOf(command.executable) === "phpunit") return true;
+    if (programNameOf(command.executable) !== "php") return false;
+    const [script, next] = positionals(command.args, NONE);
+    return script !== undefined && (script.slice(script.lastIndexOf("/") + 1) === "phpunit" || (script === "artisan" && next === "test"));
+  },
+  // `php artisan test` hands its own options to PHPUnit only in some modes (`--parallel` runs another runner), so only a PHPUnit program takes the flag.
+  report: { how: "args", read: "junit", file: "r.xml", allows: async (command) => !phpIsArtisan(command) && !namesAny(command.args, /^--log-junit(?:=.*)?$/u), apply: (command, nonceDir) => beforeDashes(command, ["--log-junit", `${nonceDir}/r.xml`]) },
+  fallback: { ...noWords, summary: [/^OK \([1-9]\d* tests?\b/u], loadFailure: [NO_SUCH_FILE], assertion: [ASSERTION_WORD, EXPECTED_ACTUAL] },
+};
+
+const rspecNamesFormat = (args: readonly string[]): boolean => args.some((word) => word === "--format" || word === "-f" || word.startsWith("--format=") || /^-f\w/u.test(word));
+
+export const RSPEC: RunnerRow = {
+  id: "rspec",
+  matches: async (command) => programNameOf(command.executable) === "rspec",
+  // A formatter named on the command line REPLACES the ones in `.rspec`, so naming only `json` would silence the console: `progress` keeps a summary line (a command that names formatters keeps them and only adds `json`). Exit codes are the same.
+  report: {
+    how: "args", read: "rspec-json", file: "r.json", allows: async (command) => !namesAny(command.args, /^(?:json|--format=json|--out(?:=.*)?|-fj)$/u),
+    apply: (command, nonceDir) => beforeDashes(command, [...(rspecNamesFormat(command.args) ? [] : ["--format", "progress"]), "--format", "json", "--out", `${nonceDir}/r.json`]),
+  },
+  fallback: { ...noWords, summary: [/^[1-9]\d* examples?, /u], loadFailure: [NO_SUCH_FILE], assertion: [EXPECTED_ACTUAL] },
+};
+
+/** What `contracts/src/test-command.ts` `isTestRunnerCommand` recognises as a test run that no runner row models yet (T2d decides): runners by name, wrapper tools, and build-tool test targets. */
+export const RUNNERS_WITHOUT_ROWS: readonly string[] = ["mocha", "tox", "nox", "ctest", "python -m unittest", "node --test", "npm/pnpm/yarn/bun/composer test", "make test", "make check", "rake test", "rake spec"];

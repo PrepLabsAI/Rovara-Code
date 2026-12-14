@@ -7,9 +7,10 @@ import { workspaceKeys } from "../../core/task-flow/workspace-location.js";
 //     re-check of the same code replaces, with the documented opt-in (`overwrite: true` in `evidence-keep.ts`: one pack per task and candidate digest).
 // It is informational: a fault or a slow store only means there is no evidence for this code. It never changes a verdict and never holds a callback longer than `EVIDENCE_KEEP_MAX_MS`.
 import { scanText } from "@agentx/verifier";
-import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type BrowserEvidenceCaptured, type BrowserEvidenceNotRunReason, type ReviewBrowserEvidence, pageAssertionOutcomesOfPack, signedInRowsOfPack, type BrowserEvidenceAssertionRow, type SignedInUnitRow } from "@agentx/contracts";
+import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type BrowserEvidenceCaptured, type BrowserEvidenceNotRunReason, type ReviewBrowserEvidence, pageAssertionOutcomesOfPack, signedInRowsOfPack, type BrowserEvidenceAssertionRow, type SignedInUnitRow, type ProofLedgerRecord } from "@agentx/contracts";
 import type { TestProofActions } from "../../developer/test-proof-lines.js";
-import { keepEvidence, loadEvidencePack, policyKindsOf, loadEvidenceBaseline, loadEvidenceRead, type KeepEvidenceResult } from "../../core/proof/evidence-keep.js";
+import { keepEvidence, loadEvidencePack, policyKindsOf, loadEvidenceBaseline, loadEvidenceRead, loadProofLedger, type KeepEvidenceResult } from "../../core/proof/evidence-keep.js";
+import type { LedgerKeepInput } from "../../core/proof/proof-ledger.js";
 import type { TestEnvDeps } from "../../core/test-env/deps.js";
 import { taskBaselineOf } from "../../core/test-env/baseline-task.js";
 import { unusedEnvironmentNote } from "../../core/test-env/unused-note.js";
@@ -30,7 +31,7 @@ export const EVIDENCE_KEEP_MAX_MS = 6_000;
 
 export interface LocalEvidence {
   /** Keeps the evidence of a run whose checks were just recorded. Never throws; undefined when it could not even start. */
-  keepAfterChecks(input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason }): Promise<KeepEvidenceResult | undefined>;
+  keepAfterChecks(input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason; ledger?: LedgerKeepInput }): Promise<KeepEvidenceResult | undefined>;
   /** The pack kept for exactly this code of this task, or undefined. */
   packOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<EvidencePack | undefined>;
   /** TE-C1: the words of the baseline the checks of exactly this code were compared with, or undefined. */
@@ -45,6 +46,8 @@ export interface LocalEvidence {
   browserPicturesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofPictureInput[]>;
   /** The fixed reason the pack of exactly this code says its browser proof took no picture, or undefined (it took some, says nothing, or the pack does not read). */
   browserNotRunOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidenceNotRunReason | undefined>;
+  /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept. */
+  proofLedgerOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofLedgerRecord | undefined>;
   /** Rung 3: the signed-in units' rows (verdicts only) of exactly this code and exactly the signed-in checks with this digest, or undefined when the pack holds none for them. */
   signedInRowsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, signedInChecksDigest: string | undefined): Promise<SignedInUnitRow[] | undefined>;
   /** TE-H1 stage 3: the browser evidence of exactly this code for a REVIEW (pages with before and after taken or why not, console errors, a few masked pictures), or undefined. Read only. */
@@ -143,6 +146,8 @@ export function createLocalEvidence(options: {
           ...baselineInput(options.testEnv, task.companyId, task.project, task.taskId, () => operation.dispatch.payload["testEnvironment"]),
           // TE-H1: what this operation's browser-evidence upload held (none unless the run was asked for it and uploaded), read with the operation's own workspace and id.
           ...(browser === undefined ? {} : { browserEvidence: browser }),
+          // ONE-PROOF-PATH P1: the rows the broker knows of the plan's checks; the keeper adds the worker's pack under them and keeps the ledger beside the pack.
+          ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
         });
         const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => { late = true; resolve(undefined); }, EVIDENCE_KEEP_MAX_MS); timer.unref(); });
         return await Promise.race([run, timeout]);
@@ -176,6 +181,7 @@ export function createLocalEvidence(options: {
       const outcome = read?.status === "v2" ? browserEvidenceOutcomeOfPack(read.pack, candidateDigest) : undefined;
       return outcome !== undefined && outcome.routes.length === 0 ? outcome.notRun : undefined;
     },
+    proofLedgerOf: (task, candidateDigest) => loadProofLedger(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest),
     async signedInRowsOf(task, candidateDigest, signedInChecksDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return read?.status === "v2" ? signedInRowsOfPack(read.pack, candidateDigest, signedInChecksDigest) : undefined;

@@ -58,6 +58,15 @@ describe("the task sandbox's docker run arguments (R56)", () => {
     expect(TASK_SANDBOX_NETWORK).toBe("agentx-task");
   });
 
+  it("a clean proof round's report folder is the one mount besides the workspace and the read-only store, at its own path; no other sandbox has it (P2)", () => {
+    expect(args.filter((arg) => arg.includes("reports"))).toEqual([]);
+    const withReports = taskSandboxRunArgs({ name: "n", taskId: TASK, image: IMAGE, rootPath: "/mnt/workspace", maskedPaths: [], reportsPath: "/mnt/reports-x/r", toolStore: "/opt/tools" });
+    const volumes = withReports.flatMap((arg, at) => (withReports[at - 1] === "--volume" ? [arg] : []));
+    expect(volumes).toEqual(["/mnt/workspace:/mnt/workspace", "/mnt/reports-x/r:/mnt/reports-x/r", "/opt/tools:/opt/tools:ro"]);
+    // A path that docker could read as more options of the volume (or a relative one) is refused.
+    for (const bad of ["relative/r", "/mnt/a:ro", "/mnt/a,b", "/mnt/a\u0000b"]) expect(() => taskSandboxRunArgs({ name: "n", taskId: TASK, image: IMAGE, rootPath: "/mnt/workspace", maskedPaths: [], reportsPath: bad })).toThrow(/report folder/u);
+  });
+
   it("cap the sandbox's processes, so a fork bomb cannot starve the instance the worker shares", () => {
     expect(args[args.indexOf("--pids-limit") + 1]).toBe("4096");
   });

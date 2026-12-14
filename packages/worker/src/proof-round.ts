@@ -23,7 +23,8 @@ import type { TaskSandbox } from "./task-sandbox.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
-import { joinProofNotes, libraryNoteOf, redactText, type CheckEntry } from "@agentx/contracts";
+import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, redactText, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
+import { runWithReport, type ReportFolders } from "./verification/runner-reports.js";
 
 const run = promisify(execFile);
 
@@ -53,7 +54,7 @@ export interface ProofRoundOptions {
    */
   sealed?: boolean;
   /** A sandbox over `rootPath` (a fresh folder), started from the worker's own image on the worker's network. */
-  newSandbox(rootPath: string, purpose: "round" | "prefetch" | "install"): TaskSandbox;
+  newSandbox(rootPath: string, purpose: "round" | "prefetch" | "install", extras?: { reportsPath?: string }): TaskSandbox;
   /** A new private folder of the worker, outside the workspace (worker-scratch.ts `makeWorkerScratch`): what only the worker reads (the Git scratch, the anchor, the pristine candidate). No container mounts it. */
   scratch(prefix: string): Promise<string>;
   /**
@@ -83,16 +84,26 @@ export interface ProofRound {
   runners: CheckRunners;
   /** Plain-words facts about how the round was made (what was prefetched from a manifest, what was not prefetched, what a checkout left out). */
   notes(): string[];
+  /**
+   * P2: what the project's test runners said for each command of the round (their own structured reports, read strictly), one row for the first run of each check on each side. Only commands a runner row names are here. Nothing in the round's
+   * results changes because of them.
+   */
+  reports(): CommandRun[];
   /** Stops every container of the round and deletes its folders. Safe to call again. */
   close(): Promise<void>;
 }
 
 interface Side {
   label: "candidate" | "base";
+  /** The side as the pack names it (the original code is "with the new tests" when the change's test files were laid over it). */
+  kind: CommandRunSide;
   scratch: string;
   root: string;
   sandbox: TaskSandbox;
   runners: CheckRunners;
+  /** The folder Rovara made for this side's reports, and its own scratch (removed with the side). Absent for a side that runs no checks (a sealed round's). */
+  reports: ReportFolders | undefined;
+  reportsScratch: string | undefined;
 }
 
 /** A lockfile pointed at staged private libraries for the install, and its committed text to put back. */
@@ -302,9 +313,36 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       }
   }
 
-  /** Makes one side: clean checkout, trusted dependencies, a fresh container, the install line. Any failure removes what was made and is thrown as one sentence. */
-  async function buildSide(label: Side["label"], commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
+  /** The report folder of one side: a new folder of the round's mountable scratch (the same kind of place as the side's checkout), made before the container so it can mount it. A side that cannot have one runs without reports. */
+  async function reportFolderFor(root: string): Promise<{ scratch: string; folders: ReportFolders } | undefined> {
     let scratch: string | undefined;
+    try {
+      scratch = await (options.mountableScratch ?? options.scratch)("reports-");
+      const reportsRoot = join(scratch, "r");
+      await mkdir(reportsRoot, { recursive: true, mode: 0o755 });
+      return { scratch, folders: { rootPath: root, reportsRoot } };
+    } catch {
+      if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
+      return undefined;
+    }
+  }
+
+  /** The side's container: a "round" one (it runs checks, so it also mounts the folder for the runners' reports) or an "install" one (a sealed round only makes the folder). */
+  async function sandboxFor(root: string, buildMode: "run" | "root"): Promise<{ sandbox: TaskSandbox; reports: Awaited<ReturnType<typeof reportFolderFor>> }> {
+    if (buildMode !== "run") return { sandbox: options.newSandbox(root, "install"), reports: undefined };
+    const reports = await reportFolderFor(root);
+    try {
+      return { sandbox: options.newSandbox(root, "round", reports === undefined ? undefined : { reportsPath: reports.folders.reportsRoot }), reports };
+    } catch (error) {
+      if (reports !== undefined) await forceRemove(reports.scratch).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Makes one side: clean checkout, trusted dependencies, a fresh container, the install line. Any failure removes what was made and is thrown as one sentence. */
+  async function buildSide(label: Side["label"], kind: CommandRunSide, commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
+    let scratch: string | undefined;
+    let reportsScratch: string | undefined;
     let sandbox: TaskSandbox | undefined;
     const pointed: PointedLockfile[] = [];
     try {
@@ -320,7 +358,10 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       await stageLibraries(label, plans, root, pointed);
       await placeDependenciesOf(plans, root, signal);
       const buildMode = options.sealed === true ? "root" : mode;
-      sandbox = options.newSandbox(root, buildMode === "run" ? "round" : "install");
+      // P2: a side that runs checks also gets a folder of its own for the runners' reports (outside the checkout; the container mounts it and nothing else of the worker's). A side that cannot make it runs without (no report).
+      const made = await sandboxFor(root, buildMode);
+      sandbox = made.sandbox;
+      reportsScratch = made.reports?.scratch;
       await sandbox.start();
       const runners = createCheckRunners({ rootPath: root, sandbox });
       await installPlans(plans, runners, root, signal);
@@ -329,12 +370,13 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       pointed.length = 0;
       // A round that only needs the folder (the sealed round of a task with test services mounts it in its own check sandbox) does not keep this container: it was the one that installed.
       if (buildMode === "root") { await sandbox.dispose().catch(() => undefined); }
-      const side: Side = { label, scratch, root, sandbox, runners };
+      const side: Side = { label, kind, scratch, root, sandbox, runners, reports: made.reports?.folders, reportsScratch };
       sides.push(side);
       return side;
     } catch (error) {
       for (const entry of pointed) await writeFile(entry.path, entry.original).catch(() => undefined);
       await sandbox?.dispose().catch(() => undefined);
+      if (reportsScratch !== undefined) await forceRemove(reportsScratch).catch(() => undefined);
       if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
       throw fail(error instanceof Error ? error.message : String(error));
     }
@@ -342,7 +384,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
 
   const candidateSide = (): Promise<Side> => {
     if (candidate === undefined) {
-      candidate = buildSide("candidate", new Map(options.repositories.map((repository) => [repository.repositoryId, repository.candidateCommit])), async () => undefined);
+      candidate = buildSide("candidate", "head", new Map(options.repositories.map((repository) => [repository.repositoryId, repository.candidateCommit])), async () => undefined);
       building.push(candidate.catch(() => undefined));
     }
     return candidate;
@@ -368,6 +410,13 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     }
   };
 
+  // P2: what each runner said, one row for the first run of a check on a side (a later run of the same check is a rerun, not the check's result).
+  let currentCheck: string | undefined;
+  const reportLog: CommandRun[] = [];
+  const recordReport = (checkId: string, side: CommandRunSide, exitCode: number | null, report: CommandRun["report"]): void => {
+    if (reportLog.length >= COMMAND_RUNS_MAX || reportLog.some((row) => row.checkId === checkId && row.side === side)) return;
+    reportLog.push({ checkId, side, exitCode, report });
+  };
   const ran = (entry: CheckEntry): boolean => entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out";
   const runners: CheckRunners = {
     kind: "sandbox",
@@ -380,10 +429,21 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     },
     /** CLEAN-PROOF-2: the container the next command runs in (the side's, made now if it is not yet): what the general fakes' network is joined to. */
     async sandboxName() { refuseWhenSealed(); return (await sideFor()).sandbox.name; },
+    /** The check the next command belongs to (the pack names a report by it). */
+    beginCheck(checkId) { currentCheck = checkId; },
     async runProjectCommand(command, signal, session) {
       refuseWhenSealed();
       const side = await sideFor();
-      return quarantined(side, () => side.runners.runProjectCommand(command, signal, session));
+      // The id belongs to this one command: a command run later without `beginCheck` (a rerun) is not attributed to it.
+      const checkId = currentCheck;
+      currentCheck = undefined;
+      return quarantined(side, async () => {
+        if (side.reports === undefined) return side.runners.runProjectCommand(command, signal, session);
+        // P2: the project's own test runner is asked for a structured report (never a different result: `runner-reports.ts`).
+        const reported = await runWithReport({ command, folders: side.reports, run: (made) => side.runners.runProjectCommand(made, signal, session) });
+        if (reported.report !== undefined && checkId !== undefined) recordReport(checkId, side.kind, reported.result.exitCode, reported.report);
+        return reported.result;
+      });
     },
     async runAgentCommand(replay, timeoutMs, signal) {
       refuseWhenSealed();
@@ -394,12 +454,12 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     originalCode: (repositories: readonly OriginalCodeRepository[]): OriginalCode => ({
       async run<T>(work: () => Promise<T>): Promise<T> {
         // The previous original-code side stays until now so its reports can be read; its container ended with its work.
-        if (baseSide !== undefined) { const old = baseSide; baseSide = undefined; sides.splice(sides.indexOf(old), 1); await forceRemove(old.scratch).catch(() => undefined); }
+        if (baseSide !== undefined) { const old = baseSide; baseSide = undefined; sides.splice(sides.indexOf(old), 1); await forceRemove(old.scratch).catch(() => undefined); if (old.reportsScratch !== undefined) await forceRemove(old.reportsScratch).catch(() => undefined); }
         const commits = new Map(options.repositories.map((repository) => {
           const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));
           return [repository.repositoryId, named?.commit ?? repository.baseCommit ?? repository.candidateCommit] as const;
         }));
-        const baseBuild = buildSide("base", commits, async (made) => {
+        const baseBuild = buildSide("base", repositories.some((entry) => (entry.overlay?.length ?? 0) > 0) ? "base_with_new_tests" : "base_control", commits, async (made) => {
           const from = await pristineCandidate();
           for (const repository of options.repositories) {
             const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));
@@ -427,12 +487,14 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     runners,
     async sealedRoot() { return (await sideFor()).root; },
     notes: () => [...notes],
+    reports: () => [...reportLog],
     async close() {
       closing.abort();
       await Promise.allSettled(building);
       const all = sides.splice(0);
       for (const side of all) await side.sandbox.dispose().catch(() => undefined);
       for (const side of all) await forceRemove(side.scratch).catch(() => undefined);
+      for (const side of all) if (side.reportsScratch !== undefined) await forceRemove(side.reportsScratch).catch(() => undefined);
       if (gitScratch !== undefined) await forceRemove(await gitScratch.catch(() => "/nonexistent-rovara")).catch(() => undefined);
       if (pristine !== undefined) await forceRemove(dirname(await pristine.catch(() => "/nonexistent-rovara/ws"))).catch(() => undefined);
     },

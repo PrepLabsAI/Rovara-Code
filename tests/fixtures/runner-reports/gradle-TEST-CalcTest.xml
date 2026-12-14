@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.CalcTest" tests="3" skipped="1" failures="1" errors="0" timestamp="2026-12-13T10:00:00" hostname="build-host" time="0.012">
+  <properties/>
+  <testcase name="adds()" classname="com.example.CalcTest" time="0.004"/>
+  <testcase name="subtracts()" classname="com.example.CalcTest" time="0.003">
+    <failure message="org.opentest4j.AssertionFailedError: expected: &lt;2&gt; but was: &lt;1&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;2&gt; but was: &lt;1&gt;
+	at com.example.CalcTest.subtracts(CalcTest.java:14)
+</failure>
+  </testcase>
+  <testcase name="notYet()" classname="com.example.CalcTest" time="0.0">
+    <skipped/>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,18 @@
+{"Time":"2026-12-13T10:00:00.100Z","Action":"start","Package":"example.com/app"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"run","Package":"example.com/app","Test":"TestAdd"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"pass","Package":"example.com/app","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"run","Package":"example.com/app","Test":"TestSub"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestSub","Output":"=== RUN   TestSub\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestSub","Output":"    calc_test.go:12: got 1, want 2\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestSub","Output":"--- FAIL: TestSub (0.00s)\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"fail","Package":"example.com/app","Test":"TestSub","Elapsed":0}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"run","Package":"example.com/app","Test":"TestSkip"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestSkip","Output":"=== RUN   TestSkip\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestSkip","Output":"    calc_test.go:20: not today\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Test":"TestSkip","Output":"--- SKIP: TestSkip (0.00s)\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"skip","Package":"example.com/app","Test":"TestSkip","Elapsed":0}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Output":"FAIL\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"output","Package":"example.com/app","Output":"FAIL\texample.com/app\t0.003s\n"}
+{"Time":"2026-12-13T10:00:00.100Z","Action":"fail","Package":"example.com/app","Elapsed":0.003}

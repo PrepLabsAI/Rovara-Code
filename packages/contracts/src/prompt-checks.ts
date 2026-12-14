@@ -12,6 +12,7 @@
 import { z } from "zod";
 import { modelBelongsToFamily, VENDOR_FAMILIES, type VendorFamily } from "./vendor-family.js";
 import { PROMPT_CHANGE_KINDS, type PromptChangeKind } from "./prompt-change.js";
+import { LEDGER_VERDICT_WORDS, type LedgerVerdictReason } from "./proof-ledger.js";
 
 /** The worker feature that takes `promptChecks` in a CHECKS run. */
 export const PROMPT_CHECKS_FEATURE = "task.promptChecks.v1" as const;
@@ -359,11 +360,13 @@ export const PROMPT_PROOF_REASONS = [
   "changed_as_required", "candidate_failed", "already_true_before", "unsteady_before", "unsteady_after", "changed_prompt_not_used", "guard_broke", "not_compared", "not_run", "not_the_approved_checks",
 ] as const;
 /** A run that could not happen says why in the run's own fixed reason (no key, the provider down, ...), so the note beside a proven requirement is the real one. */
-export type PromptProofReason = (typeof PROMPT_PROOF_REASONS)[number] | PromptNotRunReason;
+export type PromptProofReason = (typeof PROMPT_PROOF_REASONS)[number] | PromptNotRunReason | LedgerVerdictReason;
 
 /** The fixed sentences, in the same register as the page-check ones. */
 export const PROMPT_PROOF_WORDS: Readonly<Record<PromptProofReason, string>> = Object.freeze({
   ...PROMPT_NOT_RUN_WORDS,
+  // P1: a planned check no run took, with the ledger's reason (`proof-ledger.ts`).
+  ...LEDGER_VERDICT_WORDS,
   changed_as_required: "Old and new prompt run on the same inputs: old failed, new passed",
   candidate_failed: "AI behaviour check: it fails on the change",
   already_true_before: "Not proven: the old prompt already did this",
