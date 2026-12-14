@@ -729,6 +729,8 @@ async function runTask(
   let reportedChecksCandidate: CandidateRepository[] | undefined;
   // Beta 1211: the build's own "fail before, pass after" comparison, saved beside the check report it belongs to (`test-proof.json`) so the broker's proof table can read which check failed on the original code.
   let buildTestProof: TestProof | undefined;
+  /** Why the last clean re-run of the passing test checks did not give the comparison (undefined: it did, or none ran); kept in the proof pack's `round.cleanRerunNote`. */
+  let cleanRerunNote: string | undefined;
   let candidateCheckDrift = false;
   // The first round's report when the extra try was given (Ruling N).
   let firstRoundChecks: CheckReport | undefined;
@@ -794,6 +796,7 @@ async function runTask(
       onTurn: () => { reportedChecks = undefined; buildTestProof = undefined; },
       onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
       onProof: (proof) => { buildTestProof = proof; },
+      onCleanFallback: (note) => { cleanRerunNote = note; },
       // CLEAN BUILD PROOF: only where the coding run's reports are asked for at all (one check root in the agent's sandbox), and never with a test seam that injects the original code; the round is refused for the same reasons a CHECKS stage's is.
       cleanRound: workspaceReports === undefined || dependencies.testProofOriginalCode !== undefined ? undefined
         : cleanRoundMakerOf({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
@@ -1666,7 +1669,7 @@ async function runTask(
       taskResult = await finishImplement({
         readReportedChecksCandidate: () => reportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks,
         verificationStop, conversationId, registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies,
-        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText), captureBrowserEvidence,
+        workflowDependencyProgressEvents, mutationResult: autoMutation.resultFor, testChangeReasons: statedReasonsOf(finalText), setupFilesKept: setupFilesKeptOf(finalText), disputedChecks: statedDisputesOf(finalText), captureBrowserEvidence, cleanRerunNote,
       });
       outcome = "SUCCEEDED";
       }
@@ -2486,6 +2489,8 @@ interface FinishImplementContext extends FinishContext {
    * faults that must stop the task (the files could not be put back), and its time is bounded by the capture's own limits.
    */
   captureBrowserEvidence: ((candidate: readonly CandidateRepository[]) => Promise<BrowserStageOutcome>) | undefined;
+  /** Why the build step's clean re-run did not give the comparison (the proof pack's `round.cleanRerunNote`); undefined when it did or did not run. */
+  cleanRerunNote?: string | undefined;
 }
 
 /**
@@ -2496,7 +2501,7 @@ interface FinishImplementContext extends FinishContext {
 async function finishImplement(stage: FinishImplementContext): Promise<TaskInvocationResult> {
   const {
     readReportedChecksCandidate, invocation, dependencies, canonicalRoot, manifest, emit, artifactSink, publishEvidence, publishChecks, verificationStop, conversationId,
-    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks, captureBrowserEvidence,
+    registered, candidateSweep, before, fileChanges, completedRetainedPrefix, knowledgeStep, finalChecks, findings, workflowDependencies, workflowDependencyProgressEvents, mutationResult, testChangeReasons, setupFilesKept, disputedChecks, captureBrowserEvidence, cleanRerunNote,
   } = stage;
   // Only this ending's value: runTask's error path builds its own (UNKNOWN) one.
   let workflowDependenciesResult: WorkflowDependencyResult | undefined;
@@ -2585,7 +2590,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
   // no evidence kept, so it is not photographed. Nothing here changes the result: a capture that fails is a progress line.
   const browserOutcome = captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted ? await captureBrowserEvidence(workflowCandidateRepositories) : undefined;
   // ONE-PROOF-PATH P1: the pack's ledger of the checks this run was sent (beside the files above, which stay for one release).
-  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: invocation.payload.browserEvidencePageChecks?.map((check) => check.id) }),
+  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: invocation.payload.browserEvidencePageChecks?.map((check) => check.id), cleanRerunNote }),
     { sink: artifactSink, progress: (message) => emit("progress", { message }) });
   const checksCandidateAtResult = readReportedChecksCandidate();
   await emit("result", {
@@ -2778,6 +2783,8 @@ function newTestsOption(
     manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners; workspaceReports: WorkspaceReports | undefined;
     testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
     toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void; onProof: (proof: TestProof) => void;
+    /** Why a clean re-run did not give the comparison, or undefined when it did (kept for the proof pack). */
+    onCleanFallback?: ((note: string | undefined) => void) | undefined;
     /** CLEAN BUILD PROOF: makes the proof round the comparison runs the passing test checks in, or says why not (verification/clean-build-proof.ts). Absent: the agent's sandbox only. */
     cleanRound?: CleanRoundMaker | undefined;
   },
@@ -2804,7 +2811,7 @@ function newTestsOption(
         runners: runnersWith(workspaceReports, checkRunners), rootPath: root,
         originalCode: markedOriginalCode(workspaceReports, beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); })),
         ...headReportsOf(workspaceReports),
-        ...(stage.cleanRound === undefined ? {} : { clean: { makeRound: stage.cleanRound, onNote: stage.onNote } }),
+        ...(stage.cleanRound === undefined ? {} : { clean: { makeRound: stage.cleanRound, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
       }),
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,

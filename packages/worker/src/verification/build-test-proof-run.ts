@@ -36,10 +36,17 @@ export interface NewTestsComparisonDependencies {
    * CLEAN BUILD PROOF (clean-build-proof.ts): the proof round of this run, when it can make one. The passing test checks are run again in it and the comparison is made with its runners and TRUSTED reports; where it cannot, the comparison
    * below runs in the agent's sandbox as before and `onNote` says why. Absent: the agent's sandbox only.
    */
-  clean?: { makeRound: CleanRoundMaker; onNote?: (message: string) => void; capMs?: number; minBudgetMs?: number };
+  clean?: {
+    makeRound: CleanRoundMaker; onNote?: (message: string) => void; capMs?: number; minBudgetMs?: number;
+    /** Called after each clean attempt: with the words of why it did not give the comparison (the reason and the round's notes, redacted and bounded), or undefined when it did. The proof pack keeps the last one (`round.cleanRerunNote`). */
+    onFallback?: (note: string | undefined) => void;
+  };
   /** Tests supply a fake. */
   runProof?: typeof runTestProof;
 }
+
+/** The most the proof pack keeps of why a clean re-run did not give the comparison (`round.cleanRerunNote`). */
+export const CLEAN_RERUN_NOTE_MAX = 600;
 
 /**
  * CLEAN BUILD PROOF: the comparison on a clean proof round; undefined when it goes on in the agent's sandbox (the reason is said on the timeline); "none" when a check failed on the clean copy and the clean comparison could not finish, so no
@@ -53,13 +60,22 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
   if (outcome.kind === "proof") {
     for (const note of outcome.notes) clean.onNote?.(note);
     clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
+    clean.onFallback?.(undefined);
     return { kind: "compared", proof: outcome.proof };
   }
   if (outcome.kind === "no_comparison") {
-    clean.onNote?.(`A test check that passed in the agent's own workspace failed on a clean copy of the code, and Rovara could not finish comparing the new tests with the original code there (${outcome.reason}), so it did not compare them.`);
+    const said = `A test check that passed in the agent's own workspace failed on a clean copy of the code, and Rovara could not finish comparing the new tests with the original code there (${outcome.reason}), so it did not compare them.`;
+    clean.onNote?.(said);
+    clean.onFallback?.(said.slice(0, CLEAN_RERUN_NOTE_MAX));
     return "none";
   }
-  if (outcome.reason !== undefined) clean.onNote?.(`Rovara could not compare the new tests with the original code on a clean copy (${outcome.reason}), so it compared them in the agent's own workspace. The per-test result may be less detailed.`);
+  if (outcome.reason !== undefined) {
+    // The reason (which step failed, and why) and the round's notes stay: on the timeline and in the proof pack, so a "did not run" can be named afterwards.
+    const said = `Rovara could not compare the new tests with the original code on a clean copy (${outcome.reason}), so it compared them in the agent's own workspace. The per-test result may be less detailed.`;
+    clean.onNote?.(said);
+    for (const note of outcome.notes ?? []) clean.onNote?.(note);
+    clean.onFallback?.([said, ...(outcome.notes ?? [])].join(" ").slice(0, CLEAN_RERUN_NOTE_MAX));
+  } else clean.onFallback?.(undefined);
   return undefined;
 }
 

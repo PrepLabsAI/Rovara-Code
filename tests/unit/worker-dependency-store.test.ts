@@ -78,6 +78,19 @@ describe("the dependency plan and its cache key", () => {
     expect(planned.plans[0]!.install.map((step) => [step.executable, ...step.args])).toEqual([["npm", "ci", "--offline", "--no-audit", "--no-fund"]]);
   });
 
+  // RERUN diagnosis 14 Dec (W5): `npm ci` refuses a repository with no lockfile, so the clean round's install line read "did not run" for every unpinned npm project.
+  it("the npm install line follows the lockfile: `npm ci --offline` with one, `npm install --offline` without", async () => {
+    const lines = (planned: Awaited<ReturnType<typeof plans>>): string[][] => planned.plans[0]!.install.map((command) => [command.executable, ...command.args]);
+    await put("package.json", '{"name":"x"}');
+    const unpinned = await plans();
+    expect(unpinned.plans[0]).toMatchObject({ ecosystem: "npm", pinned: false });
+    expect(lines(unpinned)).toEqual([["npm", "install", "--offline", "--no-package-lock", "--no-audit", "--no-fund"]]);
+    await put("package-lock.json", '{"lockfileVersion":3}');
+    const pinned = await plans();
+    expect(pinned.plans[0]).toMatchObject({ ecosystem: "npm", pinned: true });
+    expect(lines(pinned)).toEqual([["npm", "ci", "--offline", "--no-audit", "--no-fund"]]);
+  });
+
   it("one Node package manager per repository, the others named", async () => {
     await put("package.json", "{}");
     await put("package-lock.json", "{}");
@@ -246,6 +259,23 @@ describe("the dependency plan and its cache key", () => {
 
 describe("the store: a miss prefetches once, a hit does not, and nothing but the data is kept", () => {
   const DATA = { "npm/_cacache/index-v5/aa": "entry", "npm/_cacache/content-v2/sha512/bb": "tarball" };
+
+  it("the \"installing now from\" note names the lockfile the key was made from, not another key file (a pin file such as .nvmrc, .python-version)", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    await put(".nvmrc", "22\n");
+    const plan = (await plans()).plans[0]!;
+    expect(plan.files.map((file) => file.path)).toEqual([".nvmrc", "package-lock.json", "package.json"]);
+    const said: string[] = [];
+    await ensureDependencies(store, plan, prefetch(DATA), options((message) => said.push(message)));
+    expect(said[0]).toContain("installing them now from package-lock.json in a clean container");
+    // Without a lockfile the note says the manifest.
+    await rm(join(checkout, "package-lock.json"));
+    const unpinned = (await plans()).plans[0]!;
+    const unpinnedSaid: string[] = [];
+    await ensureDependencies(store, unpinned, prefetch(DATA), options((message) => unpinnedSaid.push(message)));
+    expect(unpinnedSaid[0]).toContain("installing them now from the manifest in a clean container");
+  });
 
   it("a miss says in words that it is installing, prefetches, keeps the data with a marker, and the second round is a hit", async () => {
     await put("package.json", "{}");

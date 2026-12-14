@@ -138,6 +138,22 @@ export const ciCountsAsPassing = (ci: MergeTrackingItem["ci"], mode: ProjectCiMo
 export const noCiSettled = (item: Pick<MergeTrackingItem, "ci" | "checksEverSeen">): boolean => item.ci === "none" && !item.checksEverSeen;
 
 /**
+ * Whether the row already settled "no CI" for THIS head: it said `none`, nothing has ever reported on the pull request, and the head is the one the row was read for. Such an answer is kept (`readCi`) by a read that shows no check of the
+ * customer's, so Rovara's own Check, or a read that only says "the head may define checks", never turns a ready card back into "waiting on CI".
+ */
+export function settledNoCiOf(item: Pick<MergeTrackingItem, "headSha" | "ci" | "checksEverSeen"> | undefined, head: string): boolean {
+  return item?.ci === "none" && item.checksEverSeen !== true && item.headSha === head;
+}
+
+/**
+ * The status to read CI from when the row already settled "no CI" for this head: a read with no check of the customer's (Rovara's own Check was taken out before this) no longer says "the head may define checks" (the workflow files could
+ * not be read, or a Check stood for them), so the settled answer stands. A check that is not Rovara's, a required or marked check, a new head, or a pull request that had checks before reads as it did (`readCi`).
+ */
+export function statusKeepingSettledNoCi(status: ChangeRequestStatus, settled: boolean): ChangeRequestStatus {
+  return settled && status.checks.length === 0 && status.headDefinesChecks ? { ...status, headDefinesChecks: false } : status;
+}
+
+/**
  * Whether a pull request is ready for a person to merge, from what tracking read (the one reading: the attention reader, the session summary and the task standing say "ready to merge" by it). Passing CI, or a repository
  * with no CI at all in every mode (owner 2026-12-12: Rovara's own checks and reviews are what there is) where those passed on this head (`ownChecks`): CI that is failing, pending, required-but-missing or unreadable never is.
  */
@@ -320,6 +336,9 @@ function ciClockOf(input: { lastRovaraPushAt: number | undefined; now: number; h
   return { start: firstSeen, mark: { missingSince: firstSeen } };
 }
 
+/** When a pending read with no check is looked at again: the end of the no-CI wait while it is still running (`settleEnds`), else one wait from now, so a row never has no time set. */
+const recheckOfPending = (now: number, settleEnds: number | undefined): number => (settleEnds !== undefined && settleEnds > now ? settleEnds : now + NO_CI_GRACE_MS);
+
 /**
  * What the head's checks say. The checks that count are the base branch's required ones when it has any, else all of them (`ciBasis`). A required check that has not
  * reported is pending, not passing. "No CI" (`none`) is read only when nothing has ever reported on the pull request, Rovara's push is a full sweep interval old and
@@ -357,7 +376,8 @@ export function readCi(status: ChangeRequestStatus, input: { checksEverSeen: boo
       if (missingAt <= input.now) return { ci: "required_missing", ciBasis, failingChecks: [], failingDetails: [], missingChecks: missingNames(required), ...missingMark };
       return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: missingAt, ...missingMark };
     }
-    return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], ...(nothingToWait && settleEnds > input.now ? { recheckAt: settleEnds } : {}), ...missingMark };
+    // Every pending read names a time to look again: the end of the no-CI wait while that runs, else one wait from now, so the row is fresh again in a few minutes and never joins the overdue queue with no time set.
+    return { ci: "pending", ciBasis, failingChecks: [], failingDetails: [], recheckAt: recheckOfPending(input.now, nothingToWait ? settleEnds : undefined), ...missingMark };
   }
   // A check counts when the host says the target requires it for this change request, or when a protection rule names it (the name is the fallback when `isRequired` says nothing).
   const counted = ciBasis === "required" ? status.checks.filter((check) => check.required || required.some((entry) => meets(entry, check)) || isMarkedCheck(check)) : status.checks;
@@ -506,7 +526,9 @@ export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingI
     : prior?.lastRovaraPushAt === undefined ? undefined : Date.parse(prior.lastRovaraPushAt);
   const checksEverSeen = prior?.checksEverSeen === true || status.checks.length > 0;
   // The wait for unreadable checks is kept on the row, for this head only: a new head's checks are a new read.
-  const ci = readCi(status, { checksEverSeen, lastRovaraPushAt, now, unreadableSince: unreadableSinceOf(prior, status.headRevision), headByRovara, missingSince: missingSinceOf(prior, status.headRevision), ...(input.marked === undefined ? {} : { marked: input.marked }) });
+  // The row already said "no CI" for this very head and nothing has ever reported on the pull request: that answer stays (`readCi`) until a check of the customer's, a new head or a required check says otherwise.
+  const settledNone = settledNoCiOf(prior, status.headRevision);
+  const ci = readCi(statusKeepingSettledNoCi(status, settledNone), { checksEverSeen, lastRovaraPushAt, now, unreadableSince: unreadableSinceOf(prior, status.headRevision), headByRovara, missingSince: missingSinceOf(prior, status.headRevision), ...(input.marked === undefined ? {} : { marked: input.marked }) });
   const today = new Date(now).toISOString().slice(0, 10);
   const reAsked = (prior?.review === "changes_requested" || prior?.review === "approved") && input.reviews.review === "requested";
   return {
