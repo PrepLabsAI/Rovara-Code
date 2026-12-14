@@ -68,8 +68,9 @@ describe("the task list's front door: 30 open tasks", () => {
     expect(rowsOf(noMoney).every((row) => row["view"] !== undefined && row["standing"] !== undefined)).toBe(true);
     expect(rowsOf(withMoney).some((row) => row["money"] !== undefined || row["runLimitUsd"] !== undefined)).toBe(true);
     expect(rowsOf(noMoney).some((row) => row["money"] !== undefined || row["costUsd"] !== undefined || row["runLimitUsd"] !== undefined)).toBe(false);
-    // The pin: reads a row (both tables), without the cost: 10.5 here (a ledger of three model calls; on beta each ledger is hundreds of entries read 200 a query, so the cost is the bulk of a row there), against 17.5 with it.
-    expect(noMoney.reads / ROWS, JSON.stringify(noMoney.shapes, null, 1)).toBeLessThanOrEqual(11);
+    // The pin: reads a row (both tables), without the cost: 12.5 here (a ledger of three model calls; on beta each ledger is hundreds of entries read 200 a query, so the cost is the bulk of a row there). Every read is counted,
+    // also those the request memo's client sends on (review 12-13: the memo's wrapper had kept the table's `send` from before this counter stood in, so its reads were neither counted nor delayed).
+    expect(noMoney.reads / ROWS, JSON.stringify(noMoney.shapes, null, 1)).toBeLessThanOrEqual(13);
     expect(noMoney.reads, `with ${JSON.stringify(withMoney.byTable)}, without ${JSON.stringify(noMoney.byTable)}`).toBeLessThan(withMoney.reads * 0.65);
     // The person's membership is read a few times for the request, never once for each check of each row.
     expect(noMoney.shapes["GetCommand signin COMPANY_MEMBER## | COMPANY"] ?? 0, JSON.stringify(noMoney.shapes)).toBeLessThanOrEqual(4);

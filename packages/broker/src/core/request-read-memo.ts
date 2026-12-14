@@ -105,7 +105,8 @@ export interface CommandSender { send(command: never, options?: never): Promise<
 export function memoizingClient(client: CommandSender, classify: (command: unknown) => ClientCommandKind): { send(command: unknown, options?: unknown): Promise<unknown> } {
   const existing = wrappers.get(client);
   if (existing !== undefined) return existing;
-  const send = client.send.bind(client) as (command: unknown, options?: unknown) => Promise<unknown>;
+  // The client's own `send` is looked up at each command, never kept from the moment of wrapping: whatever stands in for it later (a test's spy that makes one read fail, an instrumented client) is what the wrapper sends through.
+  const send = (command: unknown, options?: unknown): Promise<unknown> => client.send(command as never, options as never);
   const wrapped = {
     send: (command: unknown, options?: unknown): Promise<unknown> => {
       if (scope.getStore() === undefined) return send(command, options);
