@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { AGENTX_NAME_PATTERN, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { AGENTX_NAME_PATTERN, RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { HostedAnswersWiring } from "./answer-routes.js";
-import { RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput } from "../core/answers/recording.js";
 import { AnswerModelRefused, type AnswerModel, type AnswerModelReply } from "../core/answers/ports.js";
 import { createStartSuggestRate } from "../core/answers/start-suggest-rate.js";
 
