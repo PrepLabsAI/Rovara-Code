@@ -67,7 +67,7 @@ import { createTaskActions, type TaskActions } from "../core/task-flow/task-acti
 import type { ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
+import { acceptedFindingsOf, approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
@@ -759,9 +759,11 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const flow = target.runtime.flow.deps;
   const risk = served.view.status === "needs_you" ? await target.mergeRisk?.(who.membership, who.caller, record).catch(() => undefined) : undefined;
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, record).catch(() => undefined))?.noCi === true;
+  // K4: the findings accepted for this code ride on the merge card, so the person merging sees them even when someone else accepted them. A read that fails leaves them out.
+  const acceptedFindings = acceptedFindingsOf(await overridesOf(flow.store, record.taskId).catch(() => []), record.workflow?.candidate?.digest);
   // A task with no proof record at all is asked the same tick (`NO_PROOF_RECORD_STANDING`); a record that could not be read now is not "no record" (the merge refuses it as unreadable).
   const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
-  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
 }
 
 /**

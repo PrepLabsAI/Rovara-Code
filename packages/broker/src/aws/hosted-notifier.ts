@@ -86,7 +86,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
     },
     // The overrides recorded for the task ("Approved anyway by <name>: <reason>", "Hold released by <name>: <reason>"): the thread says each once, as its own message.
     async overrides(taskId) {
-      return (await overridesOf(store, taskId)).map((row) => ({ id: `${row.kind}-${row.requestId}`, line: row.kind === "plan_check" ? approvedAnywayLine(row.name, row.reason) : holdReleasedLine(row.name, row.reason) }));
+      return (await overridesOf(store, taskId)).filter((row) => row.kind === "plan_check" || row.kind === "login_bypass").map((row) => ({ id: `${row.kind}-${row.requestId}`, line: row.kind === "plan_check" ? approvedAnywayLine(row.name, row.reason) : holdReleasedLine(row.name, row.reason) }));
     },
     // The notes kept on the task for a person: the asker's reminder to the admins (`task.remind-admins`) and an admin's stop of the owner's task, each told once.
     async notes(taskId) {
