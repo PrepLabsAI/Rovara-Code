@@ -41,21 +41,26 @@ function browserReasonOf(facts: ProofPackFacts): CouldntRunReason | undefined {
   return undefined;
 }
 
+/** One row for a check of `kind`: ran when there is no reason, could not run with it otherwise. */
+const rowOf = (checkId: string, kind: "page_check" | "signed_in_check" | "prompt_check", reason: CouldntRunReason | undefined): LedgerRow =>
+  reason === undefined ? { checkId, kind, status: "ran" } : { checkId, kind, status: "couldnt_run", reason };
+
+/** The rows of the browser and AI behaviour checks this run was sent. */
+function sentCheckRowsOf(facts: ProofPackFacts): LedgerRow[] {
+  const browserReason = browserReasonOf(facts);
+  const pageReason = browserReason ?? (facts.browser.pageChecksJudged === false ? "round_not_clean" : undefined);
+  const signedInReason = browserReason ?? (facts.signedIn?.runnerAvailable === true ? undefined : "worker_cannot_run");
+  const promptReason = facts.promptChecks?.attempted === true ? undefined : facts.stopped ? "stopped" : "worker_cannot_run";
+  return [
+    ...(facts.pageChecks ?? []).map((id) => rowOf(id, "page_check", pageReason)),
+    ...(facts.signedIn?.checks ?? []).map((id) => rowOf(id, "signed_in_check", signedInReason)),
+    ...(facts.promptChecks?.checks ?? []).map((id) => rowOf(id, "prompt_check", promptReason)),
+  ];
+}
+
 /** The pack for a run. Pure. The kind of a command row is the worker's best knowledge (`verified_command`); the broker re-kinds it from the task's policy when it keeps the ledger. */
 export function buildProofPackV3(facts: ProofPackFacts): ProofPackV3 {
-  const rows: LedgerRow[] = facts.checks.filter((entry) => entry.source === "project").map((entry) => commandRowOf(entry, facts.stopped));
-  const browserReason = browserReasonOf(facts);
-  for (const id of facts.pageChecks ?? []) {
-    const reason: CouldntRunReason | undefined = browserReason ?? (facts.browser.pageChecksJudged === false ? "round_not_clean" : undefined);
-    rows.push(reason === undefined ? { checkId: id, kind: "page_check", status: "ran" } : { checkId: id, kind: "page_check", status: "couldnt_run", reason });
-  }
-  for (const id of facts.signedIn?.checks ?? []) {
-    const reason: CouldntRunReason | undefined = browserReason ?? (facts.signedIn?.runnerAvailable === true ? undefined : "worker_cannot_run");
-    rows.push(reason === undefined ? { checkId: id, kind: "signed_in_check", status: "ran" } : { checkId: id, kind: "signed_in_check", status: "couldnt_run", reason });
-  }
-  for (const id of facts.promptChecks?.checks ?? []) {
-    rows.push(facts.promptChecks?.attempted === true ? { checkId: id, kind: "prompt_check", status: "ran" } : { checkId: id, kind: "prompt_check", status: "couldnt_run", reason: facts.stopped ? "stopped" : "worker_cannot_run" });
-  }
+  const rows: LedgerRow[] = [...facts.checks.filter((entry) => entry.source === "project").map((entry) => commandRowOf(entry, facts.stopped)), ...sentCheckRowsOf(facts)];
   const counts = rows.flatMap((row) => (row.testsRan === undefined ? [] : [row.testsRan]));
   return {
     schemaVersion: PROOF_PACK_SCHEMA_VERSION,
