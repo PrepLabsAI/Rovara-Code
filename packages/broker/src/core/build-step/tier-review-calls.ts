@@ -6,7 +6,7 @@
 // and no system text is added.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { ModelIdentifier, ModelSelection } from "@agentx/contracts";
+import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, reviewGateFor, type GateJob, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt, type TierReviewer } from "../decisions/tier-reviewer.js";
 import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -207,6 +207,17 @@ export interface GrownReviewResult {
   capLimit?: CapLimit | undefined;
   /** What each review said, when it ran: a review that completed with nothing to fix is not paid for again on the same head when the other one did not complete. */
   roles?: Partial<Record<GrownReviewRole, { completed: boolean; mustFix: number }>> | undefined;
+  /** The words of the findings that must be fixed (at most `GROWTH_FINDINGS_ITEMS_MAX` per review, each redacted and cut), kept so the task page can list what to fix. Absent on a review kept before the words were. */
+  items?: ReadonlyArray<{ role: GrownReviewRole; text: string }> | undefined;
+}
+
+/** The words of one review's must-fix findings as they are kept: one plain line each (secrets redacted, control characters and runs of space made one space), cut at the bound; at most `GROWTH_FINDINGS_ITEMS_MAX`. */
+export function mustFixItemsOf(role: GrownReviewRole, findings: ReadonlyArray<{ text: string; mustFix: boolean }>): Array<{ role: GrownReviewRole; text: string }> {
+  return findings.filter((finding) => finding.mustFix).flatMap((finding) => {
+    const flat = redactText(finding.text).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
+    const chars = [...flat];
+    return flat === "" ? [] : [{ role, text: chars.length <= GROWTH_FINDING_TEXT_MAX ? flat : `${chars.slice(0, GROWTH_FINDING_TEXT_MAX - 1).join("").trimEnd()}\u2026` }];
+  }).slice(0, GROWTH_FINDINGS_ITEMS_MAX);
 }
 
 /** The failures that end a round at once: the task's limit and the call count are not a reviewer outage, and asking the other review would only meet the same refusal. */
@@ -229,7 +240,18 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
   if (!Array.isArray(findings) || findings.some((finding) => finding === null || typeof finding !== "object" || typeof (finding as { text?: unknown }).text !== "string" || typeof (finding as { mustFix?: unknown }).mustFix !== "boolean")) {
     return { completed: false, findings: 0, mustFix: 0, failure: "malformed" };
   }
-  return { completed: true, findings: findings.length, mustFix: findings.filter((finding) => (finding as { mustFix: boolean }).mustFix).length };
+  return { completed: true, findings: findings.length, mustFix: findings.filter((finding) => (finding as { mustFix: boolean }).mustFix).length, items: mustFixItemsOf(role, findings as Array<{ text: string; mustFix: boolean }>) };
+}
+
+/**
+ * No silent weak gate (owner decision 2026-12-06), for the grown tier's reviews too: a review by a model that is not rated "full" for its job gives notes only. Its findings are still counted and shown, but none of them
+ * must be fixed, so they never hold the merge or put "the reviews found problems" on the card; the normal review step reads the same rule (`reviewGateOfReport`), so the pull request and the card tell the same story.
+ * A model that is not known (the install's own call with no choice) keeps what the reviewer said.
+ */
+export function asGatedReview(result: GrownReviewResult, model: ModelSelection | undefined, job: GateJob): GrownReviewResult {
+  if (model === undefined || !result.completed || result.mustFix === 0 || reviewGateFor({ provider: model.provider, modelId: model.modelId }, job) === undefined) return result;
+  // The words of the findings to fix (#2179) go with the count: a note-only review lists nothing to fix.
+  return { ...result, mustFix: 0, ...(result.items === undefined ? {} : { items: [] }) };
 }
 
 /**
@@ -239,12 +261,14 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
 async function roleReview(input: Parameters<typeof runGrownReviews>[0], role: GrownReviewRole, called: { any: boolean }): Promise<GrownReviewResult | undefined> {
   if (input.passed?.includes(role) === true) return { completed: true, findings: 0, mustFix: 0 };
   const kept = await input.keep?.get(role);
-  if (kept !== undefined) return kept;
+  if (kept !== undefined) return asGatedReview(kept, input.model.model, role);
   if (called.any && input.canStart?.() === false) return undefined;
   called.any = true;
   const done = await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!(role, prompt));
-  await input.keep?.put(role, done);
-  return done;
+  // Kept as the gate reads it, as the round's own row is: the task page lists the kept words of each role's row (`keptReviewItems`), and a notes-only review has nothing to fix there, even beside another review's real findings.
+  const gated = asGatedReview(done, input.model.model, role);
+  await input.keep?.put(role, gated);
+  return gated;
 }
 
 /** The reviews of a grown tier (code and security) on exactly the patch given (the gate's read at the current head). Both must complete; what cannot be put to them does not complete. */
@@ -274,6 +298,7 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
   const capLimit = results.find((result) => result.capLimit !== undefined)?.capLimit;
   return {
     completed: failures.length === 0, findings: results.reduce((sum, result) => sum + result.findings, 0), mustFix: results.reduce((sum, result) => sum + result.mustFix, 0),
+    items: results.flatMap((result) => result.items ?? []),
     ...(failures.length === 0 ? {} : { failure: failures.join(", ") }), ...(capLimit === undefined ? {} : { capLimit }), roles,
   };
 }
@@ -282,5 +307,5 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
 export async function runCodeReview(input: { call: TierReviewCall; model: CheckingModel; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string) => Promise<TierMeterAnswer> }): Promise<GrownReviewResult> {
   if (input.model.refused !== undefined) return { completed: false, findings: 0, mustFix: 0, failure: "refused" };
   if (input.patchText.trim() === "" || input.patchText.length > REVIEW_PATCH_MAX_CHARS) return { completed: false, findings: 0, mustFix: 0, failure: input.patchText.trim() === "" ? "empty" : "too_large" };
-  return oneReview(input.call, input.model.model, "code_review", grownReviewPrompt("code_review", "standard", input.files, input.patchText).replace("now needs standard checks", "is small"), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!("code_review", prompt));
+  return asGatedReview(await oneReview(input.call, input.model.model, "code_review", grownReviewPrompt("code_review", "standard", input.files, input.patchText).replace("now needs standard checks", "is small"), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!("code_review", prompt)), input.model.model, "code_review");
 }

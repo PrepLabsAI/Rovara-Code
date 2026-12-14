@@ -63,9 +63,22 @@ export function dryRunTries(command: { executable: string; args: readonly string
  * Which of a saved plan's proposed checks the planning worker tries: none (undefined) when it proposes none, or when the install is still pending and none is Rovara's built-in file check; only the built-in file checks
  * (`builtinOnly`) while the install is pending (any other check could read as broken or failing on a clone with no dependencies); otherwise every check `dryRunTries` allows.
  */
-export function planDryRunScope(checks: readonly ProposedCheckToTry[], installPending: boolean): { builtinOnly?: true } | undefined {
+export function planDryRunScope(checks: readonly ProposedCheckToTry[], installPending: boolean, options: { probes?: boolean } = {}): { builtinOnly?: true } | undefined {
   if (!installPending) return checks.length > 0 ? {} : undefined;
-  return checks.some((check) => dryRunTries(check.command, { builtinOnly: true })) ? { builtinOnly: true } : undefined;
+  // A Python command's program is looked for in the task image whatever the install says (it does not depend on it): only that, so the file checks stay the only ones tried.
+  return checks.some((check) => dryRunTries(check.command, { builtinOnly: true }) || (options.probes === true && pythonProgramOf(check.command) !== undefined)) ? { builtinOnly: true } : undefined;
+}
+
+/** The programs a planned Python check starts with: the interpreter, or the environment tool that runs the project's tests (`uv run pytest`, `poetry run pytest`). The image has `python3` only; a bare `python` is run as it (`pythonProgramOf`). */
+const PYTHON_PROGRAM = /^(?:python(?:3(?:\.\d{1,2})?)?|uv|poetry)$/u;
+
+/**
+ * A planned check that starts with a Python program, directly (no shell, no path): the program whose presence in the task image the dry run can answer. Otherwise undefined. A bare `python` is looked for as `python3`: that is what the check
+ * runners start for it when the folder has no project environment (verification/project-python.ts), so an image with only `python3` runs it.
+ */
+export function pythonProgramOf(command: { executable: string }): string | undefined {
+  if (!PYTHON_PROGRAM.test(command.executable)) return undefined;
+  return command.executable === "python" ? "python3" : command.executable;
 }
 
 const GREP_PROGRAMS = new Set(["grep", "egrep", "fgrep"]);
@@ -149,6 +162,12 @@ export interface PlanDryRunInput {
    * adds can change what it finds, so its "failed" on the unchanged code is the record that lets reading a file prove a requirement about its text.
    */
   builtinOnly?: boolean;
+  /**
+   * PYTHON PROGRAM CHECK (fix 5, 14 Dec retest, R2: `python: not found`): the image a planned Python check will really run in (the task sandbox's). A proposed check that starts with a Python program (`python`, `python3`, `python3.N`, `uv`, `poetry`) is not run
+   * (its dependencies are not installed in the base export), but `<program> --version` is, in a container of this image started like every other check; a program the image does not have reads "broken" (`check-broken-on-base`, so the plan is revised and the
+   * owner is told), never a silent "couldn't run" after approval. A program it has, or any other answer, says nothing ("not-checked"). Absent: no such look, as before.
+   */
+  probeImage?: string | undefined;
   /** Test seams. */
   config?: { executorImage: string; runRoot: string };
   runId?: () => string;
@@ -181,15 +200,34 @@ export async function runPlanDryRun(input: PlanDryRunInput): Promise<PlanDryRunR
   }
 }
 
+/** Whether the image is on this host. Throws the operation's own cancellation when it was stopped meanwhile. */
+async function sandboxImagePresent(docker: DockerCli, image: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const inspected = await docker.run(["image", "inspect", image], { signal, timeoutMs: PREFLIGHT_TIMEOUT_MS });
+    if (signal.aborted) throw cancelled(signal);
+    return inspected.code === 0;
+  } catch {
+    if (signal.aborted) throw cancelled(signal);
+    return false;
+  }
+}
+
+/** Per check: whether it is run on the base export (`tried`), or only its Python program is looked for in the task image (`probed`). */
+function triedAndProbed(input: PlanDryRunInput): { tried: boolean[]; probed: boolean[] } {
+  const tried = input.checks.map((check) => dryRunTries(check.command, { builtinOnly: input.builtinOnly === true }));
+  const probed = input.checks.map((check, index) => !tried[index] && input.probeImage !== undefined && pythonProgramOf(check.command) !== undefined);
+  return { tried, probed };
+}
+
 async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<PlanDryRunReport> {
   if (input.signal.aborted) throw cancelled(input.signal);
   if (input.checks.length === 0) return unavailable(planSha256, "internal-error");
-  const tried = input.checks.map((check) => dryRunTries(check.command, { builtinOnly: input.builtinOnly === true }));
+  const { tried, probed } = triedAndProbed(input);
   const now = input.now ?? Date.now;
   const startedAt = now();
   const budgetMs = input.totalBudgetMs ?? PLAN_DRY_RUN_TOTAL_BUDGET_MS;
   // Nothing to try (every check needs dependencies or tools the sandbox lacks): say so without needing a sandbox at all.
-  if (!tried.some(Boolean)) {
+  if (!tried.some(Boolean) && !probed.some(Boolean)) {
     return { schemaVersion: PLAN_DRY_RUN_SCHEMA_VERSION, status: "COMPLETE", planSha256, totalMs: 0,
       checks: input.checks.map((check) => ({ commandSha256: planDryRunCommandSha256(check.command), class: "not-checked" as const, durationMs: 0 })) };
   }
@@ -204,14 +242,7 @@ async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<Pl
   }
   const docker = input.docker ?? createProcessDockerCli();
   // One look at the sandbox before anything runs: a missing Docker binary reads as exit 127 and a missing image as 125, which must never be taken for the checks being broken.
-  try {
-    const inspected = await docker.run(["image", "inspect", config.executorImage], { signal: input.signal, timeoutMs: PREFLIGHT_TIMEOUT_MS });
-    if (input.signal.aborted) throw cancelled(input.signal);
-    if (inspected.code !== 0) return unavailable(planSha256, "sandbox-unavailable");
-  } catch {
-    if (input.signal.aborted) throw cancelled(input.signal);
-    return unavailable(planSha256, "sandbox-unavailable");
-  }
+  if (!await sandboxImagePresent(docker, config.executorImage, input.signal)) return unavailable(planSha256, "sandbox-unavailable");
   const runId = input.runId?.() ?? `pdr-${randomUUID()}`;
   // A sibling of the application runs' folder: the worker and the Docker host share it at the same path.
   const runDirectory = join(dirname(config.runRoot), "plan-dry-runs", runId);
@@ -235,7 +266,7 @@ async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<Pl
       const commandSha256 = planDryRunCommandSha256(check.command);
       const result = (cls: PlanDryRunClass, durationMs = 0) => { checks.push({ commandSha256, class: cls, durationMs: Math.max(0, Math.round(durationMs)) }); };
       if (input.signal.aborted) throw cancelled(input.signal);
-      if (!tried[index]) { result("not-checked"); continue; }
+      if (!tried[index]) { result(probed[index] ? await probeOne({ docker, image: input.probeImage!, runId, index, source, repositoryPath: input.repositoryPath, check, timeoutMs: Math.min(PROBE_TIMEOUT_MS, Math.max(0, budgetMs - (now() - startedAt))), signal: input.signal, now }) : "not-checked"); continue; }
       const remaining = budgetMs - (now() - startedAt);
       if (sandboxFailed || remaining < 1_000) { result("not-run"); continue; }
       const ownMs = Math.min(check.command.timeoutSeconds, MAX_CHECK_SECONDS) * 1_000;
@@ -279,6 +310,30 @@ async function operandMissingOnBase(source: string, base: string, executable: st
     if (await lstat(target).then(() => false, () => true)) return true;
   }
   return false;
+}
+
+const PROBE_TIMEOUT_MS = 20_000;
+
+/**
+ * `<program> --version` in a throwaway container of the task image, started as a check is (no network, no capabilities, read-only). "broken" only when Docker could not find or start the program (exit 126 or 127); every other answer (it ran,
+ * the image is not on this host, a timeout, a stop) says nothing about the plan, so it is "not-checked": the probe can add a finding but never a pass, a failure or a block.
+ */
+async function probeOne(input: { docker: DockerCli; image: string; runId: string; index: number; source: string; repositoryPath: string; check: ProposedCheckToTry; timeoutMs: number; signal: AbortSignal; now: () => number }): Promise<PlanDryRunClass> {
+  if (input.timeoutMs < 1_000) return "not-checked";
+  const { cwd } = input.check.command;
+  const inside = cwd === input.repositoryPath ? "" : cwd.startsWith(`${input.repositoryPath}/`) ? cwd.slice(input.repositoryPath.length + 1) : undefined;
+  if (inside === undefined || !SAFE_PATH.test(cwd) || cwd.split("/").includes("..")) return "not-checked";
+  const name = `rovara-plan-probe-${input.runId}-${input.index}`;
+  const dockerArgs = planDryRunSandboxArgs({ name, runId: input.runId, createdAt: input.now(), image: input.image, source: input.source, repositoryPath: input.repositoryPath, cwd, executable: pythonProgramOf(input.check.command)!, args: ["--version"] });
+  try {
+    const result = await input.docker.run(dockerArgs, { signal: input.signal, timeoutMs: input.timeoutMs });
+    if (result.code === 124 || result.code === 130) await input.docker.run(["rm", "-f", name], { signal: new AbortController().signal, timeoutMs: REMOVE_TIMEOUT_MS }).catch(() => undefined);
+    if (input.signal.aborted) throw cancelled(input.signal);
+    return result.code === 126 || result.code === 127 ? "broken" : "not-checked";
+  } catch {
+    if (input.signal.aborted) throw cancelled(input.signal);
+    return "not-checked";
+  }
 }
 
 /** One check in a throwaway container. Everything the command prints is dropped here. */

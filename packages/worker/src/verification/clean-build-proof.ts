@@ -1,0 +1,159 @@
+// CLEAN BUILD PROOF (fix 3 of the 14 Dec retest diagnosis, REGRESSION-DIAGNOSIS.md): the build step's "fails without the change" comparison on TRUSTED reports.
+//
+// The coding run's own comparison (build-test-proof-run.ts) runs in the agent's sandbox. Its reports can only be read as the agent's (`untrustedReports`: per-test granularity on the candidate's side, a weakening flag, and nothing credited on the original
+// code's side), so on a normal task the requirement table had no per-test proof and one shared review verdict. Here, once the checks have passed on the candidate, the passing checks that run the change's tests are run AGAIN in a proof round (proof-round.ts:
+// a fresh container over a clean checkout of the exact candidate commit, trusted dependencies, the agent's processes stopped), and the same comparison is made with that round's runners and its structured reports (`round.runners`,
+// `round.reports()`), exactly as the CHECKS stage does it (run-task.ts, `runTestProofStep`). The clean round's reports are Rovara's own, so they are passed WITHOUT `untrustedReports`.
+//
+// ONLY WHAT PROVES REQUIREMENTS: the checks run again are the ones `runTestProof` runs on the original code (passed, and a test run of the changed tests); lint, build and other checks are not run twice. ONE ROUND per comparison, and a TIME CAP for all
+// of it (the round's checkout and install included).
+//
+// FALLBACK: whenever the clean path cannot give an answer at least as good as today's, the caller runs the comparison on the agent's sandbox as before, and the reason is recorded (the task's timeline). That is: no round could be made (no sandbox
+// image, a dev container, an unsupported stack, an install that failed), a check that passed in the workspace did not pass on the clean copy, the time cap ran out, or the original code could not be shown on a clean copy.
+// What never changes: a report the AGENT could have written is never trusted (that path keeps `untrustedReports`), and a failed or unconfirmed run never upgrades a verdict.
+import { redactText, type CheckEntry, type TestProof } from "@agentx/contracts";
+import type { ProofRound } from "../proof-round.js";
+import type { CandidateRepositoryIdentity } from "./candidate.js";
+import { runChecks, withCheckIds, type CheckPlan } from "./checks.js";
+import { isWorkspaceUnsafe } from "./original-code.js";
+import { runTestProof, testChecksToRerun, type TestProofRepository } from "./test-proof.js";
+
+/** The longest the whole clean attempt may take (making the round, the checks run again, and the comparison). */
+export const CLEAN_BUILD_PROOF_CAP_MS = 12 * 60_000;
+/** Less than this left of the check round's budget: no clean attempt (the comparison runs as before). */
+export const CLEAN_BUILD_PROOF_MIN_BUDGET_MS = 3 * 60_000;
+/** The share of the attempt's time the checks' re-run may take; the comparison gets the rest. */
+const RERUN_SHARE = 0.4;
+
+/** The round (or the reason there is none): `proofRoundOrReason` of the worker, given the committed candidate. */
+export type CleanRoundMaker = (candidate: readonly CandidateRepositoryIdentity[]) => { round: Pick<ProofRound, "runners" | "reports" | "notes" | "close"> } | { reason: string };
+
+export type CleanBuildOutcome =
+  | { kind: "proof"; proof: TestProof; notes: string[] }
+  /** The comparison goes on in the agent's sandbox. `reason` is undefined when there was nothing to run again (nothing to say). */
+  | { kind: "fallback"; reason: string | undefined }
+  /** A check failed on the clean copy (`failedOnCleanCopy`) and the clean comparison did not finish: no comparison at all, never the agent's sandbox (which could prove what the clean copy did not pass). */
+  | { kind: "no_comparison"; reason: string };
+
+export interface CleanBuildProofInput {
+  makeRound: CleanRoundMaker;
+  plan: CheckPlan;
+  /** The entries of the round on the candidate that just passed (in the agent's sandbox). */
+  entries: readonly CheckEntry[];
+  repositories: readonly TestProofRepository[];
+  candidate: readonly CandidateRepositoryIdentity[];
+  candidateDigest: string;
+  rootPath: string;
+  signal: AbortSignal;
+  budgetMs: number;
+  capMs?: number | undefined;
+  /** Test seam: the least time worth a clean attempt. Default `CLEAN_BUILD_PROOF_MIN_BUDGET_MS`. */
+  minBudgetMs?: number | undefined;
+  /** Test seam. */
+  runProof?: typeof runTestProof;
+}
+
+/** One reason, as words for the timeline: redacted, one line, cut. */
+const oneLine = (text: string): string => redactText(text).replace(/\s+/gu, " ").trim().replace(/[.;]+$/u, "").slice(0, 220);
+
+const fallback = (reason: string | undefined): CleanBuildOutcome => ({ kind: "fallback", reason: reason === undefined ? undefined : oneLine(reason) });
+
+/** What decides whether a clean attempt is worth making: the checks to run again, or the reason there is no attempt (undefined: nothing to run, nothing to say). */
+async function planOfAttempt(input: CleanBuildProofInput): Promise<{ indexes: number[]; capMs: number } | { reason: string | undefined }> {
+  let indexes: number[];
+  try {
+    indexes = await testChecksToRerun({ plan: input.plan, newEntries: input.entries, repositories: input.repositories });
+  } catch {
+    return { reason: "the changed tests could not be read" };
+  }
+  // Nothing to prove on a clean copy (no changed test, no passing test check): the comparison says so itself.
+  if (indexes.length === 0) return { reason: undefined };
+  const capMs = Math.min(input.capMs ?? CLEAN_BUILD_PROOF_CAP_MS, input.budgetMs);
+  return capMs < (input.minBudgetMs ?? CLEAN_BUILD_PROOF_MIN_BUDGET_MS) ? { reason: "not enough time was left in the checks' budget" } : { indexes, capMs };
+}
+
+/** The round, or the reason it could not be made (a maker that throws is a reason too). */
+function roundOf(input: CleanBuildProofInput): { round: Pick<ProofRound, "runners" | "reports" | "notes" | "close"> } | { reason: string } {
+  try {
+    return input.makeRound(input.candidate);
+  } catch (error) {
+    return { reason: `the round could not be made (${error instanceof Error ? error.message : "unknown error"})` };
+  }
+}
+
+export async function cleanBuildProof(input: CleanBuildProofInput): Promise<CleanBuildOutcome> {
+  const planned = await planOfAttempt(input);
+  if ("reason" in planned) return fallback(planned.reason);
+  const made = roundOf(input);
+  if ("reason" in made) return fallback(made.reason);
+  const { round } = made;
+  const { capMs } = planned;
+  const limit = new AbortController();
+  const stop = (): void => limit.abort();
+  input.signal.addEventListener("abort", stop, { once: true });
+  if (input.signal.aborted) stop();
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => { limit.abort(); resolve("timeout"); }, capMs); });
+  const seen = { failedClean: false };
+  const attempt = attemptOn(round, input, planned.indexes, limit.signal, capMs, seen);
+  // Once a check has failed on the clean copy, an attempt that ends without an answer is no comparison, never a fallback.
+  const unanswered = (reason: string): CleanBuildOutcome => (seen.failedClean ? { kind: "no_comparison", reason: oneLine(reason) } : fallback(reason));
+  try {
+    const raced = await Promise.race([attempt, timedOut]);
+    return raced === "timeout" ? unanswered(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`) : raced;
+  } catch (error) {
+    if (isWorkspaceUnsafe(error)) throw error;
+    return unanswered(error instanceof Error ? error.message : "the round failed");
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    input.signal.removeEventListener("abort", stop);
+    limit.abort();
+    // The round's containers and folders go whatever happened; a late result of the abandoned attempt is dropped.
+    await round.close().catch(() => undefined);
+    await attempt.catch(() => undefined);
+  }
+}
+
+/**
+ * A check run again that FAILED on the clean copy of the exact commit: it ran to an end and exited non-zero, its program was there (not 126 or 127, which a clean round with an incomplete install gives), and the worker did not refuse it. That is
+ * the answer for this check, not a reason to fall back: in the agent's sandbox something outside the commit (an uncommitted or ignored file, a package installed by hand) made it pass, and a comparison there could read "fails without the
+ * change" for code the pull request does not hold (a FALSE PROVEN). The comparison goes on in the clean round with this entry, which `runTestProof` reads as `not_passed_on_new`.
+ */
+export const failedOnCleanCopy = (entry: CheckEntry): boolean =>
+  entry.after === "failed" && typeof entry.exitCode === "number" && entry.exitCode !== 126 && entry.exitCode !== 127 && entry.toolchainRefused === undefined;
+
+/** Why the checks run again did not all pass on the clean copy, in words; undefined when they all did, or when every one that did not pass failed there (`failedOnCleanCopy`). */
+function notPassedWords(entries: readonly CheckEntry[], wanted: number): string | undefined {
+  const broken = entries.find((entry) => entry.after !== "passed" && !failedOnCleanCopy(entry));
+  if (broken === undefined) return entries.length === wanted ? undefined : "a check did not run";
+  const how = broken.after === "failed" ? "failed" : broken.after === "timed_out" ? "timed out" : "did not run";
+  return `the check "${oneLine(broken.label).slice(0, 80)}" did not pass on a clean copy (it ${how})`;
+}
+
+async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes">, input: CleanBuildProofInput, indexes: readonly number[], signal: AbortSignal, capMs: number, seen: { failedClean: boolean }): Promise<CleanBuildOutcome> {
+  const started = Date.now();
+  const commands = input.plan.readiness ?? [];
+  const ids = indexes.map((index) => `readiness:${String(index)}`);
+  const subPlan: CheckPlan = { source: "project", readiness: indexes.map((index) => commands[index]!), projectBefore: indexes.map(() => "unknown" as const) };
+  // The passing test checks, again, on the clean copy. `withCheckIds` makes the round's report rows name the check they really are.
+  const ran = await runChecks(subPlan, withCheckIds(round.runners, ids), { budgetMs: Math.max(0, Math.round(capMs * RERUN_SHARE)), signal });
+  if (signal.aborted || ran.stopped) return fallback("it was stopped");
+  const notPassed = notPassedWords(ran.entries, indexes.length);
+  if (notPassed !== undefined) return fallback(notPassed);
+  seen.failedClean = ran.entries.some(failedOnCleanCopy);
+  // The checks that were run again take the clean copy's entry (a failure there included: it is never proof); every other check keeps the entry the agent's sandbox gave it.
+  const entries = input.entries.map((entry) => { const at = ids.indexOf(entry.id); return at < 0 ? entry : { ...ran.entries[at]!, id: entry.id }; });
+  const proof = await (input.runProof ?? runTestProof)({
+    plan: input.plan, newEntries: entries, runners: round.runners, repositories: input.repositories, candidateDigest: input.candidateDigest, rootPath: input.rootPath, signal,
+    budgetMs: Math.max(0, capMs - (Date.now() - started)),
+    ...(round.runners.originalCode === undefined ? {} : { originalCode: round.runners.originalCode }),
+    // The clean round's reports are Rovara's own: trusted, never `untrustedReports`.
+    headReports: round.reports(),
+  });
+  // The original code could not be shown on a clean copy (a private package, an install that failed): the comparison in the agent's sandbox still can, so the answer is never worse than before.
+  if (proof.status === "not_checked" && proof.note === "original_code_unavailable") {
+    const reason = "the original code could not be shown on a clean copy";
+    return seen.failedClean ? { kind: "no_comparison", reason } : fallback(reason);
+  }
+  return { kind: "proof", proof, notes: round.notes() };
+}

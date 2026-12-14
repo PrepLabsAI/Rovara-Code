@@ -927,7 +927,7 @@ async function readBudgetRefusal(response: Response, scope: ModelBudgetScope | u
 const figuresOf = (figures: TaskFiguresRead | undefined, error: unknown): TaskFiguresRead | undefined => {
   if (figures !== undefined) return figures;
   const stop = error instanceof ModelBudgetExhaustedError ? error.stop : undefined;
-  return stop?.spentMicros === undefined || stop.limitMicros === undefined ? undefined : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros };
+  return stop?.spentMicros === undefined || stop.limitMicros === undefined ? undefined : { spentMicros: stop.spentMicros, limitMicros: stop.limitMicros, ...(stop.nextMicros === undefined ? {} : { nextMicros: stop.nextMicros }) };
 };
 /** By how much the stopped call passed its limit: what the gateway said, else what the budget error being reported already carries. */
 const overOf = (over: number | undefined, error: unknown): number | undefined => over ?? (error instanceof ModelBudgetExhaustedError ? error.stop.overMicros : undefined);

@@ -4,8 +4,9 @@
 //
 // What the run did NOT prove stays missing and is listed as "Not checked" (P5). N3: a Get ready run also STARTS the app on its clean copy (worker `environment-run-app.ts`) and reports the start, the port, the ready path and the 2xx
 // status in the row's `app`; that is what makes Run-the-app verified. A row with no `app` (the start was not tried, did not answer, or the run was an older worker) leaves it missing with its fix.
-// M6a: Test is verified only when the run's baseline was STORED (core/test-env/setup-baseline.ts, the trusted writer): then its count is the real number of tests and `baselineRef` names where the baseline is kept. A test
-// check that ran with no stored baseline (no report that could be believed, a refused run) is not verified: it says so and its fix is to run Get ready again.
+// M6a: a stored baseline (core/test-env/setup-baseline.ts, the trusted writer) gives Test its real number of tests and `baselineRef` names where the baseline is kept. TODAY-SPEED 1214: a test check that PASSED on a clean copy with
+// no baseline stored (a project whose test command writes no report that could be counted, or a refused baseline) is verified too, with no count and no reference (the profile builder's `testCapability`): nothing failed, so nothing
+// is excused. A check that failed or ran out of time with no baseline, or a row that is not a clean copy, is not verified: it says so and its fix is to run Get ready again.
 import { boundedReader, detectAppStart, detectDependenciesGuarded, gradleMajorOf, profileProject, type Detection, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
 import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
@@ -42,7 +43,7 @@ const stepOf = (check: ProfileRow["checks"][number] | undefined, evidence: Capab
 
 /**
  * The Test step the run proved. A stored baseline means the suite ran and its tests were counted, so old failures are told apart: Test is proven even when some of those tests fail. Without one it is never proven from the exit
- * code alone (`tests` 0, no `baselineRef`: the profile reads that as "the failing tests were not saved").
+ * code alone (`tests` 0, no `baselineRef`: the profile builder verifies that only for a passing check on a clean copy, as "ran clean, not counted"; any other run reads as "the failing tests were not saved").
  */
 function testProofOf(test: ProfileRow["checks"][number] | undefined, evidence: CapabilityEvidence, baseline: SetupBaselineOutcome | undefined): UnitRun["test"] {
   if (test?.result === undefined) return undefined;

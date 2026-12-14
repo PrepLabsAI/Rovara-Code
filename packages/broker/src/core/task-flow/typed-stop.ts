@@ -10,14 +10,14 @@ export const stopOfBody = (body: Record<string, unknown>): { stop?: Stop } => {
 };
 
 /** The stop an operation ends with: the worker's own, else the cap the broker stopped it at (a run stopped for money has no worker's word when its worker was lost). */
-export const stopOfEnd = (reported: Stop | undefined, operation: { stopReason?: string | undefined; stopSpentMicros?: number | undefined; stopLimitMicros?: number | undefined }): Stop | undefined =>
+export const stopOfEnd = (reported: Stop | undefined, operation: { stopReason?: string | undefined; stopSpentMicros?: number | undefined; stopLimitMicros?: number | undefined; stopNextMicros?: number | undefined }): Stop | undefined =>
   reported ?? (isSpendStopCode(operation.stopReason) ? spendStopOf(operation.stopReason, figuresOf(operation)) : undefined);
 
 /** The stop recorded on an ended operation (`stopLimit`), as a field to spread into what the handlers of its end are given. */
-export const recordedStopOf = (operation: { stopLimit?: string | undefined; stopOverMicros?: number | undefined; stopSpentMicros?: number | undefined; stopLimitMicros?: number | undefined }): { stop?: Stop } => {
-  const stop = readStop({ limit: operation.stopLimit, overMicros: operation.stopOverMicros, spentMicros: operation.stopSpentMicros, limitMicros: operation.stopLimitMicros });
+export const recordedStopOf = (operation: { stopLimit?: string | undefined; stopOverMicros?: number | undefined; stopSpentMicros?: number | undefined; stopLimitMicros?: number | undefined; stopNextMicros?: number | undefined }): { stop?: Stop } => {
+  const stop = readStop({ limit: operation.stopLimit, overMicros: operation.stopOverMicros, spentMicros: operation.stopSpentMicros, limitMicros: operation.stopLimitMicros, nextMicros: operation.stopNextMicros });
   return stop === undefined || operation.stopLimit === undefined ? {} : { stop };
 };
 
 /** The write that keeps an end's stop on the operation (`stopLimit`, beside `stopReason`); none when there is no stop. */
-export const stopOps = (stop: Stop | undefined): Array<ReturnType<typeof change.set>> => (stop === undefined ? [] : [change.set("stopLimit", stop.limit), ...(stop.overMicros === undefined ? [] : [change.set("stopOverMicros", stop.overMicros)]), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? [] : [change.set("stopSpentMicros", stop.spentMicros), change.set("stopLimitMicros", stop.limitMicros)])]);
+export const stopOps = (stop: Stop | undefined): Array<ReturnType<typeof change.set>> => (stop === undefined ? [] : [change.set("stopLimit", stop.limit), ...(stop.overMicros === undefined ? [] : [change.set("stopOverMicros", stop.overMicros)]), ...(stop.spentMicros === undefined || stop.limitMicros === undefined ? [] : [change.set("stopSpentMicros", stop.spentMicros), change.set("stopLimitMicros", stop.limitMicros), ...(stop.nextMicros === undefined ? [] : [change.set("stopNextMicros", stop.nextMicros)])])]);

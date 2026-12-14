@@ -127,6 +127,6 @@ describe("table 1 vs proof-tools.ts: which data folders a clean proof home links
     const home = join(root, SANDBOX_CACHE_DIRECTORY, PROOF_HOME_DIRECTORY);
     const linked = (path: string): boolean => { try { return lstatSync(join(home, path)).isSymbolicLink() || readdirSync(join(home, path)).includes("marker"); } catch { return false; } };
     expect(allData.filter(linked).sort()).toEqual(["cargo/git/db", "cargo/registry/cache", "cargo/registry/index", "gradle/caches/modules-2"]);
-    expect(allData).toHaveLength(10);
+    expect(allData).toHaveLength(12);
   });
 });

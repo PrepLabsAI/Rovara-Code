@@ -57,7 +57,7 @@ const ASK_TTL_SECONDS = ASK_RETENTION_DAYS * 86_400;
 export interface AskAnswerer {
   /** Whether a model is set up now. Absent: always (a failure then ends the Ask `failed`). Asked at submit, so an install with no model says so before anything is spent. */
   available?(): Promise<boolean>;
-  answer(input: { context: string; question: string; maxOutputTokens: number; signal: AbortSignal; taskId: string }): Promise<{ text: string; model: string; usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; provider: string; modelId: string } | undefined }>;
+  answer(input: { context: string; question: string; maxOutputTokens: number; signal: AbortSignal; taskId: string; /** Who asked, the task's project and this Ask's id: a hosted answerer reserves and meters its call by them (the company pays; never a Rovara key). Absent from an older caller. */ personId?: string | undefined; project?: string | undefined; askId?: string | undefined }): Promise<{ text: string; model: string; usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; provider: string; modelId: string } | undefined }>;
 }
 
 export interface AskDependencies extends AskLoadDeps {
@@ -79,6 +79,13 @@ export interface AskDependencies extends AskLoadDeps {
   authorize?: ((principal: Principal, session: AgentSessionRecord) => boolean | Promise<boolean>) | undefined;
   /** Keys the hash that recognises the same question again (at least 16 bytes: the broker's signing key). */
   questionHashKey: string | Uint8Array;
+  /**
+   * Hosted Code runs in a function that stops once it has answered, so a turn started after the response may never finish. With this set, `submit` runs the turn to its end before it answers (the Ask is then `answered` or `failed`, never
+   * `queued`), and the model call is given `turnTimeoutMs` (kept under the function's own limit). Absent: the turn runs on after `submit` answers `queued`, as on a laptop.
+   */
+  inline?: { turnTimeoutMs: number } | undefined;
+  /** What an Ask says when no model is set up (the laptop's words say "this computer"); absent: `ASK_NOT_SET_UP_TEXT`. */
+  notSetUpText?: string | undefined;
   now?: () => Date;
   log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
@@ -107,7 +114,7 @@ const causeOf = (error: unknown): string | undefined => {
   return typeof reason === "string" && /^[a-z0-9_]{1,40}$/u.test(reason) ? reason : undefined;
 };
 /** Failures that are Rovara's own (not the asker's and not the provider's): the Ask did not run, so it does not use up a rate slot. */
-const OWN_FAILURES: ReadonlySet<string> = new Set(["access_lost", "no_answerer", "no_context", "no_model", "provider_not_set_up", "no_credential", "sign_in_failed", "request_not_allowed"]);
+const OWN_FAILURES: ReadonlySet<string> = new Set(["access_lost", "no_answerer", "no_context", "no_model", "provider_not_set_up", "no_credential", "sign_in_failed", "request_not_allowed", "not_set_up", "paused", "over_budget", "source_unsupported", "byo_model", "byo_refused"]);
 
 /** A shared counter in a window (a person's hour, a task's day): whether there is room, and the write that takes one place, conditioned on the counter as it was read. */
 async function rateStep(store: DocumentStore, key: { pk: string; sk: string }, scope: { orgId: OrgId; sessionId?: string }, limit: number, windowMs: number, nowMs: number): Promise<{ room: boolean; resetsAtMs: number; item: TransactItem }> {
@@ -210,7 +217,7 @@ export function createAsk(deps: AskDependencies) {
   }
 
   /** The answer turn: the context, one model call, the stored answer. Never throws; a failure ends the Ask `failed` in fixed words. */
-  async function turn(principal: Principal, session: AgentSessionRecord, askId: string, askerKey: string, question: string, held: { reservationId?: string | undefined; submittedMs: number; estimateTokens: number }): Promise<void> {
+  async function turn(principal: Principal, session: AgentSessionRecord, askId: string, askerKey: string, question: string, held: { reservationId?: string | undefined; submittedMs: number; estimateTokens: number; project?: string | undefined }): Promise<void> {
     const { orgId, sessionId } = session;
     // The allowance this Ask holds is given back or settled ONCE. Once the request may have reached the provider, it is only ever SETTLED (with what the call used, else the estimate): the model may have been paid.
     let reservation = held.reservationId;
@@ -236,7 +243,7 @@ export function createAsk(deps: AskDependencies) {
       if (!(await mayStillAsk(principal, session))) return await fail("access_lost");
       const context = await loadAskContext(deps, session, storeAskReaders(deps, session, deps.readers?.(session)));
       if (context === undefined) return await fail("no_context");
-      const outcome = await deps.answerer.answer({ context: `${ASK_TURN_RULES}\n\n${context.text}`, question, maxOutputTokens: ASK_LIMITS.answerMaxOutputTokens, signal: AbortSignal.timeout(ASK_TURN_TIMEOUT_MS), taskId: session.subject.taskId });
+      const outcome = await deps.answerer.answer({ context: `${ASK_TURN_RULES}\n\n${context.text}`, question, maxOutputTokens: ASK_LIMITS.answerMaxOutputTokens, signal: AbortSignal.timeout(Math.min(ASK_TURN_TIMEOUT_MS, deps.inline?.turnTimeoutMs ?? ASK_TURN_TIMEOUT_MS)), taskId: session.subject.taskId, personId: principal.personId, askId, ...(held.project === undefined ? {} : { project: held.project }) });
       // The provider answered: the call is paid whatever happens to the answer next (an empty answer, a failing write, an Ask that ended meanwhile). It is settled and counted against the task now, before any of that can fail.
       // A response that said nothing of what it used is charged the most it could have cost (the context as input, the output limit), never nothing.
       const [provider, ...modelParts] = outcome.model.split("/");
@@ -263,7 +270,46 @@ export function createAsk(deps: AskDependencies) {
     }
   }
 
+  /** Admission first (Cloud's budgets, hard cap and forbidden models plug in here; Code's default allows everything): an Ask costs model money, so it asks like any other call. Answers the held allowance, if there is one. */
+  async function admit(principal: Principal, orgId: OrgId, taskId: string, askId: string, task: Document, estimateTokens: number): Promise<string | undefined> {
+    if (deps.admission === undefined) return undefined;
+    const decision = await deps.admission.admit({
+      companyId: orgId, idempotencyKey: `ask:${askId}`, action: "model.call", actor: principal, ...(typeof task["project"] === "string" ? { projectName: task["project"] } : {}),
+      subject: { type: "task", id: taskId }, estimate: { tokens: estimateTokens },
+    });
+    if (!decision.allowed) throw admissionRefusal(decision);
+    return decision.reservationId;
+  }
+
+  /** The task's project, from its record, else from its session. */
+  const projectOf = (task: Document, session: AgentSessionRecord): { project?: string } => {
+    const project = typeof task["project"] === "string" ? task["project"] : session.project;
+    return project === undefined ? {} : { project };
+  };
+
+  /** Where an Ask ends once its turn has (the inline mode answers with that, never `queued`). The turn never throws; the Ask's own record says how it ended. */
+  async function endedStatus(turnEnded: Promise<void>, orgId: OrgId, sessionId: SessionId, askId: string): Promise<AskStatus> {
+    await turnEnded;
+    const ended = await deps.store.get(askRequestKey(orgId, sessionId, askId)).catch(() => undefined);
+    return ended === undefined ? AskStatusSchema.parse({ askId, state: "failed" }) : statusOf(orgId, sessionId, askId, ended);
+  }
+
   return {
+    /**
+     * Whether Ask is on for this person and this session NOW (the task view's `canAsk`): the Ask routes are served, a model is set up, and the person may ask (the same level rule `submit` judges by). Asks nothing of the model and spends nothing;
+     * a read that fails is "no". Never throws.
+     */
+    async mayAsk(principal: Principal, orgId: OrgId, sessionId: SessionId): Promise<boolean> {
+      if (deps.enabled === false || deps.answerer === undefined) return false;
+      try {
+        if (deps.answerer.available !== undefined && !(await deps.answerer.available())) return false;
+        await sessionFor(principal, orgId, sessionId, "ask");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
     /** A person who may ask (decisions 103, 104) asks about a task's session. Answers the Ask's id and that it is queued; the answer is read with `status`. A repeat of the same request is the same Ask and spends nothing. */
     async submit(principal: Principal, orgId: OrgId, sessionId: SessionId, value: unknown): Promise<AskStatus> {
       if (deps.enabled === false) throw routeNotServed();
@@ -271,7 +317,7 @@ export function createAsk(deps: AskDependencies) {
       if (!body.success) throw agentXError("CONFIG_INVALID", "an ask needs a request ID and a question of 1 to 1,000 characters");
       const session = await sessionFor(principal, orgId, sessionId, "ask");
       if (session.subject.kind !== "task") throw agentXError("CONFIG_INVALID", "You can ask about a task's session.");
-      if (deps.answerer === undefined || (deps.answerer.available !== undefined && !(await deps.answerer.available().catch(() => false)))) throw agentXError("RUNTIME_UNAVAILABLE", ASK_NOT_SET_UP_TEXT);
+      if (deps.answerer === undefined || (deps.answerer.available !== undefined && !(await deps.answerer.available().catch(() => false)))) throw agentXError("RUNTIME_UNAVAILABLE", deps.notSetUpText ?? ASK_NOT_SET_UP_TEXT);
       const task = await deps.store.get({ pk: `DEVTASK#${session.subject.taskId}`, sk: "META" });
       if (task === undefined) throw notFound();
       if (task["closedAt"] !== undefined) throw agentXError("SESSION_ENDED", ASK_CLOSED_TEXT);
@@ -284,16 +330,8 @@ export function createAsk(deps: AskDependencies) {
       const nowMs = now().getTime();
       const scope = { orgId, sessionId };
       // Admission first (Cloud's budgets, hard cap and forbidden models plug in here; Code's default allows everything): an Ask costs model money, so it asks like any other call.
-      let reservationId: string | undefined;
       const estimateTokens = Math.ceil(ASK_LIMITS.contextMaxBytes / 4) + ASK_LIMITS.answerMaxOutputTokens;
-      if (deps.admission !== undefined) {
-        const decision = await deps.admission.admit({
-          companyId: orgId, idempotencyKey: `ask:${askId}`, action: "model.call", actor: principal, ...(typeof task["project"] === "string" ? { projectName: task["project"] } : {}),
-          subject: { type: "task", id: session.subject.taskId }, estimate: { tokens: estimateTokens },
-        });
-        if (!decision.allowed) throw admissionRefusal(decision);
-        reservationId = decision.reservationId;
-      }
+      const reservationId = await admit(principal, orgId, session.subject.taskId, askId, task, estimateTokens);
       try {
       const lockKey = askLockKey(orgId, sessionId, askerKey);
       // The counters are shared (the task's day count is every ask's), so a transaction can lose a race to another Ask at the same moment: that is retried, a bounded number of times, with the counters read again.
@@ -326,9 +364,9 @@ export function createAsk(deps: AskDependencies) {
         throw error;
       }
       // The question travels in this process only: it is in no record while the Ask waits.
-      const running1 = turn(principal, session, askId, askerKey, body.data.question, { reservationId, submittedMs: nowMs, estimateTokens }).finally(() => { running.delete(running1); });
+      const running1 = turn(principal, session, askId, askerKey, body.data.question, { reservationId, submittedMs: nowMs, estimateTokens, ...projectOf(task, session) }).finally(() => { running.delete(running1); });
       running.add(running1);
-      return AskStatusSchema.parse({ askId, state: "queued" });
+      return deps.inline === undefined ? AskStatusSchema.parse({ askId, state: "queued" }) : endedStatus(running1, orgId, sessionId, askId);
     },
 
     /** Where an Ask is, for the person who asked: queued, answered (with the answer, to them alone) or failed. Anyone else gets "not found". */

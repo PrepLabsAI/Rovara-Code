@@ -7,9 +7,12 @@ import { refreshSessionSummary, type SummaryDependencies } from "./summary.js";
 
 export const SESSION_PROJECTOR_CONSUMER = "session-projector";
 const PER_BATCH_MAX = 100;
+/** The sort key a task's tracking items start with (`mergeTrackingKey`). */
+const TRACKING_ITEM_SK_PREFIX = "MERGE_TRACKING#";
 const CONCURRENCY = 8;
 
-export interface SessionTarget { orgId: OrgId; sessionId: SessionId }
+/** `forced`: the change is of a record the task's stamp does not see (its tracking item), so the session is refreshed in full whatever the stamp says. */
+export interface SessionTarget { orgId: OrgId; sessionId: SessionId; forced?: true }
 
 /** The task id of a task's own record (`DEVTASK#<id>` / `META` that says it is one), the only row whose session is derived when the record does not name it. */
 function taskIdOfOwnRecord(change: DocumentChange, document: Record<string, unknown> | undefined): string | undefined {
@@ -38,7 +41,13 @@ export function sessionTargetsOf(changes: readonly DocumentChange[], companyId?:
     const owner = change.key.pk.startsWith("DEVTASK#") ? companyOfChange(change) : undefined;
     if (owner === undefined || (companyId !== undefined && owner !== companyId)) continue;
     for (const sessionId of [change.after, change.before].map((document) => sessionIdOf(change, document))) {
-      if (sessionId !== undefined) targets.set(`${owner}\u0000${sessionId}`, { orgId: owner, sessionId });
+      if (sessionId !== undefined) targets.set(`${owner}\u0000${sessionId}`, { ...targets.get(`${owner}\u0000${sessionId}`), orgId: owner, sessionId });
+    }
+    // A task's tracking item (where its pull request stands: "Opening a pull request" to "Ready to merge") is not in the stamp of the task's own record, so a change of it was only seen by the sweep's age limit, up to an hour on a
+    // busy install (beta 2026-12-14). Its session is refreshed at once, and whatever the stamp says.
+    if (change.key.sk.startsWith(TRACKING_ITEM_SK_PREFIX)) {
+      const sessionId = taskSessionId(change.key.pk.slice("DEVTASK#".length));
+      targets.set(`${owner}\u0000${sessionId}`, { orgId: owner, sessionId, forced: true });
     }
   }
   return [...targets.values()].slice(0, PER_BATCH_MAX);
@@ -78,9 +87,9 @@ async function stampUnchanged(deps: SummaryDependencies, target: SessionTarget):
 /** One session's refresh: what became of it. A refresh that fails is logged, never thrown. */
 async function refreshTarget(deps: SummaryDependencies, target: SessionTarget, options: ProjectOptions): Promise<"refreshed" | "failed" | "deferred" | "skipped"> {
   if (options.hasRoom?.() === false) return "deferred";
-  if (options.skipUnchanged === true && await stampUnchanged(deps, target)) return "skipped";
+  if (options.skipUnchanged === true && target.forced !== true && await stampUnchanged(deps, target)) return "skipped";
   try {
-    await refreshSessionSummary(deps, target.orgId, target.sessionId, options.recordStamp === true ? { recordStamp: true } : {});
+    await refreshSessionSummary(deps, target.orgId, target.sessionId, options.recordStamp === true ? { recordStamp: true, markActive: true } : {});
     return "refreshed";
   } catch (error) {
     const log = deps.log ?? ((entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "broker", ...entry })));

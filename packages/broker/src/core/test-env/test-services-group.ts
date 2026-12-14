@@ -30,3 +30,15 @@ export function testServicesAlsoApproving(record: AutoRecord | undefined): TestS
   const lines = all.length <= LINES_MAX ? all : [...all.slice(0, LINES_MAX - 1), clip(`and ${String(all.length - (LINES_MAX - 1))} more`)];
   return { kind: "test_services", title: TEST_SERVICES_GROUP_TITLE, lines, after: TEST_SERVICES_GROUP_AFTER };
 }
+
+/** The AWS services Rovara local AWS provides to this task's checks (once each, in the record's order), or none. */
+export function localAwsServicesOf(record: AutoRecord | undefined): string[] {
+  const names = (record?.dependencies ?? []).flatMap((dependency) => (dependency.backing.kind === "emulated" ? dependency.backing.awsServices : []));
+  return [...new Set(names)];
+}
+
+/**
+ * A variable that only says where AWS is or who is calling it: the endpoint, the region, the credentials. With Rovara local AWS in the task, Rovara sets all of these itself for every check, so a plan never asks a person to set
+ * one (a name only: no value is read here).
+ */
+export const isAwsConnectionVariable = (name: string): boolean => /^AWS_(?:ENDPOINT_URL(?:_[A-Z0-9_]+)?|ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|REGION|DEFAULT_REGION|PROFILE)$/u.test(name);

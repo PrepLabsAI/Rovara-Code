@@ -70,7 +70,8 @@ export function budgetOverOfProxyBody(status: number, body: string): number | un
  * PRICING-REVIEW-1202 PR2: what the task had spent and its limit (micro-dollars) when the gateway refused a call at the TASK's own row (`error.spentMicros`, `error.limitMicros`, additive beside `error.limit`), or undefined:
  * not the task's row, no figures, or figures that are not believable whole micro-dollar counts. Read from the same 422 body as the scope; nothing of the body is kept.
  */
-export type TaskFiguresRead = { spentMicros: number; limitMicros: number };
+/** `nextMicros` (TODAY-SPEED 1214): the pre-call check made the stop, and this is what the next call was estimated to cost; absent for a stop real spend reached. */
+export type TaskFiguresRead = { spentMicros: number; limitMicros: number; nextMicros?: number };
 export function budgetFiguresOfProxyBody(status: number, body: string): TaskFiguresRead | undefined {
   if (status !== 422) return undefined;
   let error: unknown;
@@ -81,15 +82,15 @@ export function budgetFiguresOfProxyBody(status: number, body: string): TaskFigu
 }
 
 // The one place a budget stop is written into a stream's error text and read back out of it (Pi carries only text, so the scope travels in it). Versioned: a reader takes `v1` and the unversioned form an earlier worker wrote.
-const MARKER = new RegExp(`^AI budget exhausted(?: v1)? \\((${MODEL_BUDGET_SCOPES.join("|")})\\)(?: over ([0-9]{1,13}))?(?: spent ([0-9]{1,13}) of ([0-9]{1,13}))?$`, "u");
+const MARKER = new RegExp(`^AI budget exhausted(?: v1)? \\((${MODEL_BUDGET_SCOPES.join("|")})\\)(?: over ([0-9]{1,13}))?(?: spent ([0-9]{1,13}) of ([0-9]{1,13}))?(?: next ([0-9]{1,13}))?$`, "u");
 
 /** What a stream's error message says when the budget ran out. */
-export const budgetExhaustedMarker = (scope: ModelBudgetScope, overMicros?: number, figures?: TaskFiguresRead): string => `AI budget exhausted v1 (${scope})${overMicros === undefined ? "" : ` over ${String(overMicros)}`}${figures === undefined ? "" : ` spent ${String(figures.spentMicros)} of ${String(figures.limitMicros)}`}`;
+export const budgetExhaustedMarker = (scope: ModelBudgetScope, overMicros?: number, figures?: TaskFiguresRead): string => `AI budget exhausted v1 (${scope})${overMicros === undefined ? "" : ` over ${String(overMicros)}`}${figures === undefined ? "" : ` spent ${String(figures.spentMicros)} of ${String(figures.limitMicros)}${figures.nextMicros === undefined ? "" : ` next ${String(figures.nextMicros)}`}`}`;
 
 /** The error a stream message stands for, when it is a budget one (see {@link budgetExhaustedMarker}). */
 export function budgetExhaustedFromMarker(message: string | undefined): ModelBudgetExhaustedError | undefined {
   const found = message === undefined ? undefined : MARKER.exec(message);
-  return found?.[1] === undefined ? undefined : new ModelBudgetExhaustedError(found[1] as ModelBudgetScope, found[2] === undefined ? undefined : Number(found[2]), found[3] === undefined || found[4] === undefined ? undefined : { spentMicros: Number(found[3]), limitMicros: Number(found[4]) });
+  return found?.[1] === undefined ? undefined : new ModelBudgetExhaustedError(found[1] as ModelBudgetScope, found[2] === undefined ? undefined : Number(found[2]), found[3] === undefined || found[4] === undefined ? undefined : { spentMicros: Number(found[3]), limitMicros: Number(found[4]), ...(found[5] === undefined ? {} : { nextMicros: Number(found[5]) }) });
 }
 
 // ---- a model no source serves (Plan 3 Task 26)

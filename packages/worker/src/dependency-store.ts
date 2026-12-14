@@ -30,7 +30,7 @@ const INSTALL_SECONDS = 15 * 60;
 const KEY_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const WALK_MAX_ENTRIES = 2_000_000;
 
-export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "go" | "cargo" | "maven" | "gradle";
+export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "uv" | "poetry" | "pyproject" | "go" | "cargo" | "maven" | "gradle";
 
 /** Files that name a tool version for a repository (the selector reads them: runtime-select.ts). They are part of the key: another pin is another entry. */
 const PIN_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt"];
@@ -49,6 +49,8 @@ interface Recipe {
    * when the prefetch would have done the same thing for both: code the candidate's prefetch ran can never fill the entry the original code's side reads.
    */
   steering?: readonly string[];
+  /** The recipe is planned only for a repository that has one of its lockfiles (uv and Poetry: a project file alone does not say which tool installs it). */
+  requiresLock?: true;
   prefetch(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
   /** The install line of a round, offline from the data. Empty when the project's own commands read the data directly (Go, cargo, Maven). */
   install(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
@@ -82,6 +84,25 @@ export const GRADLE_PREFETCH_SCRIPT = [
   `status=$?; if [ $status -eq 0 ]; then $g --no-daemon --console=plain --init-script "$init" testClasses || true; fi; rm -f "$init"; [ $status -eq 0 ]`,
 ].join(" ");
 
+/**
+ * Poetry (clean round): `poetry install` needs the network at its own install, so the prefetch lets Poetry make its environment (the dependencies from poetry.lock, never the project itself), writes what it installed (`uv pip freeze`) and the
+ * interpreter it used into `.agentx-cache/poetry-frozen`, and installs the same files into a second environment with `uv`, which fills uv's cache; the round then makes `.venv` from that file and cache with `uv --offline`. The project itself is
+ * installed editable last, best effort (a project with `package-mode = false` has nothing to install). `${UV_CACHE_DIR%/*}` is the workspace cache folder every sandbox command is given (home-cache.ts). A test asserts
+ * `packages/stacks/src/clean-round.ts` holds the same text.
+ */
+export const POETRY_PREFETCH_SCRIPT = [
+  `export POETRY_VIRTUALENVS_IN_PROJECT=true; d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `poetry install --no-interaction --no-root && mkdir -p "$d" && uv pip freeze --python .venv/bin/python > "$d/requirements.txt"`,
+  `&& .venv/bin/python -c "import sys; print('%d.%d' % sys.version_info[:2])" > "$d/python-version"`,
+  `&& uv venv --python "$(cat "$d/python-version")" .venv-fill && uv pip install --python .venv-fill/bin/python -r "$d/requirements.txt"`,
+  `&& { uv pip install --python .venv-fill/bin/python --no-deps -e . || true; }`,
+].join(" ");
+export const POETRY_INSTALL_SCRIPT = [
+  `d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `uv venv --python "$(cat "$d/python-version")" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
+  `&& { uv pip install --offline --python .venv/bin/python --no-deps -e . || true; }`,
+].join(" ");
+
 const RECIPES: readonly Recipe[] = [
   { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages", steering: [".npmrc"],
     prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
@@ -95,6 +116,18 @@ const RECIPES: readonly Recipe[] = [
   { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages", steering: ["setup.py", "setup.cfg", "pyproject.toml"],
     prefetch: () => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }],
     install: () => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }] },
+  // PYTHON PROJECT ENVIRONMENTS (fix 5, 14 Dec retest: "pytest isn't installed", R2/R4/S4/W3): a project's own virtual environment `.venv` in the clean round, for uv, Poetry and pyproject-only projects, from the same store. ONE Python recipe per repository
+  // (`chosenPythonOf`: uv.lock, poetry.lock, requirements.txt, then a `[project]` table), as Get ready chooses. All three install with `uv` (the image has it), which keeps what it downloaded in `UV_CACHE_DIR` (`.agentx-cache/uv-cache`, home-cache.ts)
+  // and installs again from there with `--offline`; the project's own build backend runs in the prefetch, so an entry is ONE COMMIT's alone (`entryScope`).
+  { ecosystem: "uv", lockfiles: ["uv.lock"], manifests: ["pyproject.toml"], requiresLock: true, data: ["uv-cache"], words: "Python packages (uv)", steering: ["uv.toml", "setup.py", "setup.cfg"],
+    prefetch: () => [{ executable: "uv", args: ["sync", "--frozen"] }],
+    install: () => [{ executable: "uv", args: ["sync", "--frozen", "--offline"] }] },
+  { ecosystem: "poetry", lockfiles: ["poetry.lock"], manifests: ["pyproject.toml"], requiresLock: true, data: ["uv-cache", "poetry-frozen"], words: "Python packages (Poetry)", steering: ["poetry.toml", "setup.py", "setup.cfg"],
+    prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, POETRY_PREFETCH_SCRIPT] }],
+    install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, POETRY_INSTALL_SCRIPT] }] },
+  { ecosystem: "pyproject", lockfiles: [], manifests: ["pyproject.toml"], data: ["uv-cache"], words: "Python packages (pyproject)", steering: ["uv.toml", "setup.py", "setup.cfg"],
+    prefetch: () => [{ executable: "uv", args: ["sync"] }],
+    install: () => [{ executable: "uv", args: ["sync", "--offline"] }] },
   { ecosystem: "go", lockfiles: ["go.sum"], manifests: ["go.mod"], data: [join("go", "pkg", "mod")], words: "Go modules",
     prefetch: () => [{ executable: "go", args: ["mod", "download"] }], install: () => [] },
   { ecosystem: "cargo", lockfiles: ["Cargo.lock"], manifests: ["Cargo.toml"], data: [join("cargo", "registry", "index"), join("cargo", "registry", "cache"), join("cargo", "git", "db")], words: "Rust crates", steering: [join(".cargo", "config.toml"), join(".cargo", "config")],
@@ -203,6 +236,8 @@ function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockByte
   // Gradle's prefetch RUNS the project's build logic with the network (its scripts, but also buildSrc's and an included build's Java/Kotlin sources, an in-project annotation processor, the test sources testClasses compiles), and that code
   // can write anything into modules-2. No file list can key all of it, so an entry is ONE COMMIT's alone: the candidate's build logic never fills the entry the original code's side (or another task) reads, whatever files it left alone.
   if (ecosystem === "gradle") return commit ?? randomUUID();
+  // The same for uv, Poetry and a pyproject-only project: the prefetch installs the project itself (its build backend, a `setup.py`, a build hook) with the network, which can write anything into the cache.
+  if (ecosystem === "uv" || ecosystem === "poetry" || ecosystem === "pyproject") return commit ?? randomUUID();
   const local = ecosystem === "pip" && lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")));
   return local ? commit ?? randomUUID() : undefined;
 }
@@ -227,7 +262,7 @@ async function privateLibrariesFor(folder: string, chosenNode: Ecosystem | undef
 type KeyFile = { name: string; bytes: Buffer };
 const NODE: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["npm", "yarn1", "pnpm"]);
 /** The files of a stack the clean round has no install recipe for (Bun's lockfiles too: package.json alone would be installed with npm, unpinned, which is not the project's install). */
-const UNSUPPORTED_LOCKS = ["uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
+const UNSUPPORTED_LOCKS = ["Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
 
 /** The words of a repository whose stack the clean round cannot install: its checks do not run there (couldn't run), never run without their dependencies and read as failing code. */
 export const unsupportedStackRefusal = (file: string): string => `uses ${file}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
@@ -245,6 +280,19 @@ async function corepackManagerOf(folder: string, chosenNode: Ecosystem | undefin
   const [, name, major] = match;
   const recipe = name === "yarn" ? (Number(major) >= 2 ? undefined : "yarn1") : name === "npm" ? "npm" : name === "pnpm" ? "pnpm" : undefined;
   return recipe !== undefined && (recipe === chosenNode || recipe === "npm") ? undefined : `packageManager ${name}@${major}`;
+}
+
+const PYTHON: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["pip", "uv", "poetry", "pyproject"]);
+/** A pyproject.toml with a PEP 621 `[project]` table: what `uv sync` installs without a lockfile. (Only `[tool.poetry]` is not: that is Poetry's, and needs poetry.lock.) */
+const PROJECT_TABLE = /^\[project\]/mu;
+
+/** One Python recipe per repository, in the order Get ready chooses (uv.lock, poetry.lock, requirements.txt), then a pyproject-only project with a `[project]` table; undefined when there is none. */
+async function chosenPythonOf(folder: string): Promise<Ecosystem | undefined> {
+  for (const ecosystem of ["uv", "poetry", "pip"] as const) {
+    if (await lockIn(folder, RECIPES.find((recipe) => recipe.ecosystem === ecosystem)!) !== undefined) return ecosystem;
+  }
+  const pyproject = await readKeyFile(join(folder, "pyproject.toml"));
+  return pyproject !== undefined && PROJECT_TABLE.test(pyproject.toString("utf8")) ? "pyproject" : undefined;
 }
 
 /** The first file of a stack with no clean-round recipe (`UNSUPPORTED_LOCKS`, or a Yarn 2+ lockfile, which the Yarn 1 recipe cannot read), or undefined. */
@@ -287,7 +335,7 @@ async function chosenNodeOf(folder: string, where: string, notes: string[]): Pro
 /** The manifests (and the files that steer the install) one recipe keys on; undefined when the folder has neither its lockfile nor a manifest. */
 async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | undefined): Promise<Array<{ path: string; bytes: Buffer }> | undefined> {
   const manifests = await keyFilesIn(folder, recipe.manifests);
-  if (lock === undefined && manifests.length === 0) return undefined;
+  if (lock === undefined && (manifests.length === 0 || recipe.requiresLock === true)) return undefined;
   manifests.push(...await keyFilesIn(folder, recipe.steering ?? []));
   if (recipe.ecosystem === "maven") manifests.push(...await keyFilesIn(folder, await modulePoms(folder)));
   if (recipe.ecosystem === "gradle") manifests.push(...await keyFilesIn(folder, await gradleScripts(folder)));
@@ -334,8 +382,10 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
   if (privates.refused !== undefined) return { plans: [], notes, refused: `${where} ${privates.refused}` };
   const unsupported = await unsupportedStackOf(folder, chosenNode);
   if (unsupported !== undefined) return { plans: [], notes, refused: `${where} ${unsupportedStackRefusal(unsupported)}` };
+  const chosenPython = await chosenPythonOf(folder);
   for (const recipe of RECIPES) {
     if (NODE.has(recipe.ecosystem) && recipe.ecosystem !== chosenNode) continue;
+    if (PYTHON.has(recipe.ecosystem) && recipe.ecosystem !== chosenPython) continue;
     const lock = await lockIn(folder, recipe);
     const manifests = await recipeManifests(folder, recipe, lock);
     if (manifests === undefined) continue;

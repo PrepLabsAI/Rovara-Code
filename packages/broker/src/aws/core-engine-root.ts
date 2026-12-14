@@ -214,6 +214,7 @@ import type { TokenSigner } from "../developer/tokens.js";
 import { coreModelGatewayWiring, gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
 import type { GatewayParameterReader } from "../core-host/gateway-worker-entry.js";
 import { hostedAnswersModel } from "../core-host/gateway-answers.js";
+import { createHostedAsk } from "../core-host/hosted-ask.js";
 import type { HostedLearningContext } from "../core-host/hosted-learning.js";
 import { hostedStartRoute } from "../core/answers/model-start-router.js";
 import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment, type TaskKeyTokens } from "../core-host/offered-models-http.js";
@@ -1674,6 +1675,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             },
           },
           auditFor: (caller, sink) => auditSinkForDeployedCaller(sink, { client: caller.client }),
+          // Ask about this task: the engine over the company's own records and its own model (the answers gateway; the company pays), run inside the request. With no model set up the task view says `canAsk: false`.
+          ask: createHostedAsk({ companyId: runtime.companyId, store: runtime.flow.deps.store, audit: runtime.flow.deps.audit, artifacts: runtime.flow.deps.artifacts, members: deployedSessionMembers(runtime.companyId, { membershipOf, projectGrantRole }), models: answersModel, signingKey: inputs.callbackSigningKey, log, now }),
           ...deployedDevWiringParts({
             runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env, fixtures: hostedFixturesFor(registry, env, now).fixtureStore,
             // How we work's Check step: the free scan of each of the project's repositories through the scan memo (a repository that cannot be scanned is left out, never guessed).

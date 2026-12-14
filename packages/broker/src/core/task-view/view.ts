@@ -154,6 +154,8 @@ const PLAN_UNREADABLE_WORDS = "Approve is off because Rovara could not read this
 const ALSO_DECIDES_WORDS = "You can also decide.";
 /** What the headline says of a pull request in a repository with no CI at all: Rovara's own checks and reviews are what there is, and nothing runs for anyone to wait on. */
 const NO_CI_WORDS = "No CI in this repo · Rovara's checks only";
+/** The same aside when the full one does not fit the headline beside the reason and next step (BETA 12-14, C-3: the headline of the grown-change stop was cut mid-sentence at "Rovara's..."). */
+const NO_CI_SHORT_WORDS = "No CI in this repo";
 
 /**
  * A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. A check that FAILED is not CI running, a repository with no CI has none to run, and while Rovara is still
@@ -187,7 +189,7 @@ function gateOf(input: ViewInput): Gate | undefined {
 // ---- unplanned stops
 
 /** A stop before its action is chosen: its code and cause, and the typed stop the engine raised or read (carried unchanged: code, params, cause, fixer) when there is one. */
-interface StopDraft { code: StopCode; cause: string; moves: keyof typeof GATE_MOVES; typed?: TypedStop }
+interface StopDraft { code: StopCode; cause: string; moves: keyof typeof GATE_MOVES; typed?: TypedStop; /** Who fixes it when that is not the code's usual fixer. */ fixer?: StopFixer }
 
 /** The code of a blocked step, from WHERE it is blocked and the facts the engine holds. A block the engine has not typed is PLATFORM_ERROR (the typed-stop lane replaces this at the source). */
 function blockedCodeOf(facts: StandingFacts): StopCode {
@@ -220,7 +222,8 @@ function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   const code = blockedCodeOf(facts);
   // A stop at a failed check names the check and why Rovara stops (`checkFailedUnexplainedWords`), where the stored reason is only "Some checks failed or couldn't be run".
   const failed = code === "CHECK_FAILING_NEW" && rovaraWords(workflow.blockReason ?? "") === CHECKS_NOT_PASSED_REASON ? failedCheckNameOf(workflow) : undefined;
-  return { code, cause: failed === undefined ? causeOf(state.status, workflow.blockReason) : clip(sentence(checkFailedUnexplainedWords(failed)), VIEW_STOP_CAUSE_MAX), moves };
+  // A check that failed with no proof it was failing before is a decision, not a Rovara fault (a repository with known-failing tests, retest 1214 S4): the person who owns the task runs the checks again or sends it back, so the stop never reads "Who can fix it: Rovara".
+  return failed === undefined ? { code, cause: causeOf(state.status, workflow.blockReason), moves } : { code, cause: clip(sentence(checkFailedUnexplainedWords(failed)), VIEW_STOP_CAUSE_MAX), moves, fixer: "requester" };
 }
 
 /** Who fixes an untyped stop: the words table's own fixer for its code, so the page and every other surface name the same one. */
@@ -284,7 +287,7 @@ function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; sec
     return installFailedStop(draft, input, own, close);
   }
   const ref = draft.code === "PLATFORM_ERROR" && input.incidentSeed !== undefined ? { incidentRef: stopRefOf(`${input.incidentSeed}:${String(input.facts.workflow?.revision ?? "")}`) } : {};
-  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action, ...ref }, secondary: own.secondary };
+  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: draft.fixer ?? fixerOf(draft.code), action, ...ref }, secondary: own.secondary };
 }
 
 // ---- who, and the words
@@ -305,6 +308,7 @@ function moveOf(status: TaskViewStatus, input: ViewInput, holder: RoleKey | "ci"
   }
 }
 
+const PRE_CALL_RAISE_NEXT = "Raise the limit, or close the task.";
 /**
  * A task held at its own spending limit says which limit and what was spent (to a reader who may see the task's money: its owner or an admin), then the one move that works: the button's own words, never the generic "Retry it, or ask for changes"
  * (beta 2026-12-13). A reader offered no way to raise the limit is told only of the close.
@@ -313,7 +317,9 @@ function limitLineOf(input: ViewInput): { reason: string; next: string; nextOthe
   const workflow = input.facts.workflow!;
   const stop = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow) ?? readStop(workflow.stop);
   const lines = offerOf(input.actions, ["task.keep-going", "task.continue"]) !== undefined ? STATUS_LINES.pausedAtLimit : STATUS_LINES.pausedAtLimitNoRoom;
-  return { reason: limitStopHeadline(stop, input.readerIsOwner === true || input.readerIsAdmin === true), next: lines.next, nextOthers: lines.nextOthers };
+  // The headline holds 140 characters: the pre-call sentence ("Stopped before starting: ... (about $3.41).") is longer than the actual-spend one, so its move is said shorter, or "or close the task." would be cut off.
+  const next = stop?.nextMicros !== undefined && lines === STATUS_LINES.pausedAtLimit ? PRE_CALL_RAISE_NEXT : lines.next;
+  return { reason: limitStopHeadline(stop, input.readerIsOwner === true || input.readerIsAdmin === true), next, nextOthers: lines.nextOthers };
 }
 
 /** What a decision gate says when a person's Stop is also on the task: the decision's own words, not the Stop's ("Retry it" would point at a button the reader does not have). */
@@ -333,7 +339,9 @@ function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | u
 
 function headlineOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
   const words = headlineWordsOf(status, stage, input, stop, gate);
-  return input.facts.noCi === true && (status === "needs_you" || status === "waiting" || status === "working") ? join(words, `${NO_CI_WORDS}.`) : words;
+  if (input.facts.noCi !== true || !(status === "needs_you" || status === "waiting" || status === "working")) return words;
+  // The no-CI aside is only added whole: the headline holds `TASK_VIEW_HEADLINE_MAX` characters and a cut one reads "Rovara's..." with the rest gone. The short aside when the full one does not fit; none when neither does.
+  return [NO_CI_WORDS, NO_CI_SHORT_WORDS].map((aside) => join(words, `${aside}.`)).find((whole) => chars(whole).length <= TASK_VIEW_HEADLINE_MAX) ?? words;
 }
 
 function headlineWordsOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {

@@ -23,7 +23,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read.js";
 import { readsOwnQueue } from "./app/task-view.js";
-import { mergeNoCiOf, taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { mergeHostHoldOf, mergeNoCiOf, taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { mergeRowOf } from "../core/task-view/view-more.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
@@ -34,6 +34,7 @@ import { hostedMergePressAsPerson, hostedMergeReadiness, hostedMergeStanding, ty
 import type { CompanyMembership, CoreDevWiring, DeployedCaller, DeployedDecisionCaller } from "./dev-routes.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { memoizedRead } from "../core/request-read-memo.js";
 import { WEB_APPROVAL_REASON } from "../core/design-review/approval.js";
 import { withSharedDocumentLoads } from "../developer/plan-document-reader.js";
 
@@ -364,6 +365,17 @@ function pressTimer(log: TaskActionRoutesOptions["log"], actionId: string): { st
   };
 }
 
+/** The name a task's standing for one reader is kept under in a request's read memo: the reader, the task at its revision and change time, and how the standing was asked (the offers, the proof, the forms, the settled age). */
+export const standingMemoName = (input: { companyId: string; personId: string; role: string | undefined; task: Pick<TaskRecord, "taskId" | "workflow" | "updatedAt"> & { closedAt?: string | undefined }; options?: StandingOptions | undefined }): string =>
+  ["standing", input.companyId, input.personId, input.role ?? "", input.task.taskId, input.task.workflow?.revision ?? "", input.task.updatedAt, input.task.closedAt ?? "", input.options?.offers ?? "", input.options?.rowProof === true, input.options?.forms === true, input.options?.settledAfterMs ?? ""].join("\u0000");
+
+/** Whether a list row waits to be merged: the only row whose proof counts are read (for every reader, whatever their moves: the chips show them to all). */
+export const rowWaitsForMerge = (view: Pick<TaskStanding["view"], "wait">): boolean => view.wait?.code === "READY_TO_MERGE";
+
+/** The name a task's proof reads (the proof summary and the no-CI mark) are kept under in a request's read memo: the proof is the task's, not the reader's, so it is read once per task at its revision and change time, whoever asks. */
+export const rowProofMemoName = (task: Pick<TaskRecord, "taskId" | "workflow" | "updatedAt">): string =>
+  ["rowproof", task.taskId, task.workflow?.revision ?? "", task.updatedAt].join("\u0000");
+
 export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
   /**
    * The door's presses by person, task, action and request id: a press that is still running, or that was made (done, started, replayed), is answered again to the same press, so a double press acts once even when the task has moved
@@ -420,14 +432,40 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     return { fence: found.via === "link" ? [channelLinkFence(companyId, actor, found.personId)] : [] };
   }
 
+  /** A task's standing for this reader, and (for a list row that asked for its proof) the proof counts of a pull request that waits to be merged. */
+  async function standingServed(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions): Promise<TaskStanding | undefined> {
+    const served = await standingOf(target, membership, deployed, task, standingOptions);
+    // W1211 D5: a list row that waits to be merged carries the proof summary's counts.
+    if (served === undefined || standingOptions?.rowProof !== true || !rowWaitsForMerge(served.view)) return served;
+    // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
+    // TODAY-SPEED 1214: every row that waits to be merged reads it (the chips show the counts to every reader), once per task for a request: the proof and the no-CI mark are the task's, whoever asks.
+    const { proof, noCi, host } = await memoizedRead(rowProofMemoName(task), async () => ({
+      proof: await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined),
+      noCi: (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true,
+      // #2177: what the code host's own merge rules say (the row never reads "Ready to merge" while the host holds the pull request); the task's too, whoever asks.
+      host: await mergeHostHoldOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined),
+    }));
+    const row = mergeRowOf(served.view, proof, { noCi, ...host });
+    return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
+  }
+
   return {
     /** What one task offers this person now (the registry's `actionsFor`), or undefined when the deployment does not serve the registry for this person's company. */
-    async taskActions(deployed: DeployedCaller, taskId: string): Promise<ActionOffer[] | undefined> {
+    async taskActions(deployed: DeployedCaller, taskId: string, presser?: ChatPresser): Promise<ActionOffer[] | undefined> {
       const membership = await membershipOf(deployed);
       if (membership === undefined) return undefined;
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
       if (task === undefined || task.companyId !== membership.companyId) return undefined;
+      // A press from a chat or a ticket comment asks for the offers it will press: a plan's Approve, Ask for changes and Reject exist only where the surface has a plan host (the chat's own, which decides by the chat's method), so the
+      // offers are read with the chat's plan host, as the press itself is (never the bare list: it has no plan move at all, and "approve" typed in a ticket was answered "not available" for a plan that was waiting).
+      if (presser !== undefined && options.chat !== undefined) {
+        const standing = await chatStanding(options.chat, membership.companyId, deployed, presser);
+        if ("reason" in standing) return undefined;
+        const plan = planHostFor({ runtime: target.runtime, wiring: target.wiring, chat: options.chat, presser, fence: standing.fence });
+        const env = envOf(target, membership, target.runtime.flow.deps, plan);
+        return env === undefined ? [] : (await taskStandingFor({ ...env, chat: true }, callerOf(deployed, membership.role), task, {}))?.standing.actions ?? [];
+      }
       // F2-B: the offers are the standing's own `actions` (the same call, not a copy); a person with no standing is offered nothing.
       const served = await standingOf(target, membership, deployed, task);
       return served === undefined ? (envOf(target, membership, target.runtime.flow.deps, undefined) === undefined ? undefined : []) : served.standing.actions;
@@ -439,14 +477,9 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       if (membership === undefined) return undefined;
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
-      const served = task === undefined || task.companyId !== membership.companyId ? undefined : await standingOf(target, membership, deployed, task, standingOptions);
-      // W1211 D5: a list row that waits to be merged carries the proof summary's counts (one proof read per merge ask, never per row).
-      if (served === undefined || standingOptions?.rowProof !== true || served.view.wait?.code !== "READY_TO_MERGE") return served;
-      // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
-      const proof = await proofSummaryOfTask(target.runtime.flow.deps, task!, task!.workflow).catch(() => undefined);
-      const noCi = (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task!).catch(() => undefined))?.noCi === true;
-      const row = mergeRowOf(served.view, proof, { noCi });
-      return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
+      if (task === undefined || task.companyId !== membership.companyId) return undefined;
+      // TODAY-SPEED 1214: within one request (a list, a task read) a task's standing for one reader is worked out once: the same task at the same revision and change time, asked the same way, is answered from the request's own read (a write empties it).
+      return memoizedRead(standingMemoName({ companyId: membership.companyId, personId: deployed.principal.personId, role: membership.role, task, options: standingOptions }), () => standingServed(target, membership, deployed, task, standingOptions));
     },
 
     /**

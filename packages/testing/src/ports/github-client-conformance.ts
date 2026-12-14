@@ -161,6 +161,8 @@ const budget = () => ({ signal: new AbortController().signal, beforeRequest: () 
 /** Every method of `GitHubCodeHostProvider` that makes a request, called with arguments that reach the network. */
 function operations(): Operation[] {
   const R = "contents:read";
+  // The tracking reads (the pull request's status, its feedback and the merge observation) share ONE read-only token per repository (`TRACKING_READ_PERMISSIONS` in the client): a row used to mint three.
+  const TRACKING_READ = "checks:read,contents:read,issues:read,pull_requests:read,statuses:read";
   const op = (name: string, readOnly: boolean, mints: readonly string[], run: Operation["run"], tenant = true, reachesRepository = true): Operation => ({ name, readOnly, mints, reachesRepository, tenant, run });
   return [
     op("getRepositoryIdentity", true, [R], (w, _f, s) => w.client.getRepositoryIdentity(w.repositoryUrl, s)),
@@ -176,16 +178,16 @@ function operations(): Operation[] {
     op("listWorkingBranches", true, [R], (w, _f, s) => w.client.listWorkingBranches(w.repositoryUrl, { installationId: w.installationId, repositoryId: w.repositoryId }, s, 1)),
     op("getCommitParents", true, [R], (w, f, s) => w.client.getCommitParents(w.repositoryUrl, f.headSha, s)),
     op("getDefaultBranchHead", true, [R], (w, _f, s) => w.client.getDefaultBranchHead(w.repositoryUrl, "main", s)),
-    op("getPullRequestMergeObservation", true, ["contents:read,pull_requests:read"], (w, f, s) => w.client.getPullRequestMergeObservation(w.repositoryUrl, f.number, budget(), s)),
+    op("getPullRequestMergeObservation", true, [TRACKING_READ], (w, f, s) => w.client.getPullRequestMergeObservation(w.repositoryUrl, f.number, budget(), s)),
     op("readCodeOwners", true, [R], (w, _f, s) => w.client.readCodeOwners(w.repositoryUrl, "main", s)),
     op("reconcilePullRequest:found", false, ["contents:read,pull_requests:write"], (w, _f, s) => w.client.reconcilePullRequest({ repositoryUrl: w.repositoryUrl, headBranch: WORKING_BRANCH, baseBranch: "main", title: "Add a" }, s)),
     // The create request is a different request from the lookup: it runs only on a branch with no pull request.
     op("reconcilePullRequest:create", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.reconcilePullRequest({ repositoryUrl: w.repositoryUrl, headBranch: f.freshBranch(), baseBranch: "main", title: "Add b" }, s)),
     op("getPullRequest", true, ["contents:read,pull_requests:read"], (w, f, s) => w.client.getPullRequest(w.repositoryUrl, f.number, s)),
     op("updatePullRequest", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.updatePullRequest(w.repositoryUrl, f.number, { title: "Add a (edited)" }, s)),
-    op("getPullRequestStatus", true, ["checks:read,contents:read,pull_requests:read,statuses:read"], (w, f, s) => w.client.getPullRequestStatus(w.repositoryUrl, f.number, s, budget())),
+    op("getPullRequestStatus", true, [TRACKING_READ], (w, f, s) => w.client.getPullRequestStatus(w.repositoryUrl, f.number, s, budget())),
     op("listPullRequestFiles", true, ["contents:read,pull_requests:read"], (w, f, s) => w.client.listPullRequestFiles(w.repositoryUrl, f.number, { page: 1 }, s)),
-    op("getPullRequestFeedback", true, ["contents:read,issues:read,pull_requests:read"], (w, f, s) => w.client.getPullRequestFeedback(w.repositoryUrl, f.number, s)),
+    op("getPullRequestFeedback", true, [TRACKING_READ], (w, f, s) => w.client.getPullRequestFeedback(w.repositoryUrl, f.number, s)),
     op("replyToReviewThread", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.replyToReviewThread(w.repositoryUrl, f.number, f.commentId, "Fixed in the latest push.", s, budget())),
     op("markPullRequestReady", false, ["contents:write,pull_requests:write"], (w, f, s) => w.client.markPullRequestReady(w.repositoryUrl, f.number, s, budget())),
     op("requestReviewers", false, ["contents:read,pull_requests:write"], (w, f, s) => w.client.requestReviewers(w.repositoryUrl, f.number, ["priya"], s, budget())),

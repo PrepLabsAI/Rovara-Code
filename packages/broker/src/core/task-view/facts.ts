@@ -5,13 +5,14 @@ import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { linePlaceOf } from "../machine-queue/queue.js";
 import { companySlotsKey, neverGotMachine } from "../machine-queue/ledger.js";
 import { memoizedRead } from "../request-read-memo.js";
-import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
+import { DECISION_MOVES, MERGE_HOST_HOLD_KINDS, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeHostHold, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
 import { ownChecksOf } from "../merge/merge.js";
 import { growthOwedOf, owedLevelOf, type GrowthOwed } from "../merge/grown-owed.js";
 import { readMergeTracking } from "../merge/store.js";
 import { dispatchRowKey } from "../task-flow/keys.js";
+import { personWaitOf } from "../task-flow/waits-on-person.js";
 import { STOPPED_CHECKS_REASON, STOPPED_STEP_REASON } from "../task-flow/cancel.js";
 import { planDocumentKindOf } from "../plan/answer.js";
 import { stateOffers } from "../task-actions/index.js";
@@ -41,6 +42,9 @@ export async function needsPersonOf(task: TaskRecord): Promise<boolean> {
   const workflow = task.workflow;
   if (task.closedAt !== undefined || workflow === undefined) return false;
   if ((workflow.stage === "PLAN_REVIEW" || workflow.stage === "UNDERSTAND") && workflow.state === "WAITING") return true;
+  // A move offered while the engine itself is doing the next thing is not a decision waiting: a change ready to publish offers "Send back to coding" for the seconds before the engine opens its pull request (PULL_REQUEST, READY), and the
+  // task read "Needs you: A decision is waiting" there, in Slack and Linear, before any pull request existed (beta 2026-12-14). Only a state that waits on a person (`personWaitOf`, the one list the parking and the place holders read) is a decision.
+  if (personWaitOf(workflow) === undefined) return false;
   const offers = await stateOffers({ plan: true, merge: false, people: false }, task);
   return offers.some((offer) => DECISION_MOVES.includes(offer.id));
 }
@@ -158,6 +162,25 @@ export async function mergeNoCiOf(store: Pick<DocumentStore, "query">, orgId: Or
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
   return (await trackedOf(store, orgId, task)).some((item) => item.state !== "merged" && noCiSettled(item)) ? { noCi: true } : {};
+}
+
+/**
+ * What the code host's OWN merge rules hold of the pull requests that wait to be merged (the tracking items' `hostHold`, kept per head and rewritten when a webhook wakes the pass: no read of the host here), with the held pull request's address.
+ * Worst first when several are held (a required review, then required checks, then a rule that is not named, then a state the host has not said). Undefined where nothing is held, nothing waits, or no row has been read since the field existed (a row
+ * written before says nothing: today's behaviour, never a hold). `unknown` is a hold: a host that has not said is never read as ready.
+ */
+export async function mergeHostHoldOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ hostHold: MergeHostHold; pullRequestUrl?: string } | undefined> {
+  const workflow = task.workflow;
+  if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return undefined;
+  const held: Array<{ hostHold: MergeHostHold; item: MergeTrackingItem }> = [];
+  for (const item of await tracked()) {
+    if (item.state !== "open" || item.hostHold === undefined || item.hostHold === "clear") continue;
+    held.push({ hostHold: item.hostHold, item });
+  }
+  const first = MERGE_HOST_HOLD_KINDS.map((kind) => held.find((entry) => entry.hostHold === kind)).find((entry) => entry !== undefined);
+  if (first === undefined) return undefined;
+  const url = workflow.pullRequests.find((pullRequest) => pullRequest.repositoryId === first.item.repositoryId && pullRequest.number === first.item.number)?.url;
+  return { hostHold: first.hostHold, ...(url === undefined ? {} : { pullRequestUrl: url }) };
 }
 
 /**

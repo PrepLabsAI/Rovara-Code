@@ -25,6 +25,8 @@ import { discardDependencies, ensureDependencies, forceRemove, placeDependencies
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, redactText, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
 import { runWithReport, type ReportFolders } from "./verification/runner-reports.js";
+import { isTestPath } from "./verification/test-paths.js";
+import { withInlineTestsOf } from "./verification/rust-inline-tests.js";
 
 const run = promisify(execFile);
 
@@ -363,7 +365,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       sandbox = made.sandbox;
       reportsScratch = made.reports?.scratch;
       await sandbox.start();
-      const runners = createCheckRunners({ rootPath: root, sandbox });
+      const runners = createCheckRunners({ rootPath: root, sandbox, trustedProjectPython: true });
       await installPlans(plans, runners, root, signal);
       // The install is done: each lockfile is written back exactly as committed.
       for (const entry of pointed) await writeFile(entry.path, entry.original);
@@ -522,8 +524,23 @@ async function layOver(candidateRoot: string, baseRoot: string, repositoryPath: 
   // Only a file: the overlay names the test files of the change, as the in-place swap it replaces did (original-code.ts `overlayTree`); a folder would carry whatever else is in it.
   if (!found.isFile()) throw new Error("a test path of the change is not a file");
   await mkdir(dirname(to), { recursive: true });
+  if (clean.endsWith(".rs") && !isTestPath(clean) && await layInlineTestsOver(from, to)) return;
   await rm(to, { recursive: true, force: true });
   await copyFile(from, to);
+}
+
+/**
+ * X3 Rust: a source file whose tests live in the file itself is shown as the original file with the change's test blocks, never as the change's whole file (which would carry its code over the original code). False when the original
+ * code has no such file (a new file is the change's own, copied whole). Throws when the original's path is a link or a folder (neither the whole file nor a read through the link will do) or the tests cannot be laid over faithfully.
+ */
+async function layInlineTestsOver(from: string, to: string): Promise<boolean> {
+  const shown = await lstat(to).catch(() => undefined);
+  if (shown === undefined) return false;
+  if (!shown.isFile()) throw new Error("a Rust source file with tests of the change is not a plain file in the original code");
+  const merged = withInlineTestsOf(await readFile(to, "utf8"), await readFile(from, "utf8"));
+  await rm(to, { recursive: true, force: true });
+  await writeFile(to, merged);
+  return true;
 }
 
 /** The note for the links and submodules a clean checkout left out. */

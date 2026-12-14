@@ -1726,16 +1726,18 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     expect(bad.ephemerals[0]!.text).toBe("Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page.");
   });
 
-  it("BETA FIX 1: a typed decision word while the plan waits is told privately where the decision is made, for a plain reply and a mention alike, once for a mention's two copies", async () => {
+  it("BETA FIX 1 (1214): a typed decision word while the plan waits is answered IN the thread, where the owner can see it, saying nothing was decided and where to decide: for a plain reply and a mention alike, once for a mention's two copies", async () => {
     const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
-    const said = `A typed reply does not approve or reject a plan. Use the buttons on the plan message in this thread, or decide on the Rovara page: ${link}`;
+    const said = `Nothing was approved or rejected: a typed reply does not decide a plan. Use the buttons on the plan message in this thread, or decide on the Rovara page: ${link}`;
     const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "decision_typed", core: true, link } } });
     // A plain "approve" (no mention): said.
     await send(h.handler, signedEvent(mention({ eventId: "EvDecidePlain", event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000010", text: "approve" } })));
     // "@Rovara approve": the mention says it; the plain copy Slack also sends (the same text with the mention in it) stays quiet.
     await send(h.handler, reply("EvDecideMention", "1695500002.000011", `<@${bot}> approve`));
     await send(h.handler, signedEvent(mention({ eventId: "EvDecideCopy", event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000011", text: `<@${bot}> approve` } })));
-    expect(h.ephemerals.map((entry) => entry.text)).toEqual([said, said]);
+    expect(h.posts.map((entry) => entry.text)).toEqual([said, said]);
+    // In the thread, never a private note: the person who typed it must be able to see the answer.
+    expect(h.ephemerals).toEqual([]);
     expect(h.routed).toEqual([]);
   });
 

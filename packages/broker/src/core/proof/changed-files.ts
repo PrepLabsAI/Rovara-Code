@@ -1,7 +1,7 @@
 // Rovara Code (Plan 6 Task 13): the files a task's workspace diff names, read the way the risk rules and the pull request description need them. The shared `diffStat` (the task view's list) drops a file whose
 // header Git printed in quotes, records only the new name of a rename, and counts a file it cannot count as 0 lines. A risk judged on that list could miss a sensitive file or call a big change small, so this
 // reader keeps the real names (unquoted, both names of a rename) and leaves a count out when the diff has none to give (a new unstaged file, a binary patch, a change of mode or name only): unknown is not 0.
-import { findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
+import { blockCommentAfter, findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, rustLineOpensTest, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
 import { documentedCommandsOfPatch, isCommandDocument } from "./documented-command-text.js";
 import type { ChangedFileEntry } from "./verification-report.js";
 import { isFixturePath, isSnapshotPath, isTestConfigPath } from "./weakening-paths.js";
@@ -288,6 +288,24 @@ function markRemovedTests(file: ChangedFileEntry, gone: boolean): void {
  * The files of a `workspace.diff` artifact: per repository a `## <name>` section with `### status` and `### diff`. Lines are counted only inside hunks. A file has no count when the diff gave no hunk for it
  * (a new file that Git does not track yet, a binary patch, a mode or name change alone). `complete` is false when the diff says it is cut, when its base is gone, or when it names as many files as are kept.
  */
+/**
+ * X3 Rust: remembers a Rust source file that adds a line opening a test (`#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]`, `#[cfg(test)]`, alone or before code on the same line, as `#[cfg(test)] mod tests {`). It is the worker's own rule
+ * (`rustLineOpensTest`, `@agentx/contracts`): a comment or a string that mentions an attribute is not one, and neither is a line inside a block comment the diff's lines open (`inComment`, kept per hunk by the caller).
+ */
+function noteInlineTest(found: Set<ChangedFileEntry>, file: ChangedFileEntry, line: string, inComment: boolean): void {
+  if (file.path.endsWith(".rs") && line.startsWith("+") && rustLineOpensTest(line.slice(1), inComment)) found.add(file);
+}
+
+/** X3 Rust: a source file (not a test path) that adds tests beside its code counts as a test added. */
+function markInlineTests(file: ChangedFileEntry, found: ReadonlySet<ChangedFileEntry>): void {
+  if (found.has(file) && !isTestPath(file.path)) file.inlineTestsAdded = true;
+}
+
+/** Whether a Rust block comment is open after this hunk line (added or context lines are shown; a removed line is not in the file): its inner lines are not code. */
+function rustCommentAfter(path: string, line: string, open: boolean): boolean {
+  return path.endsWith(".rs") && !line.startsWith("-") ? blockCommentAfter(line.slice(1), open) : open;
+}
+
 export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; complete: boolean } {
   const tracked: ChangedFileEntry[] = [];
   const untracked: ChangedFileEntry[] = [];
@@ -295,12 +313,14 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   let section: "none" | "status" | "diff" = "none";
   let current: ChangedFileEntry | undefined;
   let inHunk = false;
+  let rustComment = false;
   const deleted = new Set<ChangedFileEntry>();
   const skipped = new Set<ChangedFileEntry>();
   const testCommand = new Set<ChangedFileEntry>();
   const ciScript = new Set<ChangedFileEntry>();
   const apiRoute = new Set<ChangedFileEntry>();
   const excluded = new Set<ChangedFileEntry>();
+  const inlineTests = new Set<ChangedFileEntry>();
   const created = new Set<ChangedFileEntry>();
   const definitions = new Map<ChangedFileEntry, TestDefinitions>();
   const removedOther = new Set<ChangedFileEntry>();
@@ -338,12 +358,14 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       current.added ??= 0;
       current.removed ??= 0;
       startHunk(codeLines, current);
+      rustComment = false;
       continue;
     }
     if (!inHunk) continue;
     if (line.startsWith("+")) {
       current.added = (current.added ?? 0) + 1;
       if (SKIP_MARKER.test(line)) skipped.add(current);
+      noteInlineTest(inlineTests, current, line, rustComment);
       if (COVERAGE_PRAGMA.test(line) || excludesTests(line, current.path)) excluded.add(current);
       noteTestDefinition(definitions, current, line);
     } else if (line.startsWith("-")) {
@@ -352,6 +374,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       noteTestDefinition(definitions, current, line);
     }
     noteCommentLine(codeLines, current, line);
+    rustComment = rustCommentAfter(current.path, line, rustComment);
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
     if (CI_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) ciScript.add(current);
     if ((line.startsWith("+") || line.startsWith("-")) && API_ROUTE_LINE.test(line)) apiRoute.add(current);
@@ -362,6 +385,8 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (testCommand.has(file)) file.testCommandChanged = true;
     if (ciScript.has(file)) file.ciScriptChanged = true;
     if (excluded.has(file)) file.testsExcluded = true;
+    // X3 Rust: a source file that adds tests beside its code (`#[cfg(test)] mod tests`) adds tests, though its path is not a test path.
+    markInlineTests(file, inlineTests);
     // The public API (task P, blind test 02): a route or response model line changed, or a schema file did (not a test of one). A file in a schema folder with no changed line is only moved or re-moded.
     if (!isTestPath(file.path) && (apiRoute.has(file) || (API_SCHEMA_PATH.test(file.path.toLowerCase()) && ((file.added ?? 0) + (file.removed ?? 0) > 0)))) file.apiShapeChanged = true;
     const wasTest = file.renamedFrom !== undefined && isTestPath(file.renamedFrom);

@@ -40,7 +40,7 @@ export type GithubCoreEvent = typeof GITHUB_CORE_EVENTS[number];
 export const isGithubCoreEvent = (name: string): name is GithubCoreEvent => (GITHUB_CORE_EVENTS as readonly string[]).includes(name);
 
 /** Why a signed delivery did nothing (fixed words; the answer to GitHub carries none of them, only the metric does). */
-export type GithubIgnoredReason = "malformed" | "unsupported_action" | "unknown_installation" | "installation_inactive" | "no_link" | "no_head" | "company_mismatch" | "task_ended"
+export type GithubIgnoredReason = "malformed" | "unsupported_action" | "own_check" | "unknown_installation" | "installation_inactive" | "no_link" | "no_head" | "company_mismatch" | "task_ended"
   | "workflow_mismatch" | "repository_mismatch" | "no_row" | "not_core_task" | "installation_unbound";
 
 export type GithubCoreOutcome =
@@ -76,6 +76,12 @@ export interface GithubCoreWebhookInput {
   mentionNames?: readonly string[] | (() => Promise<readonly string[]>) | undefined;
   /** Per installation and minute: more throttled-but-requesting deliveries than this are dropped before any read or reply; default `GITHUB_RESCUE_PER_MINUTE`. */
   rescuePerMinute?: number;
+  /**
+   * The id of the GitHub App this delivery was sent to (the route reads it from `X-GitHub-Hook-Installation-Target-ID` when the target type is `integration`). A check run or suite of THIS App is Rovara's own "Rovara" Check:
+   * its completion is Rovara's own write, never news for the sweep, and is ignored with no read or write (web 2026-12-14: each of those woke the pull request it was just written for, and the extra read took a fresh
+   * slot of a pass that reads two rows). Absent: every completed check wakes, as before.
+   */
+  ownAppId?: number | undefined;
 }
 
 const Positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -146,6 +152,13 @@ const RULES: Record<GithubCoreEvent, Rule> = {
   status: onStatus,
 };
 const hitOf = (event: GithubCoreEvent, payload: ParsedPayload): Hit | "malformed" | undefined => RULES[event](payload);
+
+/** A check run or suite whose App is the one the delivery was sent to: Rovara's own Check (`ownAppId`). */
+function ownCheck(input: Pick<GithubCoreWebhookInput, "eventName" | "ownAppId">, payload: ParsedPayload): boolean {
+  if (input.ownAppId === undefined || (input.eventName !== "check_run" && input.eventName !== "check_suite")) return false;
+  const run = (input.eventName === "check_run" ? payload.check_run : payload.check_suite) as { app?: { id?: unknown } | null } | undefined;
+  return run?.app?.id === input.ownAppId;
+}
 
 /** PR-SYNC-1: whether a person (a GitHub user, never a bot or an app) did it. Checks and statuses are machines' events; every other delivery counts when a user sent it. */
 const byPerson = (event: GithubCoreEvent, payload: ParsedPayload): boolean => event !== "check_suite" && event !== "check_run" && event !== "status" && (payload.sender as { type?: unknown } | null | undefined)?.type === "User";
@@ -562,6 +575,7 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
   const hit = hitOf(input.eventName, parsed.data);
   if (hit === "malformed") return refuse(input.log, "malformed", input.eventName);
   if (hit === undefined) return refuse(input.log, "unsupported_action", input.eventName);
+  if (ownCheck(input, parsed.data)) return refuse(input.log, "own_check", input.eventName);
   const limit = input.perMinute ?? GITHUB_WEBHOOK_PER_MINUTE;
   if (overMemoryLimit(parsed.data.installation.id, input.now(), limit)) { input.log({ event: "github_webhook.rate_limited", where: "memory" }); await rescueRequest(input, parsed.data, hit); return { kind: "throttled" }; }
   const mapped = await map(input, parsed.data, hit);

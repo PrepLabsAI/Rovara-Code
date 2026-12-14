@@ -49,6 +49,9 @@ export interface SeenStore {
   /** The place's retry state, and its write (undefined clears it). Absent: a failed delivery is simply owed again at the next run, as before. */
   readRetry?(taskId: string, binding: Binding): Promise<Retry | undefined>;
   writeRetry?(taskId: string, binding: Binding, retry: Retry | undefined): Promise<void>;
+  /** Takes one loud notice (by its key) for a place: true for the one run that may send it, false when another run took it already. Absent: no claim is made (one run at a time, as before). A failed send gives it back (`release`). */
+  claim?(taskId: string, binding: Binding, noticeKey: string): Promise<boolean>;
+  release?(taskId: string, binding: Binding, noticeKey: string): Promise<void>;
 }
 
 export interface NotifierPorts {
@@ -92,7 +95,8 @@ export function isPermanentRefusal(error: unknown): boolean {
 
 /** Stable for the same notice (a retry makes the same id) and different for an edit of the same message (same key, new words), so a sink that drops repeats never drops the edit. */
 const eventIdOf = (taskId: string, binding: Binding, notice: Notice): string => {
-  const body = notice.target === "slack" ? notice.message : notice.target === "linear" ? notice.activity : notice.target === "ticket" ? notice : notice.why === "company" ? notice.telling : notice.line;
+  // A chat post is the same message whatever its words became between two runs (its key names the task, state and version): its id leaves the words out, so a second run posting it is dropped as a repeat; an edit keeps them.
+  const body = notice.target === "slack" ? (notice.mode === "post" ? null : notice.message) : notice.target === "linear" ? notice.activity : notice.target === "ticket" ? notice : notice.why === "company" ? notice.telling : notice.line;
   return `evt_${createHash("sha256").update(JSON.stringify(["notifier", taskId, binding.kind, binding.ref, notice.key, notice.mode, body]), "utf8").digest("base64url").slice(0, 32)}`;
 };
 
@@ -121,7 +125,7 @@ async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Bin
   const decide = (): Notice[] => decideNotices({ prev, next: view, target: styleOf(binding), ctx, now: ports.now(), role: binding.kind === "web" ? binding.role : undefined });
   if (binding.kind === "ticket" && !(await askHost())) return undefined;
   let notices = decide();
-  if (styleOf(binding) === "slack" && notices.length > 0 && view.card !== undefined) {
+  if (styleOf(binding) === "slack" && notices.length > 0 && (view.card !== undefined || view.wait?.code === "QUESTION")) {
     if (!(await askHost())) return undefined;
     notices = decide();
   }
@@ -145,7 +149,11 @@ async function sendOne(ports: NotifierPorts, view: TaskView, binding: Binding, s
 async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notices: readonly Notice[]): Promise<{ sent: number; failed: boolean }> {
   let sent = 0;
   for (const notice of notices) {
+    // A loud post (the reply that notifies) is said once per task, place and state: a run that finds another already took it says nothing, and one whose send fails gives it back so the retry can send it.
+    const claimed = notice.target === "slack" && notice.mode === "post" && notice.why === "loud" && ports.seen.claim !== undefined;
+    if (claimed && !(await ports.seen.claim!(view.id, binding, notice.key))) { ports.log("notifier.notice_already_taken", { task: view.id, target: binding.kind, why: notice.why }); continue; }
     const outcome = await sendOne(ports, view, binding, sink, notice);
+    if (outcome === "failed" && claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
     if (outcome === "failed") return { sent, failed: true };
     if (outcome === "sent") sent += 1;
   }

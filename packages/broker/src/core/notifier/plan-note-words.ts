@@ -26,7 +26,7 @@ export const REVIEW_LIMIT_WORDS = "Rovara has already reviewed changes on this p
 /** A typed "approve" or "reject" in a plan's thread: a typed reply decides nothing in a chat, so it is told where the decision is made (the buttons of the plan message, or the Rovara page). */
 export function decisionTypedWords(url?: string): string {
   const link = pageOf(url);
-  return `A typed reply does not approve or reject a plan. Use the buttons on the plan message in this thread${link === undefined ? "." : `, or decide on the Rovara page: ${link}`}`;
+  return `Nothing was approved or rejected: a typed reply does not decide a plan. Use the buttons on the plan message in this thread${link === undefined ? "." : `, or decide on the Rovara page: ${link}`}`;
 }
 
 /** Whether a reply is only a decision word ("approve", "approved", "reject", with at most "it", "this" or "please" after it). */

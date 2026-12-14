@@ -2,6 +2,7 @@
 // on both sides never sinks another requirement; a requirement whose linked test did not change is Not proven; a check with no per-test report (or a requirement with no link) is read as before, with the review matching it, and says so.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { replyForEach } from "../support/test-review-replies.js";
 import { PROOF_RULES_VERSION, proofNote, parsePlanDocument, planBlockFromWire, planFromWire, proofLine, requirementProofOf, testMatchesLink, testRequirementProofOf, testReviewKey, testReviewKeyForRequirement, PROVES_TESTS_FEATURE, WORKER_INVOCATION_FEATURES, type PlanDocument, type TestRequirementInput, type TestRequirementItem } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
@@ -149,7 +150,7 @@ describe("the proof table and the record, from a per-test report", () => {
 
   // Kills: the reviewer not being told which tests changed when it must match the requirement itself.
   it("the review is told which tests changed", () => {
-    const prompt = testReviewPrompt({ requirement: "- A wrong password is rejected", testDiff: "+it(...)", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" }, changedTests: [WRONG, "tests/auth.test.ts::still logs in"] } }, "b");
+    const prompt = testReviewPrompt({ requirements: [{ id: "1", text: "A wrong password is rejected" }], testDiff: "+it(...)", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" }, changedTests: [WRONG, "tests/auth.test.ts::still logs in"] } }, "b");
     expect(prompt).toContain("results.changedTests");
     expect(prompt).toContain("rejects a wrong password");
   });
@@ -189,7 +190,7 @@ describe("T6 answers per linked requirement", () => {
   });
 
   it("the prompt tells the reviewer exactly which tests are this requirement's proof, and to judge only those", () => {
-    const prompt = testReviewPrompt({ requirement: "- An unknown user is rejected", testDiff: "+it(\"rejects an unknown user\", ...)", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" }, linkedTests: [{ test: UNKNOWN, original: { verdict: "proves_change", reason: "assertion_failed_on_old" } }] } }, "b");
+    const prompt = testReviewPrompt({ requirements: [{ id: "2", text: "An unknown user is rejected" }], testDiff: "+it(\"rejects an unknown user\", ...)", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" }, linkedTests: [{ test: UNKNOWN, original: { verdict: "proves_change", reason: "assertion_failed_on_old" } }] } }, "b");
     expect(prompt).toContain("results.linkedTests");
     expect(prompt).toContain("THOSE tests only");
     expect(prompt).toContain("rejects an unknown user");
@@ -231,12 +232,12 @@ describe("runTestReviews asks one review per linked requirement, with its own te
     const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the rejection" }, failsForRightReason: { pass: true, reason: "failed on the assertion" }, real: { pass: true, reason: "calls the real login" }, conditions: [] });
     const deps = {
       store, companyId: ORG, now: () => new Date(now), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined },
-      tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply; }, tierReviewMeter: async () => true,
+      tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return replyForEach(JSON.parse(reply) as Record<string, unknown>)(prompt); }, tierReviewMeter: async () => true,
     } as never;
     const task = { taskId, workspaceId: "ws-1", project: "app", startingRevision: 1 } as never;
     expect(await runTestReviews(deps, task, { workflow: workflow(), proof, read: files, files: patched })).toBe("reviewed");
     expect(prompts).toHaveLength(2);
-    const linkedOf = (prompt: string) => (JSON.parse(prompt.split("\n").find((line) => line.startsWith("{\"requirement\""))!) as { results: { linkedTests?: Array<{ test: string }> } }).results.linkedTests?.map((entry) => entry.test);
+    const linkedOf = (prompt: string) => (JSON.parse(prompt.split("\n").find((line) => line.startsWith("{\"requirements\""))!) as { results: { linkedTests?: Array<{ test: string }> } }).results.linkedTests?.map((entry) => entry.test);
     expect(prompts.map(linkedOf)).toEqual([[WRONG], [UNKNOWN]]);
     expect(prompts[0]).toContain("A wrong password is rejected");
     expect(prompts[0]).not.toContain("An unknown user is rejected");

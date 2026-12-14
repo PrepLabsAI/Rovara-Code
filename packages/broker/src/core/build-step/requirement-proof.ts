@@ -5,6 +5,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
 import { proofCheckResults, proofParts, type ProofContext } from "../proof/proof-section.js";
+import { testProofLinesOf } from "../proof/proof-table.js";
 import { alreadyFailingForResults, readableFailingTests } from "../proof/verification-result.js";
 import { baselineIdsFor } from "./failing-before.js";
 import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js";
@@ -102,7 +103,9 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
   });
   // The view contract's `proof.promptChecks`: the block without answers (every reader of the record may see it; the panel with answers is a signed-in source reader's, not served here yet).
   const block = promptChecksViewOf(proof?.promptChecks, {}, { withAnswers: false, ...(extra.project === undefined ? {} : { project: extra.project }) });
-  return { ...summary, ...(aiBehaviour === undefined ? {} : { aiBehaviour: aiBehaviour.slice(0, 300) }), ...(block === undefined ? {} : { promptChecks: block as unknown as ProofSummary["promptChecks"] }) };
+  // X11: the same test-proof lines the pull request says, so the page and the description read one fact.
+  const testProofLines = testProofLinesOf(proof?.testProof, workflow.candidate?.digest).slice(0, 5).map((line) => line.slice(0, 300));
+  return { ...summary, ...(aiBehaviour === undefined ? {} : { aiBehaviour: aiBehaviour.slice(0, 300) }), ...(testProofLines.length === 0 ? {} : { testProof: testProofLines }), ...(block === undefined ? {} : { promptChecks: block as unknown as ProofSummary["promptChecks"] }) };
 }
 
 /** The stored baseline (the nightly's failing tests and a maintainer's marks, while the four results are on) as the record compares it: each failed check's baseline ids. Undefined when there is none: the record then says it cannot tell. */

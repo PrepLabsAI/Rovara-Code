@@ -65,7 +65,7 @@ import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRow
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import { PAGE_ROUTE_TICK_FIELD, requireFindingsRules, type Answer, type ApprovalInput } from "../core/task-actions/index.js";
-import { CARD_UNAVAILABLE, assembleTaskView, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { CARD_UNAVAILABLE, assembleTaskView, mergeHostHoldOf, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
 import { acceptedFindingsOf, approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
@@ -82,12 +82,12 @@ import type { SessionMembers } from "../core/sessions/access.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { log as flowLog } from "../core/task-flow/support.js";
 import { answerTaskOnRequest, mayAnswerQuestions } from "../core/task-flow/answer-request.js";
-import { developerIdOf } from "../core/sessions/create.js";
+import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
 import type { PlaybookService } from "../core/playbook/service.js";
 import { createScriptToken, listScriptTokens, readScriptToken, scriptTokenStatus, revokeScriptToken, scriptTokensEnabled, type ScriptTokenCaller } from "../core/script-tokens/index.js";
 import { SCRIPT_TOKEN_CREATE_ADMIN_ONLY } from "../core/script-tokens/store.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
-import { createSessionRoutes } from "./app/session-routes.js"; import { INBOX_PATH, createInboxRoutes, inboxAnswer, inboxOwns } from "./inbox-routes.js";
+import { createSessionRoutes } from "./app/session-routes.js"; import type { createAsk } from "../core/sessions/ask.js"; import { growthFindingsOf } from "../core/task-view/growth-findings.js"; import { INBOX_PATH, createInboxRoutes, inboxAnswer, inboxOwns } from "./inbox-routes.js";
 import { createLocalPlaybook } from "./app/playbook.js";
 import { isKnownFailingPath, routeKnownFailing } from "./known-failing-routes.js";
 import { isProjectRulesPath, routeProjectRules } from "./project-rules-routes.js";
@@ -243,6 +243,11 @@ export interface CoreDevWiring {
   companyAdmins?: () => Promise<readonly CompanyAdmin[]>;
   /** The session levels from the company's own records (lanes ID and T). Without it the session routes are not served (the laptop's default is the sole owner). */
   members?: SessionMembers;
+  /**
+   * Ask about a task (`createAsk`: the engine and its model answerer). Absent: the install cannot answer an Ask, the Ask routes are not served and the task view says `canAsk: false` (BETA 12-14, C-2: hosted Code wired none, Cloud offered the
+   * button and every question got "Not available yet."). The view's `canAsk` and the route read this one seam, so they cannot disagree.
+   */
+  ask?: ReturnType<typeof createAsk> | undefined;
   /** The decision cards' sources and performer (each checks the caller's live authority). */
   decisions?: DecisionRouteDependencies<DeployedDecisionCaller>;
   /** The existing hosted approval gate, on the developer workflow-decision wire shape. */
@@ -682,6 +687,13 @@ async function canMessageOf(target: Mounted, record: TaskRecord, caller: Deploye
   return flow.access.ownerActing === undefined ? undefined : mayMessage(flow, taskCallerOf(caller), record).catch(() => false);
 }
 
+/** Whether Ask is on for THIS caller on this task now: the install answers an Ask (`wiring.ask`), the task is open and the caller may ask (the Ask's own level rule). Never offered when the install cannot answer: a button that can only refuse is not shown. */
+async function canAskOf(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<boolean> {
+  const ask = target.wiring.ask;
+  if (ask === undefined || record.closedAt !== undefined) return false;
+  return ask.mayAsk(taskCallerOf(caller).principal, target.runtime.companyId, taskSessionId(record.taskId)).catch(() => false);
+}
+
 async function messageMembers(target: Mounted, record: TaskRecord, caller: DeployedCaller): Promise<Record<string, unknown>> {
   const flow = target.runtime.flow.deps;
   const canMessage = await canMessageOf(target, record, caller);
@@ -764,14 +776,16 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const acceptedFindings = acceptedFindingsOf(await overridesOf(flow.store, record.taskId).catch(() => []), record.workflow?.candidate?.digest);
   // A task with no proof record at all is asked the same tick (`NO_PROOF_RECORD_STANDING`); a record that could not be read now is not "no record" (the merge refuses it as unreadable).
   const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
-  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
+  // The code host's own merge rules (a required approving review, required checks): a pull request GitHub refuses is never offered as ready, so the person is told before the press, and again after a reload (retest defect 6).
+  const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, record).catch(() => undefined);
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }) };
 }
 
 /**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
  */
-async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides" | "steps" | "mergeAsk">> {
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides" | "steps" | "mergeAsk" | "canAsk" | "growthFindings">> {
   if (served === undefined) return {};
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
@@ -785,8 +799,11 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const planBasis = code === "PLAN_APPROVAL" ? await planBasisOf(target, record, caller, membership) : undefined;
   const approvedBy = approvedByOf(record, reader);
   const merge = await mergeMembersOf(target, record, served, { caller, membership }, { fullProof, countHeld });
-  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk: merge.risk, mergeOneTap: merge.ask?.oneTap, offers });
+  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk: merge.risk, mergeOneTap: merge.ask?.oneTap, mergeHostHeld: merge.ask?.state === "host_blocked", offers });
+  // The reviews of a grown change that found problems list them (C-3); read only at the stop that waits on a finding with no resolve move to offer (the findings of the owner's own review wait are the form's).
+  const growthFindings = code === "REVIEW_FINDINGS" && !offers.some((offer) => offer.id === "findings.resolve") ? await growthFindingsOf(flow, target.runtime.companyId, record) : undefined;
   return {
+    canAsk: await canAskOf(target, record, caller), ...(growthFindings === undefined ? {} : { growthFindings }),
     ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
     ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
@@ -1092,7 +1109,8 @@ async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewC
   const flow = target.runtime.flow.deps;
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
-  return mergeRowOf(core, proof, { noCi });
+  const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, task).catch(() => undefined);
+  return mergeRowOf(core, proof, { noCi, ...host });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {
@@ -1655,7 +1673,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
         const blobs = (await options.app.registry()).require("object-storage");
         return {
           runtime, wiring, blobs,
-          ...(wiring.members === undefined ? {} : { sessions: createSessionRoutes({ flow: runtime.flow, blobs, companyId: runtime.companyId, origin: wiring.origin, members: wiring.members }), inbox: createInboxRoutes({ store: runtime.flow.deps.store, companyId: runtime.companyId, origin: wiring.origin, members: wiring.members, ...(wiring.unsubscribeKey === undefined ? {} : { unsubscribeKey: wiring.unsubscribeKey }), projectNotices: wiring.projectNotices, ...(options.log === undefined ? {} : { log: options.log }) }) }),
+          ...(wiring.members === undefined ? {} : { sessions: createSessionRoutes({ flow: runtime.flow, blobs, companyId: runtime.companyId, origin: wiring.origin, members: wiring.members, ...(wiring.ask === undefined ? {} : { ask: wiring.ask }) }), inbox: createInboxRoutes({ store: runtime.flow.deps.store, companyId: runtime.companyId, origin: wiring.origin, members: wiring.members, ...(wiring.unsubscribeKey === undefined ? {} : { unsubscribeKey: wiring.unsubscribeKey }), projectNotices: wiring.projectNotices, ...(options.log === undefined ? {} : { log: options.log }) }) }),
           ...(wiring.playbook === undefined ? {} : { playbook: createLocalPlaybook({ playbook: wiring.playbook, store: runtime.flow.deps.store, companyId: runtime.companyId }) }),
           // The owner's moves need both the money cap and the company's owner rule; with either missing they are not served (never Code's laptop owner rule on a hosted company).
           ...(wiring.taskActions === undefined || runtime.flow.deps.access.ownerActing === undefined ? {} : { actions: createTaskActions(runtime.flow.deps, { roundCap: wiring.taskActions.roundCap }) }),
@@ -1676,7 +1694,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
     mount: async (companyId) => { const target = await mount(companyId); return { runtime: target.runtime, wiring: target.wiring }; },
   });
   return {
-    taskActions: (caller, taskId) => taskActionRoutes.taskActions(caller, taskId),
+    taskActions: (caller, taskId, place) => taskActionRoutes.taskActions(caller, taskId, place),
     taskAction: (caller, input) => taskActionRoutes.taskAction(caller, input),
     taskStanding: (caller, taskId, standingOptions) => taskActionRoutes.taskStanding(caller, taskId, standingOptions),
     taskQueue: (caller, taskId) => taskActionRoutes.taskQueue(caller, taskId),

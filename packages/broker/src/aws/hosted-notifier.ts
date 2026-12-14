@@ -6,7 +6,7 @@
 //   sinks     the company's chat adapter, its Linear agent-activity client and the web sink (a person's inbox row, chat and email: `core/notifier/web-sink.ts`)
 //   people    the people who follow the task on the web (the owner and co-owners, the followers, the admins of a plan that waits on one) and the notes kept on the task for them (the reminder to the admins, an admin's stop)
 // It is on for every company: there is no switch and no per-environment setting.
-import { OVERRIDE_WORDS, approvedAnywayLine, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
+import { OVERRIDE_WORDS, approvedAnywayLine, mergeAskOf, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
 import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, webPeopleOf, webSink, type PeopleOf, type NotifyResult, type WebNote } from "../core/notifier/index.js";
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js";
@@ -15,11 +15,13 @@ import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
-import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
+import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
+import type { QuestionLine } from "../core/notifier/render.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { taskKey } from "../core/task-flow/keys.js";
+import { waitingForAnswers } from "../core/sessions/steer.js";
 import { threadDocumentLink, type ThreadDocumentDeps } from "../core-host/thread-documents.js";
-import type { PlanCardView, WorkflowSnapshot } from "@agentx/contracts";
+import type { PlanCardView, TaskView, WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
@@ -56,6 +58,19 @@ export interface HostedNotifierInputs {
 /** Where a task stands for its owner, with the plan card while the plan waits (the card tells a chat message whether Approve is a button). */
 export type OwnerStanding = TaskStanding & { card?: PlanCardView | undefined };
 
+/** The questions Rovara asked while the task waits for the answers, as a chat message says them (text, lettered options, the one it recommends). Nothing when the task is not waiting for answers. */
+function questionsOf(view: TaskView, workflow: WorkflowSnapshot): { questions?: QuestionLine[] } {
+  const asked = workflow.intent?.assessment;
+  if (view.wait?.code !== "QUESTION" || !waitingForAnswers(workflow) || asked?.kind !== "questions") return {};
+  return { questions: asked.questions.map((question) => ({ text: question.text, options: question.options, recommended: question.recommended })) };
+}
+
+/** What a chat message is given besides the view: the questions asked and the plan's document link; nothing when there is neither. */
+function chatContextOf(asked: { questions?: QuestionLine[] }, documentUrl: string | undefined): { questions?: QuestionLine[]; documentUrl?: string } | undefined {
+  const context = { ...asked, ...(documentUrl === undefined ? {} : { documentUrl }) };
+  return Object.keys(context).length === 0 ? undefined : context;
+}
+
 /** The one notifier for one company. `notify` never throws and says nothing for a task it cannot read. */
 export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
   const { companyId, store, flow, threads } = inputs;
@@ -74,7 +89,9 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       if (served === undefined) return undefined;
       // The proof record of the task's current code, read the way the task page reads it (`proofSummaryOfTask`, only for a task with a candidate), so Slack and Linear say the one proof the page says.
       const proof = record.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow as TaskFlowDeps, record, record.workflow).catch(() => undefined);
-      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(served.card === undefined ? {} : { card: served.card }) });
+      // What the code host's own merge rules hold (a required review): Slack and Linear say the same words as the task page, and never offer a Merge the host refuses.
+      const host = served.view.wait?.code === "READY_TO_MERGE" ? await mergeHostHoldOf(store, companyId, record).catch(() => undefined) : undefined;
+      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(host === undefined ? {} : { mergeAsk: mergeAskOf(proof, host) }), ...(served.card === undefined ? {} : { card: served.card }) });
     },
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {
@@ -109,13 +126,15 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
         const ticket = await ticketFactsOf(view, binding);
         return ticket === undefined ? undefined : { ticket };
       }
-      if (binding.kind !== "slack" || inputs.documents === undefined) return undefined;
+      if (binding.kind !== "slack") return undefined;
       const task = await store.get(taskKey(view.id));
       const workflow = task?.["workflow"] as WorkflowSnapshot | undefined;
       if (task === undefined || task["companyId"] !== companyId || workflow === undefined) return undefined;
+      // The questions Rovara asked, said in the thread while the task waits for the answers (the numbered-answer reply is unusable when the thread never shows them). Read from the task's record, never from the view.
+      const asked = questionsOf(view, workflow);
       const sessionId = typeof task["sessionId"] === "string" ? task["sessionId"] : undefined;
-      const found = await threadDocumentLink(inputs.documents, { taskId: view.id, title: typeof task["title"] === "string" ? task["title"] : "Plan" }, workflow, binding.conversation.space, binding.conversation.tenant, sessionId === undefined ? undefined : sessionPageUrl(inputs.origin(), sessionId));
-      return found.url === undefined ? undefined : { documentUrl: found.url };
+      const found = inputs.documents === undefined ? undefined : await threadDocumentLink(inputs.documents, { taskId: view.id, title: typeof task["title"] === "string" ? task["title"] : "Plan" }, workflow, binding.conversation.space, binding.conversation.tenant, sessionId === undefined ? undefined : sessionPageUrl(inputs.origin(), sessionId));
+      return chatContextOf(asked, found?.url);
     },
     seen: documentSeenStore(store, inputs.now),
     sinks: {

@@ -1,0 +1,2 @@
+// X3 Rust inline tests: the reading lives in `@agentx/contracts` (`rust-inline-tests.ts`) so the broker's changed-files reading (a diff, line by line) applies the very same attribute rule as the worker's (whole files).
+export { InlineTestsUnsafeError, hasInlineTests, inlineChangeOf, inlineTestBlocks, inlineTestsOf, rustLineOpensTest, withInlineTestsOf, withoutInlineTests, type TestBlock } from "@agentx/contracts";

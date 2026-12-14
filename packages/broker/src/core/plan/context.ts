@@ -14,6 +14,8 @@ import { offersApplicationE2EPlan } from "../../e2e/feature-plan-executable-kind
 import { readProjectProfile } from "../environment/profile-store.js";
 import { appPagesOf, provenAppUnitOf } from "../proof/browser-evidence-derived.js";
 import { signedInOfferOf } from "../../e2e/feature-plan-signed-in.js";
+import { readAutoServices } from "../test-env/auto-services.js";
+import { localAwsServicesOf } from "../test-env/test-services-group.js";
 
 /**
  * What the task's project profile says about browser proof, for the coding planner and the plan check: `appStarts` (Get ready proved the app starts: the planner is asked for page checks), `appPages` (the pages Get ready found in the app, which a
@@ -53,6 +55,11 @@ export async function projectTestCommands(deps: Pick<TaskFlowDeps, "store" | "co
   } catch {
     return [];
   }
+}
+
+/** The AWS services Rovara local AWS provides to this task's checks, from the task's own derived-services record (none when it holds none or cannot be read). */
+export async function localAwsOfTask(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project" | "taskId">): Promise<string[]> {
+  return localAwsServicesOf(await readAutoServices({ store: deps.store }, deps.companyId as never, task.project, task.taskId).catch(() => undefined));
 }
 
 /** The planner's rules from the profile's browser facts: nothing unless the app starts; then the pages it has and whether a sign-in path exists. */
@@ -113,9 +120,11 @@ export async function structuredPlanContextOf(deps: Omit<TaskFlowDeps, "applicat
   // Rung 2: only a coding plan of a project whose app is known to start is asked for page checks.
   const facts = kind === "plan" ? await projectBrowserFacts(deps, task) : { appStarts: false, signedIn: false, signUp: false, appPages: [] };
   const verifiedTests = kind === "plan" ? await projectTestCommands(deps, task) : [];
+  const localAws = kind === "plan" ? await localAwsOfTask(deps, task) : [];
   return {
     rules: {
       ...browserRulesOf(facts),
+      ...(localAws.length === 0 ? {} : { localAws }),
       ...(e2ePlanningContext === undefined ? {} : { e2ePlanningContext }),
       kind, path: workflow.path, rovaraV2: workflow.definitionVersion === "1.1.0", retired: [...retiredClaimIds(earlier.map((entry) => entry.plan))],
       ...(policy === undefined || project === undefined ? {} : { checks: { repositoryPaths: project.definition.repositories.map((repository) => repository.path), required: policy.required, ...verifiedTestsOf(verifiedTests) } }),

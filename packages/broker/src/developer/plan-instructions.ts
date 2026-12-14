@@ -161,6 +161,12 @@ export const STATED_CONDITION_GUIDANCE = "A requirement about behaviour under a 
  */
 export const PROCESS_REQUIREMENT_GUIDANCE = "A requirement that asks for a PROCESS (\"run the whole test suite and report it\", \"tell me why...\", \"investigate...\") is not behaviour a test of the code can prove: never name a unit test for it in proves. Name the project's own test-suite check for it (one of the project's checks Rovara lists, never a check you propose), or no check at all; Rovara then shows it from the run's own record, and reads it Not proven or Couldn't check when the project's whole suite did not run clean. Write behaviour as behaviour, not as a task for the agent.";
 
+/**
+ * REVIEW PER REQUIREMENT (complete retest 1214, fix 2): plans linked implementation leaves ("UNITS maps h to 3600; the comment is updated", "uses strings.Fields and a seen set", "`__all__` gains median", "in src/app.js add a GET match")
+ * to the behaviour test, and the test review fails each of them, because a test of behaviour does not check how the code is written. The plan check (`implementation-claim-test-linked`) sends such a plan back. Exported so the text stays pinned by a test.
+ */
+export const IMPLEMENTATION_CLAIM_GUIDANCE = "Only behaviour a test can observe goes in a test check's proves. A claim about how the code is written (which file changes, a function or module it uses, a helper it delegates to, an export list such as `__all__`, a constant's table, a comment being updated) is not proved by a test of behaviour, and Rovara's independent test review fails it: write it as behaviour the test asserts (\"1h parses to 3600 seconds\"), or keep it out of the test check's proves (list the files in filesChanged, state the approach in decisions, or prove a comment or constant with a file check).";
+
 export const KEEP_BEHAVIOUR_GUIDANCE = "A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test of today's behaviour that passes before and after your change: give that check `expectOnBase` \"pass\", never \"fail\" (\"fail\" is only for a test of behaviour that does not exist yet).";
 
 /**
@@ -490,6 +496,21 @@ export function planDocumentInstructions(input: {
 }
 
 /**
+ * What a planner and a plan check are told when Rovara local AWS (a local copy of AWS, not the person's account) backs this task's checks: Rovara starts it, points the code at it, gives it test credentials and resets it between check
+ * runs. So no person sets an AWS endpoint, region or credential, nothing about it is shared between runs, and "no service is running" is not a risk of the plan. One sentence, the same for both readers.
+ */
+export const localAwsInstruction = (services: readonly string[]): string => [
+  `Rovara local AWS: for this task Rovara starts a local copy of AWS (${services.join(", ")}) before every check, points the code at it, sets the endpoint, region and test credentials itself, and resets it between check runs.`,
+  "So do not add a setup change that asks a person to set an AWS endpoint, region or credential (AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID and the like), do not say the services are not running or need a real AWS account, and a check that creates a resource may run more than once: the emulator starts empty each time and is never shared.",
+].join(" ");
+
+/** The same fact for the plan check: a check is not doubted for re-running on a shared emulator, for not starting one, or for the endpoint and credentials, because Rovara does all of that. */
+export const localAwsCheckNote = (services: readonly string[]): string => [
+  `Rovara local AWS: for this task Rovara starts a local copy of AWS (${services.join(", ")}) before every check, points the code at it, sets the endpoint, region and test credentials itself, and resets it between check runs. The emulator is never shared between runs and starts empty each time.`,
+  "So do not doubt a check because it would run again on a shared emulator (for example a resource that \"already exists\"), because it does not start or point at an emulator itself, or because no person set an AWS endpoint or credential.",
+].join(" ");
+
+/**
  * L4-SC (DEC 254z c): what a coding planner is told about proposing the task's setup changes. The planner proposes; a maintainer approves the list with the plan; the coding agent never writes a mock.
  */
 export const SETUP_CHANGES_INSTRUCTION = [
@@ -533,6 +554,7 @@ export function planChecksInstructions(
     CHECK_RUNNABLE_GUIDANCE,
     KEEP_BEHAVIOUR_GUIDANCE,
     PROCESS_REQUIREMENT_GUIDANCE,
+    IMPLEMENTATION_CLAIM_GUIDANCE,
     STATED_CONDITION_GUIDANCE,
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,

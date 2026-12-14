@@ -1,8 +1,9 @@
 // Batch PROOF-RULES (Fable review 12-13, findings 1, 2, 4 and 9, plus the owner's 12-13 calls on couldn't-run page checks). Each case names the false "Proven" or the wrong words it kills; every one fails on mainline 0ccc30d61.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { reviewedFor, reviewedForPlan } from "../support/test-review-replies.js";
 import {
-  EMPTY_PROOF, PROOF_RULES_VERSION, isTestPath, proofLine, proofLineForChannels, proofSafeSentence, requirementProofOf, testRequirementProofOf, testReviewKey,
+  EMPTY_PROOF, PROOF_RULES_VERSION, isTestPath, proofLine, proofLineForChannels, proofSafeSentence, requirementProofOf, testRequirementProofOf,
   type PlanDocument, type ProofSummary, type TestRequirementInput,
 } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
@@ -46,7 +47,7 @@ function rowsOf(plan: PlanDocument, item: object, options: { results?: Array<{ c
   const patched = [{ path: testPath, status: "added", patch: "@@ -0,0 +1,2 @@\n+def test_new():\n+    assert thing() == 1" }];
   const context: ProofContext = {
     plan, planOnly: true, testProof: stamped(item), checkBaseRuns: { "proposed-1": "failed" }, ...options.extra,
-    ...(options.reviewed === undefined ? {} : { testRules: { reviews: options.reviewed ? { [testReviewKey("proposed-1")]: REVIEWED } : {}, testSources: testSourcesOf(patched) } }),
+    ...(options.reviewed === undefined ? {} : { testRules: { reviews: options.reviewed ? reviewedForPlan("proposed-1", plan, REVIEWED) : {}, testSources: testSourcesOf(patched) } }),
   };
   const files = { files: options.files ?? [{ repository: "app", path: "app/main.py", added: 4, removed: 0 }, { repository: "app", path: testPath, added: 5, removed: 0 }], complete: true };
   return proofParts(workflowOf(options.results), context, files)!.table.rows;
@@ -75,7 +76,7 @@ describe("finding 1: ONE test-path rule, and a requirement never reads Proven wi
     const input: TestRequirementInput = { claims: [claim], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "proves_change", reason: "assertion_failed_on_old" }], weakening: [], changedTests: [], changedSources: [], reviews: {} };
     expect(testRequirementProofOf(input)).toEqual([expect.objectContaining({ claimId: "c", result: "could_not_check", reason: "review_not_asked" })]);
     // With the review the same measurement may prove it: the fix asks for the review, it does not block the proof.
-    expect(testRequirementProofOf({ ...input, reviews: { [testReviewKey("k")]: REVIEWED } })[0]).toMatchObject({ result: "proven" });
+    expect(testRequirementProofOf({ ...input, reviews: reviewedFor("k", ["c"], REVIEWED) })[0]).toMatchObject({ result: "proven" });
     // A check the worker did not measure as a test (a linter) is still not the rule's.
     expect(testRequirementProofOf({ ...input, proofItems: [{ checkId: "k", verdict: "not_applicable", reason: "not_a_test_check" }] })).toEqual([]);
   });
@@ -138,7 +139,7 @@ describe("finding 4: 'passes today' is not keep-behaviour by itself", () => {
   // Kills: the guard being removed from the rule itself (a caller that still says keepsBehaviour).
   it("the rule drops a keep flag a caller set on a requirement that asks for something new", () => {
     const claim = { claimId: "c", text: "The export also adds a total row", visual: false, keepsBehaviour: true };
-    const input: TestRequirementInput = { claims: [claim], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "does_not_prove", reason: "passed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: { [testReviewKey("k")]: REVIEWED } };
+    const input: TestRequirementInput = { claims: [claim], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "does_not_prove", reason: "passed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: reviewedFor("k", ["c"], REVIEWED) };
     expect(testRequirementProofOf(input)[0]).toMatchObject({ result: "checked_not_proven", reason: "test_passes_without_change" });
     expect(testRequirementProofOf({ ...input, claims: [{ ...claim, text: "The export output is unchanged" }] })[0]).toMatchObject({ result: "proven", reason: "test_unchanged_passes_both" });
   });
@@ -152,7 +153,7 @@ describe("finding 4: 'passes today' is not keep-behaviour by itself", () => {
 
 describe("owner 12-13: a page or signed-in check that couldn't run never pulls a proven requirement down", () => {
   const CNR_PAGE = { claimId: "c", result: "could_not_check" as const, reason: "candidate_not_run" as const };
-  const tests = (extra: Partial<TestRequirementInput> = {}): TestRequirementInput => ({ claims: [{ claimId: "c", text: "Totals include tax", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "proves_change", reason: "assertion_failed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: { [testReviewKey("k")]: REVIEWED }, ...extra });
+  const tests = (extra: Partial<TestRequirementInput> = {}): TestRequirementInput => ({ claims: [{ claimId: "c", text: "Totals include tax", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "proves_change", reason: "assertion_failed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: reviewedFor("k", ["c"], REVIEWED), ...extra });
   // Kills: "weakest wins" letting a page check that never ran turn a test-proven requirement into Couldn't check.
   it("the test's verdict stands, with the note", () => {
     const [verdict] = requirementProofOf({ tests: tests(), pages: [CNR_PAGE] });
@@ -198,7 +199,7 @@ describe("owner 12-13: a page or signed-in check that couldn't run never pulls a
     expect(proofLine({ ...clean, checks: [] })).not.toContain("couldn't run");
   });
   it("the PR's requirement table says it beside the verdict", () => {
-    const parts = proofParts(workflowOf(), { plan: pagePlan, planOnly: true, testProof: stamped(PROVES_CHANGE), checkBaseRuns: { "proposed-1": "failed" }, testRules: { reviews: { [testReviewKey("proposed-1")]: REVIEWED }, testSources: [] } }, { files: [{ repository: "app", path: "app/main.py", added: 1, removed: 0 }, { repository: "app", path: "tests/test_new.py", added: 4, removed: 0 }], complete: true })!;
+    const parts = proofParts(workflowOf(), { plan: pagePlan, planOnly: true, testProof: stamped(PROVES_CHANGE), checkBaseRuns: { "proposed-1": "failed" }, testRules: { reviews: reviewedForPlan("proposed-1", pagePlan, REVIEWED), testSources: [] } }, { files: [{ repository: "app", path: "app/main.py", added: 1, removed: 0 }, { repository: "app", path: "tests/test_new.py", added: 4, removed: 0 }], complete: true })!;
     expect(parts.render(0).requirements.join("\n")).toContain("the page check couldn't run");
   });
 });
@@ -285,7 +286,7 @@ describe("owner 12-13: the ONE caveat model: no check that couldn't run, or a fa
   });
   it("the rule sets a page check that couldn't run aside only beside evidence that PROVES the claim", () => {
     const cnr = { claimId: "c", result: "could_not_check" as const, reason: "candidate_not_run" as const };
-    const tests: TestRequirementInput = { claims: [{ claimId: "c", text: "Totals include tax", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "does_not_prove", reason: "passed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: { [testReviewKey("k")]: REVIEWED } };
+    const tests: TestRequirementInput = { claims: [{ claimId: "c", text: "Totals include tax", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "does_not_prove", reason: "passed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: reviewedFor("k", ["c"], REVIEWED) };
     const [verdict] = requirementProofOf({ tests, pages: [cnr] });
     expect(verdict!.result).not.toBe("proven");
     expect(verdict!.couldNotRun).toBeUndefined();

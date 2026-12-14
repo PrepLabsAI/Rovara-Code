@@ -26,7 +26,7 @@ export const DISAGREEMENTS: readonly Disagreement[] = [
   },
   {
     id: "get-ready-installs-what-clean-round-refuses", between: "table 2 vs table 1",
-    what: "Get ready proposes install lines for uv, poetry, bun, Yarn Berry, Composer and Bundler; the clean round refuses all of them (and does not look at .NET at all), so their checks read couldn't-run on a clean copy.",
+    what: "Get ready proposes install lines for bun, Yarn Berry, Composer and Bundler; the clean round refuses all of them (and does not look at .NET at all), so their checks read couldn't-run on a clean copy.",
     tableChose: "Each of those rows has an `online` line and no `prefetch`/`offline`; `cleanRoundToday` says \"refused\" (\"ignored\" for .NET); `limitsOf` reports \"checks run, but not on a clean copy\". T5 makes them complete.", proof: "ran the real code",
   },
   {
@@ -41,7 +41,7 @@ export const DISAGREEMENTS: readonly Disagreement[] = [
   },
   {
     id: "manifest-only-unsupported", between: "table 1 (UNSUPPORTED_LOCKS)",
-    what: "The refusal list names lockfiles only. composer.json, a Gemfile, a pyproject.toml, a Pipfile or a .NET project with no lockfile are not refused: the clean round installs nothing and the checks run without their dependencies.",
+    what: "The refusal list names lockfiles only. composer.json, a Gemfile, a pyproject.toml with no `[project]` table (one with it is installed with uv), a Pipfile or a .NET project with no lockfile are not refused: the clean round installs nothing and the checks run without their dependencies.",
     tableChose: "Recorded in `cleanRoundToday` (\"ignored\" for .NET) and in `limitsOf`; not changed.", proof: "ran the real code",
   },
   {

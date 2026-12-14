@@ -7,7 +7,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_SCAN_MAX, FRESH_FIRST_MAX, OVERDUE_FIRST_MS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, FINISHED_ROWS_PER_PASS, idleWaitMs, AGED_YIELD_EVERY, DUE_SCAN_MAX, FRESH_FIRST_MAX, OVERDUE_FIRST_MS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -34,7 +34,7 @@ vi.mock("../../packages/broker/src/core/merge/merge-tracking.js", async (importO
   reconcileTrackingTask: (_deps: unknown, taskId: string, budget: ReadBudget) => hooks.current.reconcile === undefined ? Promise.resolve({ kind: "OBSERVED" as const }) : hooks.current.reconcile(taskId, budget),
 }));
 
-beforeEach(() => { hooks.current = {}; });
+beforeEach(() => { hooks.current = {}; forgetFeedbackCollections(); });
 afterEach(() => { hooks.current = {}; });
 
 /** Waits until the phase that runs this read is ended by its own signal (what a hung GitHub request does under the request context). */
@@ -48,7 +48,7 @@ const stallUntilPhaseEnds = (): Promise<never> => new Promise((_resolve, reject)
 /** The real verify catches a read that failed and says "unavailable" (a rate limit excepted). */
 const stallVerify = (): Promise<"unavailable"> => stallUntilPhaseEnds().catch(() => "unavailable" as const);
 
-async function world(options: { pollMs?: number; drift?: boolean } = {}) {
+async function world(options: { pollMs?: number; drift?: boolean; rowMinMs?: number} = {}) {
   const w = await host();
   // `drift`: the service's clock keeps running while the test waits (the harness clock is otherwise frozen, so a row's elapsed time would never show).
   const started = Date.now();
@@ -58,7 +58,7 @@ async function world(options: { pollMs?: number; drift?: boolean } = {}) {
     flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now }), people: w.people,
     settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now,
     // These sweeps run over many rows in a few hundred fake milliseconds: the least time a row is given (`ROW_MIN_MS`) is off here, and tested in core-job-sweep-attempts.test.ts.
-    requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: 0, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+    requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: options.rowMinMs ?? 0, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
   });
   const taskIds: string[] = [TASK_ID];
   // `from`: where the ids of this call start, so a later call adds tasks of its own.
@@ -703,6 +703,8 @@ describe("150 open pull requests, two rows read a pass", () => {
     for (const id of fresh) await set(w, id, { nextAttemptAt: w.clock.ms - 1_000 });
     const order: string[] = [];
     hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+    // A poll at which the healthy overdue row keeps its slot (it gives it away every AGED_YIELD_EVERY polls: tested below).
+    if (Math.floor(w.clock.ms / 60_000) % AGED_YIELD_EVERY === 0) w.clock.ms += 60_000;
     await w.tracking.sweep({ budgetMs: 3_000 });
     expect(FRESH_FIRST_MAX).toBe(2);
     // The second read is the longest-overdue old row (the aged slot), before the other fresh rows.
@@ -737,10 +739,242 @@ describe("150 open pull requests, two rows read a pass", () => {
       w.clock.ms += 60_000;
       for (const id of busy) await wakeMergeTracking(w.h.store, id, w.clock.ms);
     }
-    // Read in the first pass: the overdue slot is the second of every pass, after one fresh row.
+    // Read within AGED_YIELD_EVERY passes: the overdue slot is the second of the pass, after one fresh row, except that a healthy overdue row gives it to a second fresh row every other poll while two or more are fresh (web 2026-12-14).
     expect(read).toContain(stale);
-    expect(passes).toBe(1);
+    expect(passes).toBeLessThanOrEqual(AGED_YIELD_EVERY);
     // And every new pull request is still read in the pass it first appears in.
     expect(newReadFirstPass.every(Boolean)).toBe(true);
+  });
+  describe("web-started pull requests under load (beta 2026-12-14: no-CI pull requests ready 22 to 25 minutes after they opened)", () => {
+    /** Writes the pull request's tracking item, as a real first read does: the row CHANGED (quiet 0, due again in one poll). */
+    const writeItem = async (w: Awaited<ReturnType<typeof world>>, id: string, version: number) => {
+      await w.h.store.put({ item: { pk: `DEVTASK#${id}`, sk: "MERGE_TRACKING#app#1", entityType: "MERGE_TRACKING", taskId: id, version } });
+    };
+    /** Opens a pull request now, as the hosted app does (its row is due from the moment it is made). */
+    const open = async (w: Awaited<ReturnType<typeof world>>, from: number): Promise<string> => {
+      const [id] = await w.addTasks(1, from) as [string];
+      await set(w, id, { nextAttemptAt: w.clock.ms });
+      return id;
+    };
+
+    it("a no-CI pull request whose first read came at once (it changed the row) is read again in the first pass after its five-minute wait ends, while new pull requests and woken old ones keep arriving", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const old = await crowd(w);
+      const webPr = await open(w, 500);
+      const settleEnds = w.clock.ms + 5 * 60_000;
+      let settledAt: number | undefined;
+      let reads = 0;
+      hooks.current.reconcile = async (taskId) => {
+        if (taskId !== webPr) return { kind: "OBSERVED" };
+        reads += 1;
+        // The first read writes the item (CI pending, "is there CI here" until the wait ends) and names the end of the wait.
+        if (reads === 1) { await writeItem(w, webPr, 1); return { kind: "OBSERVED", nextAt: settleEnds }; }
+        if (w.clock.ms < settleEnds) return { kind: "OBSERVED", nextAt: settleEnds };
+        settledAt ??= w.clock.ms;
+        await writeItem(w, webPr, 2);
+        return { kind: "OBSERVED" };
+      };
+      let opened = 0;
+      for (let pass = 0; pass < 30 && settledAt === undefined; pass += 1) {
+        await tracking.sweep({ budgetMs: 20_000 });
+        await keepDue(w, old);
+        w.clock.ms += 60_000;
+        // Other runners' work: a new pull request every pass, and every other pass an old pull request whose CI finished (a webhook's wake; its last read is older than the web pull request's).
+        await open(w, 600 + opened); opened += 1;
+        if (opened % 2 === 0) await wakeMergeTracking(w.h.store, old[opened]!, w.clock.ms);
+      }
+      expect(reads).toBeGreaterThanOrEqual(2);
+      expect(settledAt).toBeDefined();
+      // Ready within a pass of the wait's end: about six minutes after it opened, not 22.
+      expect(settledAt! - settleEnds).toBeLessThanOrEqual(60_000);
+    });
+
+    it("fresh rows are read first come, first read: a row whose wait ended first goes before rows woken later, whatever their last reads", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const old = await crowd(w);
+      const [waited] = await w.addTasks(1, 500) as [string];
+      // Read 4 minutes ago; its wait ended 2 minutes ago.
+      await set(w, waited, { quiet: 0, lastAttemptAt: w.clock.ms - 240_000, nextAttemptAt: w.clock.ms - 180_000, recheckAt: w.clock.ms - 120_000, lastHintAt: 0 });
+      // Two old pull requests read an hour ago, woken a minute ago (CI finished).
+      for (const id of old.slice(0, 2)) await set(w, id, { quiet: 0, lastAttemptAt: w.clock.ms - 3_600_000, lastHintAt: w.clock.ms - 60_000, nextAttemptAt: w.clock.ms - 60_000 });
+      const read: string[] = [];
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read[0]).toBe(waited);
+    });
+
+    it("a wait that has not ended does not make a row fresh: it is not read ahead of fresh rows until then", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      await crowd(w);
+      const [waiting] = await w.addTasks(1, 500) as [string];
+      await set(w, waiting, { quiet: 0, lastAttemptAt: w.clock.ms - 60_000, nextAttemptAt: w.clock.ms - 1_000, recheckAt: w.clock.ms + 180_000, lastHintAt: 0 });
+      const fresh = await open(w, 600);
+      const read: string[] = [];
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read[0]).toBe(fresh);
+      expect(read).not.toContain(waiting);
+      expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ fresh: 1 });
+    });
+
+    it("the end of the wait is kept on the row even when the read changed it, and when feedback asked for another poll", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const [id] = await w.addTasks(1, 500) as [string];
+      await set(w, id, { nextAttemptAt: w.clock.ms });
+      const settleEnds = w.clock.ms + 5 * 60_000;
+      hooks.current.feedback = async () => "retry";
+      hooks.current.reconcile = async (taskId) => { await writeItem(w, taskId, 1); return { kind: "OBSERVED", nextAt: settleEnds }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(await w.row(id)).toMatchObject({ quiet: 0, nextAttemptAt: w.clock.ms + 60_000, recheckAt: settleEnds });
+    });
+
+    it("a burst of fresh rows (new pull requests, finished CI) is read at two a pass every other poll; a failing overdue row still keeps the second slot every pass", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const old = await crowd(w);
+      const burst: string[] = [];
+      for (let n = 0; n < 4; n += 1) { burst.push(await open(w, 500 + n)); w.clock.ms += 1; }
+      // A poll at which the healthy overdue row gives its slot away.
+      while (Math.floor(w.clock.ms / 60_000) % AGED_YIELD_EVERY !== 0) w.clock.ms += 60_000;
+      for (const id of burst) await set(w, id, { nextAttemptAt: w.clock.ms - 1_000 });
+      await keepDue(w, old);
+      const read: string[] = [];
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read).toEqual(burst.slice(0, 2));
+      // The next poll: the overdue row is second again.
+      w.clock.ms += 60_000;
+      await keepDue(w, old);
+      read.length = 0;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read[0]).toBe(burst[2]);
+      expect(old).toContain(read[1]);
+      // A failing overdue row is never made to wait for a burst: at a yielding poll it is still second.
+      w.clock.ms += 60_000;
+      const failing = old[60]!;
+      await set(w, failing, { attempts: 1, lastFailure: "timeout", nextAttemptAt: w.clock.ms - 6 * 3_600_000 });
+      await keepDue(w, old.filter((id) => id !== failing));
+      for (const id of [await open(w, 700), await open(w, 701)]) void id;
+      read.length = 0;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read[1]).toBe(failing);
+    });
+  });
+});
+
+// Beta 2026-12-14: 125 of 128 rows due at once, nearly all of them old test work read every five minutes for ever, at about two rows a pass; rows of closed tasks waited in the same line.
+describe("old rows, finished rows and rows nothing woke (beta 2026-12-14)", () => {
+  const HOUR = 3_600_000;
+  const isoAgo = (w: { clock: { ms: number } }, ms: number): string => new Date(w.clock.ms - ms).toISOString();
+
+  it("a row nothing has happened to for a day waits an hour after a pass that changed nothing, one for a week waits six hours, and a recent row keeps the quiet backoff", async () => {
+    expect(idleWaitMs(HOUR)).toBe(0);
+    expect(idleWaitMs(25 * HOUR)).toBe(HOUR);
+    expect(idleWaitMs(8 * 24 * HOUR)).toBe(6 * HOUR);
+    const w = await world();
+    const [day, week, recent] = await w.addTasks(3);
+    const aged = async (taskId: string, ago: number, more: Record<string, unknown> = {}) => w.h.store.update({ key: recoveryRowKey(taskId), ops: Object.entries({ createdAt: isoAgo(w, ago), ...more }).map(([name, value]) => change.set(name, value as string | number)) });
+    await aged(TASK_ID, 30 * 24 * HOUR);
+    await aged(day!, 25 * HOUR);
+    await aged(week!, 8 * 24 * HOUR);
+    await aged(recent!, 2 * HOUR);
+    const at = w.clock.ms;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.row(day!))["nextAttemptAt"]).toBe(at + HOUR);
+    expect((await w.row(week!))["nextAttemptAt"]).toBe(at + 6 * HOUR);
+    // A row two hours old is on the quiet backoff: a minute after its first quiet pass.
+    expect((await w.row(recent!))["nextAttemptAt"]).toBeLessThanOrEqual(at + 5 * 60_000);
+    // An hour-long wait means the row is not due in the next passes.
+    w.clock.ms += 30 * 60_000;
+    const rows = await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(rows.attempted).toBeLessThanOrEqual(2);
+    expect((await w.row(day!))["lastAttemptAt"]).toBe(at);
+  });
+
+  it("a wake (a webhook: a push, a review, a finished check, a person's press) puts an old row back on the normal pace, and a pass that changes the row records when", async () => {
+    const w = await world();
+    const [old] = await w.addTasks(1);
+    await w.h.store.update({ key: recoveryRowKey(old!), ops: [change.set("createdAt", isoAgo(w, 10 * 24 * HOUR))] });
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.row(old!))["nextAttemptAt"]).toBe(w.clock.ms + 6 * HOUR);
+    w.clock.ms += 1_000;
+    await wakeMergeTracking(w.h.store, old!, w.clock.ms, { pollMs: 60_000 });
+    expect((await w.row(old!))["nextAttemptAt"]).toBeLessThanOrEqual(w.clock.ms);
+    // The pass after the wake: the idle time counts from the wake, so the wait is the quiet backoff again, not six hours.
+    w.clock.ms += 1_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.row(old!))["nextAttemptAt"]).toBeLessThan(w.clock.ms + HOUR);
+    // A pass that changes something writes `changedAt`.
+    hooks.current.reconcile = async (taskId) => { await w.h.store.update({ key: taskKey(taskId), ops: [change.set("updatedAt", "2026-12-14T10:00:00.000Z")] }); await w.h.store.put({ item: { pk: `DEVTASK#${taskId}`, sk: "MERGE_TRACKING#app#1", version: Date.now() } }); return { kind: "OBSERVED" }; };
+    w.clock.ms += 5 * 60_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.row(old!))["changedAt"]).toBe(w.clock.ms);
+  });
+
+  it("rows of closed tasks are settled without a slot, so they never wait behind the rows that can be read", async () => {
+    const w = await world({ rowMinMs: 2_000 });
+    const closed = await w.addTasks(6, 0);
+    for (const id of closed) await w.h.store.update({ key: taskKey(id), ops: [change.set("closedAt", "2026-12-10T10:00:00.000Z")] });
+    const open = await w.addTasks(3, 20);
+    const reads: string[] = [];
+    // The real reconcile ends the row of a closed task (`TERMINAL`: the row goes); here it is the hook that says so.
+    hooks.current.reconcile = (async (taskId: string) => { reads.push(taskId); return closed.includes(taskId) ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" }; }) as never;
+    // Two slots (the reads window holds two rows of two seconds): both go to rows that can be read, and every closed row is settled on top of them.
+    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 2 });
+    const gone = (await Promise.all(closed.map(async (id) => await w.h.store.get(recoveryRowKey(id))))).filter((row) => row === undefined);
+    expect(gone).toHaveLength(6);
+    expect(reads.filter((id) => closed.includes(id))).toHaveLength(6);
+    expect(reads.filter((id) => open.includes(id) || id === TASK_ID)).toHaveLength(2);
+    expect(FINISHED_ROWS_PER_PASS).toBeGreaterThanOrEqual(6);
+  });
+
+  it("every phase of one row shares the row's kept reads, and another row has its own", async () => {
+    const w = await world();
+    const seen: Array<{ phase: string; taskId: string; reads: Map<string, unknown> | undefined }> = [];
+    hooks.current.verify = async (taskId) => { seen.push({ phase: "verify", taskId, reads: githubRequestContext()?.rowReads }); return "verified"; };
+    hooks.current.feedback = async (taskId) => { seen.push({ phase: "feedback", taskId, reads: githubRequestContext()?.rowReads }); return "unchanged"; };
+    hooks.current.reconcile = async (taskId) => { seen.push({ phase: "reconcile", taskId, reads: githubRequestContext()?.rowReads }); return { kind: "OBSERVED" }; };
+    await w.addTasks(1);
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    const mine = seen.filter((entry) => entry.taskId === TASK_ID);
+    expect(mine.map((entry) => entry.phase)).toEqual(["verify", "feedback", "reconcile"]);
+    expect(mine[0]!.reads).toBeInstanceOf(Map);
+    expect(new Set(mine.map((entry) => entry.reads)).size).toBe(1);
+    const other = seen.filter((entry) => entry.taskId !== TASK_ID);
+    expect(other).toHaveLength(3);
+    expect(other[0]!.reads).not.toBe(mine[0]!.reads);
+  });
+
+  it("feedback is not collected again within five minutes when the row found nothing to do and nothing woke it; a wake, a collection that did something and the five minutes each bring it back", async () => {
+    const w = await world({ pollMs: 1_000 });
+    let calls = 0;
+    let answer: "unchanged" | "collected" = "unchanged";
+    hooks.current.feedback = async () => { calls += 1; return answer; };
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(calls).toBe(1);
+    w.clock.ms += 10_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(calls).toBe(1);
+    // A webhook (a comment, a review) wakes the row: collected at once.
+    await wakeMergeTracking(w.h.store, TASK_ID, w.clock.ms + 1, { pollMs: 60_000 });
+    w.clock.ms += 2_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(calls).toBe(2);
+    w.clock.ms += 10_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(calls).toBe(2);
+    // Five minutes pass with no wake: collected again, as a lost webhook is.
+    w.clock.ms += FEEDBACK_REUSE_MS;
+    answer = "collected";
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(calls).toBe(3);
+    // A collection that did something is not kept: the next pass collects again.
+    w.clock.ms += 10_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(calls).toBe(4);
   });
 });

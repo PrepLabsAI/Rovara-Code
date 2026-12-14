@@ -278,7 +278,7 @@ describe("end to end: B, then C and BH only when needed", () => {
       };
       expect(testRequirementProofOf(input)[0]).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
       const failedReview = { ran: true as const, verdict: { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: false, reason: "fails only because the new helper is missing" }, real: { pass: true, reason: "ok" } } };
-      expect(testRequirementProofOf({ ...input, reviews: { c1: failedReview } })[0]).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
+      expect(testRequirementProofOf({ ...input, reviews: { "check:readiness:0#claim:c1": failedReview } })[0]).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
     });
   });
 

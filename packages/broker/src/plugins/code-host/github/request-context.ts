@@ -25,6 +25,11 @@ export interface GithubRequestContext {
   log?: (entry: Record<string, unknown>) => void;
   /** Told after each answer that carries GitHub's rate-limit headers (the REST core resource only). */
   onRateLimit?: (state: GithubRateLimitState) => void;
+  /**
+   * What the phases of ONE row (verify, feedback, reconcile) read of a pull request, kept for that row alone: the three phases read the same pull request six or seven times in a few seconds (beta 2026-12-14). The row's
+   * sweep makes the map and gives it to each phase's context; it dies with the row. A write that changes the pull request forgets it (`forgetRowReads`).
+   */
+  rowReads?: Map<string, unknown>;
 }
 
 const contexts = new AsyncLocalStorage<GithubRequestContext>();
@@ -35,6 +40,14 @@ export function withGithubRequestContext<T>(context: GithubRequestContext, work:
 }
 
 export const githubRequestContext = (): GithubRequestContext | undefined => contexts.getStore();
+
+/** The current row's kept reads, or undefined outside a sweep row (a Merge press, a publish, a worker: those always read the host). */
+export const rowReadsOf = (): Map<string, unknown> | undefined => contexts.getStore()?.rowReads;
+
+/** A write that changes the pull request (taking it out of draft, asking for reviewers, a push) makes what the row kept of it out of date. */
+export function forgetRowReads(): void {
+  contexts.getStore()?.rowReads?.clear();
+}
 
 // ---- the path template: fixed words only
 

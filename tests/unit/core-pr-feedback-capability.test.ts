@@ -1,9 +1,12 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { feedbackWorld } from "../support/pr-feedback-world.js";
 import { ORG } from "../support/service-host.js";
 import { createPrFeedbackRoutes } from "../../packages/broker/src/core-host/pr-feedback-routes.js";
 import { collectTrackedFeedback, withFeedbackMergeReads } from "../../packages/broker/src/core/pr-feedback/service.js";
-import { createMergeTrackingService, createMilestoneService } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections } from "../../packages/broker/src/services/merge-tracking.js";
+
+// The sweep keeps, in this process, a feedback collection that found nothing; every test here starts without one.
+beforeEach(() => { forgetFeedbackCollections(); });
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { workflowRefusal } from "../../packages/broker/src/core/merge/merge.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";

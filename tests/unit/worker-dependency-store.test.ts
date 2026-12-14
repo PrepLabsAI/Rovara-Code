@@ -77,9 +77,62 @@ describe("the dependency plan and its cache key", () => {
     expect(planned.notes).toEqual(["this repository has more than one Node lockfile (package-lock.json, yarn.lock); Rovara installed from package-lock.json only"]);
   });
 
+  describe("Python project environments: uv, Poetry and pyproject only (one recipe per repository, uv's cache as the data)", () => {
+    const shape = (commands: ReadonlyArray<{ executable: string; args: readonly string[] }>): string[][] => commands.map((command) => [command.executable, ...command.args]);
+    it("uv.lock: pinned, `uv sync --frozen` to prefetch and `--offline` to install, the data is uv's cache", async () => {
+      await put("pyproject.toml", "[project]\nname = 'x'\n");
+      await put("uv.lock", "version = 1\n");
+      const planned = await plans();
+      expect(planned.refused).toBeUndefined();
+      expect(planned.plans).toHaveLength(1);
+      expect(planned.plans[0]).toMatchObject({ ecosystem: "uv", pinned: true, lockfile: "uv.lock", data: ["uv-cache"] });
+      expect(shape(planned.plans[0]!.prefetch)).toEqual([["uv", "sync", "--frozen"]]);
+      expect(shape(planned.plans[0]!.install)).toEqual([["uv", "sync", "--frozen", "--offline"]]);
+    });
+
+    it("poetry.lock: Poetry makes the environment in the prefetch, the round installs from uv's cache and the frozen requirements, offline", async () => {
+      await put("pyproject.toml", "[tool.poetry]\nname = 'x'\n");
+      await put("poetry.lock", "# lock\n");
+      const plan = (await plans()).plans[0]!;
+      expect(plan).toMatchObject({ ecosystem: "poetry", pinned: true, lockfile: "poetry.lock", data: ["uv-cache", "poetry-frozen"] });
+      expect(plan.prefetch[0]!.args.at(-1)).toContain("poetry install --no-interaction --no-root");
+      expect(plan.install[0]!.args.at(-1)).toContain("uv pip install --offline");
+      expect(plan.install[0]!.args.at(-1)).not.toContain("poetry ");
+    });
+
+    it("a [project] table with no lockfile and no requirements is installed with uv, unpinned and said so; a pyproject with no such table is not planned", async () => {
+      await put("pyproject.toml", "[project]\nname = 'x'\n");
+      const planned = await plans();
+      expect(planned.plans[0]).toMatchObject({ ecosystem: "pyproject", pinned: false, data: ["uv-cache"] });
+      expect(shape(planned.plans[0]!.install)).toEqual([["uv", "sync", "--offline"]]);
+      expect(planned.notes).toEqual(["the Python packages (pyproject) for this repository came from its manifest, not a lockfile, so nothing pins their versions"]);
+      await put("pyproject.toml", "[tool.ruff]\nline-length = 100\n");
+      expect((await plans()).plans).toEqual([]);
+    });
+
+    it("one Python recipe per repository, as Get ready chooses: uv.lock, then poetry.lock, then requirements.txt, then the project table", async () => {
+      await put("pyproject.toml", "[project]\nname = 'x'\n");
+      await put("requirements.txt", "flask==3.0.0\n");
+      expect((await plans()).plans.map((plan) => plan.ecosystem)).toEqual(["pip"]);
+      await put("poetry.lock", "# lock\n");
+      expect((await plans()).plans.map((plan) => plan.ecosystem)).toEqual(["poetry"]);
+      await put("uv.lock", "version = 1\n");
+      expect((await plans()).plans.map((plan) => plan.ecosystem)).toEqual(["uv"]);
+    });
+
+    it("an entry is ONE COMMIT's alone: the prefetch runs the project's own build backend with the network, so the same files at another commit are another entry", async () => {
+      await put("pyproject.toml", "[project]\nname = 'x'\n");
+      await put("uv.lock", "version = 1\n");
+      const key = async (commit: string): Promise<string> => (await planDependencies({ checkoutRoot: checkout, repoPath: ".", image: IMAGE, commit })).plans[0]!.key;
+      const first = await key("a".repeat(40));
+      expect(await key("a".repeat(40))).toBe(first);
+      expect(await key("b".repeat(40))).not.toBe(first);
+    });
+  });
+
   const REFUSAL = (what: string): string => `this repository uses ${what}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
   it.each([
-    ["uv", "uv.lock", "x"], ["Poetry", "poetry.lock", "x"], ["Pipenv", "Pipfile.lock", "{}"], ["Composer", "composer.lock", "{}"],
+    ["Pipenv", "Pipfile.lock", "{}"], ["Composer", "composer.lock", "{}"],
     ["Bundler", "Gemfile.lock", "x"], ["Bun (binary lockfile)", "bun.lockb", "x"], ["Bun", "bun.lock", "{}"],
   ] as const)("%s: a stack with no clean-round recipe is REFUSED with the reason (couldn't run), never planned without its dependencies", async (_tool, file, text) => {
     await put("package.json", "{}");

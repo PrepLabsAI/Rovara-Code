@@ -4,7 +4,7 @@
 //   sign_up_setup  (#2106) the commands that create the test accounts the checks sign in with.   fakes (FAKES-PROD)   test_services (AUTO-SERVICES, informational)   prompt_checks (PROMPT-CHECKS)
 // The three lanes' groups are added by those lanes, through `ALSO_APPROVING_BUILDERS`.
 import type { AutoRecord } from "../test-env/auto-services.js";
-import { testServicesAlsoApproving } from "../test-env/test-services-group.js";
+import { isAwsConnectionVariable, localAwsServicesOf, testServicesAlsoApproving } from "../test-env/test-services-group.js";
 import { ALSO_APPROVING_KINDS, AlsoApprovingGroupSchema, docsFakeFromWords, redactText, type AlsoApprovingGroup, promptChecksGroupOf, type DocsFakeFrom, type PlanSetupChangeItem, type PromptCheck, type WorkflowSnapshot } from "@agentx/contracts";
 
 /** A pending fake the plan would use (FAKES-PROD): the service, where its set was drafted from, the page's host, and how many calls it answers. Read from the stored set by the caller, never from a model or a worker now. */
@@ -26,8 +26,10 @@ function setupItemLine(item: PlanSetupChangeItem): string {
 }
 
 /** The plan's Setup change section, item by item. */
-export const setupChangeGroup: AlsoApprovingBuilder = ({ plan }) => {
-  const items = plan.setupChanges ?? [];
+export const setupChangeGroup: AlsoApprovingBuilder = ({ plan, autoServices }) => {
+  // With Rovara local AWS in the task, Rovara sets the AWS endpoint, region and credentials itself for every check: a plan item that asks a person to set one (a model's habit) is not shown as something to do.
+  const local = localAwsServicesOf(autoServices).length > 0;
+  const items = (plan.setupChanges ?? []).filter((item) => !(local && item.kind === "variable" && isAwsConnectionVariable(item.name)));
   if (items.length === 0) return undefined;
   return {
     kind: "setup_change", title: "Setup changes in this plan", lines: items.slice(0, 8).map(setupItemLine).filter((text) => text !== ""),

@@ -6,6 +6,7 @@
 // The data below is the smoke's own: the plan's claim tree (14 requirements), the worker's measurement (`test-proof.json`), the test the builder wrote, and the worker's usage record.
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { replyForEach } from "../support/test-review-replies.js";
 import { PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, TEST_SERVICES_USAGE_ARTIFACT, TestEnvTaskPlanSchema, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
@@ -99,7 +100,7 @@ async function world(options: { services: boolean } = { services: true }) {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,
     artifacts: { get: async (key: string) => objects.get(key) },
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
-    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply(); },
+    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return replyForEach(JSON.parse(reply()) as Record<string, unknown>)(prompt); },
     tierReviewMeter: async () => true,
   };
   const location = await workspaceKeys(deps, WORKSPACE);
@@ -193,11 +194,11 @@ describe("1. the proof: an emulator-provided service counts as the condition bei
   });
 
   it("the reviewer is told which services Rovara provides, and only then", () => {
-    const withServices = testReviewPrompt({ requirement: "- x", testDiff: "d", results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } }, providedServices: ["s3", "dynamodb", "sqs"] }, "BOUNDARY");
+    const withServices = testReviewPrompt({ requirements: [{ id: "1", text: "x" }], testDiff: "d", results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } }, providedServices: ["s3", "dynamodb", "sqs"] }, "BOUNDARY");
     expect(withServices).toContain("Services Rovara provides");
     expect(withServices).toContain("AWS Emulator 1.0.1222");
     expect(withServices).toContain("s3, dynamodb, sqs");
-    const without = testReviewPrompt({ requirement: "- x", testDiff: "d", results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } } }, "BOUNDARY");
+    const without = testReviewPrompt({ requirements: [{ id: "1", text: "x" }], testDiff: "d", results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } } }, "BOUNDARY");
     expect(without).not.toContain("Services Rovara provides");
   });
 
