@@ -110,6 +110,10 @@ export const TaskViewWireSchema = loose({
   updatedAt: z.string().nullish(),
   /** Whether THIS reader may message the task now. Absent: this Code does not say. */
   canMessage: z.boolean().nullish(),
+  /** Whether Ask about this task is on for THIS reader now (the install answers an Ask and the reader may ask). Absent: this Code does not say. */
+  canAsk: z.boolean().nullish(),
+  /** Only while a grown change's higher-level reviews found problems: what they found (`level`, how many must be fixed, and the words kept of each: `review` code or security, `text`). Read-only. */
+  growthFindings: loose({ level: z.string().nullish(), mustFix: z.number().nullish(), items: z.array(loose({ review: z.string().nullish(), text: z.string().nullish() })).nullish() }).nullish(),
   /**
    * The plan card, only while the task waits on the approval of its requirements, design or plan (`wait.code` PLAN_APPROVAL). `kind` is requirements, design or plan; `label`, `asked`, `willDo`, `title`, the `requirements` (each with its `how` sentence and
    * `baseExpectation`), the finished `rows` (changes, wontTouch, risk, cost), `nextStep` and `approval` (`needs_you`, or `waiting_on` with its sentence and no buttons) are Code's words: draw them as they are. Absent in every other state.
