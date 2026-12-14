@@ -433,6 +433,9 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/sessions/{sessionId}/log", requires: "tasks:read" },
   // The task's agent activity (#1548, #1589): the same readers as the session and its log.
   { method: "GET", path: "/v1/app/sessions/{sessionId}/activity", requires: "tasks:read" },
+  // Ask about this task (hosted, 12-14): a question answered by AI from the task's own data, read-only. It spends the company's model money, so a full sign-in only (an AI tool's token never asks); the answer is read back by the person who asked.
+  { method: "POST", path: "/v1/app/sessions/{sessionId}/ask", requires: "full" },
+  { method: "GET", path: "/v1/app/sessions/{sessionId}/asks/{askId}", requires: "full" },
   { method: "POST", path: "/v1/app/sessions/{sessionId}/follow", requires: "tasks:read" },
   { method: "DELETE", path: "/v1/app/sessions/{sessionId}/follow", requires: "tasks:read" },
   { method: "POST", path: "/v1/app/sessions/{sessionId}/unfollow", requires: "tasks:read" },

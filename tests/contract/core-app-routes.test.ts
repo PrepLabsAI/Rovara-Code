@@ -44,7 +44,7 @@ describe("the /v1/app route table", () => {
   const SERVED: Array<[string, string, ClientScope | "full"]> = [
     ["GET", "/v1/app/projects/payments/known-failing", "full"], ["POST", "/v1/app/projects/payments/known-failing", "full"],
     ["GET", "/v1/app/sessions", "tasks:read"], ["GET", "/v1/app/sessions/s1", "tasks:read"],
-    ["POST", "/v1/app/sessions/s1/follow", "tasks:read"], ["DELETE", "/v1/app/sessions/s1/follow", "tasks:read"], ["POST", "/v1/app/sessions/s1/unfollow", "tasks:read"], ["POST", "/v1/app/sessions/s1/presence", "tasks:read"],
+    ["POST", "/v1/app/sessions/s1/ask", "full"], ["GET", "/v1/app/sessions/s1/asks/ask_0123456789abcdefghij", "full"], ["POST", "/v1/app/sessions/s1/follow", "tasks:read"], ["DELETE", "/v1/app/sessions/s1/follow", "tasks:read"], ["POST", "/v1/app/sessions/s1/unfollow", "tasks:read"], ["POST", "/v1/app/sessions/s1/presence", "tasks:read"],
     ["POST", "/v1/app/sessions/s1/stop", "tasks:act"], ["POST", "/v1/app/sessions/s1/retry", "tasks:act"], ["POST", "/v1/app/sessions/s1/messages", "tasks:act"],
     ["POST", "/v1/app/sessions/s1/answers", "tasks:act"], ["POST", "/v1/app/sessions/s1/revise-plan", "tasks:act"], ["POST", "/v1/app/sessions/s1/close", "tasks:act"], ["GET", "/v1/app/sessions/s1/close", "tasks:read"],
     ["GET", "/v1/app/decisions", "decisions:decide"], ["GET", "/v1/app/decisions/approve_plan/t1", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/approve", "decisions:decide"], ["POST", "/v1/app/decisions/plan/t1/reject", "decisions:decide"],
@@ -207,7 +207,7 @@ describe("the core's /v1/app routes, switch on (a core entry)", () => {
   it("refuses a method and path with no row before authenticating anyone, and the core's route carries nothing else", async () => {
     const send = vi.spyOn(db, "send");
     for (const authorization of [undefined, await cli()]) {
-      for (const [method, path] of [["GET", "/v1/app/triggers"], ["POST", "/v1/app/sessions/s1/ask"], ["PUT", "/v1/app/projects/payments/playbook"], ["GET", "/v1/app/people/p1/erase"], ["GET", "/v1/app/"]] as const) {
+      for (const [method, path] of [["GET", "/v1/app/triggers"], ["DELETE", "/v1/app/sessions/s1/ask"], ["PUT", "/v1/app/projects/payments/playbook"], ["GET", "/v1/app/people/p1/erase"], ["GET", "/v1/app/"]] as const) {
         expect(await call(method, path, authorization), `${method} ${path}`).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
       }
       // The core's route never reaches the developer API or anything else.

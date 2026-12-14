@@ -57,9 +57,10 @@ describe("the one route table", () => {
     // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
     // Batch WIKI-CODE (12-13, Code API 1.48) adds four app rows (/wiki/tree, /wiki/history, /wiki/settings, /wiki/answers) to CONNECTORS' three (119 + 4 + 3 = 126).
     // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 129]);
+    // HOSTED ASK (12-14): two app rows, POST /v1/app/sessions/{sessionId}/ask and GET /v1/app/sessions/{sessionId}/asks/{askId} (a full sign-in; Ask about this task answered by AI from the task's own data), 129 became 131. Plain `full` rows: no schema, the 1.48 digest is untouched.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 131]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("b9b6a017a14cae0651566549f2e9aca0ad9057cedd9d69267d23bf8ec8993ec0");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("753a363b7e0df6e93313c5d547dac868bd49e123aaad7015e8543480b5bd2eb2");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
