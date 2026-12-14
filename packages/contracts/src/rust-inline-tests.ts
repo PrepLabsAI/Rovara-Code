@@ -230,17 +230,12 @@ export function rustLineOpensTest(line: string, inBlockComment = false): boolean
   return close !== undefined && TEST_ATTRIBUTE.test(trimmed.slice(0, close));
 }
 
-/** Whether a block comment is still open after `line`, given whether one was open before it (comments nest; strings and characters are skipped). Reads a line at a time, so it follows a comment a diff's lines open and close. */
+/** Whether a block comment is still open after `line`, given whether one was open before it (comments nest; a string is one token, so a comment mark inside it is not read). Reads a line at a time, so it follows a comment a diff's lines open and close. */
 export function blockCommentAfter(line: string, open: boolean): boolean {
   let nested = open ? 1 : 0;
-  let index = 0;
-  while (index < line.length) {
-    const pair = line.slice(index, index + 2);
-    if (nested === 0 && pair === "//") return false;
-    if (pair === "/*") { nested += 1; index += 2; continue; }
-    if (nested > 0) { if (pair === "*/") nested -= 1; index += pair === "*/" ? 2 : 1; continue; }
-    if (line[index] === "\"") { const past = pastString(line, index); if (past === undefined) return false; index = past; continue; }
-    index += 1;
+  for (const [token] of line.matchAll(/\/\*|\*\/|\/\/|"(?:[^"\\]|\\.)*"/gu)) {
+    if (token === "//" && nested === 0) break;
+    nested = token === "/*" ? nested + 1 : token === "*/" ? Math.max(0, nested - 1) : nested;
   }
   return nested > 0;
 }

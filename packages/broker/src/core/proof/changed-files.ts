@@ -301,6 +301,11 @@ function markInlineTests(file: ChangedFileEntry, found: ReadonlySet<ChangedFileE
   if (found.has(file) && !isTestPath(file.path)) file.inlineTestsAdded = true;
 }
 
+/** Whether a Rust block comment is open after this hunk line (added or context lines are shown; a removed line is not in the file): its inner lines are not code. */
+function rustCommentAfter(path: string, line: string, open: boolean): boolean {
+  return path.endsWith(".rs") && !line.startsWith("-") ? blockCommentAfter(line.slice(1), open) : open;
+}
+
 export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; complete: boolean } {
   const tracked: ChangedFileEntry[] = [];
   const untracked: ChangedFileEntry[] = [];
@@ -369,8 +374,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       noteTestDefinition(definitions, current, line);
     }
     noteCommentLine(codeLines, current, line);
-    // A Rust block comment the hunk's lines open: its inner lines are not code (kept for the lines that are shown, added or context).
-    if (current.path.endsWith(".rs") && !line.startsWith("-")) rustComment = blockCommentAfter(line.slice(1), rustComment);
+    rustComment = rustCommentAfter(current.path, line, rustComment);
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
     if (CI_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) ciScript.add(current);
     if ((line.startsWith("+") || line.startsWith("-")) && API_ROUTE_LINE.test(line)) apiRoute.add(current);

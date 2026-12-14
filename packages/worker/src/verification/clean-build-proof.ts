@@ -56,36 +56,46 @@ const oneLine = (text: string): string => redactText(text).replace(/\s+/gu, " ")
 
 const fallback = (reason: string | undefined): CleanBuildOutcome => ({ kind: "fallback", reason: reason === undefined ? undefined : oneLine(reason) });
 
-export async function cleanBuildProof(input: CleanBuildProofInput): Promise<CleanBuildOutcome> {
+/** What decides whether a clean attempt is worth making: the checks to run again, or the reason there is no attempt (undefined: nothing to run, nothing to say). */
+async function planOfAttempt(input: CleanBuildProofInput): Promise<{ indexes: number[]; capMs: number } | { reason: string | undefined }> {
   let indexes: number[];
   try {
     indexes = await testChecksToRerun({ plan: input.plan, newEntries: input.entries, repositories: input.repositories });
   } catch {
-    return fallback("the changed tests could not be read");
+    return { reason: "the changed tests could not be read" };
   }
   // Nothing to prove on a clean copy (no changed test, no passing test check): the comparison says so itself.
-  if (indexes.length === 0) return fallback(undefined);
+  if (indexes.length === 0) return { reason: undefined };
   const capMs = Math.min(input.capMs ?? CLEAN_BUILD_PROOF_CAP_MS, input.budgetMs);
-  if (capMs < (input.minBudgetMs ?? CLEAN_BUILD_PROOF_MIN_BUDGET_MS)) return fallback("not enough time was left in the checks' budget");
-  let made: ReturnType<CleanRoundMaker>;
+  return capMs < (input.minBudgetMs ?? CLEAN_BUILD_PROOF_MIN_BUDGET_MS) ? { reason: "not enough time was left in the checks' budget" } : { indexes, capMs };
+}
+
+/** The round, or the reason it could not be made (a maker that throws is a reason too). */
+function roundOf(input: CleanBuildProofInput): { round: Pick<ProofRound, "runners" | "reports" | "notes" | "close"> } | { reason: string } {
   try {
-    made = input.makeRound(input.candidate);
+    return input.makeRound(input.candidate);
   } catch (error) {
-    return fallback(`the round could not be made (${error instanceof Error ? error.message : "unknown error"})`);
+    return { reason: `the round could not be made (${error instanceof Error ? error.message : "unknown error"})` };
   }
+}
+
+export async function cleanBuildProof(input: CleanBuildProofInput): Promise<CleanBuildOutcome> {
+  const planned = await planOfAttempt(input);
+  if ("reason" in planned) return fallback(planned.reason);
+  const made = roundOf(input);
   if ("reason" in made) return fallback(made.reason);
   const { round } = made;
+  const { capMs } = planned;
   const limit = new AbortController();
   const stop = (): void => limit.abort();
   input.signal.addEventListener("abort", stop, { once: true });
   if (input.signal.aborted) stop();
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => { limit.abort(); resolve("timeout"); }, capMs); });
-  const attempt = attemptOn(round, input, indexes, limit.signal, capMs);
+  const attempt = attemptOn(round, input, planned.indexes, limit.signal, capMs);
   try {
     const raced = await Promise.race([attempt, timedOut]);
-    if (raced === "timeout") return fallback(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`);
-    return raced;
+    return raced === "timeout" ? fallback(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`) : raced;
   } catch (error) {
     if (isWorkspaceUnsafe(error)) throw error;
     return fallback(error instanceof Error ? error.message : "the round failed");
@@ -99,6 +109,14 @@ export async function cleanBuildProof(input: CleanBuildProofInput): Promise<Clea
   }
 }
 
+/** Why the checks run again did not all pass on the clean copy, in words; undefined when they all did. */
+function notPassedWords(entries: readonly CheckEntry[], wanted: number): string | undefined {
+  const broken = entries.find((entry) => entry.after !== "passed");
+  if (broken === undefined) return entries.length === wanted ? undefined : "a check did not run";
+  const how = broken.after === "failed" ? "failed" : broken.after === "timed_out" ? "timed out" : "did not run";
+  return `the check "${oneLine(broken.label).slice(0, 80)}" did not pass on a clean copy (it ${how})`;
+}
+
 async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes">, input: CleanBuildProofInput, indexes: readonly number[], signal: AbortSignal, capMs: number): Promise<CleanBuildOutcome> {
   const started = Date.now();
   const commands = input.plan.readiness ?? [];
@@ -107,15 +125,11 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
   // The passing test checks, again, on the clean copy. `withCheckIds` makes the round's report rows name the check they really are.
   const ran = await runChecks(subPlan, withCheckIds(round.runners, ids), { budgetMs: Math.max(0, Math.round(capMs * RERUN_SHARE)), signal });
   if (signal.aborted || ran.stopped) return fallback("it was stopped");
-  const broken = ran.entries.findIndex((entry) => entry.after !== "passed");
-  if (broken >= 0 || ran.entries.length !== indexes.length) {
-    const entry = ran.entries[broken];
-    return fallback(`the check "${oneLine(entry?.label ?? "a check").slice(0, 80)}" did not pass on a clean copy${entry === undefined ? "" : ` (it ${entry.after === "failed" ? "failed" : entry.after === "timed_out" ? "timed out" : "did not run"})`}`);
-  }
+  const notPassed = notPassedWords(ran.entries, indexes.length);
+  if (notPassed !== undefined) return fallback(notPassed);
   // The checks that were run again take the clean copy's entry; every other check keeps the entry the agent's sandbox gave it.
   const entries = input.entries.map((entry) => { const at = ids.indexOf(entry.id); return at < 0 ? entry : { ...ran.entries[at]!, id: entry.id }; });
-  const run = input.runProof ?? runTestProof;
-  const proof = await run({
+  const proof = await (input.runProof ?? runTestProof)({
     plan: input.plan, newEntries: entries, runners: round.runners, repositories: input.repositories, candidateDigest: input.candidateDigest, rootPath: input.rootPath, signal,
     budgetMs: Math.max(0, capMs - (Date.now() - started)),
     ...(round.runners.originalCode === undefined ? {} : { originalCode: round.runners.originalCode }),

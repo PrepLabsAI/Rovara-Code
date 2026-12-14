@@ -3,14 +3,15 @@
 // runs in when there is one; with none, a bare `python` is the image's `python3` (the image has only that name). A command that names a path, or any other program, is left exactly as written.
 // WHOSE ENVIRONMENT: in a clean proof round the `.venv` is the one Rovara built from the dependency store (`trusted`), so it is preferred. In the agent's own workspace `.venv/bin/python` is a file the agent can write (a script in its place would run as
 // the interpreter of every check), so there it is used only when it is a symbolic link that leaves the workspace (a virtual environment's interpreter points at the image's Python); anything else is `python3`.
-import { lstat, readlink, stat } from "node:fs/promises";
+import { lstat, readlink } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { ProjectCommand } from "@agentx/contracts";
 
 const BARE_PYTHON = /^python(?:3(?:\.\d+)?)?$/u;
 export const PROJECT_PYTHON = ".venv/bin/python";
 
-const isFile = (path: string): Promise<boolean> => stat(path).then((info) => info.isFile() || info.isSymbolicLink(), () => false);
+/** The path is there: a file, or a link (whose target may exist only in the sandbox, not on this machine). */
+const isFile = (path: string): Promise<boolean> => lstat(path).then((info) => info.isFile() || info.isSymbolicLink(), () => false);
 
 const MAX_LINK_HOPS = 8;
 

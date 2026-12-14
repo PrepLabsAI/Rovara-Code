@@ -5,7 +5,7 @@ import { withEvalChangedPromptClassifier } from "./verification/eval-changed-pro
 import { runPromptChecksStep } from "./verification/prompt-check-step.js";
 import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { bindTestServicesToProof, proofRoundFor, proofRoundOrReason, stageProof } from "./proof-round-wiring.js";
+import { bindTestServicesToProof, cleanRoundMakerOf, proofRoundFor, stageProof, taskImageOf } from "./proof-round-wiring.js";
 import type { CleanRoundMaker } from "./verification/clean-build-proof.js";
 import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
@@ -131,7 +131,7 @@ import type { ContextMcpSession } from "./context-sources/pi-mcp.js";
 import { createSourceTextGuard, guardArtifactSink, guardEventSink, type SourceTextGuard } from "./context-sources/text-guard.js";
 import { isContextSourceStage, type ContextToolCatalog } from "@agentx/contracts";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
-import { TASK_SANDBOX_IMAGE_ENVIRONMENT, localBashOperations, taskSandboxFor, taskShellSelection, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
+import { localBashOperations, taskSandboxFor, taskShellSelection, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
 import { withMultiRepoReportLifetime, type MultiRepoChecks } from "./multi-repo-checks.js";
 import { createRepositoryCheckSupplier } from "./multi-repo-supplier.js";
 import { startTaskTestServices, withTestServices, type TestServicesConfig } from "./test-services-run.js";
@@ -796,8 +796,8 @@ async function runTask(
       onProof: (proof) => { buildTestProof = proof; },
       // CLEAN BUILD PROOF: only where the coding run's reports are asked for at all (one check root in the agent's sandbox), and never with a test seam that injects the original code; the round is refused for the same reasons a CHECKS stage's is.
       cleanRound: workspaceReports === undefined || dependencies.testProofOriginalCode !== undefined ? undefined
-        : (candidate) => proofRoundOrReason({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
-          testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate,
+        : cleanRoundMakerOf({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
+          testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep),
           progress: (message) => { void events.append("progress", { message }).catch(() => undefined); } }),
     }),
   });
@@ -2235,6 +2235,29 @@ function planSecondTryMessage(first: PlanTryProblems, second: PlanTryProblems, k
  * does not have or is too long; the plan is saved, its proposed checks are tried on the unchanged code, and the base is exported for grounding when asked.
  * Returns the run's result; runTask records the outcome.
  */
+/** PLANDRYRUN (see `finishPlan`): the proposed checks of the saved plan are tried on the unchanged code, and only a fixed class per check is reported. Never fails the planning run. */
+async function tryProposedChecks(stage: { invocation: TaskRunInvocation; dependencies: TaskInvocationDependencies; canonicalRoot: string; manifest: PreparationManifest; emit: FinishPlanContext["emit"]; verificationStop: AbortController; plan: string }): Promise<void> {
+  const { invocation, dependencies, canonicalRoot, manifest, emit, verificationStop, plan } = stage;
+  const proposed = proposedChecksOfPlan(plan, manifest.repositories.map((repository) => repository.path));
+  const [repository] = manifest.repositories;
+  // The task sandbox's image: a planned Python program (`python`, `uv`, `poetry`) is looked for in it (plan-dry-run.ts `probeImage`).
+  const probeImage = taskImageOf(dependencies.taskShell ?? taskShellSelection());
+  const scope = planDryRunScope(proposed, manifest.installPending === true, { probes: probeImage !== undefined });
+  if (scope === undefined || repository === undefined) return;
+  let dryRun: Awaited<ReturnType<typeof runPlanDryRun>> | undefined;
+  try {
+    dryRun = await (dependencies.planDryRun ?? runPlanDryRun)({ planText: plan, checks: proposed, repositoryPath: repository.path,
+      repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), signal: verificationStop.signal, ...scope,
+      ...(probeImage === undefined ? {} : { probeImage }) });
+  } catch (error) {
+    if (verificationStop.signal.aborted && dependencies.cancellationController?.isCancelled(invocation.operationId)) throw new WorkerOperationCancelledError(invocation.operationId);
+    if (error instanceof WorkerOperationCancelledError) throw error;
+    // The dry run is informational and never fails the planning run, except for a stop that could not be confirmed: that command may still be running.
+    if (isWorkspaceUnsafe(error)) throw error;
+  }
+  if (dryRun !== undefined) await emit("progress", { message: planDryRunWords(dryRun), planDryRun: dryRun });
+}
+
 async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResult> {
   const { readFinalText, invocation, dependencies, canonicalRoot, manifest, emit, promptAndSettle, monitor, artifactSink, publishEvidence, verificationStop, conversationId, registered, hasAnswerTool } = stage;
   let plan = readFinalText()?.trim();
@@ -2307,29 +2330,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
   // START: while the install is pending only Rovara's built-in file checks are tried: any other check could read as broken or failing on a clone with no dependencies (a false `check-broken-on-base`, a wrong auto-fix
   // `checkOriginal`). A built-in check reads one file of the base export, which no install changes; its result is what lets reading a file prove a requirement about its text (a Quick task plans before its install).
   // A plan with no built-in check sends no report then, which every older worker's plan has always meant ("not tried").
-  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan") {
-    const repositoryPaths = manifest.repositories.map((repository) => repository.path);
-    const proposed = proposedChecksOfPlan(plan, repositoryPaths);
-    const [repository] = manifest.repositories;
-    // The task sandbox's image: a planned Python program (`python`, `uv`, `poetry`) is looked for in it (plan-dry-run.ts `probeImage`).
-    const shell = dependencies.taskShell ?? taskShellSelection();
-    const probeImage = shell.kind === "sandbox" ? (shell.image ?? (shell.environment ?? process.env)[TASK_SANDBOX_IMAGE_ENVIRONMENT]) : undefined;
-    const scope = planDryRunScope(proposed, manifest.installPending === true, { probes: probeImage !== undefined && probeImage !== "" });
-    if (scope !== undefined && repository !== undefined) {
-      let dryRun: Awaited<ReturnType<typeof runPlanDryRun>> | undefined;
-      try {
-        dryRun = await (dependencies.planDryRun ?? runPlanDryRun)({ planText: plan, checks: proposed, repositoryPath: repository.path,
-          repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), signal: verificationStop.signal, ...scope,
-          ...(probeImage === undefined || probeImage === "" ? {} : { probeImage }) });
-      } catch (error) {
-        if (verificationStop.signal.aborted && dependencies.cancellationController?.isCancelled(invocation.operationId)) throw new WorkerOperationCancelledError(invocation.operationId);
-        if (error instanceof WorkerOperationCancelledError) throw error;
-        // The dry run is informational and never fails the planning run, except for a stop that could not be confirmed: that command may still be running.
-        if (isWorkspaceUnsafe(error)) throw error;
-      }
-      if (dryRun !== undefined) await emit("progress", { message: planDryRunWords(dryRun), planDryRun: dryRun });
-    }
-  }
+  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan") await tryProposedChecks({ invocation, dependencies, canonicalRoot, manifest, emit, verificationStop, plan });
   // T7a PLANGROUNDING: when the broker asked, the unchanged code is exported for the plan's must-not-change scenarios, to be run on the current app before the owner is asked. Only a plan with
   // such a scenario exports anything. It never decides the plan: a base that cannot be exported is reported with its reason, and only the operation's own cancellation throws.
   let planGroundingSource: BaselineSourceExport | undefined;

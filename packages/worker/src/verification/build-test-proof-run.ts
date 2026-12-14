@@ -41,6 +41,21 @@ export interface NewTestsComparisonDependencies {
   runProof?: typeof runTestProof;
 }
 
+/** CLEAN BUILD PROOF: the comparison on a clean proof round, or undefined when it goes on in the agent's sandbox (the reason is said on the timeline). */
+async function cleanComparison(dependencies: NewTestsComparisonDependencies, input: NewTestsComparisonInput, facts: { repositories: readonly TestProofRepository[]; candidateDigest: string; candidate: readonly CandidateRepositoryIdentity[] }): Promise<NewTestsComparison | undefined> {
+  const { clean } = dependencies;
+  if (clean === undefined) return undefined;
+  const outcome = await cleanBuildProof({ makeRound: clean.makeRound, plan: input.plan, entries: input.entries, ...facts, rootPath: dependencies.rootPath,
+    signal: input.signal, budgetMs: input.budgetMs, capMs: clean.capMs, minBudgetMs: clean.minBudgetMs, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
+  if (outcome.kind === "proof") {
+    for (const note of outcome.notes) clean.onNote?.(note);
+    clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
+    return { kind: "compared", proof: outcome.proof };
+  }
+  if (outcome.reason !== undefined) clean.onNote?.(`Rovara could not compare the new tests with the original code on a clean copy (${outcome.reason}), so it compared them in the agent's own workspace. The per-test result may be less detailed.`);
+  return undefined;
+}
+
 /**
  * The port the verification extension calls once the project's checks have passed on the candidate. Documentation- or configuration-only changes are exempt. Any failure
  * to compare (no original code, a fault) is `undefined`: nothing is claimed and the builder is not asked for anything. Only a workspace that cannot be trusted is rethrown.
@@ -52,17 +67,9 @@ export function newTestsComparison(dependencies: NewTestsComparisonDependencies)
       const { repositories, candidateDigest, candidate } = await dependencies.repositories();
       const changed = (await Promise.all(repositories.map(async (repository) => await changedPaths(repository)))).flat();
       if (changed.length > 0 && changed.every(isDocumentationOrConfigPath)) return { kind: "exempt" };
-      if (dependencies.clean !== undefined && candidate !== undefined) {
-        const outcome = await cleanBuildProof({ makeRound: dependencies.clean.makeRound, plan: input.plan, entries: input.entries, repositories, candidate, candidateDigest, rootPath: dependencies.rootPath,
-          signal: input.signal, budgetMs: input.budgetMs, capMs: dependencies.clean.capMs, minBudgetMs: dependencies.clean.minBudgetMs, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
-        if (outcome.kind === "proof") {
-          for (const note of outcome.notes) dependencies.clean.onNote?.(note);
-          dependencies.clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
-          return { kind: "compared", proof: outcome.proof };
-        }
-        // The fallback below is today's comparison in the agent's sandbox; its reports stay the agent's (untrusted), so no verdict is raised by this.
-        if (outcome.reason !== undefined) dependencies.clean.onNote?.(`Rovara could not compare the new tests with the original code on a clean copy (${outcome.reason}), so it compared them in the agent's own workspace. The per-test result may be less detailed.`);
-      }
+      // The fallback below is today's comparison in the agent's sandbox; its reports stay the agent's (untrusted), so a fallback never raises a verdict.
+      const clean = candidate === undefined ? undefined : await cleanComparison(dependencies, input, { repositories, candidateDigest, candidate });
+      if (clean !== undefined) return clean;
       const proof = await run({
         plan: input.plan, newEntries: input.entries, runners: dependencies.runners, repositories, candidateDigest, rootPath: dependencies.rootPath,
         signal: input.signal, budgetMs: input.budgetMs, ...(dependencies.originalCode === undefined ? {} : { originalCode: dependencies.originalCode }),

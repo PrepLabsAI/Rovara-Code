@@ -31,7 +31,7 @@ function fakeRound(runner: ReportingRunner, extra: { run?: (command: ProjectComm
   const state = { closed: 0, commands: 0 };
   const runners: CheckRunners = {
     ...runner,
-    beginCheck(checkId) { current = checkId; runner.beginCheck(checkId); },
+    beginCheck(checkId) { current = checkId; runner.beginCheck?.(checkId); },
     async runProjectCommand(command, signal, session) {
       state.commands += 1;
       await extra.run?.(command, signal);

@@ -99,13 +99,7 @@ export function cleanRoundChoice(facts: CleanRoundFacts): CleanRoundChoice {
     ?? (chosen === "yarn1" && (/^__metadata:/mu.test(facts.yarnLock ?? "") || facts.paths.includes(".yarnrc.yml")) ? "a Yarn 2 or later yarn.lock" : undefined);
   if (refused !== undefined) return { plans: [], refusedFor: refused };
   const python = chosenPythonOfCleanRound(facts);
-  const plans: StackId[] = [];
-  for (const row of STACK_ROWS) {
-    if (row.install.prefetch === undefined) continue;
-    if (row.language === "node" && row.id !== chosen) continue;
-    // One Python recipe per repository (`chosenPythonOf` in dependency-store.ts).
-    if (row.language === "python") { if (row.id === python) plans.push(row.id); continue; }
-    if ([...row.detect.lockfiles, ...row.detect.manifests].some((name) => facts.paths.includes(name))) plans.push(row.id);
-  }
-  return { plans };
+  // One Node and one Python recipe per repository (`chosenNodeOf` and `chosenPythonOf` in dependency-store.ts).
+  const planned = (row: StackRow): boolean => (row.language === "node" ? row.id === chosen : row.language === "python" ? row.id === python : [...row.detect.lockfiles, ...row.detect.manifests].some((name) => facts.paths.includes(name)));
+  return { plans: STACK_ROWS.filter((row) => row.install.prefetch !== undefined && planned(row)).map((row) => row.id) };
 }

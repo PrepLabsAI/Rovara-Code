@@ -196,11 +196,29 @@ export async function runPlanDryRun(input: PlanDryRunInput): Promise<PlanDryRunR
   }
 }
 
+/** Whether the image is on this host. Throws the operation's own cancellation when it was stopped meanwhile. */
+async function sandboxImagePresent(docker: DockerCli, image: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const inspected = await docker.run(["image", "inspect", image], { signal, timeoutMs: PREFLIGHT_TIMEOUT_MS });
+    if (signal.aborted) throw cancelled(signal);
+    return inspected.code === 0;
+  } catch {
+    if (signal.aborted) throw cancelled(signal);
+    return false;
+  }
+}
+
+/** Per check: whether it is run on the base export (`tried`), or only its Python program is looked for in the task image (`probed`). */
+function triedAndProbed(input: PlanDryRunInput): { tried: boolean[]; probed: boolean[] } {
+  const tried = input.checks.map((check) => dryRunTries(check.command, { builtinOnly: input.builtinOnly === true }));
+  const probed = input.checks.map((check, index) => !tried[index] && input.probeImage !== undefined && pythonProgramOf(check.command) !== undefined);
+  return { tried, probed };
+}
+
 async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<PlanDryRunReport> {
   if (input.signal.aborted) throw cancelled(input.signal);
   if (input.checks.length === 0) return unavailable(planSha256, "internal-error");
-  const tried = input.checks.map((check) => dryRunTries(check.command, { builtinOnly: input.builtinOnly === true }));
-  const probed = input.checks.map((check, index) => !tried[index] && input.probeImage !== undefined && pythonProgramOf(check.command) !== undefined);
+  const { tried, probed } = triedAndProbed(input);
   const now = input.now ?? Date.now;
   const startedAt = now();
   const budgetMs = input.totalBudgetMs ?? PLAN_DRY_RUN_TOTAL_BUDGET_MS;
@@ -220,14 +238,7 @@ async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<Pl
   }
   const docker = input.docker ?? createProcessDockerCli();
   // One look at the sandbox before anything runs: a missing Docker binary reads as exit 127 and a missing image as 125, which must never be taken for the checks being broken.
-  try {
-    const inspected = await docker.run(["image", "inspect", config.executorImage], { signal: input.signal, timeoutMs: PREFLIGHT_TIMEOUT_MS });
-    if (input.signal.aborted) throw cancelled(input.signal);
-    if (inspected.code !== 0) return unavailable(planSha256, "sandbox-unavailable");
-  } catch {
-    if (input.signal.aborted) throw cancelled(input.signal);
-    return unavailable(planSha256, "sandbox-unavailable");
-  }
+  if (!await sandboxImagePresent(docker, config.executorImage, input.signal)) return unavailable(planSha256, "sandbox-unavailable");
   const runId = input.runId?.() ?? `pdr-${randomUUID()}`;
   // A sibling of the application runs' folder: the worker and the Docker host share it at the same path.
   const runDirectory = join(dirname(config.runRoot), "plan-dry-runs", runId);
@@ -251,14 +262,7 @@ async function tryChecks(input: PlanDryRunInput, planSha256: string): Promise<Pl
       const commandSha256 = planDryRunCommandSha256(check.command);
       const result = (cls: PlanDryRunClass, durationMs = 0) => { checks.push({ commandSha256, class: cls, durationMs: Math.max(0, Math.round(durationMs)) }); };
       if (input.signal.aborted) throw cancelled(input.signal);
-      if (probed[index]) {
-        const remaining = budgetMs - (now() - startedAt);
-        const began = now();
-        result(remaining < 1_000 ? "not-checked" : await probeOne({ docker, image: input.probeImage!, runId, index, source, repositoryPath: input.repositoryPath, check, timeoutMs: Math.min(PROBE_TIMEOUT_MS, remaining), signal: input.signal, now }), now() - began);
-        if (input.signal.aborted) throw cancelled(input.signal);
-        continue;
-      }
-      if (!tried[index]) { result("not-checked"); continue; }
+      if (!tried[index]) { result(probed[index] ? await probeOne({ docker, image: input.probeImage!, runId, index, source, repositoryPath: input.repositoryPath, check, timeoutMs: Math.min(PROBE_TIMEOUT_MS, Math.max(0, budgetMs - (now() - startedAt))), signal: input.signal, now }) : "not-checked"); continue; }
       const remaining = budgetMs - (now() - startedAt);
       if (sandboxFailed || remaining < 1_000) { result("not-run"); continue; }
       const ownMs = Math.min(check.command.timeoutSeconds, MAX_CHECK_SECONDS) * 1_000;
@@ -311,6 +315,7 @@ const PROBE_TIMEOUT_MS = 20_000;
  * the image is not on this host, a timeout, a stop) says nothing about the plan, so it is "not-checked": the probe can add a finding but never a pass, a failure or a block.
  */
 async function probeOne(input: { docker: DockerCli; image: string; runId: string; index: number; source: string; repositoryPath: string; check: ProposedCheckToTry; timeoutMs: number; signal: AbortSignal; now: () => number }): Promise<PlanDryRunClass> {
+  if (input.timeoutMs < 1_000) return "not-checked";
   const { cwd } = input.check.command;
   const inside = cwd === input.repositoryPath ? "" : cwd.startsWith(`${input.repositoryPath}/`) ? cwd.slice(input.repositoryPath.length + 1) : undefined;
   if (inside === undefined || !SAFE_PATH.test(cwd) || cwd.split("/").includes("..")) return "not-checked";
@@ -319,8 +324,10 @@ async function probeOne(input: { docker: DockerCli; image: string; runId: string
   try {
     const result = await input.docker.run(dockerArgs, { signal: input.signal, timeoutMs: input.timeoutMs });
     if (result.code === 124 || result.code === 130) await input.docker.run(["rm", "-f", name], { signal: new AbortController().signal, timeoutMs: REMOVE_TIMEOUT_MS }).catch(() => undefined);
+    if (input.signal.aborted) throw cancelled(input.signal);
     return result.code === 126 || result.code === 127 ? "broken" : "not-checked";
   } catch {
+    if (input.signal.aborted) throw cancelled(input.signal);
     return "not-checked";
   }
 }
