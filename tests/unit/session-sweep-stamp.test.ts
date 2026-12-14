@@ -6,7 +6,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { boundedCorePass, CORE_PASS_MAX_OPERATIONS } from "../../packages/broker/src/aws/core-job-pass.js";
 import { CORE_JOBS } from "../../packages/broker/src/core-host/jobs.js";
 import {
-  SESSION_FULL_REFRESH_MS, TASK_STAMP_ABSENT, createTaskSessionItems, developerIdOf, refreshSessionSummary, sweepOpenSessions, taskSessionId,
+  SESSION_FULL_REFRESH_MS, TASK_STAMP_ABSENT, createTaskSessionItems, developerIdOf, projectChanges, refreshSessionSummary, sessionTargetsOf, sweepOpenSessions, taskSessionId,
   type SweepResult, type SummaryDependencies, type TaskFactsSource,
 } from "../../packages/broker/src/core/sessions/index.js";
 import { createTaskFactsSource, taskSourceStamp } from "../../packages/broker/src/core-host/app/facts.js";
@@ -528,5 +528,85 @@ describe("the deployed probe window leaves the pass room to refresh (beta 2026-1
     expect(old.visited).toBeLessThanOrEqual(2);
     const now = await w.pass({ maxItems: SESSION_PASS_SCAN_MAX });
     expect(now.visited).toBeGreaterThanOrEqual(5);
+  });
+});
+
+// Beta 2026-12-14: 178 open sessions, nearly all old test work, every one "due" every three minutes. A pass refreshed 8 and a cycle took 25 minutes, so the few sessions with something new waited 30 to 63 minutes.
+describe("idle sessions are looked at less often, and a change of a task's tracking item refreshes its session at once", () => {
+  const IDLE = 31 * 60_000;
+  it("a session that has been idle for half an hour is not probed until 15 minutes after its last full refresh, and one idle for six hours until an hour after", async () => {
+    const w = await world(300);
+    await w.settle();
+    w.clock.ms += IDLE;
+    // Active at the first refresh, idle now: a full refresh is due (its last one is 31 minutes old), as before.
+    await w.settle();
+    w.reset();
+    w.clock.ms += 5 * 60_000;
+    const resting = await w.pass();
+    // Nothing is read: no probe of a task's record, no refresh. The pass is the list alone.
+    expect(resting).toMatchObject({ visited: 0, skipped: 300, due: 0, failed: 0, complete: true });
+    expect(w.counts.byKind["getMany"]).toBeUndefined();
+    expect(w.reads).toEqual([]);
+    w.clock.ms += 11 * 60_000;
+    const back = await w.pass();
+    expect(back.visited).toBeGreaterThan(0);
+    // Six hours idle: an hour between full refreshes.
+    await w.settle();
+    w.clock.ms += 6 * 3_600_000;
+    await w.settle();
+    w.reset();
+    w.clock.ms += 30 * 60_000;
+    expect(await w.pass()).toMatchObject({ visited: 0, skipped: 300 });
+    expect(w.counts.byKind["getMany"]).toBeUndefined();
+    w.clock.ms += 31 * 60_000;
+    expect((await w.pass()).visited).toBeGreaterThan(0);
+  });
+
+  it("an active session keeps the three-minute pace: a session whose task changed is active again and is refreshed at once, whatever the others are doing", async () => {
+    const w = await world(100);
+    await w.settle();
+    w.clock.ms += 8 * 3_600_000;
+    await w.settle();
+    w.reset();
+    await w.move(7, { stage: "IMPLEMENT", state: "RUNNING" });
+    // The change is found by the sweep's probe as soon as that session's rest is over; the change feed reaches it at once (below). Its row is active again after the refresh.
+    w.clock.ms += 61 * 60_000;
+    await w.settle();
+    expect(typeof (await w.open(7))["activeAt"]).toBe("string");
+    expect(Date.parse((await w.open(7))["activeAt"] as string)).toBeGreaterThan(Date.parse((await w.open(8))["activeAt"] as string));
+    w.reset();
+    w.clock.ms += SESSION_FULL_REFRESH_MS + 1_000;
+    const result = await w.pass();
+    expect(w.reads).toEqual([taskOf(7)]);
+    expect(result).toMatchObject({ visited: 1, skipped: 99 });
+  });
+
+  it("a row written before `activeAt` existed counts as active, and the first refresh starts its idle clock", async () => {
+    const w = await world(3);
+    await w.settle();
+    const row = await w.open(1);
+    expect(row["activeAt"]).toBeDefined();
+    await w.store.update({ key: openKey(1), ops: [change.remove("activeAt")] });
+    expect((await w.open(1))["activeAt"]).toBeUndefined();
+    w.clock.ms += SESSION_FULL_REFRESH_MS + 1_000;
+    await w.settle();
+    expect(typeof (await w.open(1))["activeAt"]).toBe("string");
+  });
+
+  it("a change of a task's tracking item refreshes its session whatever the task record's stamp says; a change of another row of the task does not", async () => {
+    const w = await world(5);
+    await w.settle();
+    w.reset();
+    const tracking = { pk: `DEVTASK#${taskOf(2)}`, sk: "MERGE_TRACKING#app#1" };
+    const changes = [{ key: tracking, kind: "modify" as const, before: { orgId: ORG, taskId: taskOf(2) }, after: { orgId: ORG, taskId: taskOf(2), version: 2 } }];
+    expect(sessionTargetsOf(changes as never)).toEqual([{ orgId: ORG, sessionId: sessionOf(2), forced: true }]);
+    const counts = await projectChanges(w.deps(w.store), changes as never, { companyId: ORG, recordStamp: true, skipUnchanged: true });
+    expect(counts).toMatchObject({ refreshed: 1, failed: 0 });
+    expect(w.reads).toEqual([taskOf(2)]);
+    // A row of the task that is not its record or its tracking item still follows the stamp: unchanged, so skipped.
+    w.reset();
+    const other = [{ key: { pk: `DEVTASK#${taskOf(3)}`, sk: "RUN#1" }, kind: "modify" as const, after: { orgId: ORG, sessionId: sessionOf(3) } }];
+    expect(await projectChanges(w.deps(w.store), other as never, { companyId: ORG, recordStamp: true, skipUnchanged: true })).toMatchObject({ refreshed: 0, skipped: 1 });
+    expect(w.reads).toEqual([]);
   });
 });

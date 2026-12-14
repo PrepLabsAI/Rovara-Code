@@ -32,6 +32,7 @@ import { companyMemberActionsThroughLambda } from "../../../packages/broker/src/
 import { CompanySignInStore } from "../../../packages/broker/src/developer/company-membership.js";
 import { companyOperator } from "../../../packages/broker/src/developer/company-operator.js";
 import { ownerKeyForSubject } from "../../../packages/broker/src/aws/lambda.js";
+import { forgetFeedbackCollections } from "../../../packages/broker/src/services/merge-tracking.js";
 import { createCoreProof } from "./core-proof.js";
 import { seedSavedSetup } from "../../support/saved-setup.js";
 
@@ -374,6 +375,8 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
   /** One run of a deployment's scheduled jobs for the company, as the schedules would run them (merge tracking reads the code host, the session sweep, notice delivery). */
   async function runJobs(advanceSeconds = 0, budgetMs = 5_000): Promise<Record<string, unknown>> {
     harness.world.clock.advance(advanceSeconds);
+    // These journeys add comments to the fake host with no webhook to wake the row, so every pass collects feedback, as it did before the sweep kept a collection that found nothing for a few minutes.
+    forgetFeedbackCollections();
     const runtime = await harness.core.app.runtimeFor(harness.runtime.flow.deps.companyId);
     const reports: Record<string, unknown> = {};
     for (const name of ["session-sweep", "merge-tracking", "tier-checks", "notify-deliver"] as const) reports[name] = await runtime.services[name]?.pass({ budgetMs });

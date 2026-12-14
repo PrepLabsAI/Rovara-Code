@@ -267,7 +267,7 @@ export async function refreshSessionSummary(deps: SummaryDependencies, orgId: Or
     }
   }
   // Only the sweep and the change-triggered refresh (`session-refresh`, the same hooks) keep the stamp, and only when every step of this refresh finished: a refresh that did not is looked at again at the next pass, never skipped.
-  if (options.recordStamp === true && afterDone && source !== undefined) await recordSourceStamp(deps, orgId, sessionId, source);
+  if (options.recordStamp === true && afterDone && source !== undefined) await recordSourceStamp(deps, orgId, sessionId, source, options.markActive === true || result === "updated");
   return result;
 }
 
@@ -280,17 +280,20 @@ const sourceOf = (session: AgentSessionRecord, stamp: string | undefined): Refre
 export interface RefreshOptions {
   /** The sweep asks for this: keep the stamp of the task's record (and the time of this full refresh) on the session's open-list row, so the next passes can skip the session while the task is as it was. */
   recordStamp?: boolean;
+  /** The refresh was made because the session's task changed (a change of its record or tracking item, or a stamp that moved): the session is active, so its open-list row's `activeAt` is moved to now and the sweep looks at it at the active pace (`SESSION_IDLE_TIERS`). A refresh that wrote a new summary is active too. */
+  markActive?: boolean;
 }
 
 /**
  * Writes the stamp, the task and the time of a full refresh on the session's open-list row (the row the sweep already reads, so a pass learns a session's state at no extra read). Only while the row is there (an ended session has none).
  * A write that fails is logged and never thrown: the session then has no current stamp and the next pass refreshes it in full, which is the same as before the stamp existed.
  */
-async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, source: RefreshSource): Promise<void> {
+async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, source: RefreshSource, active: boolean): Promise<void> {
+  const at = (deps.now ?? (() => new Date()))().toISOString();
   try {
     await deps.store.update({
       key: openAgentSessionKey(orgId, sessionId),
-      ops: [change.set("taskId", source.taskId), change.set("stamp", source.stamp), change.set("fullAt", (deps.now ?? (() => new Date()))().toISOString())],
+      ops: [change.set("taskId", source.taskId), change.set("stamp", source.stamp), change.set("fullAt", at), active ? change.set("activeAt", at) : change.setIfAbsent("activeAt", at)],
       condition: when.and(when.present(), when.eq("orgId", orgId)),
     });
   } catch (error) {

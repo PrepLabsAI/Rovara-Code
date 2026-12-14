@@ -71,15 +71,15 @@ describe("tracking reads share the installation and its tokens across phases, ro
       () => p.getPullRequestFeedback!(REPO, 1, scope),
     ];
     for (let round = 0; round < 3; round += 1) for (const read of reads) await read().catch(() => undefined);
-    // Three permission sets: contents; contents and pull requests; contents, pull requests and issues. Each is minted once for twenty-one reads.
+    // Three permission sets: contents; contents and pull requests; and the tracking row's one read token (contents, pull requests, issues, checks and statuses: the feedback read, which used to ask for its own set). Each is minted once for twenty-one reads.
     expect(w.calls.mint).toBe(3);
     expect(w.calls.installation).toBe(1);
     // Every token these reads reuse was minted for reads alone.
     expect(w.minted.map((permissions) => Object.values(permissions).every((level) => level === "read"))).toEqual([true, true, true]);
-    // Past the reuse time they are minted again, once.
+    // Past the reuse time they are minted again, once: the two read sets after five minutes, the tracking row's token (kept for ten) not yet.
     w.clock.ms += 6 * 60_000;
     for (const read of reads) await read().catch(() => undefined);
-    expect(w.calls.mint).toBe(6);
+    expect(w.calls.mint).toBe(5);
   });
 
   it("mints again once the token is older than the reuse time, and keeps the installation", async () => {
