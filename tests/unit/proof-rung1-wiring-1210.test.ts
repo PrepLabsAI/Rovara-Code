@@ -11,6 +11,7 @@ import type { ScenarioProofInput } from "../../packages/contracts/src/scenario-p
 import { ProofSummarySchema } from "../../packages/contracts/src/proof-record.js";
 import { proofParts, proofSection, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { proofSummaryOfParts, requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { testProofLinesOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { proofWithKeptTestRules, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsKey, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { reviewRovaraTest } from "../../packages/broker/src/core/build-step/test-review.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -667,5 +668,20 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     expect(prompts).toHaveLength(asked + 1);
     expect(prompts[asked]).toContain('"requirement":"- A member');
     expect((await keptOf(deps))?.reviews["check:api"]).toMatchObject({ ran: true });
+  });
+});
+
+describe("X11: the proof record carries the test proof's lines, the same words the pull request says", () => {
+  const record = (proof: ProofContext) => proofSummaryOfParts(workflowOf(), proofParts(workflowOf(), proof, files), proof, files);
+
+  it("fills `testProof` with the lines of a test proof bound to this candidate, so the task page can say what the pull request says", () => {
+    const lines = testProofLinesOf(testProof, CODE.digest);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(record(baseProof).testProof).toEqual(lines.slice(0, 5).map((line) => line.slice(0, 300)));
+  });
+
+  it("leaves it out when there is no test proof, or the proof is for another candidate (never a line about other code)", () => {
+    expect(record({ ...baseProof, testProof: undefined }).testProof).toBeUndefined();
+    expect(record({ ...baseProof, testProof: { ...(testProof as object), candidateDigest: "f".repeat(64) } as never }).testProof).toBeUndefined();
   });
 });
