@@ -94,6 +94,9 @@ for (const [name, build] of meters) {
       expect(held.ok).toBe(true); if (!held.ok) return;
       await meter.settle(held.reservation, 60);
       expect(await meter.reserve({ scope: scope(A, "task_2"), caps: caps(50), estimateMicros: 1 })).toMatchObject({ ok: false, item: "allowance" });
+      // The row is one-time (never reset by a month), so it never latches: an operator's raise above what was spent frees it, and a raise below it does not.
+      expect(await meter.reserve({ scope: scope(A, "task_2"), caps: caps(60), estimateMicros: 1 })).toMatchObject({ ok: false, item: "allowance" });
+      expect((await meter.reserve({ scope: scope(A, "task_2"), caps: caps(100), estimateMicros: 30 })).ok).toBe(true);
     });
 
     it("is per company, and an operator's raise frees it for the next call", async () => {

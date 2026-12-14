@@ -7,6 +7,11 @@ import type { Fit, MeterItem, ReserveResult } from "./meter.js";
 /** Narrowest first. Equal headroom names the earlier one here, whatever order the failures arrive in. `upkeep` is its own rank, after `project`, which is the order the meters have always listed their rows in. */
 const TIE_ORDER: readonly MeterItem[] = ["task", "person", "project", "upkeep", "company", "allowance"];
 
+/**
+ * AI-ALLOWANCE 1214: the cap a row's sticky overrun latch may be set at. The one-time Rovara AI allowance row has none: it is never reset (no month), so a latch would stop the company's Rovara AI for good, even after
+ * Rovara's operator raised the allowance. Without one the row past its cap still refuses every next call by the cap check alone (committed above the cap), and a raise above what was spent frees it.
+ */
+export const latchableCap = (item: string, cap: number | undefined): number | undefined => item === "allowance" ? undefined : cap;
 /** The cap a settle may latch the row at: none for a spend-first hold (the next call is stopped by the one-micro fit, and a raised limit frees the row at once). */
 export const latchCap = (fit: Fit | undefined, cap: number | undefined): number | undefined => fit === "spend-first" ? undefined : cap;
 /**

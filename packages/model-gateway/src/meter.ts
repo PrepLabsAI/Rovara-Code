@@ -12,7 +12,7 @@ import { priceKey, validEntry, type PriceKey } from "./price-snapshot.js";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { validCaps, type Caps } from "./caps.js";
-import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
+import { binding, check, latchableCap, latchCap, latches, type CapFailure } from "./limits.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 /** The furthest ahead a hold may ask the sweep to wait (ReserveInput.sweepAfter). */
 export const SWEEP_AFTER_MAX_MS = 24 * 60 * 60_000;
@@ -381,7 +381,7 @@ export class InMemoryMeter implements Meter {
     for (const target of open.targets) {
       const row = this.#row(target, open.scope); const spentMicros = row.spentMicros + spend;
       // A spend-first hold records the true bill above the cap and never latches: the next call is stopped by the one-micro fit, and a raised limit frees the row.
-      const latched = latches(open.fit, target.cap, row.spentMicros, spentMicros, row.overrun);
+      const latched = latches(open.fit, latchableCap(target.item, target.cap), row.spentMicros, spentMicros, row.overrun);
       this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latched, ...(latched ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
     }
     if (open.line !== undefined) {
@@ -457,7 +457,7 @@ export class InMemoryMeter implements Meter {
     }
     for (const t of stored.targets) {
       const scope = { iss: r.issuer, cid: r.companyId, pid: r.project, tid: r.taskId }, row = this.#row(t, scope);
-      const latched = latches(stored.fit, t.cap, row.spentMicros, row.spentMicros + spendDelta, row.overrun);
+      const latched = latches(stored.fit, latchableCap(t.item, t.cap), row.spentMicros, row.spentMicros + spendDelta, row.overrun);
       this.#store(t).set(t.key, { ...row, spentMicros: row.spentMicros + spendDelta, reservedMicros: row.reservedMicros - release, ...(t.item === "company" && stored.provisional !== undefined ? { provisionalMicros: (row.provisionalMicros ?? 0) + provisionalDelta } : {}), committed: row.committed + delta, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: row.overrun || latched, ...(latched ? { overrunOwner: "" } : {}) });
     }
     this.#latch(r, stored.routeClass, false, r.project);
@@ -581,7 +581,7 @@ export class InMemoryMeter implements Meter {
         const cap = correctionCapOf(target, input.caps);
         if (deltaMicros > 0 && cap !== undefined && row.committed + deltaMicros > cap) capExceeded = true;
         // A spend-first call's correction moves the money but never the latch: a late upward correction must not stop a row the admin has since raised the limit of.
-        const limit = latchCap(ledger.fit, cap);
+        const limit = latchCap(ledger.fit, latchableCap(target.item, cap));
         this.#store(target).set(target.key, { ...row, spentMicros, committed: row.committed + deltaMicros, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: limit === undefined ? row.overrun : (row.overrun && row.overrunOwner !== input.callKey) || spentMicros > limit, ...(limit !== undefined && spentMicros > limit && !row.overrun ? { overrunOwner: input.callKey } : {}) });
       }
     }
