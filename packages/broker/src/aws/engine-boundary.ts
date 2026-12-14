@@ -257,31 +257,35 @@ export async function stopCoreTaskAs(entry: CoreTaskEntry | undefined, caller: C
   return answer !== undefined && isCoreSuccess(answer) ? "stopped" : "refused";
 }
 
+/** Where a Slack message sits: the thread's conversation and the Slack account that wrote it, in the shape the task action registry takes (it binds the surface from these, never from a body). */
+export interface SlackPlace { conversation: ConversationRef; actor: ActorRef }
+
 /**
- * A typed Stop on a task that is not running (it waits for a plan, an answer or a review): there is nothing to cancel, so the stop closes the task, through the web's own close door
- * (`POST /v1/dev/tasks/{id}/actions/task.close`: the confirm first, then the yes on that confirm's digest), as this caller; the registry judges who may close. `closed` only for the door's 200;
- * `needs_web` when the close asks for a choice a chat cannot make (unpublished work to discard); any other refusal, an unreadable answer and a deployment without the door are `refused`.
+ * A typed Stop on a task that is not running (it waits for a plan, an answer or a review) and whose offers (read for this Slack place) include Close, `offered`: there is nothing to cancel, so the stop closes the task through the Slack task action door (`entry.taskAction`: describe the close, then the yes on
+ * that describe's confirm digest), as this caller and from this Slack place, so the audit row says Slack. The registry judges who may close (the task's owner only), the same as for the Close button, and the digest binds the move to the
+ * preview it showed. `closed` for a done or started close; `needs_web` when the close asks for a choice a chat cannot make (unpublished work to discard); `changed` when the task changed while closing (the digest no longer matched); any other
+ * refusal, an unreadable answer and a deployment without the door are `refused`.
  */
-export async function closeCoreTaskAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string): Promise<"closed" | "needs_web" | "refused"> {
-  if (entry === undefined || !TASK_ID.test(taskId)) return "refused";
-  const press = (body: Record<string, unknown>) => entry.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/task.close`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), ...body }) }, caller);
-  const held = await press({});
-  const confirm = held === undefined || !isCoreSuccess(held) ? undefined : closeConfirmOf(held.body);
-  if (confirm === undefined) return "refused";
-  if (confirm.kind !== "confirm") return confirm.kind;
-  const done = await press({ confirmed: true, confirmDigest: confirm.digest });
-  if (done !== undefined && isCoreSuccess(done)) return "closed";
-  // The close turned out to need a choice after all (work written meanwhile): the web is where it is made.
-  return done !== undefined && done.statusCode === 409 ? "needs_web" : "refused";
+export async function closeCoreTaskAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string, place: SlackPlace, offered: ActionOffer): Promise<"closed" | "needs_web" | "changed" | "refused"> {
+  if (entry?.taskAction === undefined || !TASK_ID.test(taskId) || offered.id !== "task.close") return "refused";
+  const base = { actionId: "task.close", taskId, binding: offered.binding, ...place } as const;
+  const described = await entry.taskAction(caller, { mode: "describe", ...base });
+  if (described.mode !== "describe" || described.description.status !== "ok") return "refused";
+  const { spec, confirmDigest } = described.description;
+  if (spec.fields.length > 0) return "needs_web";
+  const done = await entry.taskAction(caller, { mode: "perform", ...base, ...(confirmDigest === undefined ? {} : { confirmDigest }), requestKey: `slack-stop:${taskId}:${randomUUID()}` });
+  if (done.mode !== "perform") return "refused";
+  const { result } = done;
+  if (result.status !== "refused") return "closed";
+  // The close turned out to need a choice after all (work written meanwhile), or the task moved on since it was described: the web is where it is made.
+  if (result.reason === "needs_input") return "needs_web";
+  return result.reason === "stale" ? "changed" : "refused";
 }
 
-/** What the close door's first answer says: closed at once (a door that asks nothing), a form a chat cannot fill (`needs_web`), the confirm to say yes to, or nothing readable. */
-function closeConfirmOf(body: string): { kind: "confirm"; digest: string } | { kind: "closed" | "needs_web" | "refused" } | undefined {
-  let confirm: { confirmDigest?: unknown; fields?: unknown; view?: unknown } | null;
-  try { confirm = JSON.parse(body) as typeof confirm; } catch { return undefined; }
-  if (confirm === null || typeof confirm !== "object") return undefined;
-  if (typeof confirm.confirmDigest !== "string") return { kind: confirm.view !== undefined ? "closed" : "refused" };
-  return Array.isArray(confirm.fields) && confirm.fields.length > 0 ? { kind: "needs_web" } : { kind: "confirm", digest: confirm.confirmDigest };
+/** Where a task stands for this caller, as the task view's status word (`done`, `stopped`, `needs_you`, `waiting`, `working`, `queued`); `undefined` when it cannot be read (not theirs, not served, a read that fails). Read only. */
+export async function coreTaskStatusAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string): Promise<string | undefined> {
+  if (entry?.taskStanding === undefined || !TASK_ID.test(taskId)) return undefined;
+  try { return (await entry.taskStanding(caller, taskId))?.view.status; } catch { return undefined; }
 }
 
 /**

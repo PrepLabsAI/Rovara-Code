@@ -86,7 +86,7 @@ import { verifyProjectSetupCapability } from "./project-setup-capability.js";
 import { issueProjectSetupCapability } from "./project-setup-capability.js";
 import { deriveProjectSetupSourceSmoke } from "../e2e/project-setup-source-smoke.js";
 import { e2eRegisteredRuntimeKey, readReadyE2ERuntimeProfiles } from "./e2e-runtime-readiness.js";
-import { CoreRawAnswer, isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop, type CoreThreadStopOutcome } from "./slack-core-stop.js";
+import { CoreRawAnswer, isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop, slackPlaceOf, type CoreThreadStopOutcome } from "./slack-core-stop.js";
 import {
   TERMINAL, getItem, issueCapability, operationKey, operationRecord, outboxRecord, publicOperation, requestCancellation, requireOperation,
   type CallbackClaims, type OperationRecord,
@@ -5061,6 +5061,10 @@ async function recordSlackDirectMessage(dependencies: AwsBrokerDependencies, eve
   return coreDirectMessage(dependencies.developer.coreTasks, { ...event, companyOf: async () => dependencies.workspaces?.requireCompany(event.teamId), caller: () => companySlackCaller(dependencies, thread, event.userId) });
 }
 
+/** The core's thread stop, as this Slack person from this thread (the Slack task action door and the audit's surface need the thread and the person); a notice that names the task's page gets the install's web address. */
+const coreStopOf = (dependencies: AwsBrokerDependencies, shared: SharedTaskRecord | undefined, binding: SlackChannelBinding, caller: Awaited<ReturnType<typeof companySlackCaller>>, thread: SlackThread, userId: string) =>
+  coreThreadStop(dependencies, dependencies.developer?.coreTasks, shared, binding, async () => caller, slackPlaceOf(thread, userId), dependencies.developer?.webAppOrigin);
+
 async function stopSlackThreadTask(dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent): Promise<TaskCancellation | CoreThreadStopOutcome | { outcome: "NOT_OWNER" }> {
   const thread = SlackThreadSchema.parse(event.thread);
   const requester = SlackRequesterSchema.parse({ teamId: thread.teamId, userId: event.userId });
@@ -5070,7 +5074,7 @@ async function stopSlackThreadTask(dependencies: AwsBrokerDependencies, event: S
   // Q8: in a continue thread a teammate's stop cancels the task's running task operation, whoever
   // started it, as the developer's own cancel would. A view-only or closed thread, or one whose
   // channel now serves another project (F16), stops nothing.
-  const shared = await sharedThread(dependencies, thread); const core = await coreThreadStop(dependencies, dependencies.developer?.coreTasks, shared, binding, async () => caller); if (core !== undefined) return core; // S2: a thread whose task the core owns: the core's own authorized stop as this Slack person
+  const shared = await sharedThread(dependencies, thread); const core = await coreStopOf(dependencies, shared, binding, caller, thread, requester.userId); if (core !== undefined) return core; // S2: a thread whose task the core owns: the core's own authorized stop as this Slack person
   // A task started in Slack is driven from its own thread: the core's was answered above. D1: a workflow thread the core does not own is the retired spec 056 workflow's, with nothing running.
   if (shared?.workflowThread === true) return { outcome: "NOTHING_RUNNING" };
   if (shared !== undefined) {

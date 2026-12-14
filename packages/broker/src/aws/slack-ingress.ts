@@ -157,7 +157,7 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
    * The stop command (#126): cancels the thread's running task, which the thread's queued messages
    * would otherwise wait behind. Absent: "stop" is an ordinary request.
    */
-  stopTask?: (thread: SlackThread, userId: string) => Promise<StopOutcome>;
+  stopTask?: (thread: SlackThread, userId: string) => Promise<StopAnswer>;
   /**
    * Gap 3: starts a task in this exact thread on a named path (`quick: ...`, `full: ...`). Absent: every mention goes
    * to the chat agent's queue, as before tasks could start in Slack.
@@ -282,8 +282,14 @@ const NOT_OWNER_STOP_NOTICE = "Only the person who started this task can stop it
 /** A typed stop on a task that was waiting (nothing was running): the task was closed, the same as Close on the Rovara page. The outcome is said now: no later message is promised. */
 export const STOP_CLOSED_NOTICE = "Stopped. This task was waiting for you, so nothing was running; I closed it and nothing more will run. Any pull request it opened stays on GitHub.";
 export const STOP_CLOSE_ON_WEB_NOTICE = "This task has work that was never published, so closing it needs your choice about that work. Open the task on the Rovara page and press Close task there.";
-/** RR1214-2: `quick`, `full` or `start` typed alone in a thread where no choice waits (Rovara answered it as a question, or the offer is gone): said out loud, never dropped. */
-export const NO_REQUEST_TO_START_NOTICE = "There's no request waiting to start in this thread: I answered it as a question. To turn it into a task, mention me with what you want and the path, for example `@Rovara full: add CSV export to the CLI` or `@Rovara quick: fix the login typo`.";
+/** The close met a task that changed meanwhile (more work written, a step moved on): nothing was closed. Said generically: the page shows what changed. */
+export const STOP_CLOSE_CHANGED_NOTICE = "The task changed while closing; open it on the Rovara page to close it.";
+/** A second stop (or a retried call) on a task that is already over: said as it is, never as a refusal. */
+export const STOP_ALREADY_ENDED_NOTICE = "This task is already closed or stopped, so there is nothing to stop.";
+/** The task waits for a person, so nothing runs to stop, and this person is not who may close it: only its owner can. No later message is promised. */
+export const STOP_OWNER_ONLY_NOTICE = "This task is waiting, so nothing is running to stop. Only the task's owner can close a task that is waiting.";
+/** RR1214-2: `quick`, `full` or `start` typed alone in a thread where no choice waits (the offer is gone, or the message was never a task request): said out loud, never dropped. Neutral about why nothing waits. */
+export const NO_REQUEST_TO_START_NOTICE = "There's no request waiting to start in this thread. To start a task, mention me with what you want and the path, for example `@Rovara full: add CSV export to the CLI` or `@Rovara quick: fix the login typo`.";
 const PATH_WITHOUT_REQUEST_NOTICE = "Add your request after it, for example `quick: fix the login typo`.";
 /**
  * Said when a Slack task would start, or a path be chosen, but this ingress cannot read task threads: a task
@@ -292,18 +298,24 @@ const PATH_WITHOUT_REQUEST_NOTICE = "Add your request after it, for example `qui
 /** DEC 254zzz80 (R2-F1): a NAMED company's typed @mention in a channel no project is connected to. Fixed words: no project, channel or company name. */
 export const SLACK_CHANNEL_NOT_BOUND_NOTICE = "This channel isn't connected to a Rovara project yet, so I can't work on requests here. A project admin can connect it in Rovara.";
 export const SLACK_TASK_THREADS_OFF_NOTICE = "Rovara can't run tasks from Slack threads here yet. Ask a Rovara admin to turn on Slack task threads.";
+/** The start-word reply where task threads are off: nothing waits, and no `@Rovara full:` example is given because it would start nothing. */
+export const NO_REQUEST_TO_START_THREADS_OFF_NOTICE = `There's no request waiting to start in this thread. ${SLACK_TASK_THREADS_OFF_NOTICE}`;
 
 /** NOT_OWNER: a Slack-started task's own thread, where only the task's owner may stop it. */
-export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB";
+export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB" | "CLOSE_CHANGED" | "ALREADY_ENDED" | "OWNER_ONLY";
+const STOP_OUTCOMES: readonly string[] = ["CANCEL_REQUESTED", "NOTHING_RUNNING", "NOT_OWNER", "CLOSED", "CLOSE_ON_WEB", "CLOSE_CHANGED", "ALREADY_ENDED", "OWNER_ONLY"];
+/** A stop's outcome with the task's page address, when the notice for it names the page (`OWNER_ONLY`). A plain outcome carries no address. */
+export type StopAnswer = StopOutcome | { outcome: StopOutcome; pageUrl?: string | undefined };
 
 /** The stop command through the broker's `stop-task` event; any other answer throws. */
-export async function stopTaskThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, thread: SlackThread, userId: string): Promise<StopOutcome> {
+export async function stopTaskThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, thread: SlackThread, userId: string): Promise<StopAnswer> {
   const reply = await invoke({ source: "agentx.slack-ingress", action: "stop-task", thread, userId });
   const body = asRecord(JSON.parse(reply.body ?? "{}"));
-  if (reply.statusCode !== 200 || (body.outcome !== "CANCEL_REQUESTED" && body.outcome !== "NOTHING_RUNNING" && body.outcome !== "NOT_OWNER" && body.outcome !== "CLOSED" && body.outcome !== "CLOSE_ON_WEB")) {
+  if (reply.statusCode !== 200 || typeof body.outcome !== "string" || !STOP_OUTCOMES.includes(body.outcome)) {
     throw new Error("broker stop failed");
   }
-  return body.outcome;
+  const outcome = body.outcome as StopOutcome;
+  return typeof body.pageUrl === "string" && /^https:\/\//u.test(body.pageUrl) ? { outcome, pageUrl: body.pageUrl } : outcome;
 }
 
 type SharedThreadLookup = { mode: "view" | "continue"; closed: boolean; taskId?: string; workflowThread?: true };
@@ -759,18 +771,19 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
       return respond(200, { ok: true });
     }
     if (dependencies.stopTask && isStopCommand(text)) {
-      let outcome: StopOutcome;
+      let answer: StopAnswer;
       try {
-        outcome = await dependencies.stopTask(thread, mention.userId);
+        answer = await dependencies.stopTask(thread, mention.userId);
       } catch {
         log("stop.failed", { eventId: mention.eventId });
         await post(dependencies, log, thread, "I couldn't stop the running task. Try again in a moment.", "stop.notice_failed");
         return respond(200, { ok: true });
       }
+      const { outcome, pageUrl } = stopAnswerParts(answer);
       log("stop.requested", { eventId: mention.eventId, outcome });
       // Nothing is running: the request goes to the orchestrator like any other.
       if (outcome !== "NOTHING_RUNNING") {
-        await tellStopOutcome(dependencies, log, mention, outcome);
+        await tellStopOutcome(dependencies, log, mention, outcome, pageUrl);
         return respond(200, { ok: true });
       }
     }
@@ -876,13 +889,19 @@ async function queueRequest(
  * What a typed stop is told, in the thread where the person can see it: a stop asked, a waiting task closed (said now, with its outcome: no later message is promised), a close that needs the web, or privately that it is not theirs to stop
  * or that nothing was running. Every outcome is said; none is left silent.
  */
-async function tellStopOutcome(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: StopOutcome): Promise<void> {
+async function tellStopOutcome(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: StopOutcome, pageUrl?: string): Promise<void> {
   const { thread } = mention;
   if (outcome === "CANCEL_REQUESTED") await post(dependencies, log, thread, "Stopping the running task. I'll reply here once it has stopped.", "stop.notice_failed");
   else if (outcome === "CLOSED") await post(dependencies, log, thread, STOP_CLOSED_NOTICE, "stop.notice_failed");
   else if (outcome === "CLOSE_ON_WEB") await post(dependencies, log, thread, STOP_CLOSE_ON_WEB_NOTICE, "stop.notice_failed");
+  else if (outcome === "CLOSE_CHANGED") await post(dependencies, log, thread, STOP_CLOSE_CHANGED_NOTICE, "stop.notice_failed");
+  else if (outcome === "ALREADY_ENDED") await ephemeral(dependencies, log, thread, mention.userId, STOP_ALREADY_ENDED_NOTICE);
+  else if (outcome === "OWNER_ONLY") await ephemeral(dependencies, log, thread, mention.userId, pageUrl === undefined ? `${STOP_OWNER_ONLY_NOTICE} Open it on the Rovara page.` : `${STOP_OWNER_ONLY_NOTICE} Open it on the Rovara page: ${pageUrl}`);
   else await ephemeral(dependencies, log, thread, mention.userId, outcome === "NOT_OWNER" ? NOT_OWNER_STOP_NOTICE : NOTHING_RUNNING_NOTICE);
 }
+
+/** A stop's answer as its outcome and the page address it may carry. */
+const stopAnswerParts = (answer: StopAnswer): { outcome: StopOutcome; pageUrl?: string | undefined } => (typeof answer === "string" ? { outcome: answer } : answer);
 
 /**
  * Gap 2: a claimed reply in a Slack-started task's own open thread. An @AgentX stop goes to the broker; any other
@@ -905,16 +924,17 @@ async function workflowThreadReply(
   }
   if (isStopCommand(replyText)) {
     if (mention.kind === "mention" && dependencies.stopTask) {
-      let outcome: StopOutcome;
+      let answer: StopAnswer;
       try {
-        outcome = await dependencies.stopTask(thread, mention.userId);
+        answer = await dependencies.stopTask(thread, mention.userId);
       } catch {
         log("stop.failed", { eventId });
         await post(dependencies, log, thread, "I couldn't stop the running task. Try again in a moment.", "stop.notice_failed");
         return respond(200, { ok: true });
       }
+      const { outcome, pageUrl } = stopAnswerParts(answer);
       log("stop.requested", { eventId, outcome });
-      await tellStopOutcome(dependencies, log, mention, outcome);
+      await tellStopOutcome(dependencies, log, mention, outcome, pageUrl);
       return respond(200, { ok: true });
     }
     // Slack also delivers an @AgentX stop as a plain message; its app_mention copy is the one that stops.
@@ -1217,7 +1237,8 @@ async function startPathOfReply(dependencies: SlackRouterDependencies, log: Slac
 async function sayHowToStart(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, text: string): Promise<HttpResponse | undefined> {
   if (!mention.isThreadReply || !isBareStartWord(text)) return undefined;
   log("workflow.start_word_without_request", { eventId: mention.eventId });
-  await post(dependencies, log, mention.thread, NO_REQUEST_TO_START_NOTICE, "workflow.choice_notice_failed");
+  // Where Slack task threads are off, the `@Rovara full: ...` example would start nothing: say that instead.
+  await post(dependencies, log, mention.thread, dependencies.startWorkflow === undefined ? NO_REQUEST_TO_START_THREADS_OFF_NOTICE : NO_REQUEST_TO_START_NOTICE, "workflow.choice_notice_failed");
   return respond(200, { ok: true });
 }
 
