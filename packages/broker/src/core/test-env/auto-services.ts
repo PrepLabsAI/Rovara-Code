@@ -249,7 +249,7 @@ async function placedAtGetReady(deps: TestEnvPlanDeps, options: { detectAtStart?
  * and any failure give nothing. Never throws.
  */
 export async function getReadyServicesOf(
-  deps: TestEnvPlanDeps, options: { detectAtStart?: DetectAtStart | undefined }, input: { orgId: OrgId; project: string; definition: { repositories: readonly unknown[] }; repos: readonly string[] }, env: NodeJS.ProcessEnv = process.env,
+  deps: TestEnvPlanDeps, options: { detectAtStart?: DetectAtStart | undefined }, input: { orgId: OrgId; project: string; definition: { repositories: readonly unknown[] }; repos: readonly string[] }, env: NodeJS.ProcessEnv,
 ): Promise<Array<{ repo: string; dependencies: TaskDependencyPlan[] }> | undefined> {
   try {
     if (!testEnvironmentEnabled(env) || !testServicesEnabled(env)) return undefined;

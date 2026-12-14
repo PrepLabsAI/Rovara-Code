@@ -515,7 +515,7 @@ export function withoutEnvironmentTestServices(invocation: WorkerInvocation, fea
   if (invocation.kind !== "task" || run?.testServices === undefined || features.includes(ENVIRONMENT_RUN_TEST_SERVICES_FEATURE)) return invocation;
   const { testServices: _testServices, ...environmentRun } = run;
   void _testServices;
-  console.log(JSON.stringify({ component: "dispatcher", event: "dispatch.environment_test_services_omitted", reason, operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+  logGuidanceOmitted("dispatch.environment_test_services_omitted", invocation, reason);
   return { ...invocation, payload: { ...invocation.payload, setupAgent: { ...invocation.payload.setupAgent!, environmentRun } } };
 }
 
@@ -554,9 +554,9 @@ function withoutCodeAnchors(invocation: WorkerInvocation, features: readonly str
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutCodeAnchorText(invocation.payload.prompt) } };
 }
 
-/** The one log line of a planning prompt sent without a guidance its worker cannot take: ids only. */
-function logGuidanceOmitted(event: "dispatch.signed_in_checks_omitted" | "dispatch.sign_up_setup_omitted", invocation: WorkerInvocation): void {
-  console.log(JSON.stringify({ component: "dispatcher", event, operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+/** The one log line of a run sent without a guidance or a field its worker cannot take: ids only (and the fixed reason word where the caller has one). */
+function logGuidanceOmitted(event: "dispatch.signed_in_checks_omitted" | "dispatch.sign_up_setup_omitted" | "dispatch.environment_test_services_omitted", invocation: WorkerInvocation, reason?: string): void {
+  console.log(JSON.stringify({ component: "dispatcher", event, ...(reason === undefined ? {} : { reason }), operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
 }
 
 /** A planning prompt without the signed-in checks guidance, for a worker that does not list a signed-in runner. */
