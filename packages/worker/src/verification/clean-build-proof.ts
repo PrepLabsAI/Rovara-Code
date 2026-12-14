@@ -153,8 +153,8 @@ function notPassedWords(entries: readonly CheckEntry[], wanted: number): string 
   if (broken === undefined) return entries.length === wanted ? undefined : "a check did not run";
   const how = broken.after === "failed" ? "failed" : broken.after === "timed_out" ? "timed out" : "did not run";
   // A check that did not run carries Rovara's own sentence saying which step failed (the checkout, the install, the placing) and why; it was thrown away before, so a "did not run" could not be named from what was stored. A failed or timed-out
-  // check's output is the project's log, not a reason, so it is not copied.
-  const why = broken.after === "not_run" && typeof broken.output === "string" ? oneLine(broken.output, CHECK_SENTENCE_MAX) : "";
+  // check's output is the project's log, not a reason, so it is not copied. Only the first line is Rovara's: a check stopped when the budget ran out is `not_run` with the project's output after it, which stays out.
+  const why = broken.after === "not_run" && typeof broken.output === "string" ? oneLine(broken.output.split("\n", 1)[0] ?? "", CHECK_SENTENCE_MAX) : "";
   return `the check "${oneLine(broken.label).slice(0, 80)}" did not pass on a clean copy (it ${how}${why.length === 0 ? "" : `: ${why}`})`;
 }
 

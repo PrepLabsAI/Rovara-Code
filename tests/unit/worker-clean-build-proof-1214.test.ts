@@ -153,6 +153,14 @@ describe("fallback to the agent's sandbox, with the reason", () => {
       expect(state.closed).toBe(1);
     });
 
+    it("only Rovara's first line is kept: project output after it (a check stopped when the budget ran out) is not copied", async () => {
+      const setup = await repository();
+      const { round } = fakeRound(setup.runner);
+      const outcome = await cleanBuildProof(input(setup, refusing(round, "Rovara stopped this check when the time budget for checks ran out.\nPROJECT-LOG-LINE FAIL src/app.test.ts")));
+      expect(outcome.kind === "fallback" ? outcome.reason : "").toContain("it did not run: Rovara stopped this check when the time budget for checks ran out");
+      expect(outcome.kind === "fallback" ? outcome.reason : "").not.toContain("PROJECT-LOG-LINE");
+    });
+
     it("a very long sentence is cut: the reason stays one bounded line", async () => {
       const setup = await repository();
       const { round } = fakeRound(setup.runner);
