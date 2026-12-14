@@ -54,7 +54,11 @@ describe("the merge ask table: one row per proof state", () => {
     const noResult = mergeAskOf(proofOf(["proven", "proven"], [{ name: "Tests", result: "could_not_run", link: "" }]));
     expect(noResult.state).toBe("could_not_check");
     expect(noResult.headline).toMatch(/all 2 requirements proven, but 1 check gave no result/u);
-    expect(mergeAskOf(proofOf(["proven"], [{ name: "Tests", result: "fail", link: "" }])).state).toBe("failed");
+    const checkFailed = mergeAskOf(proofOf(["proven"], [{ name: "Tests", result: "fail", link: "" }]));
+    expect(checkFailed.state).toBe("failed");
+    // Only a check failed: the ask says so, never "A requirement failed".
+    expect(checkFailed.ask).toBe("A check failed");
+    expect(checkFailed.headline).toBe("Not safe to merge yet: 1 check failed. Ask Rovara to fix it, or merge and say why.");
   });
 
   it("no requirement at all, and a proof that cannot be read, are reviews, never ready", () => {
@@ -106,6 +110,10 @@ describe("a core that asks for the merge says the table's words", () => {
     expect(parsed.action?.kind).toBe("secondary");
     const newer = TaskViewSchema.parse({ ...JSON.parse(JSON.stringify(view)), mergeAsk: { state: "half_proven", ask: "Look", oneTap: true, openLabel: "Look" } });
     expect(newer.mergeAsk?.state).toBe("could_not_check");
+    // A state this build does not know never merges in one press, whatever the sender said.
+    expect(newer.mergeAsk?.oneTap).toBe(false);
+    expect(TaskViewSchema.parse({ ...JSON.parse(JSON.stringify(view)), mergeAsk: { state: "partly", ask: "Look", oneTap: true, openLabel: "Look" } }).mergeAsk?.oneTap).toBe(false);
+    expect(TaskViewSchema.parse({ ...JSON.parse(JSON.stringify(view)), mergeAsk: { state: "proven", ask: "Merge the pull request", oneTap: true, openLabel: "Merge" } }).mergeAsk?.oneTap).toBe(true);
     expect(TaskViewActionSchema.parse({ id: "task.merge", label: "Merge", allowed: true, kind: "weird" }).kind).toBeUndefined();
   });
 });

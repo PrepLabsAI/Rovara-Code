@@ -43,6 +43,9 @@ export const MERGE_ASK_TABLE: Readonly<Record<MergeProofState, MergeAskRow>> = {
   failed: { ask: "A requirement failed", primary: false, oneTap: false, mergeLabel: "Merge anyway", openLabel: "Review" },
 };
 
+/** The ask of a failed pull request whose requirements did not fail but a check did. */
+export const FAILED_CHECK_ASK = "A check failed";
+
 /** The numbers a merge headline is made of. `undefined` counts mean the proof could not be read. */
 export type MergeAskCounts = { total: number; proven: number; couldNotCheck: number; failed: number; /** Checks that failed or gave no result, beside the requirements. */ failedChecks: number; noResultChecks: number };
 
@@ -92,7 +95,9 @@ export function mergeProofStateOf(proof: ProofSummary | undefined, options: { no
 export function mergeAskOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined } = {}): MergeAsk & { headline: string; primary: boolean; mergeLabel: string } {
   const { state, counts } = mergeProofStateOf(proof, options);
   const row = MERGE_ASK_TABLE[state];
-  return { state, ask: row.ask, oneTap: row.oneTap, openLabel: row.openLabel, headline: mergeHeadlineOf(state, counts), primary: row.primary, mergeLabel: row.mergeLabel };
+  // "A requirement failed" is said only when one did: a pull request whose requirements are fine but whose check failed says so ("A check failed"), never more than the proof shows.
+  const ask = state === "failed" && counts !== undefined && counts.failed === 0 ? FAILED_CHECK_ASK : row.ask;
+  return { state, ask, oneTap: row.oneTap, openLabel: row.openLabel, headline: mergeHeadlineOf(state, counts), primary: row.primary, mergeLabel: row.mergeLabel };
 }
 
 /** What a core carries that the table changes. */
@@ -115,4 +120,5 @@ export const MergeAskSchema: z.ZodType<MergeAsk, unknown> = z.looseObject({
   ask: z.string().min(1).max(80),
   oneTap: z.boolean().catch(false),
   openLabel: z.string().min(1).max(40),
-});
+  // One press only for a pull request this build reads as fully proven: a state it does not know (read as "could not check") never merges from a list, a chat or a ticket, whatever `oneTap` the sender put beside it.
+}).transform((ask) => (ask.state === "proven" || !ask.oneTap ? ask : { ...ask, oneTap: false }));
