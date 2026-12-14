@@ -48,7 +48,7 @@ const stallUntilPhaseEnds = (): Promise<never> => new Promise((_resolve, reject)
 /** The real verify catches a read that failed and says "unavailable" (a rate limit excepted). */
 const stallVerify = (): Promise<"unavailable"> => stallUntilPhaseEnds().catch(() => "unavailable" as const);
 
-async function world(options: { pollMs?: number; drift?: boolean; rowMinMs?: number; feedbackReuseMs?: number } = {}) {
+async function world(options: { pollMs?: number; drift?: boolean; rowMinMs?: number} = {}) {
   const w = await host();
   // `drift`: the service's clock keeps running while the test waits (the harness clock is otherwise frozen, so a row's elapsed time would never show).
   const started = Date.now();
@@ -59,7 +59,6 @@ async function world(options: { pollMs?: number; drift?: boolean; rowMinMs?: num
     settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now,
     // These sweeps run over many rows in a few hundred fake milliseconds: the least time a row is given (`ROW_MIN_MS`) is off here, and tested in core-job-sweep-attempts.test.ts.
     requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: options.rowMinMs ?? 0, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
-    ...(options.feedbackReuseMs === undefined ? {} : { feedbackReuseMs: options.feedbackReuseMs }),
   });
   const taskIds: string[] = [TASK_ID];
   // `from`: where the ids of this call start, so a later call adds tasks of its own.
@@ -951,7 +950,7 @@ describe("old rows, finished rows and rows nothing woke (beta 2026-12-14)", () =
   });
 
   it("feedback is not collected again within five minutes when the row found nothing to do and nothing woke it; a wake, a collection that did something and the five minutes each bring it back", async () => {
-    const w = await world({ feedbackReuseMs: FEEDBACK_REUSE_MS, pollMs: 1_000 });
+    const w = await world({ pollMs: 1_000 });
     let calls = 0;
     let answer: "unchanged" | "collected" = "unchanged";
     hooks.current.feedback = async () => { calls += 1; return answer; };
@@ -977,15 +976,5 @@ describe("old rows, finished rows and rows nothing woke (beta 2026-12-14)", () =
     w.clock.ms += 10_000;
     await w.tracking.sweep({ budgetMs: 5_000 });
     expect(calls).toBe(4);
-  });
-
-  it("without the option (every other host and test) every pass collects feedback, as before", async () => {
-    const w = await world({ pollMs: 1_000 });
-    let calls = 0;
-    hooks.current.feedback = async () => { calls += 1; return "unchanged"; };
-    await w.tracking.sweep({ budgetMs: 5_000 });
-    w.clock.ms += 10_000;
-    await w.tracking.sweep({ budgetMs: 5_000 });
-    expect(calls).toBe(2);
   });
 });

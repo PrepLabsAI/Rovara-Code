@@ -14,7 +14,7 @@ import { createSessionService } from "../services/sessions.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
 import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
 import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
-import { FEEDBACK_REUSE_MS, createMergeTrackingService, createMilestoneService } from "../services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService } from "../services/merge-tracking.js";
 import { rovaraCheckSource } from "../services/rovara-check.js";
 import type { MergePeople } from "../core/merge/people.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
@@ -291,8 +291,6 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       ciMode: ci.ciMode,
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
       ciEvidence: evalCheckEvidencePort({ store, companyId }),
-      // A row nothing woke is not collected for feedback again within five minutes of a collection that found nothing to do (a comment, a review or a thread's change wakes it).
-      feedbackReuseMs: FEEDBACK_REUSE_MS,
       repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(recoveryStore(store, companyId)), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
       ...(options.repository === undefined ? {} : { repository: options.repository }), ...(options.summaryCheck === undefined ? {} : { summaryCheck: options.summaryCheck }), ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     });

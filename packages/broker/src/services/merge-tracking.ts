@@ -398,8 +398,6 @@ export interface MergeTrackingServiceOptions {
   quietMaxMs?: number;
   /** Overrides `ROW_MIN_MS` (the least time a row is given). */
   rowMinMs?: number;
-  /** How long a row nothing woke is not collected for feedback again after a collection that found nothing to do (`FEEDBACK_REUSE_MS`). Absent or 0: every pass collects, as before. A deployed sweep passes `FEEDBACK_REUSE_MS`. */
-  feedbackReuseMs?: number;
 }
 
 export interface MergeTrackingService {
@@ -843,13 +841,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const task = await readTask(flow, taskId);
       if (task === undefined) return false;
       const key = `${companyId}/${taskId}`;
-      const reuseMs = options.feedbackReuseMs ?? 0;
-      const collectedAt = reuseMs > 0 ? feedbackCollectedAt.get(key, now()) : undefined;
-      if (collectedAt !== undefined && now() - collectedAt < reuseMs && lastHintAt <= collectedAt) return false;
+      const collectedAt = feedbackCollectedAt.get(key, now());
+      if (collectedAt !== undefined && now() - collectedAt < FEEDBACK_REUSE_MS && lastHintAt <= collectedAt) return false;
       // The time is taken before the read: a wake that comes during it is later than this and collects again.
       const startedAt = now();
       const collected = await collectTrackedFeedback({ flow, registry, repository: resolver, now }, task, budget);
-      if (reuseMs > 0) { if (collected === "unchanged") feedbackCollectedAt.set(key, startedAt, now()); else feedbackCollectedAt.delete(key); }
+      if (collected === "unchanged") feedbackCollectedAt.set(key, startedAt, now()); else feedbackCollectedAt.delete(key);
       return collected === "retry";
     } catch (error) {
       if (hostRateLimitRetryAt(error) !== undefined) throw error;
