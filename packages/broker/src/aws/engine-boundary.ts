@@ -263,23 +263,37 @@ export interface SlackPlace { conversation: ConversationRef; actor: ActorRef }
 /**
  * A typed Stop on a task that is not running (it waits for a plan, an answer or a review) and whose offers (read for this Slack place) include Close, `offered`: there is nothing to cancel, so the stop closes the task through the Slack task action door (`entry.taskAction`: describe the close, then the yes on
  * that describe's confirm digest), as this caller and from this Slack place, so the audit row says Slack. The registry judges who may close (the task's owner only), the same as for the Close button, and the digest binds the move to the
- * preview it showed. `closed` for a done or started close; `needs_web` when the close asks for a choice a chat cannot make (unpublished work to discard); `changed` when the task changed while closing (the digest no longer matched); any other
- * refusal, an unreadable answer and a deployment without the door are `refused`.
+ * preview it showed. `closed` for a done or started close; `needs_web` when the close asks for a choice a chat cannot make (unpublished work to discard); `changed` when the task changed while closing (the digest no longer matched); `refused`
+ * only for a real permission refusal (not this person's task, not found for them, a Slack account not linked), an unreadable answer and a deployment without the door; any other refusal (unavailable, busy, not offered after a race, a write
+ * that may have happened) is `failed`: worth trying again, never "not yours".
+ *
+ * The request key is the confirm digest itself (it binds the person, the task's revision and the close preview), so the same stop retried (an invoke the runtime ran twice) is the SAME request to the registry and the engine's close
+ * acceptance, and a stop on a task that changed is a new one. A close describe that carries no digest closes nothing.
  */
-export async function closeCoreTaskAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string, place: SlackPlace, offered: ActionOffer): Promise<"closed" | "needs_web" | "changed" | "refused"> {
+export async function closeCoreTaskAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string, place: SlackPlace, offered: ActionOffer): Promise<"closed" | "needs_web" | "changed" | "failed" | "refused"> {
   if (entry?.taskAction === undefined || !TASK_ID.test(taskId) || offered.id !== "task.close") return "refused";
   const base = { actionId: "task.close", taskId, binding: offered.binding, ...place } as const;
   const described = await entry.taskAction(caller, { mode: "describe", ...base });
-  if (described.mode !== "describe" || described.description.status !== "ok") return "refused";
+  if (described.mode !== "describe") return "refused";
+  if (described.description.status !== "ok") return closeRefusalOf(described.description.reason);
   const { spec, confirmDigest } = described.description;
   if (spec.fields.length > 0) return "needs_web";
-  const done = await entry.taskAction(caller, { mode: "perform", ...base, ...(confirmDigest === undefined ? {} : { confirmDigest }), requestKey: `slack-stop:${taskId}:${randomUUID()}` });
+  if (confirmDigest === undefined) return "failed";
+  const done = await entry.taskAction(caller, { mode: "perform", ...base, confirmDigest, requestKey: `slack-stop:${taskId}:${confirmDigest}` });
   if (done.mode !== "perform") return "refused";
   const { result } = done;
   if (result.status !== "refused") return "closed";
-  // The close turned out to need a choice after all (work written meanwhile), or the task moved on since it was described: the web is where it is made.
-  if (result.reason === "needs_input") return "needs_web";
-  return result.reason === "stale" ? "changed" : "refused";
+  return closeRefusalOf(result.reason);
+}
+
+/** The refusals that say the person may not close this task (the only ones a chat answers "not yours"). */
+const PERMISSION_REFUSALS: ReadonlySet<string> = new Set(["not_yours", "not_found", "not_linked"]);
+
+/** What a refused describe or close tells a typed stop: a choice the web makes (work written meanwhile), a task that moved on, a real permission refusal, or a failure worth trying again. */
+function closeRefusalOf(reason: string): "needs_web" | "changed" | "failed" | "refused" {
+  if (reason === "needs_input" || reason === "needs_web") return "needs_web";
+  if (reason === "stale") return "changed";
+  return PERMISSION_REFUSALS.has(reason) ? "refused" : "failed";
 }
 
 /** Where a task stands for this caller, as the task view's status word (`done`, `stopped`, `needs_you`, `waiting`, `working`, `queued`); `undefined` when it cannot be read (not theirs, not served, a read that fails). Read only. */

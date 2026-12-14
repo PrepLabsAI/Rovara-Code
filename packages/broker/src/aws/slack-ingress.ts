@@ -284,6 +284,8 @@ export const STOP_CLOSED_NOTICE = "Stopped. This task was waiting for you, so no
 export const STOP_CLOSE_ON_WEB_NOTICE = "This task has work that was never published, so closing it needs your choice about that work. Open the task on the Rovara page and press Close task there.";
 /** The close met a task that changed meanwhile (more work written, a step moved on): nothing was closed. Said generically: the page shows what changed. */
 export const STOP_CLOSE_CHANGED_NOTICE = "The task changed while closing; open it on the Rovara page to close it.";
+/** The close of a waiting task failed for a reason that is not the person's permission (unavailable, busy, the task moved on in a race): never "not the owner". */
+export const STOP_CLOSE_FAILED_NOTICE = "Couldn't close the task just now. Try again in a moment, or close it on the Rovara page.";
 /** A second stop (or a retried call) on a task that is already over: said as it is, never as a refusal. */
 export const STOP_ALREADY_ENDED_NOTICE = "This task is already closed or stopped, so there is nothing to stop.";
 /** The task waits for a person, so nothing runs to stop, and this person is not who may close it: only its owner can. No later message is promised. */
@@ -302,8 +304,8 @@ export const SLACK_TASK_THREADS_OFF_NOTICE = "Rovara can't run tasks from Slack 
 export const NO_REQUEST_TO_START_THREADS_OFF_NOTICE = `There's no request waiting to start in this thread. ${SLACK_TASK_THREADS_OFF_NOTICE}`;
 
 /** NOT_OWNER: a Slack-started task's own thread, where only the task's owner may stop it. */
-export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB" | "CLOSE_CHANGED" | "ALREADY_ENDED" | "OWNER_ONLY";
-const STOP_OUTCOMES: readonly string[] = ["CANCEL_REQUESTED", "NOTHING_RUNNING", "NOT_OWNER", "CLOSED", "CLOSE_ON_WEB", "CLOSE_CHANGED", "ALREADY_ENDED", "OWNER_ONLY"];
+export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB" | "CLOSE_CHANGED" | "CLOSE_FAILED" | "ALREADY_ENDED" | "OWNER_ONLY";
+const STOP_OUTCOMES: readonly string[] = ["CANCEL_REQUESTED", "NOTHING_RUNNING", "NOT_OWNER", "CLOSED", "CLOSE_ON_WEB", "CLOSE_CHANGED", "CLOSE_FAILED", "ALREADY_ENDED", "OWNER_ONLY"];
 /** A stop's outcome with the task's page address, when the notice for it names the page (`OWNER_ONLY`). A plain outcome carries no address. */
 export type StopAnswer = StopOutcome | { outcome: StopOutcome; pageUrl?: string | undefined };
 
@@ -895,6 +897,7 @@ async function tellStopOutcome(dependencies: SlackRouterDependencies, log: Slack
   else if (outcome === "CLOSED") await post(dependencies, log, thread, STOP_CLOSED_NOTICE, "stop.notice_failed");
   else if (outcome === "CLOSE_ON_WEB") await post(dependencies, log, thread, STOP_CLOSE_ON_WEB_NOTICE, "stop.notice_failed");
   else if (outcome === "CLOSE_CHANGED") await post(dependencies, log, thread, STOP_CLOSE_CHANGED_NOTICE, "stop.notice_failed");
+  else if (outcome === "CLOSE_FAILED") await ephemeral(dependencies, log, thread, mention.userId, STOP_CLOSE_FAILED_NOTICE);
   else if (outcome === "ALREADY_ENDED") await ephemeral(dependencies, log, thread, mention.userId, STOP_ALREADY_ENDED_NOTICE);
   else if (outcome === "OWNER_ONLY") await ephemeral(dependencies, log, thread, mention.userId, pageUrl === undefined ? `${STOP_OWNER_ONLY_NOTICE} Open it on the Rovara page.` : `${STOP_OWNER_ONLY_NOTICE} Open it on the Rovara page: ${pageUrl}`);
   else await ephemeral(dependencies, log, thread, mention.userId, outcome === "NOT_OWNER" ? NOT_OWNER_STOP_NOTICE : NOTHING_RUNNING_NOTICE);

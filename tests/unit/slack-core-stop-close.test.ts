@@ -88,6 +88,42 @@ describe("a typed stop on a core task that is waiting (L1: the Slack door)", () 
     expect(await stop(entry)).toEqual({ outcome: "CLOSE_CHANGED", taskId: TASK });
   });
 
+  it("F2: a close that fails for a reason other than permission (unavailable, busy, not offered after a race, a write that may have happened) is CLOSE_FAILED, never the not-the-owner answer", async () => {
+    for (const [code, reason, writes] of [["RUNTIME_UNAVAILABLE", "unavailable", "maybe"], ["WORKSPACE_BUSY", "busy", "none"], ["TASK_ACTION_NOT_OFFERED", "not_offered", "none"]] as const) {
+      const failedPerform = entryOf({ offers: ["task.close"], perform: performed({ status: "refused", code, reason, writes }) });
+      expect(await stop(failedPerform.entry), reason).toEqual({ outcome: "CLOSE_FAILED", taskId: TASK });
+      const failedDescribe = entryOf({ offers: ["task.close"], describe: { mode: "describe", description: { status: "refused", code, reason } } });
+      expect(await stop(failedDescribe.entry), reason).toEqual({ outcome: "CLOSE_FAILED", taskId: TASK });
+      expect(failedDescribe.doorCalls.map((call) => call.mode), reason).toEqual(["describe"]);
+    }
+    // Only a real permission refusal is NOT_OWNER.
+    for (const [code, reason] of [["FORBIDDEN", "not_yours"], ["TASK_NOT_FOUND", "not_found"], ["SLACK_ACCOUNT_NOT_LINKED", "not_linked"]] as const) {
+      const denied = entryOf({ offers: ["task.close"], perform: performed({ status: "refused", code, reason, writes: "none" }) });
+      expect(await stop(denied.entry), reason).toEqual({ outcome: "NOT_OWNER" });
+    }
+  });
+
+  it("F3: the close's request key is derived from the confirm digest, so a retried stop is the same request and a changed task is a new one", async () => {
+    const first = entryOf({ offers: ["task.close"] });
+    await stop(first.entry);
+    const again = entryOf({ offers: ["task.close"] });
+    await stop(again.entry);
+    expect(first.doorCalls[1]?.requestKey).toBe(`slack-stop:${TASK}:${DIGEST}`);
+    expect(again.doorCalls[1]?.requestKey).toBe(first.doorCalls[1]?.requestKey);
+    const otherDigest = "b".repeat(64);
+    const changed = entryOf({ offers: ["task.close"], describe: { ...described(), description: { ...described().description, confirmDigest: otherDigest } } });
+    await stop(changed.entry);
+    expect(changed.doorCalls[1]).toMatchObject({ confirmDigest: otherDigest, requestKey: `slack-stop:${TASK}:${otherDigest}` });
+  });
+
+  it("F3: a close describe with no confirm digest performs nothing", async () => {
+    const bare: Record<string, unknown> = { ...described().description };
+    delete bare.confirmDigest;
+    const { entry, doorCalls } = entryOf({ offers: ["task.close"], describe: { mode: "describe", description: bare } });
+    expect(await stop(entry)).toEqual({ outcome: "CLOSE_FAILED", taskId: TASK });
+    expect(doorCalls.map((call) => call.mode)).toEqual(["describe"]);
+  });
+
   it("a refused close (not the owner) is the not-the-owner answer, and a refused describe closes nothing", async () => {
     const refusedPerform = entryOf({ offers: ["task.close"], perform: performed({ status: "refused", code: "FORBIDDEN", reason: "not_yours", writes: "none" }) });
     expect(await stop(refusedPerform.entry)).toEqual({ outcome: "NOT_OWNER" });

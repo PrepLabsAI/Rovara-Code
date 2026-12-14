@@ -12,10 +12,10 @@ export interface SlackCallerLike { developerId: string; sessionId: string; name:
 const entryCallerOf = (caller: SlackCallerLike): CoreEntryCaller => ({ developerId: caller.developerId, sessionId: caller.sessionId, name: caller.name });
 
 /**
- * What Slack's thread stop answers for a core task: a stop asked, a close made or sent to the web, nothing to do, or not the person's to do. `CLOSE_CHANGED`: the task changed while it was being closed (nothing was closed). `ALREADY_ENDED`: the task is
+ * What Slack's thread stop answers for a core task: a stop asked, a close made or sent to the web, nothing to do, or not the person's to do. `CLOSE_CHANGED`: the task changed while it was being closed (nothing was closed). `CLOSE_FAILED`: the close could not be made just now (unavailable, busy, raced): try again, never "not the owner". `ALREADY_ENDED`: the task is
  * already closed or stopped. `OWNER_ONLY`: the task waits, so nothing runs to stop, and only its owner can close it (a company admin who is not the owner is told so, never "stopping").
  */
-export type CoreThreadStopOutcome = CoreStopOutcome | { outcome: "NOTHING_RUNNING" } | { outcome: "NOT_OWNER" } | { outcome: "CLOSED"; taskId: string } | { outcome: "CLOSE_ON_WEB"; taskId: string } | { outcome: "CLOSE_CHANGED"; taskId: string }
+export type CoreThreadStopOutcome = CoreStopOutcome | { outcome: "NOTHING_RUNNING" } | { outcome: "NOT_OWNER" } | { outcome: "CLOSED"; taskId: string } | { outcome: "CLOSE_ON_WEB"; taskId: string } | { outcome: "CLOSE_CHANGED"; taskId: string } | { outcome: "CLOSE_FAILED"; taskId: string }
   | { outcome: "ALREADY_ENDED"; taskId: string } | { outcome: "OWNER_ONLY"; taskId: string; /** The task's page, where its owner closes it (absent when the install has no web address). */ pageUrl?: string };
 
 /** The task view's status words of a task that is over (closed, merged, answered) or stopped: nothing is running and nothing is left to stop. */
@@ -42,7 +42,8 @@ async function closeOutcome(entry: CoreTaskEntry | undefined, caller: CoreEntryC
   const closed = await closeCoreTaskAs(entry, caller, taskId, place, close);
   if (closed === "closed") return { outcome: "CLOSED", taskId };
   if (closed === "needs_web") return { outcome: "CLOSE_ON_WEB", taskId };
-  return closed === "changed" ? { outcome: "CLOSE_CHANGED", taskId } : { outcome: "NOT_OWNER" };
+  if (closed === "changed") return { outcome: "CLOSE_CHANGED", taskId };
+  return closed === "failed" ? { outcome: "CLOSE_FAILED", taskId } : { outcome: "NOT_OWNER" };
 }
 
 /**
