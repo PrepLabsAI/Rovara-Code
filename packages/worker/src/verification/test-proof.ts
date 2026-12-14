@@ -82,6 +82,8 @@ interface ChangedTests {
   support: string[];
   /** P3: the change's build and dependency files (`isBuildFile`), for the build-file guard. */
   build: string[];
+  /** P3: how many changed paths are none of these (the change's code): without one, B holds head's very files and no failure there is the change's. */
+  source: number;
   /** Paths the candidate has (added or changed), for matching a report's tests. */
   present: string[];
   added: number;
@@ -92,15 +94,17 @@ interface ChangedTests {
 /** The test files the candidate added, changed or deleted versus the start commit, in one repository. */
 /** Notes a changed path's build-file and test-support roles (P3) and says whether it is a test path (the only kind the rest of `changedTestFiles` keeps). */
 function sortedAsTest(result: ChangedTests, path: string): boolean {
-  if (isBuildFile(path)) result.build.push(path);
+  const build = isBuildFile(path);
+  if (build) result.build.push(path);
   if (isTestPath(path)) return true;
   if (isTestSupportPath(path)) result.support.push(path);
+  else if (!build) result.source += 1;
   return false;
 }
 
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
-  const result: ChangedTests = { paths: [], support: [], build: [], present: [], added: 0, changed: 0, deleted: 0 };
+  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, present: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
@@ -203,6 +207,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const sources = [...reports.values()].some((report) => report.spec.kind !== "json") ? await candidateTests(perRepository) : new Map<string, string>();
   const views: ViewContext = { options, commands, reports, changed: { paths: changedPresent, sources }, headReports: headReportsOf(options.headReports) };
   const buildChanged = perRepository.some(({ changed }) => changed.build.length > 0);
+  const sourceChanged = perRepository.some(({ changed }) => changed.source > 0);
   const pending: PendingCheck[] = [];
   const settledItems = new Map<string, TestProofItem>();
   for (const [position, index] of runIndexes.entries()) {
@@ -210,7 +215,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     const base = { checkId: `readiness:${index}`, label: labelOf(entryOf(index), commands[index]!) };
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await viewOf(views, index, ran, entry);
-    pending.push({ index, base, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged } });
+    pending.push({ index, base, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it.
   await addControl(pending, onOriginal, options.signal);
@@ -332,6 +337,18 @@ export function idInChanged(id: string, paths: readonly string[]): boolean {
   return paths.some((path) => [path, path.replace(/\.[^./]+$/u, "")].some((candidate) => candidate === file || candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`)));
 }
 
+/**
+ * What in B explains why an absent new test never ran (a flake, or a stop at the first failure before it was reached), so the absent test is not read as needing the change to load: a NAMED test (`file::name`) that failed or errored,
+ * outside the change's test files or inside them (it ran, so its file loaded), or a whole file outside them that failed. A whole file that did not load (an error with no test name) is left to the control run: inside the change it is
+ * the very load failure being read, and outside it the old code's own tests fail there too (`old_code_does_not_build`).
+ */
+const failedElsewhere = (test: { id: string; status: TestResultStatus }, paths: readonly string[]): boolean => {
+  if (test.status !== "failed" && test.status !== "error") return false;
+  const at = test.id.indexOf("::");
+  if (at >= 0 && test.id.slice(at + 2).trim() !== "") return true;
+  return test.status === "failed" && !idInChanged(at >= 0 ? test.id : `${test.id}::`, paths) && !idInChanged(test.id, paths);
+};
+
 /** Per test from the runners' structured reports: the change's tests that passed on head, and what the side's report says. A side report with head's very bytes is no report of its own. */
 function structuredView(head: Extract<CommandRunReport, { state: "read" }> | undefined, side: CommandRunReport | undefined, paths: readonly string[]): TestsView | undefined {
   if (head === undefined) return undefined;
@@ -341,7 +358,7 @@ function structuredView(head: Extract<CommandRunReport, { state: "read" }> | und
   if (side.state === "none") return { newTests, tests: side.reason === "not_written" ? { kind: "not_written" } : NO_TESTS };
   if (side.digest === head.digest) return { newTests, tests: NO_TESTS };
   const statuses = new Map<string, TestResultStatus>(side.tests.map((test) => [test.id, test.status]));
-  return { newTests, tests: { kind: "read", statuses, complete: !side.truncated, failedOutside: side.tests.some((test) => test.status === "failed" && !idInChanged(test.id, paths)) } };
+  return { newTests, tests: { kind: "read", statuses, complete: !side.truncated, failedOutside: side.tests.some((test) => failedElsewhere(test, paths)) } };
 }
 
 /**

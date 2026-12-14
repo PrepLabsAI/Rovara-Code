@@ -18,7 +18,8 @@
 // a load failure becomes needs_change_to_load only with C, and a failure the text cannot tell stays unrecognized (a flaky old test in B must never read as proof). When C could not run, the reading is exactly today's.
 // NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
 // disagrees with its exit code, that is the very bytes head wrote, or that is cut short is no report (the caller's `SideTests`); a failing test OUTSIDE the change's test files in B (a flake, or a stop at the first failure before the new
-// test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves.
+// test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
+// files (no code file changed: B when no build file changed either, BH when one did) never credits, since its failure can only be a flake or the environment (`sourceChanged`).
 import { STACK_ROWS } from "@agentx/stacks";
 import type { CheckOutcome, TestProofReason, TestProofVerdict, TestResultStatus } from "@agentx/contracts";
 
@@ -51,6 +52,11 @@ export interface CheckFacts {
   newTests: readonly string[] | undefined;
   /** The change edited a build or dependency file (`isBuildFile`). */
   buildChanged: boolean;
+  /**
+   * The change edited a file that is neither a test, test support nor a build file (its code). Without one, B (or BH, when a build file changed) holds exactly head's files: a failure there that head did not have is a flake or the
+   * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
+   */
+  sourceChanged: boolean;
   /** C, when it ran; `ranAndFailed`: its own report shows a test of the old code failing or erroring (C's failure is then the old suite's, not "nothing to run"). */
   control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean }) | undefined;
   /** BH, when it ran. */
@@ -100,11 +106,21 @@ export function needsControl(facts: CheckFacts): boolean {
 type ControlState = "passed" | "failed" | "unknown";
 const controlOf = (facts: CheckFacts): ControlState => (facts.control === undefined ? "unknown" : facts.control.after === "passed" ? "passed" : failedWithExit(facts.control) && facts.control.ranAndFailed === true ? "failed" : "unknown");
 
+/** A reading from a side that holds exactly head's files (no change to the code; BH, or B when no build file changed either): its failure is not the change's, so a credit there is only "could not tell". */
+const sameAsHead = (value: Reading): Reading => (value.verdict === "proves_change" ? UNRECOGNIZED_ON_OLD : value);
+/** B holds exactly head's files: nothing but the test and support files (laid over) and no build or code file changed. */
+const baseIsHead = (facts: CheckFacts): boolean => !facts.sourceChanged && !facts.buildChanged;
+
 /** Whether BH must run: a build file changed, C passed, and B's answer is a load failure (BH tells the change's code from its build files). */
 export const needsHeadBuild = (facts: CheckFacts): boolean => facts.buildChanged && controlOf(facts) === "passed" && loadClass(facts);
 
 /** The whole check's reading (also what stands for its tests when there are too many to list). */
 export function decideCheck(facts: CheckFacts): Reading {
+  const value = checkReading(facts);
+  return baseIsHead(facts) ? sameAsHead(value) : value;
+}
+
+function checkReading(facts: CheckFacts): Reading {
   const headReported = facts.newTests !== undefined;
   const base = checkClassOf(facts.base, headReported);
   if (base.kind === "settled") return base.reading;
@@ -115,7 +131,8 @@ export function decideCheck(facts: CheckFacts): Reading {
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
   if (base.kind === "assertion") return facts.base.text;
   if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;
-  return headBuildCheck(facts.headBuild, headReported);
+  const fromHeadBuild = headBuildCheck(facts.headBuild, headReported);
+  return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);
 }
 
 /** BH's reading of the whole check: it decides once a build file changed. BH that did not run never credits. */
@@ -128,6 +145,11 @@ function headBuildCheck(run: SideRun | undefined, headReported: boolean): Readin
 
 /** One new test's reading (per-test mode only). */
 export function decideTest(facts: CheckFacts, id: string): Reading {
+  const value = testReading(facts, id);
+  return baseIsHead(facts) ? sameAsHead(value) : value;
+}
+
+function testReading(facts: CheckFacts, id: string): Reading {
   const base = testClassOf(facts.base, id);
   if (base.kind === "settled") return base.reading;
   const control = controlOf(facts);
@@ -136,9 +158,9 @@ export function decideTest(facts: CheckFacts, id: string): Reading {
   if (!facts.buildChanged) return NEEDS_CHANGE_TO_LOAD;
   const run = facts.headBuild;
   if (run === undefined) return TEST_MISSING_ON_OLD;
-  if (run.tests.kind === "none") return headBuildWithoutReport(run);
-  const cls = testClassOf(run, id);
-  return cls.kind === "settled" ? cls.reading : NEEDS_CHANGE_TO_LOAD;
+  const cls = run.tests.kind === "none" ? undefined : testClassOf(run, id);
+  const fromHeadBuild = cls === undefined ? headBuildWithoutReport(run) : cls.kind === "settled" ? cls.reading : NEEDS_CHANGE_TO_LOAD;
+  return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);
 }
 
 /** BH with no report for a test: it passed (so did the test), or it failed to load again; any other failure cannot be tied to this test. */
@@ -155,7 +177,7 @@ const STACK_BUILD_FILES: readonly string[] = [...new Set(STACK_ROWS.flatMap((row
 ]))];
 const STACK_BUILD_PATTERNS: readonly RegExp[] = STACK_ROWS.flatMap((row) => row.detect.markers?.topLevelPatterns ?? []);
 /** The settings a test's loading depends on that are no stack row's file yet: compilers, bundlers and test runners. */
-const RUNNER_SETTINGS = /^(?:tsconfig(?:\.[\w-]+)?\.json|jsconfig\.json|(?:vite|vitest|jest|babel|webpack|rollup|esbuild|swc|karma)\.config\.[cm]?[jt]s|\.babelrc(?:\.json)?|\.swcrc|pytest\.ini|tox\.ini|noxfile\.py|Makefile|CMakeLists\.txt|build\.sbt|Directory\.Build\.(?:props|targets)|global\.json|nuget\.config)$/u;
+const RUNNER_SETTINGS = /^(?:tsconfig(?:\.[\w-]+)?\.json|jsconfig\.json|(?:vite|vitest|jest|babel|webpack|rollup|esbuild|swc|karma|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)|karma\.conf\.[cm]?js|\.mocharc(?:\.[\w]+)?|\.babelrc(?:\.[cm]?js|\.json)?|\.swcrc|pytest\.ini|tox\.ini|noxfile\.py|Makefile|CMakeLists\.txt|build\.sbt|Directory\.Build\.(?:props|targets)|global\.json|nuget\.config)$/u;
 
 /** Whether a changed path is a build or dependency file of any ecosystem (the build-file guard; a superset is only one more run). */
 export function isBuildFile(path: string): boolean {

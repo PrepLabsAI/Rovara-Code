@@ -22,7 +22,7 @@ const C_PASSED = { after: "passed" as const, exitCode: 0 };
 const C_FAILED = { after: "failed" as const, exitCode: 1, ranAndFailed: true };
 /** C failed without running a test of the old code: the check names the change's new test file (absent there), or the old code has no test yet, or its build did not start. */
 const C_RAN_NOTHING = { after: "failed" as const, exitCode: 4 };
-const facts = (base: SideRun, over: Partial<CheckFacts> = {}): CheckFacts => ({ base, newTests: [T], buildChanged: false, ...over });
+const facts = (base: SideRun, over: Partial<CheckFacts> = {}): CheckFacts => ({ base, newTests: [T], buildChanged: false, sourceChanged: true, ...over });
 
 describe("the rule, per test (the runner's own report)", () => {
   it("the test ran on the old code and failed: failed_on_old, no control needed, no text read", () => {
@@ -101,7 +101,8 @@ describe("the build-file guard (BH: old source + the change's test AND build fil
     expect(decideCheck(guarded(passed()))).toEqual({ verdict: "does_not_prove", reason: "passed_on_old" });
   });
   it("names the build files of every stack (and the runners' own settings), and nothing that is only code", () => {
-    for (const path of ["package.json", "web/package-lock.json", "pnpm-lock.yaml", "build.gradle.kts", "settings.gradle", "gradle/libs.versions.toml", "app/gradle/wrapper/gradle-wrapper.properties", "pom.xml", ".mvn/maven.config", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "pyproject.toml", "requirements.txt", "uv.lock", "poetry.lock", "Gemfile.lock", "composer.json", "App.csproj", "tsconfig.json", "tsconfig.build.json", "vitest.config.ts", "jest.config.js", "pytest.ini", ".python-version", ".nvmrc"]) {
+    for (const path of ["package.json", "web/package-lock.json", "pnpm-lock.yaml", "build.gradle.kts", "settings.gradle", "gradle/libs.versions.toml", "app/gradle/wrapper/gradle-wrapper.properties", "pom.xml", ".mvn/maven.config", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "pyproject.toml", "requirements.txt", "uv.lock", "poetry.lock", "Gemfile.lock", "composer.json", "App.csproj", "tsconfig.json", "tsconfig.build.json", "vitest.config.ts", "jest.config.js", "pytest.ini", ".python-version", ".nvmrc",
+      "jest.config.json", "vitest.workspace.ts", "babel.config.json", ".babelrc.js", ".mocharc.yml", "karma.conf.js", "playwright.config.ts"]) {
       expect(isBuildFile(path), path).toBe(true);
     }
     for (const path of ["src/index.ts", "src/main/java/App.java", "lib/package.ts", "tests/test_x.py", "README.md", "app/settings.py"]) expect(isBuildFile(path), path).toBe(false);
@@ -111,6 +112,27 @@ describe("the build-file guard (BH: old source + the change's test AND build fil
       expect(isTestSupportPath(path), path).toBe(true);
     }
     for (const path of ["src/index.ts", "src/lib/clock.ts", "app/models.py"]) expect(isTestSupportPath(path), path).toBe(false);
+  });
+});
+
+// Review 1213 (P3): readings that looked like "fails without the change" but cannot be the change's.
+describe("REVIEW a failure that cannot be the change's never credits", () => {
+  const absent = failed(read({ "tests/test_old.spec.txt::still": "passed", "tests/test_feature.spec.txt": "error" }), "load_failure_on_old");
+  it("no code file changed and no build file: B holds head's very files, so a failure there is a flake (never failed_on_old or needs_change_to_load)", () => {
+    const same = { sourceChanged: false, control: C_PASSED };
+    expect(decideTest(facts(failed(read({ [T]: "failed" })), same), T)).toEqual({ verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" });
+    expect(decideTest(facts(absent, same), T).reason).toBe("unrecognized_failure_on_old");
+    expect(decideCheck(facts(failed({ kind: "none" }, "assertion_failed_on_old"), { ...same, newTests: undefined })).reason).toBe("unrecognized_failure_on_old");
+    // Readings that are no credit stay as they are.
+    expect(decideTest(facts(passed(read({ [T]: "passed" })), same), T).reason).toBe("passed_on_old");
+  });
+  it("only a build file changed: B's own failure can be the build file's (a dependency bump), but BH holds head's very files, so BH never credits", () => {
+    const buildOnly = { sourceChanged: false, buildChanged: true, control: C_PASSED };
+    expect(decideTest(facts(failed(read({ [T]: "failed" })), buildOnly), T).reason).toBe("failed_on_old");
+    expect(decideTest(facts(absent, { ...buildOnly, headBuild: failed(read({ "tests/test_feature.spec.txt": "error" })) }), T).reason).toBe("unrecognized_failure_on_old");
+    expect(decideTest(facts(absent, { ...buildOnly, headBuild: failed(read({ [T]: "failed" })) }), T).reason).toBe("unrecognized_failure_on_old");
+    expect(decideTest(facts(absent, { ...buildOnly, headBuild: passed(read({ [T]: "passed" })) }), T).reason).toBe("passed_on_old");
+    expect(decideCheck(facts(failed({ kind: "none" }, "load_failure_on_old"), { ...buildOnly, newTests: undefined, headBuild: failed({ kind: "none" }, "load_failure_on_old") })).reason).toBe("unrecognized_failure_on_old");
   });
 });
 
@@ -322,6 +344,25 @@ describe("end to end: B, then C and BH only when needed", () => {
       const third = (repositories: OriginalCodeRepository[]) => { const real = gitOriginalCode(repositories); return { run: async <R>(work: () => Promise<R>): Promise<R> => { runs += 1; if (runs === 3) throw new Error("no third copy"); return real.run(work); } }; };
       const { proof } = await compare(start, { "package.json": '{ "devDependencies": { "testlib": "1" } }\n', "tests/test_feature.spec.txt": SPEC(["requires: dep:testlib", 'test runs: src/app.txt has "app"']) }, { originalCode: third });
       expect(testItems(proof)).toEqual([["tests/test_feature.spec.txt::runs", "could_not_run_on_old", "test_missing_on_old"]]);
+    });
+  });
+
+  describe("REVIEW end to end: an absent new test that something else explains", () => {
+    const start = { "src/app.txt": "app\n", "tests/test_old.spec.txt": SPEC(['test steady: src/app.txt has "app"']) };
+    const candidate = { "src/feature.txt": "f\n", "tests/test_feature.spec.txt": SPEC(["requires: src/feature.txt", 'test adds: src/feature.txt has "f"']) };
+    it("an old test that ERRORED in B (not only one that failed) keeps the absent new test from needs_change_to_load", async () => {
+      const { proof } = await compare(start, candidate, { forge: (run, report) => (run === 2 && report.state === "read" ? { ...report, tests: report.tests.map((test) => (test.id.endsWith("::steady") ? { ...test, status: "error" as const } : test)) } : report) });
+      expect(testItems(proof)).toEqual([["tests/test_feature.spec.txt::adds", "could_not_run_on_old", "unrecognized_failure_on_old"]]);
+    });
+    it("a stop at the first failure: another new test RAN and failed, so the absent one was never reached (it did not fail to load)", async () => {
+      const two = { "src/app.txt": "app v2\n", "src/feature.txt": "f\n", "tests/test_a.spec.txt": SPEC(['test bumps: src/app.txt has "v2"']), "tests/test_feature.spec.txt": SPEC(["requires: src/feature.txt", 'test adds: src/feature.txt has "f"']) };
+      // B's runner stopped after test_a's failure: the new file's load error is not in its report at all.
+      const { proof } = await compare(start, two, { forge: (run, report) => (run === 2 && report.state === "read" ? { ...report, tests: report.tests.filter((test) => test.id !== "tests/test_feature.spec.txt") } : report) });
+      expect(testItems(proof)).toEqual(expect.arrayContaining([["tests/test_a.spec.txt::bumps", "proves_change", "failed_on_old"], ["tests/test_feature.spec.txt::adds", "could_not_run_on_old", "unrecognized_failure_on_old"]]));
+    });
+    it("a change of tests alone (no code, no build file): a test that flakes in B is never a credit", async () => {
+      const { proof } = await compare({ "src/app.txt": "app\n" }, { "tests/test_feature.spec.txt": SPEC(['test runs: src/app.txt has "app"']) }, { flaky: (run) => (run === 2 ? ["tests/test_feature.spec.txt::runs"] : []) });
+      expect(testItems(proof)).toEqual([["tests/test_feature.spec.txt::runs", "could_not_run_on_old", "unrecognized_failure_on_old"]]);
     });
   });
 
