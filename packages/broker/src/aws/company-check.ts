@@ -1,5 +1,6 @@
 // R4: membership is an internal, replaceable person -> company read. T3 writes the
 // sign-in-table membership. A token's company is never membership.
+import { withRequestMemo } from "./request-read-memo-client.js";
 import { membershipReadFailed, isMembershipReadFailure, readingMembership } from "../core/membership-read.js";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -46,7 +47,9 @@ export function companyMembershipFromStore(store: Pick<DocumentStore, "get">): C
   return membershipReader((personId) => store.get(membershipKey(personId)));
 }
 
-export function companyMembershipFromDynamo(client: { send(command: unknown): Promise<unknown> }, tableName: string): CompanyMembershipReader {
+export function companyMembershipFromDynamo(table: { send(command: unknown): Promise<unknown> }, tableName: string): CompanyMembershipReader {
+  // U1 (the front door): inside one request's read memo (a list, a task read) a person's membership is read from the table once; every check still runs, and a write empties the memo.
+  const client = withRequestMemo(table);
   return membershipReader(async (personId) => {
     const response = await client.send(new GetCommand({ TableName: tableName, Key: membershipKey(personId), ConsistentRead: true })) as { Item?: unknown };
     return response?.Item;
