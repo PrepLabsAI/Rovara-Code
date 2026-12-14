@@ -107,7 +107,7 @@ describe("an implementation-detail part does not decide its parent", () => {
 
   // Kills: an umbrella with only detail parts treated as proved by itself: it reads them all (here every part is proven, so it is Proven with the parts' reading).
   it("an umbrella whose parts are all details reads them all", () => {
-    const claims: PlanClaim[] = [{ id: "1", text: W1[0]!.text, children: [{ id: "1.1", text: "price() delegates to private helpers for tax and discount." }, { id: "1.2", text: "The module lists its public names in __all__." }] }];
+    const claims: PlanClaim[] = [{ id: "1", text: W1[0]!.text, children: [{ id: "1.1", text: "price() delegates to private helpers for tax and discount." }, { id: "1.2", text: "The module declares its public names in __all__." }] }];
     const proven = rows(claims, [], { links: { "1": [OLD] } });
     expect(proven[0]!.result).toBe("proven");
     expect(proven[0]!.ruleVerdict?.result).toBe("proven");
@@ -156,7 +156,7 @@ describe("an implementation-detail part does not decide its parent", () => {
 describe("False Proven stays 0: a parent needs its own proof", () => {
   const ONLY_DETAIL: PlanClaim[] = [{ id: "1", text: "The price code is tidier.", children: [
     { id: "1.1", text: "price() delegates to private helpers for tax and discount." },
-    { id: "1.2", text: "The module lists its public names in __all__ and returns a sorted() copy of the slugs." },
+    { id: "1.2", text: "The module declares its public names in __all__." },
   ] }];
 
   // Kills: `decidingParts` returning the (empty) behaviour list when the parent has no proof of its own: the parent would read Proven on nothing.
@@ -185,6 +185,24 @@ describe("False Proven stays 0: a parent needs its own proof", () => {
     const built = rows(W1, ["1", "1.3"]);
     expect(built[0]!.result).toBe("passed");
     expect(built[0]!.ruleVerdict?.reason).toBe("review_failed");
+  });
+});
+
+describe("False Proven stays 0: behaviour that names a file or a code word still decides its parent", () => {
+  const BEHAVIOUR_LEAVES = [
+    "src/app.js serves GET /health returning ok",
+    "The CLI uses `--json` to print the result as JSON.",
+    "The charmap maps `ü` to `ue` in the slug.",
+    "Requests using an expired `Authorization` header get 401.",
+    "UNITS in app/durations.py maps h to 3600, m to 60 and s to 1",
+  ];
+  // Kills: the observable-behaviour exclusion dropped (each of these matches `namesCodeStructure`).
+  it.each(BEHAVIOUR_LEAVES)("%s: failing its review keeps the parent, and an umbrella, from Proven", (text) => {
+    expect(isImplementationDetail({ id: "x", text }, false)).toBe(false);
+    const claims: PlanClaim[] = [{ id: "1", text: "The service answers its callers.", children: [{ id: "1.1", text: "Totals include tax." }, { id: "1.2", text }] }];
+    expect(rows(claims, ["1.2"])[0]!.result).not.toBe("proven");
+    expect(rows(claims, ["1.2"], { links: { "1": [OLD] } })[0]!.result).not.toBe("proven");
+    expect(rows(claims, [], { proves: ["1.1"], links: { "1": [], "1.2": [] } })[0]!.result).not.toBe("proven");
   });
 });
 

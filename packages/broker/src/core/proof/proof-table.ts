@@ -600,8 +600,13 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
  * about the text of a file (a comment, a docstring, a documentation line: reading the file is its proof), one that asks for a process, or any in a change with no runtime behaviour (there every requirement names a file).
  */
 export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
-  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text) && namesCodeStructure(claim.text);
+  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text) && namesCodeStructure(claim.text) && !OBSERVABLE_BEHAVIOUR.test(claim.text);
 }
+/**
+ * Words of something a person or caller sees (a return value, output, a response, a status code, a route, a mapping of inputs to outputs). `namesCodeStructure` matches any file path or "uses"/"maps" beside a code name, so
+ * "src/app.js serves GET /health" or "the charmap maps `u` to `ue`" would read as details: a leaf with these words always decides its parent (it errs toward the old roll-up, never toward Proven).
+ */
+const OBSERVABLE_BEHAVIOUR = /\b(?:returns?|returning|prints?|printing|outputs?|responds?|responding|serves?|serving|shows?|displays?|renders?|rejects?|refuses?|exits?|throws?|raises?|redirects?|sends?|emits?|gets?|receives?|becomes?|maps?\s+\S+\s+to)\b|\b[1-5]\d\d\b|\b(?:GET|POST|PUT|PATCH|DELETE)\s+\//iu;
 
 /**
  * The parts that decide a parent (owner 2026-12-14): its behaviour parts. An implementation-detail part still reads on its own row, but it neither keeps the parent from Proven nor leaves it partly tested (a failed one still fails it:
