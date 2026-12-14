@@ -17,6 +17,7 @@ import { withInlineTestsOf } from "./rust-inline-tests.js";
 
 const MAX_GIT_OUTPUT_BYTES = 268_435_456;
 const GIT_TIMEOUT_MS = 10 * 60_000;
+const REGULAR_FILE_MODES: ReadonlySet<string> = new Set(["100644", "100755"]);
 /** Holds the agent's files (a tree) while a repository shows its original code. Never a branch, so `git branch` stays quiet. */
 export const ORIGINAL_CODE_REF = "refs/agentx/agent-files";
 /** A gitlink (a submodule's commit): never written or deleted here. */
@@ -212,11 +213,14 @@ async function workingTree(directory: string): Promise<string> {
  * X3 Rust: a source file whose tests live in the file itself (`#[cfg(test)] mod tests`) is shown as the ORIGINAL file with the agent's test blocks, never as the agent's whole file (that would carry the change's code over the original
  * code). The merged text's blob id, or undefined when the path is not such a file (a test path, another language, a file the original lacks, or one whose test blocks the agent did not write).
  */
-async function inlineTestsBlob(directory: string, originalTree: string, agentBlob: string, path: string): Promise<string | undefined> {
+async function inlineTestsBlob(directory: string, originalTree: string, agent: { mode: string; oid: string }, path: string): Promise<string | undefined> {
   if (!path.endsWith(".rs") || isTestPath(path)) return undefined;
-  const original = await git(directory, ["show", `${originalTree}:${path}`], {}, false).catch(() => undefined);
-  if (original === undefined) return undefined;
-  const candidate = await git(directory, ["cat-file", "blob", agentBlob], {}, false);
+  const listed = (await git(directory, ["ls-tree", "-z", originalTree, "--", path], {}, false)).split("\0").find((line) => line.slice(line.indexOf("\t") + 1) === path);
+  if (listed === undefined) return undefined;
+  // A link or a folder on either side: neither the agent's whole file (it carries the change's code) nor a merge of a link's target will do.
+  if (!REGULAR_FILE_MODES.has(listed.split(" ")[0]!) || !REGULAR_FILE_MODES.has(agent.mode)) throw new Error("a Rust source file with tests of the change is not a plain file");
+  const original = await git(directory, ["cat-file", "blob", listed.slice(0, listed.indexOf("\t")).split(" ")[2]!], {}, false);
+  const candidate = await git(directory, ["cat-file", "blob", agent.oid], {}, false);
   const merged = withInlineTestsOf(original, candidate);
   return merged === candidate ? undefined : (await git(directory, ["hash-object", "-w", "--stdin"], {}, true, merged)).trim();
 }
@@ -237,7 +241,7 @@ async function overlayTree(directory: string, originalTree: string, agentTree: s
     }
     const [mode, type, oid] = entry.slice(0, entry.indexOf("\t")).split(" ");
     if (type !== "blob" || mode === GITLINK_MODE || oid === undefined) continue;
-    entries.push(`${mode} ${await inlineTestsBlob(directory, originalTree, oid, path) ?? oid}\t${path}`);
+    entries.push(`${mode} ${await inlineTestsBlob(directory, originalTree, { mode: mode!, oid }, path) ?? oid}\t${path}`);
   }
   return withIsolatedRepository(directory, "write", {}, async (repository) => {
     await repository.text(["read-tree", originalTree], { index: "temporary", maxBuffer: MAX_GIT_OUTPUT_BYTES });
