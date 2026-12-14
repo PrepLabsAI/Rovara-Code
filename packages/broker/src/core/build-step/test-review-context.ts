@@ -9,6 +9,8 @@
 export const REVIEW_CONTEXT_FILE_MAX_CHARS = 20_000;
 export const REVIEW_CONTEXT_MAX_CHARS = 60_000;
 export const REVIEW_CONTEXT_FILES_MAX = 12;
+/** The most reads asked of the code host in one pass, found or not: a test that names hundreds of paths (each import without an extension tries 14) never turns into thousands of host calls. */
+export const REVIEW_CONTEXT_READS_MAX = 48;
 /** How many levels of "imports or reads" are followed from a test file. */
 const CONTEXT_DEPTH = 2;
 
@@ -84,10 +86,12 @@ export async function reviewContextOf(tests: ReadonlyArray<{ repository?: string
   const seen = new Set<string>();
   let budget = REVIEW_CONTEXT_MAX_CHARS;
   let files = 0;
+  let reads = 0;
   const take = async (repository: string | undefined, path: string): Promise<string | undefined> => {
     const key = `${repository ?? ""}\u0000${path}`;
-    if (seen.has(key) || files >= REVIEW_CONTEXT_FILES_MAX || budget <= 0) return undefined;
+    if (seen.has(key) || files >= REVIEW_CONTEXT_FILES_MAX || budget <= 0 || reads >= REVIEW_CONTEXT_READS_MAX) return undefined;
     seen.add(key);
+    reads += 1;
     // A host that fails (a rate limit, an outage) is not asked again in this pass: the reviewer gets what was read so far.
     const text = await read(repository, path).catch(() => { budget = 0; return undefined; });
     if (text === undefined || text.includes("\u0000")) return undefined;
@@ -122,6 +126,3 @@ export async function reviewContextOf(tests: ReadonlyArray<{ repository?: string
   }
   return context;
 }
-
-/** The whole test files as lines of a diff that adds them: what the stated-condition check may find a quoted line in (a line of the test outside the hunks is still the test's own). */
-export const testFilesAsAddedLines = (context: ReviewContext | undefined): string => (context?.testFiles ?? []).map((file) => `--- ${file.path}\n${file.text.split("\n").map((line) => `+${line}`).join("\n")}`).join("\n");

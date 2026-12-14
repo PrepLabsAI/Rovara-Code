@@ -7,9 +7,9 @@ import { PLAN_QUALITY_CODES, PROOF_RULES_VERSION, testReviewKeyForRequirement, t
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { IMPLEMENTATION_CLAIM_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { namesCodeStructure, planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
-import { REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, referencedPathsOf, reviewContextOf } from "../../packages/broker/src/core/build-step/test-review-context.js";
+import { REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, REVIEW_CONTEXT_READS_MAX, referencedPathsOf, reviewContextOf } from "../../packages/broker/src/core/build-step/test-review-context.js";
 import { readKeptTestRules, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
-import { outcomesOfReply, testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
+import { outcomesOfReply, reviewRovaraTest, testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { ORG } from "../support/service-host.js";
@@ -32,6 +32,9 @@ const BEHAVIOUR = [
   "recordNote is available from the package entry alongside the existing functions.",
   "A caller can request GET /health and get 200 with JSON {\"status\": \"ok\"}.",
   "Words are compared without regard to case.",
+  // Review of #2184: a common acronym or a quoted message is not a name in code.
+  "The CLI uses exit code 2 when the config file is missing.",
+  "A user who uses an empty name sees `Name is required`.",
 ];
 const check = (id: string, executable: string, args: string[]) => ({ id, label: `check ${id}`, command: { cwd: "repo/app", executable, args, timeoutSeconds: 60 } });
 const planWith = (texts: string[], proves: Record<string, string[]>, checks = [check("unit", "pytest", ["tests/test_app.py"]), check("doc", "grep", ["-q", "UNITS", "app/durations.py"])]): PlanDocument => ({
@@ -121,14 +124,26 @@ describe("fix 4: what the reviewer is shown beside the diff", () => {
     expect(Object.keys(JSON.parse(testReviewPrompt({ requirements: [{ id: "1", text: "x" }], testDiff: "+x", results: { candidate: "passed", original: { verdict: "proves_change", reason: "x" } } }, "B").split("\n").at(-2)!) as object).sort()).toEqual(["requirements", "results", "testDiff"]);
   });
 
-  // Kills: a stated-condition line in the test file but outside the hunk failing question 1; and a line of a file the test only READS being accepted as the test creating the condition.
-  it("a quoted condition line may be any line of the changed test file, never a line of a file it reads", () => {
-    const answer = { id: "1", checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } };
-    const requirement = [{ id: "1", text: "Health answers when the database is not configured" }];
-    const whole = "--- tests/test_h.py\n+monkeypatch.delenv(\"DATABASE_URL\", raising=False)";
-    const quoted = { answers: [{ ...answer, conditions: [{ condition: "DATABASE_URL unset", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }] }] };
-    expect(outcomesOfReply(quoted, requirement, "+assert ok")["1"]).toMatchObject({ verdict: { checks: { pass: false } } });
-    expect(outcomesOfReply(quoted, requirement, `+assert ok\n${whole}`)["1"]).toMatchObject({ verdict: { checks: { pass: true } } });
+  // Kills (review of #2184, false Proven): a stated-condition line taken from the whole test file outside the hunks. An OLDER test in the same file unsets the database; the new test never does; the reviewer quotes the old
+  // test's line. Through the call the conditions are read against the diff only, so question 1 fails.
+  it("a quoted condition line is read from the test diff only, never from the rest of the test file or a file it reads", async () => {
+    const answer = { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } };
+    const line = "monkeypatch.delenv(\"DATABASE_URL\", raising=False)";
+    const whole = ["def test_old(monkeypatch):", `    ${line}`, "    assert client.get('/health').status_code == 200", "def test_new():", "    assert client.get('/health').status_code == 200"].join("\n");
+    const testDiff = "--- tests/test_h.py\n@@ -3,0 +4,2 @@\n+def test_new():\n+    assert client.get('/health').status_code == 200";
+    const call = async () => JSON.stringify({ answers: [{ id: "1", ...answer, conditions: [{ condition: "DATABASE_URL unset", line }] }] });
+    const review = await reviewRovaraTest({ call, model: { model: "m" } as never, requirements: [{ id: "1", text: "Health answers when the database is not configured" }], testDiff, context: { testFiles: [{ path: "tests/test_h.py", text: whole }], readFiles: [{ path: "tests/conftest.py", text: line }] }, results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } }, meter: async () => true });
+    expect(review["1"]).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
+    // The same line inside the diff still reads.
+    expect(outcomesOfReply({ answers: [{ id: "1", ...answer, conditions: [{ condition: "DATABASE_URL unset", line }] }] }, [{ id: "1", text: "Health answers when the database is not configured" }], `${testDiff}\n+    ${line}`)["1"]).toMatchObject({ verdict: { checks: { pass: true } } });
+  });
+
+  // Kills: an unbounded number of host reads (each import without an extension tries 14 paths; a test naming hundreds of missing modules was thousands of calls).
+  it("asks the host at most REVIEW_CONTEXT_READS_MAX times in a pass, found or not", async () => {
+    const asked: string[] = [];
+    const test = Array.from({ length: 200 }, (_, index) => `require("./missing${String(index)}");`).join("\n");
+    await reviewContextOf([{ path: "t.test.js" }], reader({ "t.test.js": test }, asked));
+    expect(asked.length).toBeLessThanOrEqual(REVIEW_CONTEXT_READS_MAX);
   });
 });
 

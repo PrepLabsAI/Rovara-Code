@@ -754,8 +754,11 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
 
 /** Words that say how code is written rather than what it does. */
 const STRUCTURE_WORDS = /\b(?:uses?|using|delegates?\s+to|imports?|requires?\s+\w+\s+from|maps?|defines?|declares?|gains?|refactor\w*|private\s+helpers?|helper\s+functions?|comments?|docstrings?|constants?|a\s+seen\s+set|sorted\(\)\s+copy)\b/iu;
-/** A name in code: in backticks, a dunder (`__all__`), a call (`price()`), a package function (`strings.Fields`), or an all-caps constant (`UNITS`). */
-const CODE_TOKEN = /`[^`\n]+`|\b__\w+__\b|\b\w+\(\)|\b[a-z]\w*\.[A-Z]\w*|\b[A-Z][A-Z0-9_]{2,}\b/u;
+/**
+ * A name in code: in backticks with no space (`limit`, not a quoted message such as `Name is required`), a dunder (`__all__`), a call (`price()`), a package function (`strings.Fields`), or an all-caps constant (`UNITS`) that
+ * is not a common acronym of behaviour (an API, a CLI, a URL, an HTTP method).
+ */
+const CODE_TOKEN = /`[^`\s]+`|\b__\w+__\b|\b\w+\(\)|\b[a-z]\w*\.[A-Z]\w*|\b(?!(?:API|CLI|URL|URI|HTTPS?|JSON|HTML|CSS|CSV|XML|SQL|UUID|JWT|PDF|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b)[A-Z][A-Z0-9_]{2,}\b/u;
 /** Whether a requirement names code structure: a file path, or a structure word beside a name in code. Behaviour that names a function ("parse_duration('1h') returns 3600") is not structure. */
 export function namesCodeStructure(text: string): boolean {
   const plain = text.replace(/\bhttps?:\/\/\S+/giu, "");
