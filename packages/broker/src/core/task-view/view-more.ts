@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type MergeHostHold, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import { isFindingAccept, type OverrideRow } from "../task-flow/overrides.js";
@@ -55,7 +55,7 @@ export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: Proof
  * A work-list row that waits to be merged: its core with the merge ask table's words for how much of the pull request is proven (`mergeAskOf`), and the proof's counts for the row's chips. The proof is the one read the row paid for (`undefined`: it could not
  * be read, and the row then asks for a review, never a merge). A row that does not wait to be merged is returned as it is.
  */
-export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, options: { noCi?: boolean } = {}): { view: TaskViewCore; rowProof?: TaskRowProof } {
+export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, options: { noCi?: boolean; hostHold?: MergeHostHold | undefined; pullRequestUrl?: string | undefined } = {}): { view: TaskViewCore; rowProof?: TaskRowProof } {
   if (core.wait?.code !== "READY_TO_MERGE") return { view: core };
   const view = withMergeAsk(core, mergeAskOf(proof, options));
   return { view, ...(proof?.summary === undefined ? {} : { rowProof: { level: proof.level, counts: proof.summary.counts } }) };
@@ -82,13 +82,17 @@ const NEEDS_WORDS: Readonly<Record<string, string>> = {
   CHECKS_FAILING: "The pull request's checks are failing and nothing is fixing them.",
 };
 
+/** What Home says of a pull request the code host's own rules hold: nobody can merge it yet, and the item opens the task. */
+export const MERGE_HOST_HELD_WORDS = "GitHub is holding the pull request until its rules are met.";
+
 /** What Home says of a pull request that is not fully proven: it asks for a look, never a routine merge. */
 export const MERGE_REVIEW_WORDS = "The pull request needs your review before it is merged.";
 
 /** Why a gate needs this reader. A pull request is "ready for you to merge" only when the merge ask table says it is fully proven; anything else "needs your review" (never the routine words for unproven work). */
-function needsReasonOf(stop: TaskViewCore["stop"], code: string | undefined, mergeOneTap: boolean | undefined): string | undefined {
+function needsReasonOf(stop: TaskViewCore["stop"], code: string | undefined, mergeOneTap: boolean | undefined, hostHeld: boolean | undefined): string | undefined {
   if (stop !== undefined) return `Stopped: ${stop.short ?? "it needs you"}.`;
   if (code === undefined) return undefined;
+  if (code === "READY_TO_MERGE" && hostHeld === true) return MERGE_HOST_HELD_WORDS;
   return code === "READY_TO_MERGE" && mergeOneTap !== true ? MERGE_REVIEW_WORDS : NEEDS_WORDS[code];
 }
 
@@ -101,6 +105,8 @@ export interface NeedsFacts {
   mergeRisk?: "low" | "medium" | "high" | undefined;
   /** The merge ask table's answer (`mergeAskOf`): only a fully proven pull request may be merged in one press from Home. Absent or false: the item opens the task, where the proof is. */
   mergeOneTap?: boolean | undefined;
+  /** The code host's own rules hold the pull request (the merge ask's `host_blocked`): Home says so rather than "needs your review". */
+  mergeHostHeld?: boolean | undefined;
   offers: readonly ActionOffer[];
 }
 
@@ -116,7 +122,7 @@ export function needsOf(core: Pick<TaskViewCore, "status" | "wait" | "stop" | "a
   if (core.status !== "needs_you") return undefined;
   const code = core.wait?.code;
   if (code === "PLAN_APPROVAL" && facts.planBasis !== "task-owner") return undefined;
-  const reason = needsReasonOf(core.stop, code, facts.mergeOneTap);
+  const reason = needsReasonOf(core.stop, code, facts.mergeOneTap, facts.mergeHostHeld);
   if (reason === undefined) return undefined;
   const move = core.action;
   const offer = move === undefined || !move.allowed ? undefined : facts.offers.find((entry) => entry.id === move.id);

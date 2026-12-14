@@ -57,6 +57,7 @@ import { SWEEP_INTERVAL_MS, type MergeReadBudget, type MergeRecoveryResult } fro
 import { approvalStandingOf, humanApprovalOf, latestReviewers, requesterHostIds, type RepositoryPermission } from "./approval.js";
 import { approvalReviewsOf, changeRequestRef, rateLimitRetryAt, type RepositoryResolver } from "./host-port.js";
 import { failureClassOf, type PassFailureClass } from "./failure-class.js";
+import { readHostHold, hostRecheck } from "./host-hold.js";
 import { orderHoldsReady, providersWaitingFor } from "./order-watch.js";
 import { requireRepositoryKey } from "./repository-key.js";
 import { SETTINGS_UNKNOWN, ciEvidencePass, readEvidenceSettings } from "../ci-evidence/tracking.js";
@@ -513,7 +514,7 @@ export function deriveTrackingFields(input: TrackingInputs): Omit<MergeTrackingI
     headSha: status.headRevision, draft: status.draft, state: stateKept(prior, status), baseBranch: status.targetBranch,
     ci: ci.ci, ciBasis: ci.ciBasis, ...(ci.unreadableSince === undefined ? {} : { ciUnreadableSince: new Date(ci.unreadableSince).toISOString() }), ...(ci.missingChecks === undefined || ci.missingChecks.length === 0 ? {} : { ciMissingChecks: ci.missingChecks }), ...(ci.missingSince === undefined ? {} : { ciMissingSince: new Date(ci.missingSince).toISOString() }), checksEverSeen, failingChecks: ci.failingChecks,
     review: input.reviews.review, ...(input.reviews.approval === undefined ? {} : { approval: input.reviews.approval }),
-    branch: readBranch(status), headByRovara,
+    branch: readBranch(status), hostHold: readHostHold(status, { review: input.reviews.review, ci: ci.ci }), headByRovara,
     ...(lastRovaraPushAt === undefined ? {} : { lastRovaraPushAt: new Date(lastRovaraPushAt).toISOString() }),
     ...(prior?.readyAt === undefined ? {} : { readyAt: prior.readyAt }),
     // A decision withdrawn (a dismissed review) puts the pull request back to waiting: the review is asked for again, so the reminders' clock starts over (Task 18).
@@ -956,6 +957,8 @@ async function trackOne(
     return { review: "requested" as const };
   });
   const fields = reviewsOf(reviews);
+  // The host has not said whether its rules let this merge (GitHub computes it lazily): read again soon, so a card that says "not ready" for that reason does not wait a whole sweep.
+  Object.assign(ci, hostRecheck(ci.recheckAt, fields.hostHold, status.state, now));
   if (markedReady) fields.draft = false;
   if (hold.current !== undefined && !readyNow) fields.readyHold = hold.current;
   // TE-E0 option A: each marked check's entry for this head, on its own clock; the decision the CI slot needs when one failed or timed out; the results that landed on this pass, told once after the commit.

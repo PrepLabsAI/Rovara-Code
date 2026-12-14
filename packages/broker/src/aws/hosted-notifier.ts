@@ -6,7 +6,7 @@
 //   sinks     the company's chat adapter, its Linear agent-activity client and the web sink (a person's inbox row, chat and email: `core/notifier/web-sink.ts`)
 //   people    the people who follow the task on the web (the owner and co-owners, the followers, the admins of a plan that waits on one) and the notes kept on the task for them (the reminder to the admins, an admin's stop)
 // It is on for every company: there is no switch and no per-environment setting.
-import { OVERRIDE_WORDS, approvedAnywayLine, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
+import { OVERRIDE_WORDS, approvedAnywayLine, mergeAskOf, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
 import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, webPeopleOf, webSink, type PeopleOf, type NotifyResult, type WebNote } from "../core/notifier/index.js";
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js";
@@ -15,7 +15,7 @@ import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
-import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
+import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { taskKey } from "../core/task-flow/keys.js";
 import { threadDocumentLink, type ThreadDocumentDeps } from "../core-host/thread-documents.js";
@@ -74,7 +74,9 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       if (served === undefined) return undefined;
       // The proof record of the task's current code, read the way the task page reads it (`proofSummaryOfTask`, only for a task with a candidate), so Slack and Linear say the one proof the page says.
       const proof = record.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow as TaskFlowDeps, record, record.workflow).catch(() => undefined);
-      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(served.card === undefined ? {} : { card: served.card }) });
+      // What the code host's own merge rules hold (a required review): Slack and Linear say the same words as the task page, and never offer a Merge the host refuses.
+      const host = served.view.wait?.code === "READY_TO_MERGE" ? await mergeHostHoldOf(store, companyId, record).catch(() => undefined) : undefined;
+      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(host === undefined ? {} : { mergeAsk: mergeAskOf(proof, host) }), ...(served.card === undefined ? {} : { card: served.card }) });
     },
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {

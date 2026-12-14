@@ -536,6 +536,14 @@ export const ReadyHoldSchema = z.object({
 }).strict();
 export type ReadyHold = z.infer<typeof ReadyHoldSchema>;
 
+/**
+ * What the code host's OWN merge rules say about a pull request, read from its merge state (GitHub's `mergeable_state`) with the checks and reviews Rovara counted: `clear` (the host's rules hold nothing), `needs_review` (blocked, checks fine, nobody who counts approved: a
+ * required approving review), `checks_pending` (blocked while a required check has not passed), `blocked` (blocked by a rule Rovara cannot name) and `unknown` (the host has not said: never read as clear).
+ */
+export const MERGE_HOST_HOLDS = ["clear", "needs_review", "checks_pending", "blocked", "unknown"] as const;
+export const MergeHostHoldSchema = z.enum(MERGE_HOST_HOLDS);
+export type MergeHostHoldState = z.infer<typeof MergeHostHoldSchema>;
+
 /** The separate item that holds what GitHub says about one pull request of a task (`DEVTASK#<taskId>` / `MERGE_TRACKING#<repositoryId>#<number>`). `decisionDigest` hashes every field but `observedAt`, `version` and itself. */
 export const MergeTrackingItemSchema = z
   .object({
@@ -569,6 +577,8 @@ export const MergeTrackingItemSchema = z
     review: z.enum(["not_requested", "requested", "changes_requested", "approved"]),
     approval: z.object({ hostUserId: z.string().min(1).max(200), login: z.string().min(1).max(100), commitId: GitShaSchema }).strict().optional(),
     branch: z.enum(["up_to_date", "behind", "conflicted", "unknown"]),
+    /** What the host's own merge rules say (see `MERGE_HOST_HOLDS`), read with the head. Absent on every row written before: it reads as "not read yet", never as a hold. Never sent to a client (`publicTrackingItem`). */
+    hostHold: MergeHostHoldSchema.optional(),
     headByRovara: z.boolean(),
     lastRovaraPushAt: InstantSchema.optional(),
     readyAt: InstantSchema.optional(),

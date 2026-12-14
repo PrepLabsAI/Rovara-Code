@@ -65,7 +65,7 @@ import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRow
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import { PAGE_ROUTE_TICK_FIELD, requireFindingsRules, type Answer, type ApprovalInput } from "../core/task-actions/index.js";
-import { CARD_UNAVAILABLE, assembleTaskView, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { CARD_UNAVAILABLE, assembleTaskView, mergeHostHoldOf, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
 import { acceptedFindingsOf, approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
@@ -764,7 +764,9 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const acceptedFindings = acceptedFindingsOf(await overridesOf(flow.store, record.taskId).catch(() => []), record.workflow?.candidate?.digest);
   // A task with no proof record at all is asked the same tick (`NO_PROOF_RECORD_STANDING`); a record that could not be read now is not "no record" (the merge refuses it as unreadable).
   const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
-  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
+  // The code host's own merge rules (a required approving review, required checks): a pull request GitHub refuses is never offered as ready, so the person is told before the press, and again after a reload (retest defect 6).
+  const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, record).catch(() => undefined);
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }) };
 }
 
 /**
@@ -785,7 +787,7 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const planBasis = code === "PLAN_APPROVAL" ? await planBasisOf(target, record, caller, membership) : undefined;
   const approvedBy = approvedByOf(record, reader);
   const merge = await mergeMembersOf(target, record, served, { caller, membership }, { fullProof, countHeld });
-  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk: merge.risk, mergeOneTap: merge.ask?.oneTap, offers });
+  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk: merge.risk, mergeOneTap: merge.ask?.oneTap, mergeHostHeld: merge.ask?.state === "host_blocked", offers });
   return {
     ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
@@ -1092,7 +1094,8 @@ async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewC
   const flow = target.runtime.flow.deps;
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
-  return mergeRowOf(core, proof, { noCi });
+  const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, task).catch(() => undefined);
+  return mergeRowOf(core, proof, { noCi, ...host });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {
