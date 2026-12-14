@@ -1,5 +1,6 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { AppNote, LockfileRegenerationEntry, DesignReviewTier, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
+import type { AppNote, LockfileRegenerationEntry, DesignReviewTier, MutationCheckSetting, PreviewV2, ProofLedgerRecord } from "@agentx/contracts";
+import type { LedgerKeepInput } from "../proof/proof-ledger.js";
 import type { AgentXError, PromptChecksPayload, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 /** The project's AI source as the dispatch carries it (see `promptChecksAccess`). */
 export type PromptChecksAccess = NonNullable<PromptChecksPayload["access"]>;
@@ -454,7 +455,7 @@ export interface TaskFlowDeps {
    * Lane L12: keeps the evidence of a run whose checks were just recorded for a candidate (the proof page and the pull request read it). Informational: called best effort after the verification is recorded, and
    * a fault or a slow store changes nothing about the task. Absent: no evidence is kept. `dropBrowserUploadOnly`: the run's checks were not recorded (a coding run whose application checks were queued instead), so nothing is kept; only the run's browser-evidence hand-off is removed now.
    */
-  keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason }) => Promise<unknown>;
+  keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason; ledger?: LedgerKeepInput }) => Promise<unknown>;
   /**
    * The evidence pack kept for exactly this code of this task (its per-check outcomes, test counts and failing tests), for the review's summary of what the checks showed. Read only, best effort: absent, or no pack, and the review is
    * told the checks' names and outcomes the workflow recorded instead.
@@ -497,6 +498,8 @@ export interface TaskFlowDeps {
     picturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofPictureInput[]>;
     /** The fixed reason the pack of exactly this code says its browser proof took no picture (`app_not_started`, `no_page_to_open`, ...), or undefined when it took some or says nothing. A fault is no answer. Read only. */
     notRunOf?(task: TaskRecord, candidateDigest: string): Promise<BrowserEvidenceNotRunReason | undefined>;
+    /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept (an older keeper, another code). A fault is no answer. Read only. */
+    ledgerOf?(task: TaskRecord, candidateDigest: string): Promise<ProofLedgerRecord | undefined>;
     /** Rung 3: the signed-in units' rows (verdicts only) on exactly this code and exactly the signed-in checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
     signedInRowsOf?(task: TaskRecord, candidateDigest: string, signedInChecksDigest: string | undefined): Promise<readonly SignedInUnitRow[] | undefined>;
     /** Rung 3: the project's verified app and what the scan read of its sign-in (names only), or undefined when the profile has no app whose start was verified. Asked only for a plan with signed-in checks. */

@@ -77,6 +77,10 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
       if (task.companyId !== options.companyId) return undefined;
       return evidence.browserNotRunOf(task, candidateDigest);
     },
+    async ledgerOf(task, candidateDigest) {
+      if (task.companyId !== options.companyId) return undefined;
+      return evidence.proofLedgerOf(task, candidateDigest);
+    },
     async signedInRowsOf(task, candidateDigest, signedInChecksDigest) {
       if (task.companyId !== options.companyId) return undefined;
       return evidence.signedInRowsOf(task, candidateDigest, signedInChecksDigest);

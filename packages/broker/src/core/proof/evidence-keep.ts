@@ -9,7 +9,7 @@
 // past its bound. Video, trace, screenshots and API samples are not gathered by this path (their capture lane is separate): the builder is given no media gate, so none is ever kept.
 import {
   EVIDENCE_NOT_TESTED_MAX, EVIDENCE_RAW_ARTIFACT, FAILURE_CAUSES_ARTIFACT, FAILURE_CAUSES_FILE_MAX_BYTES, FailureCausesFileSchema, EvidenceRawCheckSchema, type FailureCauses, EVIDENCE_RAW_MAX_BYTES, EvidencePackReadSchema, EvidencePackSchema, EvidenceRawSchema, RepositoryEdgesSchema, TEST_PROOF_ARTIFACT, TestProofSchema, evidenceIsFor, evidencePackV2ToV1, readEvidencePackText, EvidenceBaselineSchema,
-  addBrowserEvidenceToPack, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome,
+  addBrowserEvidenceToPack, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, PROOF_PACK_ARTIFACT, PROOF_PACK_MAX_BYTES, ProofLedgerRecordSchema, type ProofLedgerRecord,
   type CheckEntry, type CheckKind, type EvidenceEnvironment, type EvidenceNotTested, type EvidencePack, type EvidencePackRead, type EvidencePackV2, type EvidenceRaw, type TestEnvProdDeny, type TestProofWeakening, type EvidenceBaseline, type RawBaseline, type RawRepositoryBaseline,
 } from "@agentx/contracts";
 import type { TestProofActions } from "../../developer/test-proof-lines.js";
@@ -21,6 +21,7 @@ import { buildEvidencePack, evidencePackV2Of, type EvidenceProblem, type Evidenc
 import { NO_PROD_DENY, dataGuardScanWorks, evidenceFindings, guardPack, guardRaw, guardV2Parts, type DataGuardScan } from "./evidence-guard.js";
 import { kindOfRawCheck } from "./evidence-risk.js";
 import { testResultNotTested } from "./test-result-items.js";
+import { ledgerRecordOf, readProofPack, type LedgerKeepInput } from "./proof-ledger.js";
 
 export interface EvidenceTask { ownerKey: string; workspaceId: string; taskId: string }
 
@@ -34,6 +35,11 @@ export const evidenceBaselineKey = (task: EvidenceTask, candidateDigest: string)
  * (`evidence-erase.ts`), bound to the candidate digest, and inside the blob store's company scope like every evidence object. Only the edges (consumer, provider, language) are kept, never the worker's notes.
  */
 export const repositoryEdgesKey = (task: EvidenceTask, candidateDigest: string): string => `private/${task.ownerKey}/${task.workspaceId}/evidence-pack/${task.taskId}/${candidateDigest}.repository-edges.json`;
+/**
+ * ONE-PROOF-PATH P1: the run's ledger (one row per planned check: ran, or could not run with a fixed reason), kept beside the pack (the pack's own shape is unchanged, so a strict reader of the pack, Cloud's included, reads
+ * what it always read). The same prefix, so a task's or a workspace's evidence erase deletes it, and the same retention class.
+ */
+export const proofLedgerKey = (task: EvidenceTask, candidateDigest: string): string => `private/${task.ownerKey}/${task.workspaceId}/evidence-pack/${task.taskId}/${candidateDigest}.ledger.json`;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const PACK_READ_BYTES = 4 * 1_048_576;
@@ -83,6 +89,11 @@ export interface KeepEvidenceInput {
    * Visual evidence only: the check never counts toward the change proof (kind `visual`).
    */
   browserEvidence?: BrowserEvidenceCaptured | undefined;
+  /**
+   * ONE-PROOF-PATH P1: what the broker itself knows of the plan's checks for this run: the rows for a check it did not send to the worker (and why), and the selected commands in the order the worker numbers them (`readiness:<n>`).
+   * Present: the keeper reads the worker's `proof-pack.json`, merges it under these rows and keeps the ledger beside the pack. Absent: no ledger is kept.
+   */
+  ledger?: LedgerKeepInput | undefined;
 }
 
 export interface KeepEvidenceDeps {
@@ -123,6 +134,47 @@ async function keepRepositoryEdges(deps: KeepEvidenceDeps, input: KeepEvidenceIn
     await deps.store.blobs.put(repositoryEdgesKey(input.task, input.candidateDigest), Buffer.from(JSON.stringify(record), "utf8"), { contentType: "application/json", metadata: { kind: "repository-edges" }, retention: "evidence-std" }, { overwrite: true });
   } catch (error) {
     deps.log?.("evidence.repository_edges_not_kept", { error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+/** The worker's `proof-pack.json` for this operation: an object under the operation's own key prefix, bounded; its text, or undefined (none, elsewhere, unreadable). */
+async function readProofPackText(deps: KeepEvidenceDeps, input: KeepEvidenceInput): Promise<string | undefined> {
+  try {
+    const artifact = (await deps.actions.artifacts(input.task.workspaceId, input.operationId)).find((entry) => entry.name === PROOF_PACK_ARTIFACT);
+    const prefix = `private/${input.task.ownerKey}/${input.task.workspaceId}/${input.operationId}/`;
+    if (artifact === undefined || !artifact.objectKey.startsWith(prefix)) return undefined;
+    return await deps.actions.readArtifact(artifact.objectKey, PROOF_PACK_MAX_BYTES + 1);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Keeps the run's ledger (P1): the worker's pack rows (untrusted, row by row, bound to this code's digest) under the rows the broker knows itself. Informational: a fault is logged by name only and leaves the previous ledger of
+ * this code in place; with none, the proof reads "this worker didn't report which checks ran". Never throws. Written on its own, before the pack work, so a pack that is withheld does not take the ledger with it.
+ */
+async function keepProofLedger(deps: KeepEvidenceDeps, input: KeepEvidenceInput): Promise<void> {
+  try {
+    if (input.ledger === undefined || deps.late?.() === true) return;
+    const worker = readProofPack(await readProofPackText(deps, input), input.candidateDigest);
+    const record = ledgerRecordOf({ candidateDigest: input.candidateDigest, workerRows: worker?.rows, brokerRows: input.ledger.rows, commands: input.ledger.commands });
+    await deps.markStored?.(input.orgId);
+    await deps.store.blobs.put(proofLedgerKey(input.task, input.candidateDigest), Buffer.from(JSON.stringify(record), "utf8"), { contentType: "application/json", metadata: { kind: "proof-ledger" }, retention: "evidence-std" }, { overwrite: true });
+  } catch (error) {
+    deps.log?.("evidence.proof_ledger_not_kept", { error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+/** The ledger kept for exactly this code of this task, or undefined (none kept, another code, a record that is not exactly what `keepProofLedger` writes, or the store cannot answer). Never throws. */
+export async function loadProofLedger(blobs: Pick<EvidenceBlobStore, "get">, task: EvidenceTask, candidateDigest: string | undefined): Promise<ProofLedgerRecord | undefined> {
+  if (candidateDigest === undefined || !DIGEST.test(candidateDigest) || !TASK_ID.test(task.taskId)) return undefined;
+  try {
+    const bytes = await blobs.get(proofLedgerKey(task, candidateDigest), PACK_READ_BYTES);
+    if (bytes === undefined) return undefined;
+    const parsed = ProofLedgerRecordSchema.safeParse(JSON.parse(Buffer.from(bytes).toString("utf8")));
+    return parsed.success && parsed.data.candidateDigest === candidateDigest ? parsed.data : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -255,6 +307,8 @@ export async function keepEvidence(deps: KeepEvidenceDeps, input: KeepEvidenceIn
       : claim === undefined || input.baseline === undefined || !input.baseline.offered.includes(claim.sha) ? undefined : await input.baseline.resolve(claim).catch(() => undefined);
     // MR3b: the dependency facts for this code are kept on their own, before the pack work (a pack that is withheld or fails must not take the merge order's facts with it).
     if (parsedRaw?.repositoryEdges !== undefined && parsedRaw.repositoryEdges.edges.length > 0) await keepRepositoryEdges(deps, input, parsedRaw.repositoryEdges.edges);
+    // ONE-PROOF-PATH P1: the ledger of the plan's checks, kept on its own for the same reason.
+    await keepProofLedger(deps, input);
     if (parsedRaw !== undefined) {
       // TE-B3: the facts from the run on the original code join the raw file first, so the data guard and the builder check them like every other test name.
       parsedRaw = withWeakeningFacts(parsedRaw, await readWeakeningFacts(deps, input));
