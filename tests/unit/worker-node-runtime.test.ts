@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ProjectCommand } from "@agentx/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { containerBashOperations, runContainerCommand, type ContainerCommandOptions, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
-import { NODE_24_BIN, nodePathPrefixFor } from "../../packages/worker/src/node-runtime.js";
+import { NODE_24_BIN, nodePathPrefixFor } from "../support/node-path-prefix.js";
 import { sandboxCommandOptions } from "../../packages/worker/src/task-sandbox.js";
 
 let root: string;

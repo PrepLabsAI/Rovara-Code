@@ -128,7 +128,9 @@ function proposeOne(candidate: TestEnvDependencyCandidate, catalog: VerifiedCata
   const connect = { env: backingKind === "emulated" ? [] : Object.entries(entry.connect.templates).map(([name, template]) => ({ name, template })), hostAliases: [...entry.connect.defaultAliases] };
   if (backingKind === "emulated") {
     const resources = iacResourcesOf(candidate);
-    const parsed = TestEnvDependencySchema.safeParse({ ...base, backing: { kind: "emulated", catalogId, awsServices: [candidate.family.slice(4)], region: EMULATED_DEFAULT_REGION, ...(resources === undefined ? {} : { resources }) }, connect });
+    // EMULATOR 1213 (beta smoke): the checks of ONE round share the emulator, so a second check met the first one's bucket, table and queue ("Table already exists") and the tests had to be written around it. The emulator is put back
+    // between two checks (`POST /_rovara/reset`, then the project's declared resources again), the way each check would find a fresh one in CI. Every round (the change's, and each run on the original code) already starts a new emulator.
+    const parsed = TestEnvDependencySchema.safeParse({ ...base, reset: "between_checks", backing: { kind: "emulated", catalogId, awsServices: [candidate.family.slice(4)], region: EMULATED_DEFAULT_REGION, ...(resources === undefined ? {} : { resources }) }, connect });
     return parsed.success ? parsed.data : undefined;
   }
   const config = entry.family === "postgres" && candidate.hints.initFiles !== undefined && candidate.hints.initFiles.length > 0 ? { initFiles: candidate.hints.initFiles.slice(0, 4) } : {};

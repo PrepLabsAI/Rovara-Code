@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { boundedReader } from "../../packages/worker/src/env-detect/index.js";
 import { detectNodeMajor } from "../../packages/worker/src/env-detect/node-version.js";
-import { nodePathPrefixFor } from "../../packages/worker/src/node-runtime.js";
+import { nodePathPrefixFor } from "../support/node-path-prefix.js";
 
 const reader = (files: Record<string, string>) => boundedReader(Object.keys(files), (path) => Promise.resolve(files[path])).reader;
 const pick = (files: Record<string, string>) => detectNodeMajor(reader(files));

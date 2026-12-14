@@ -467,7 +467,9 @@ export function coreEvalPlanSources(registry: Pick<AdapterRegistry, "names" | "g
 // ---- membership and project grants (the broker's own records)
 
 /** A person's live company membership with its role (R4's record, `COMPANY_MEMBER#<person>` in the sign-in table). Undefined: none, or revoked. A read that fails throws. */
-export function membershipWithRoleFromDynamo(client: DynamoSender, tableName: string): (personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined> {
+export function membershipWithRoleFromDynamo(table: DynamoSender, tableName: string): (personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined> {
+  // U1: inside one request's read memo (a list, a task read) a person's membership is read from the table once; every check still runs, and a write empties the memo.
+  const client = withRequestMemo(table);
   return async (personId) => {
     if (typeof personId !== "string" || personId.length === 0 || personId.length > 256 || /[#\s]/u.test(personId)) return undefined;
     // A read that throws is "the read failed" (a retryable 503, membership-read.ts), never "no membership".

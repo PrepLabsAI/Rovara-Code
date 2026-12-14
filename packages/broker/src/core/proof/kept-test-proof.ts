@@ -19,6 +19,14 @@ type Dependency = NonNullable<ProofContext["checkDependencies"]> extends Readonl
 
 /** The newest kept test proof bound to `candidateDigest`, or undefined. A proof that does not read but carries reply or fake facts stops the search: an older proof must never stand in for it. */
 export async function keptTestProofOf(deps: { store: Pick<DocumentStore, "query">; artifacts?: ArtifactReader | undefined }, workspace: DocumentKey, workspaceId: string, candidateDigest: string): Promise<TestProof | undefined> {
+  return (await keptTestProofEntryOf(deps, workspace, workspaceId, candidateDigest))?.proof;
+}
+
+/**
+ * The same proof with the operation that wrote it. EMULATOR 1213: the operation is what ties the test services of a run to the code they checked (its dispatched plan and its usage record are both the operation's), so a later
+ * run with other services never stands in for this code's.
+ */
+export async function keptTestProofEntryOf(deps: { store: Pick<DocumentStore, "query">; artifacts?: ArtifactReader | undefined }, workspace: DocumentKey, workspaceId: string, candidateDigest: string): Promise<{ proof: TestProof; operationId: string } | undefined> {
   if (deps.artifacts === undefined) return undefined;
   const rows = await queryAll(deps.store, { pk: workspace.pk, sk: { op: "beginsWith", prefix: ARTIFACT_PREFIX } });
   const kept = rows.flatMap((row) => {
@@ -32,7 +40,7 @@ export async function keptTestProofOf(deps: { store: Pick<DocumentStore, "query"
     const callbackKey = objectKey === `workspaces/${workspaceId}/operations/${operationId}/${TEST_PROOF_ARTIFACT}`;
     const ownerKeyed = objectKey.startsWith("private/") && objectKey.includes(`/${workspaceId}/`) && objectKey.endsWith(`/${operationId}/${TEST_PROOF_ARTIFACT}`);
     if (!callbackKey && !ownerKeyed) return [];
-    return [{ objectKey, createdAt: typeof row["createdAt"] === "string" ? row["createdAt"] : "" }];
+    return [{ objectKey, operationId, createdAt: typeof row["createdAt"] === "string" ? row["createdAt"] : "" }];
   }).sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, PROOFS_READ);
   for (const entry of kept) {
     const bytes = await deps.artifacts.get(entry.objectKey, PROOF_READ_BYTES);
@@ -40,7 +48,7 @@ export async function keptTestProofOf(deps: { store: Pick<DocumentStore, "query"
     const raw: unknown = JSON.parse(new TextDecoder().decode(bytes));
     const parsed = TestProofSchema.safeParse(raw);
     if (!parsed.success && typeof raw === "object" && raw !== null && ("scriptedReplies" in raw || "madeByRovara" in raw)) return undefined;
-    if (parsed.success && parsed.data.candidateDigest === candidateDigest) return parsed.data;
+    if (parsed.success && parsed.data.candidateDigest === candidateDigest) return { proof: parsed.data, operationId: entry.operationId };
   }
   return undefined;
 }

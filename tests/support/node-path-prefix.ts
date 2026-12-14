@@ -1,6 +1,6 @@
-// Lane E, "Node 24 per repo" (use), now one case of the version picker (runtime-select.ts): which Node a command in the task sandbox starts with. The image's default is Node 22 (/usr/local/bin/node); a repository
-// whose own files ask for another Node the image carries gets that Node's folder first on PATH, for its commands only. `nodePathPrefixFor` is the PATH part of the selection for tests and callers that want only that.
-import { NODE_24_BIN, machineCatalogue, runtimeFor } from "./runtime-select.js";
+// The PATH folders a command run in `cwd` (under `rootPath`) starts with: the part of the runtime selection (`runtimeFor`, packages/worker/src/runtime-select.ts) that the Node-per-repo tests read.
+// It was the module `worker/node-runtime.ts` (a wrapper no production code called); the tests keep it here, so the selection stays covered.
+import { NODE_24_BIN, machineCatalogue, runtimeFor } from "../../packages/worker/src/runtime-select.js";
 
 export { NODE_24_BIN };
 

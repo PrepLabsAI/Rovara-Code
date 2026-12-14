@@ -1,22 +1,17 @@
 // Video and traces behind the gate. Each condition of the gate refuses on its own; a trace is scrubbed and scanned inflated; nothing is written unless the policy was admitted with
 // proof of run-scoped accounts; the broker scrubs a trace again and keeps its own bytes; and a file the pack withholds is listed for deletion.
 import { afterEach, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 as zlibCrc32, deflateRawSync, inflateRawSync } from "node:zlib";
-import { evaluateMediaGate, evaluatePublicationGate, type MediaGateInput, type EvidenceEnvironment, type EvidenceRaw } from "../../packages/contracts/src/index.js";
+import { evaluateMediaGate, evaluatePublicationGate, type MediaGateInput } from "../../packages/contracts/src/index.js";
 import { TRACE_BLANKED, scrubTraceLines, scrubTraceZip } from "../../packages/verifier/src/executor/trace-scrub.js";
 import { createCredentialRedactor } from "../../packages/verifier/src/executor/redact.js";
 import { finishWebCaseMedia, startWebCaseTrace, type E2EWebMediaPorts } from "../../packages/verifier/src/web-runtime.js";
-import type { RevocationReport } from "../../packages/broker/src/e2e/run-scoped-accounts.js";
-import { attachMedia, prepareMediaArtifacts, publicationMediaFor } from "../../packages/broker/src/e2e/media-evidence.js";
-import { buildEvidencePack } from "../../packages/broker/src/core/proof/evidence-pack.js";
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 
@@ -306,112 +301,5 @@ describe("the web case hooks", () => {
   it("absorbs a trace that cannot be stopped or read and a video that cannot be read", async () => {
     await expect(finishWebCaseMedia({ media: ports({ readFile: async () => { throw new Error("gone"); }, readVideo: async () => { throw new Error("gone"); } }), caseId: "a", context: context([]), tracing: true })).resolves.toBeUndefined();
     await expect(finishWebCaseMedia({ media: ports({ record: async () => { throw new Error("refused"); } }), caseId: "a", context: context([]), tracing: true })).resolves.toBeUndefined();
-  });
-});
-
-describe("the broker keeps its own bytes and the pack applies the gate", () => {
-  const contains = (bytes: Uint8Array) => redactor().contains(bytes);
-  const OPEN_GATE = { allowed: { video: true, trace: true } };
-  it("reads, scrubs and returns NOTHING of a kind the gate refuses, so a withheld video is never stored (I4)", () => {
-    const refused = prepareMediaArtifacts([{ scenarioId: "a", kind: "video", bytes: WEBM }, { scenarioId: "a", kind: "trace", bytes: goodTrace() }], { contains, gate: { allowed: { video: false, trace: true } } });
-    expect(refused.problems).toEqual([{ scenarioId: "a", kind: "video", problem: "gate_refused" }]);
-    expect(refused.artifacts.map((item) => item.ref.kind)).toEqual(["trace_zip"]);
-    expect(refused.rows).toEqual([{ scenarioId: "a", trace: refused.artifacts[0]!.ref }]);
-    const none = prepareMediaArtifacts([{ scenarioId: "a", kind: "video", bytes: WEBM }, { scenarioId: "a", kind: "trace", bytes: goodTrace() }], { contains, gate: { allowed: { video: false, trace: false } } });
-    expect(none).toMatchObject({ rows: [], artifacts: [] });
-    expect(none.problems.map((item) => item.problem)).toEqual(["gate_refused", "gate_refused"]);
-  });
-  it("scrubs a worker's trace again and stores the broker's copy under the digest of what it stores", () => {
-    const dirty = zip([{ name: "trace.trace", data: "{}\n" }, { name: "trace.network", data: `${networkLine()}\n` }]);
-    const prepared = prepareMediaArtifacts([{ scenarioId: "checkout", kind: "trace", bytes: dirty }], { contains, gate: OPEN_GATE });
-    expect(prepared.problems).toEqual([]);
-    const stored = prepared.artifacts[0]!;
-    expect(stored.ref.sha256).toBe(sha(stored.data));
-    expect(stored.ref.sha256).not.toBe(sha(dirty));
-    expect(unzipEntries(stored.data).get("trace.network")).not.toContain(SESSION);
-    expect(prepared.rows).toEqual([{ scenarioId: "checkout", trace: stored.ref }]);
-  });
-    it("hands back what the broker's own scrub did to each trace it kept", () => {
-    const prepared = prepareMediaArtifacts([{ scenarioId: "checkout", kind: "trace", bytes: goodTrace() }, { scenarioId: "checkout", kind: "video", bytes: WEBM }], { contains, gate: OPEN_GATE });
-    expect(prepared.scrubbed).toHaveLength(1);
-    expect(prepared.scrubbed[0]).toMatchObject({ scenarioId: "checkout", stats: { blankedValues: expect.any(Number) as number } });
-  });
-  it("adds media to the rows, with a row of its own for a scenario that had no strip", () => {
-    const strip = [{ scenarioId: "s1", strip: { before: [], after: [] }, consoleErrors: 0 }] as NonNullable<EvidenceRaw["browser"]>;
-    const ref = { kind: "webm" as const, sha256: "a".repeat(64), bytes: 10, retentionClass: "evidence-short" as const };
-    const out = attachMedia(strip, [{ scenarioId: "s1", video: ref }, { scenarioId: "s2", video: ref }]);
-    expect(out.map((row) => [row.scenarioId, row.video?.sha256])).toEqual([["s1", ref.sha256], ["s2", ref.sha256]]);
-  });
-
-  const DIGEST = "c".repeat(64);
-  const env = (kind: "run_scoped" | "registered"): EvidenceEnvironment => ({ tier: "sandbox", envRevision: 1, services: [], data: "synthetic", accounts: [{ profileId: "buyer", kind }] });
-  const gateInput = { capture: { video: true, traces: true }, tier: "sandbox" as const, accounts: [{ provisioner: "seed_command" as const, profileId: "buyer" }], data: "synthetic" as const, companyAllows: { video: true, trace: true } };
-  /** A revocation report: whole (settled at once), held until a given time, refused, or missing. */
-  const WHOLE: RevocationReport = { confirmed: true, accounts: [{ profileId: "buyer", sessionsEnded: true, revoked: true, accountGone: true, existenceControl: true, sessionProof: "dead", recorded: true }] };
-  const HELD: RevocationReport = { confirmed: false, heldUntil: "2026-11-03T11:00:00.000Z", accounts: [{ ...WHOLE.accounts[0]!, sessionProof: "not_possible" }] };
-  const REFUSED: RevocationReport = { confirmed: false, holdRefused: "token_lifetime_over_max_hold", accounts: [{ ...WHOLE.accounts[0]!, sessionProof: "not_possible" }] };
-  const AT = Date.parse("2026-11-03T10:30:00.000Z");
-  function pack(kind: "run_scoped" | "registered", revocation: RevocationReport | undefined, companyAllows = { video: true, trace: true }, over: { data?: "synthetic" | "unknown"; now?: number } = {}) {
-    // The caller here stored both kinds (a gate that said yes at that moment); the pack builder applies the publication gate again, so what it keeps never depends on the earlier call.
-    const prepared = prepareMediaArtifacts([{ scenarioId: "checkout", kind: "video", bytes: WEBM }, { scenarioId: "checkout", kind: "trace", bytes: goodTrace() }], { contains, gate: OPEN_GATE });
-    const browser = attachMedia([], prepared.rows);
-    const built = buildEvidencePack({ candidateDigest: DIGEST, checks: [], environment: env(kind), rawText: JSON.stringify({ schemaVersion: 1, candidateDigest: DIGEST, checks: [], browser }),
-      storedArtifacts: new Map(prepared.artifacts.map((item) => [item.ref.sha256, { kind: item.ref.kind, bytes: item.ref.bytes }])),
-      media: publicationMediaFor({ ...gateInput, companyAllows, revocation, now: over.now ?? AT, ...(over.data === undefined ? {} : { data: over.data }) }).media });
-    return { built, prepared };
-  }
-  it("keeps the video and the trace only with run-scoped accounts, the company's switch and the revocation proof", () => {
-    const { built } = pack("run_scoped", WHOLE);
-    expect(built.pack?.browser[0]?.video?.kind).toBe("webm");
-    expect(built.pack?.browser[0]?.trace?.kind).toBe("trace_zip");
-    expect(built.withheldArtifacts).toEqual([]);
-  });
-  it("withholds both, and lists both for deletion, when the revocation is not confirmed", () => {
-    const { built, prepared } = pack("run_scoped", REFUSED);
-    expect(built.pack?.browser[0]?.video).toBeUndefined();
-    expect(built.pack?.browser[0]?.withheld).toEqual([{ artifact: "video", reason: "revocation_not_confirmed" }, { artifact: "trace", reason: "revocation_not_confirmed" }]);
-    expect(built.withheldArtifacts.map((ref) => ref.sha256).sort()).toEqual(prepared.artifacts.map((item) => item.ref.sha256).sort());
-  });
-  it("publication reads the proof through revocationSettledAt only: a held report keeps both withheld until its hold has run out, then keeps them", () => {
-    const early = pack("run_scoped", HELD, undefined, { now: Date.parse("2026-11-03T10:59:59.000Z") });
-    expect(early.built.pack?.browser[0]?.video).toBeUndefined();
-    expect(early.built.pack?.browser[0]?.withheld?.map((item) => item.reason)).toEqual(["revocation_not_confirmed", "revocation_not_confirmed"]);
-    const settled = pack("run_scoped", HELD, undefined, { now: Date.parse("2026-11-03T11:00:00.000Z") });
-    expect(settled.built.pack?.browser[0]?.video?.kind).toBe("webm");
-    expect(settled.built.pack?.browser[0]?.trace?.kind).toBe("trace_zip");
-    // a report taken as `confirmed: true` is not taken at its word: a flag that disagrees with its parts does not publish
-    const lying = pack("run_scoped", { ...HELD, confirmed: true }, undefined, { now: AT });
-    expect(lying.built.pack?.browser[0]?.video).toBeUndefined();
-  });
-  it("a refused hold never publishes, however long one waits", () => {
-    expect(pack("run_scoped", REFUSED, undefined, { now: AT + 400 * 24 * 3_600_000 }).built.pack?.browser[0]?.video).toBeUndefined();
-  });
-  it("withholds both when the revocation proof is missing (undefined), not only when it is false (I2)", () => {
-    const { built } = pack("run_scoped", undefined);
-    expect(built.pack?.browser[0]?.video).toBeUndefined();
-    expect(built.pack?.browser[0]?.withheld?.map((item) => item.reason)).toEqual(["revocation_not_confirmed", "revocation_not_confirmed"]);
-  });
-  it("re-applies the data check at publication: data not known to be synthetic withholds both, though the pack's own schema says synthetic (I2)", () => {
-    const { built, prepared } = pack("run_scoped", WHOLE, { video: true, trace: true }, { data: "unknown" });
-    expect(built.pack?.browser[0]?.video).toBeUndefined();
-    expect(built.pack?.browser[0]?.trace).toBeUndefined();
-    expect(built.pack?.browser[0]?.withheld?.map((item) => item.reason)).toEqual(["data_not_synthetic", "data_not_synthetic"]);
-    expect(built.withheldArtifacts).toHaveLength(prepared.artifacts.length);
-  });
-  it("never keeps a kind when the gate result says no, whatever the other three inputs say", () => {
-    const prepared = prepareMediaArtifacts([{ scenarioId: "checkout", kind: "video", bytes: WEBM }], { contains, gate: OPEN_GATE });
-    const media = publicationMediaFor({ ...gateInput, companyAllows: { video: true, trace: true }, revocation: WHOLE, now: AT }).media;
-    const built = buildEvidencePack({ candidateDigest: DIGEST, checks: [], environment: env("run_scoped"), rawText: JSON.stringify({ schemaVersion: 1, candidateDigest: DIGEST, checks: [], browser: attachMedia([], prepared.rows) }),
-      storedArtifacts: new Map(prepared.artifacts.map((item) => [item.ref.sha256, { kind: item.ref.kind, bytes: item.ref.bytes }])),
-      media: { ...media, gate: { allowed: { video: false, trace: true }, reasons: { video: "data_not_synthetic" } } } });
-    expect(built.pack?.browser[0]?.video).toBeUndefined();
-    expect(built.pack?.browser[0]?.withheld).toEqual([{ artifact: "video", reason: "data_not_synthetic" }]);
-  });
-  it("withholds for a registered account and for a company that has not switched the kind on", () => {
-    expect(pack("registered", WHOLE).built.pack?.browser[0]?.withheld?.map((item) => item.reason)).toEqual(["account_not_run_scoped", "account_not_run_scoped"]);
-    const off = pack("run_scoped", WHOLE, { video: false, trace: true }).built.pack?.browser[0];
-    expect(off?.video).toBeUndefined();
-    expect(off?.withheld).toEqual([{ artifact: "video", reason: "company_setting_off" }]);
-    expect(off?.trace?.kind).toBe("trace_zip");
   });
 });

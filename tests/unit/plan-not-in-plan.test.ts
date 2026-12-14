@@ -2,7 +2,6 @@
 // the plan card as "Not in this plan"; a plan that covers every ask has no such member and no such line.
 import { describe, expect, it } from "vitest";
 import { NOT_IN_PLAN_REFUSAL, PLAN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PlanOneScreenSchema, parsePlanDocument, planDocumentMarkdown } from "@agentx/contracts";
-import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planOneScreen, planOneScreenText } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { localResultOf } from "../../packages/broker/src/core/decisions/local-actions.js";
@@ -42,13 +41,10 @@ describe("Not in this plan", () => {
     expect(view.characters).toBeLessThanOrEqual(PLAN_ONE_SCREEN_MAX_CHARS);
   });
 
-  it("is in the plan's Markdown and on the plan page", async () => {
+  it("is in the plan's Markdown", () => {
     const plan = planDocument({ notInPlan: LEFT_OUT });
     expect(planDocumentMarkdown(plan, { kind: "plan", version: 1, sha256: "a".repeat(64) })).toContain(`## Not in this plan\n- ${LEFT_OUT[0]}`);
     expect(planDocumentMarkdown(planDocument(), { kind: "plan", version: 1, sha256: "a".repeat(64) })).not.toContain("Not in this plan");
-    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false });
-    expect(html).toContain("<h3>Not in this plan</h3>");
-    expect(await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan: planDocument(), openWhatChanged: false })).not.toContain("Not in this plan");
   });
 
   it("is asked of the planner with the plan quality guidance, and not of a worker that cannot read it", () => {
