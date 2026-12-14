@@ -11,7 +11,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { FLAKY_RERUN_ARTIFACT, FLAKY_ON_RERUN_MAX, FlakyRerunFileSchema, isRerunnableTestId, type CheckEntry, type FlakyRerunFile, type ProjectCommand } from "@agentx/contracts";
-import { runChecks, type CheckRunners } from "./checks.js";
+import { runChecks, withCheckIds, type CheckRunners } from "./checks.js";
 import { readCheckTests } from "./check-tests.js";
 import { containedReportPath } from "./report-file.js";
 import { commandWithSelection } from "./selection.js";
@@ -125,7 +125,7 @@ async function rerunCheck(input: FlakyRerunInput, checkId: string, command: Proj
       const left = budgetMs - (now() - startedAt);
       if (input.signal.aborted || left < MIN_RERUN_START_MS) break;
       const wrote = Date.now();
-      const round = await runChecks({ source: "project", readiness: [rerun], projectBefore: ["passed"] }, input.runners, { budgetMs: left, signal: input.signal, now });
+      const round = await runChecks({ source: "project", readiness: [rerun], projectBefore: ["passed"] }, withCheckIds(input.runners, [checkId]), { budgetMs: left, signal: input.signal, now });
       if (round.stopped || input.signal.aborted) return undefined;
       // A rerun that timed out, ran out of budget or never ran shows nothing as fixed; one that wrote nothing fresh and readable does not either. And a rerun that did not EXIT 0 shows nothing as fixed even when its report says
       // passed (a coverage threshold, an afterAll hook or a crash fail the command without failing a test): its tests stay failing, so the check is not fully flaky.

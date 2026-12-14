@@ -19,7 +19,7 @@ import { classifyCheck, readFailingTestIds, type CheckEntry, type CheckOutcome, 
 import { declaredReportPaths } from "./check-report-paths.js";
 import { projectCheckKey } from "./check-history.js";
 import { readCheckTests } from "./check-tests.js";
-import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
+import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
 import { isWorkspaceUnsafe, type OriginalCode } from "./original-code.js";
 import { containedReportPath } from "./report-file.js";
 import { isFailingState, testStatesOf } from "./test-states.js";
@@ -187,7 +187,9 @@ export async function measureProjectBefore(input: {
     return command !== undefined && entry.before === "unknown" && FAILED(entry.after) && !measured.has(projectCheckKey(command)) ? [command] : [];
   });
   const unique = [...new Map(wanted.map((command) => [projectCheckKey(command), command])).values()];
-  if (unique.length > 0 && input.originalCode !== undefined) await measureOnOriginal(input, unique, root);
+  // Each rerun is named as the first check that runs the command (the clean round keeps its report under that id).
+  const idOf = (command: ProjectCommand): string => entries.find((entry) => { const own = commandOf(entry); return own !== undefined && projectCheckKey(own) === projectCheckKey(command); })?.id ?? "readiness:0";
+  if (unique.length > 0 && input.originalCode !== undefined) await measureOnOriginal(input, unique.map((command) => ({ command, id: idOf(command) })), root);
   return entries.map((entry) => {
     const command = commandOf(entry);
     const known = command === undefined || !FAILED(entry.after) ? undefined : measured.get(projectCheckKey(command));
@@ -196,17 +198,17 @@ export async function measureProjectBefore(input: {
 }
 
 /** Reruns the commands once on the original code, keeping the check reports the change's own run wrote. */
-async function measureOnOriginal(input: Parameters<typeof measureProjectBefore>[0], unique: readonly ProjectCommand[], root: string | undefined): Promise<void> {
+async function measureOnOriginal(input: Parameters<typeof measureProjectBefore>[0], unique: ReadonlyArray<{ command: ProjectCommand; id: string }>, root: string | undefined): Promise<void> {
   const original = input.originalCode!;
-  const saved = root === undefined ? [] : await saveReports(root, unique);
+  const saved = root === undefined ? [] : await saveReports(root, unique.map((entry) => entry.command));
   const allowed = input.budgetMs * PROJECT_BEFORE_BUDGET_SHARE;
   const started = Date.now();
   let unsafe = false;
   try {
     await original.run(async () => {
-      for (const command of unique) {
+      for (const { command, id } of unique) {
         const began = Date.now();
-        const round = await runChecks({ source: "project", readiness: [command], projectBefore: ["unknown"] }, input.runners, { budgetMs: Math.max(0, allowed - (began - started)), signal: input.signal });
+        const round = await runChecks({ source: "project", readiness: [command], projectBefore: ["unknown"] }, withCheckIds(input.runners, [id]), { budgetMs: Math.max(0, allowed - (began - started)), signal: input.signal });
         const entry = round.entries[0];
         if (entry === undefined || entry.after === "not_run" || entry.after === "unknown") continue;
         input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(input.runners.reportRoot?.() ?? root, command, began) : undefined, signature: failureSignatureOf(entry.output), otherLines: otherFailureLinesOf(entry.output), outputRead: readFailingTestIds(entry.output) });

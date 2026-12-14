@@ -149,12 +149,14 @@ describe("a real node --test run on the original code", () => {
     expect(failureVerdict("TypeError: twice is not a function", await absentOnBase(added, ["TypeError: twice is not a function"], [repository]))).toEqual({ verdict: "proves_change", reason: "new_code_missing_on_old" });
   });
 
-  it("a new test that needs a package that is not installed is a load failure: some other cause proves nothing", async () => {
+  // P3 (rules 3): a load failure on the original code is read against the control run, not the text. The original code's own tests pass, so the new test's failure there is the change's ("fails without the change", still subject
+  // to the review). A package that only the change's build files bring in is the build-file guard's (fails-without-change tests); here no build file changed.
+  it("a new test that needs a package that is not installed: read against the control run, not the text", async () => {
     const proof = await proofOf({
       source: `${GREET}module.exports = { greet, extra: 1 };\n`,
       test: TEST('const { greet } = require("../src");\nconst missing = require("a-package-nobody-installed");', 'test("uses it", () => { missing(); });\n'),
     });
-    expect(proof.items).toEqual([expect.objectContaining({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" })]);
+    expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change", reason: "needs_change_to_load" })]);
   });
 });
 

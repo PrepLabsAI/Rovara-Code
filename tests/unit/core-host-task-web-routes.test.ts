@@ -3,10 +3,11 @@
 //     for the task's owner or a People co-owner (DEC 254zzz73: no step-up); anyone else is refused and nothing is written.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { ON_THE_WEBSITE_MESSAGE, WorkflowSnapshotSchema, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectDefinition, type WorkflowSnapshot } from "@agentx/contracts";
+import { ON_THE_WEBSITE_MESSAGE, SECURITY_ACCEPT_WORDS, WorkflowSnapshotSchema, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectDefinition, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
+import { overridesOf } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../../packages/broker/src/core/task-flow/security-accept.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
@@ -74,6 +75,8 @@ async function blockOnSecurity(world: FakeWorld, taskId: string): Promise<number
 }
 
 const acceptSecurity = (expectedRevision: number) => ({ requestId: randomUUID(), expectedRevision, candidateDigest: code.digest, resolutions: [{ findingId: tokenId, action: "ACCEPT", note: "Only a test token." }] });
+const TICK = { securityAck: "accept_risk" };
+const withTick = (body: ReturnType<typeof acceptSecurity>) => ({ ...body, ...TICK });
 const PAGE = (taskId: string) => `/v1/app/tasks/${taskId}/review-findings`;
 
 describe("DEC 254zzz39 (6): the task owner accepts a SECURITY finding on the web page", () => {
@@ -85,7 +88,7 @@ describe("DEC 254zzz39 (6): the task owner accepts a SECURITY finding on the web
     const token = await routes.route(post(`/v1/dev/tasks/${taskId}/workflow/review-findings`, acceptSecurity(revision)), page);
     expect(token?.statusCode).toBe(403);
     expect(errorOf(token)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE, reason: "security_accept_on_page" });
-    const accepted = await routes.route(post(PAGE(taskId), acceptSecurity(revision)), page);
+    const accepted = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), page);
     expect(accepted?.statusCode).toBe(200);
     const view = JSON.parse(accepted!.body) as { task: { taskId: string; workflow?: { revision: number; stage: string } } };
     expect(view.task.taskId).toBe(taskId);
@@ -120,6 +123,107 @@ describe("DEC 254zzz39 (6): the task owner accepts a SECURITY finding on the web
     expect(errorOf(await laptopRule.routes.route(post(PAGE(laptopRule.taskId), acceptSecurity(1)), { ...laptopRule.own, webApp: true })).message).toBe(NOT_ON_THE_CORE_YET);
     const wired = await started();
     expect(await wired.routes.route(get(PAGE(wired.taskId)), { ...wired.own, ...page })).toBeUndefined();
+  });
+});
+
+describe("ONE DOOR (owner decision 12-13): the page route holds the same rules as the action door's findings.resolve", () => {
+  const stateOf = async (world: FakeWorld, taskId: string) => JSON.stringify(await world.store.get(taskKey(taskId)));
+
+  it("refuses a security accept without the tick, or with a wrong one, and writes nothing", async () => {
+    const { world, routes, own, taskId } = await started();
+    const revision = await blockOnSecurity(world, taskId);
+    const before = await stateOf(world, taskId);
+    const page: DeployedCaller = { ...own, webApp: true };
+    for (const body of [acceptSecurity(revision), { ...acceptSecurity(revision), securityAck: "yes" }, { ...acceptSecurity(revision), securityAck: true }]) {
+      const answer = await routes.route(post(PAGE(taskId), body), page);
+      expect({ status: answer?.statusCode, ...errorOf(answer) }).toMatchObject({ status: 400, code: "TASK_ACTION_NEEDS_INPUT", message: SECURITY_ACCEPT_WORDS.needsTick, reason: "needs_input", writes: "none" });
+    }
+    expect(await stateOf(world, taskId)).toBe(before);
+  });
+
+  it("refuses one reason for every finding: a body with a single shared reason, or an accept with no reason of its own, writes nothing", async () => {
+    const { world, routes, own, taskId } = await started();
+    const revision = await blockOnSecurity(world, taskId);
+    const before = await stateOf(world, taskId);
+    const page: DeployedCaller = { ...own, webApp: true };
+    const base = acceptSecurity(revision);
+    const shared = await routes.route(post(PAGE(taskId), { ...base, ...TICK, reason: "Known.", resolutions: [{ findingId: tokenId, action: "ACCEPT" }] }), page);
+    expect(shared?.statusCode).toBe(400);
+    const sharedOnly = await routes.route(post(PAGE(taskId), { ...base, ...TICK, reason: "Known." }), page);
+    expect(sharedOnly?.statusCode).toBe(400);
+    const blank = await routes.route(post(PAGE(taskId), { ...base, ...TICK, resolutions: [{ findingId: tokenId, action: "ACCEPT", note: "   " }] }), page);
+    expect(blank?.statusCode).toBe(400);
+    expect(await stateOf(world, taskId)).toBe(before);
+  });
+
+  it("refuses a person who is not the task's owner or a co-owner, with the tick and a reason, from the web app", async () => {
+    const { world, routes, remember, taskId } = await started();
+    const revision = await blockOnSecurity(world, taskId);
+    const before = await stateOf(world, taskId);
+    const admin: DeployedCaller = { ...remember(FAKE_COMPANY, "admin", "person-admin-000000000004"), webApp: true };
+    const answer = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), admin);
+    // A company admin who is not on the task's People list is refused before the body is read (the task is not theirs to see here), whatever the form carries.
+    expect([403, 404]).toContain(answer?.statusCode);
+    expect(["FORBIDDEN", "TASK_NOT_FOUND"]).toContain(errorOf(answer).code);
+    const stranger: DeployedCaller = { ...remember(OTHER), webApp: true };
+    expect(errorOf(await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), stranger)).code).toBe("TASK_NOT_FOUND");
+    expect(await stateOf(world, taskId)).toBe(before);
+  });
+
+  it("refuses a client that is not the web app even with the full form, and the web app's client carrying a script token, as the door does", async () => {
+    const { world, routes, own, taskId } = await started();
+    const revision = await blockOnSecurity(world, taskId);
+    const before = await stateOf(world, taskId);
+    const answer = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), own);
+    expect(answer?.statusCode).toBe(403);
+    expect(errorOf(answer)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE, reason: "security_accept_on_page" });
+    // A script token never reaches the move here, even beside the web app's client mark (the host's script-token gate answers first).
+    const script = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), { ...own, webApp: true, scriptToken: { tokenId: "script-token-1" } });
+    expect([403, 404]).toContain(script?.statusCode);
+    expect(await stateOf(world, taskId)).toBe(before);
+  });
+
+  it("judges the rules on the revision the move commits at: a newer round read between the route's read and the move's is refused as out of date, never accepted without the tick", async () => {
+    const { world, routes, own, taskId } = await started();
+    const older = await world.store.get(taskKey(taskId));
+    const revision = await blockOnSecurity(world, taskId);
+    // The route's own read sees the task before the security review blocked it (no security finding open); the move's read, a moment later, sees the block.
+    const real = world.store.get.bind(world.store);
+    let stale = true;
+    const spy = vi.spyOn(world.store, "get").mockImplementation(async (key) => {
+      if (stale && JSON.stringify(key) === JSON.stringify(taskKey(taskId))) { stale = false; return older; }
+      return await real(key);
+    });
+    const answer = await routes.route(post(PAGE(taskId), acceptSecurity(revision)), { ...own, webApp: true });
+    spy.mockRestore();
+    expect(stale, "the route read the task").toBe(false);
+    expect({ status: answer?.statusCode, code: errorOf(answer).code }).toEqual({ status: 409, code: "CHANGE_STALE" });
+    const stored = (await world.store.get(taskKey(taskId))) as unknown as { workflow: WorkflowSnapshot };
+    expect(stored.workflow.acceptedFindings ?? []).toEqual([]);
+  });
+
+  it("refuses a stale revision or digest with the full form, and a Fix needs no tick", async () => {
+    const { world, routes, own, taskId } = await started();
+    const revision = await blockOnSecurity(world, taskId);
+    const page: DeployedCaller = { ...own, webApp: true };
+    const stale = await routes.route(post(PAGE(taskId), withTick({ ...acceptSecurity(revision), expectedRevision: revision + 1 })), page);
+    expect(errorOf(stale).code).toBe("CHANGE_STALE");
+    const otherCode = await routes.route(post(PAGE(taskId), withTick({ ...acceptSecurity(revision), candidateDigest: "e".repeat(64) })), page);
+    expect(errorOf(otherCode).code).toBe("CHANGE_STALE");
+    const fix = await routes.route(post(PAGE(taskId), { ...acceptSecurity(revision), resolutions: [{ findingId: tokenId, action: "FIX", note: "" }] }), page);
+    expect(fix?.statusCode, fix?.body).toBe(200);
+  });
+
+  it("accepts with the full form: the tick and the finding's own reason are recorded the same override rows the door writes", async () => {
+    const { world, routes, own, taskId } = await started();
+    const revision = await blockOnSecurity(world, taskId);
+    const answer = await routes.route(post(PAGE(taskId), withTick(acceptSecurity(revision))), { ...own, webApp: true });
+    expect(answer?.statusCode, answer?.body).toBe(200);
+    const stored = (await world.store.get(taskKey(taskId))) as unknown as { workflow: WorkflowSnapshot };
+    expect(stored.workflow.acceptedFindings?.map((finding) => `${finding.role}:${finding.reason}`)).toEqual(["SECURITY:Only a test token."]);
+    const rows = await overridesOf(world.store, taskId);
+    expect(rows.map((row) => row.kind)).toEqual(["security_finding_accept"]);
+    expect(rows[0]).toMatchObject({ reason: "Only a test token.", candidateDigest: code.digest, revision });
   });
 });
 

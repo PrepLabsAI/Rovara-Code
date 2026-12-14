@@ -11,7 +11,10 @@ import { PARSER, TASK_ID, TOKEN, accessWithoutOwners, blockedReview, code, codin
 const both = () => blockedReview({}, [report("CRITIC", "FINDINGS", [PARSER]), report("SECURITY", "FINDINGS", [TOKEN])]);
 const binding = { revision: 6, digest: code.digest };
 const envOf = (world: Seeded): ActionEnv => ({ deps: world.h.deps, options: {} });
-const chatEnvOf = (world: Seeded): ActionEnv => ({ ...envOf(world), chat: true });
+const TASK_PAGE = "https://app.example/tasks/the-task";
+const ON_PAGE = "A security finding is accepted on the Rovara task page.";
+const withLink = (env: ActionEnv): ActionEnv => ({ ...env, taskUrl: () => TASK_PAGE });
+const chatEnvOf = (world: Seeded): ActionEnv => withLink({ ...envOf(world), chat: true });
 const webCaller = (world: Seeded): ActionCaller => ({ ...world.h.owner, companyRole: undefined, webApp: true });
 const plainCaller = (world: Seeded): ActionCaller => ({ ...world.h.owner, companyRole: undefined });
 const SECURITY_REASON = "Test token only; rotated before launch.";
@@ -71,14 +74,22 @@ describe("K1: a security finding is accepted from the web page", () => {
     const digest = (await described(world, plainCaller(world), values, chatEnvOf(world))).confirmDigest;
     for (const via of ["slack", "linear"]) {
       const out = refused(await performRegistryAction(chatEnvOf(world), plainCaller(world), pressOf(via, values, digest)));
-      expect(out).toMatchObject({ reason: "needs_web", code: "TASK_ACTION_NEEDS_WEB", writes: "none", said: "Security findings can be accepted only on the task page." });
+      expect(out).toMatchObject({ reason: "needs_web", code: "TASK_ACTION_NEEDS_WEB", writes: "none", said: `${ON_PAGE} Open task: ${TASK_PAGE}` });
     }
     // The door's surface name alone is not enough: a token of another client (not the web app) is refused the same way.
-    const tool = refused(await performRegistryAction(envOf(world), plainCaller(world), pressOf("page", values, digest)));
-    expect(tool).toMatchObject({ reason: "needs_web", writes: "none", said: "Security findings can be accepted only on the task page." });
+    const tool = refused(await performRegistryAction(withLink(envOf(world)), plainCaller(world), pressOf("page", values, digest)));
+    expect(tool).toMatchObject({ reason: "needs_web", writes: "none", said: `${ON_PAGE} Open task: ${TASK_PAGE}` });
     // And a web client claim without the page surface (a chat press) is refused too.
     expect(refused(await performRegistryAction(chatEnvOf(world), webCaller(world), pressOf("slack", values, digest)))).toMatchObject({ reason: "needs_web", writes: "none" });
     expect(await stateOf(world.h)).toEqual(before);
+  });
+
+  it("says the design's words alone where the surface has no link to the task, and the link after them where it has one", async () => {
+    const world = await seed({ workflow: both() });
+    const values = acceptSecurity({ security_ack: TICK });
+    const digest = (await described(world, plainCaller(world), values, chatEnvOf(world))).confirmDigest;
+    expect(refused(await performRegistryAction(chatEnvOf(world), plainCaller(world), pressOf("linear", values, digest)))).toMatchObject({ reason: "needs_web", said: `${ON_PAGE} Open task: ${TASK_PAGE}` });
+    expect(refused(await performRegistryAction({ ...envOf(world), chat: true }, plainCaller(world), pressOf("linear", values, digest)))).toMatchObject({ reason: "needs_web", said: ON_PAGE });
   });
 
   it("leaves non-security findings as they were: the code review's accept needs no tick, and Fix on a security finding works from Slack", async () => {

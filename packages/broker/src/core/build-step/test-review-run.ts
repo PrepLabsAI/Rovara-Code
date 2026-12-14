@@ -47,8 +47,11 @@ const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_
 export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || FINAL_FAILURES.has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
 
 type KeptRules = NonNullable<ProofContext["testRules"]>;
-/** What the row keeps: the rules the table reads, and how many times each requirement's review was asked (a row without the count was asked once). */
-interface KeptRow { rules: KeptRules; attempts: Record<string, number> }
+/**
+ * What the row keeps: the rules the table reads, and how many times each requirement's review was asked (a row without the count was asked once). `stale`: the row was kept under an older proof rules version than the proof it is read for
+ * (ONE-PROOF-PATH P3, INTENT I-2c): its reviews judged another measurement, so none of them is read (the requirement reads "being reviewed") and every one is asked again; the first new answer clears the row (`keepReview`).
+ */
+interface KeptRow { rules: KeptRules; attempts: Record<string, number>; stale?: true }
 /** Whether the review kept for this requirement is settled: kept, and a review that ran, a paid failure, or one asked the most times. A requirement with no kept review is not settled. */
 const isSettledIn = (kept: KeptRow, claimId: string): boolean => { const outcome = kept.rules.reviews[claimId]; return outcome !== undefined && reviewIsSettled(outcome, kept.attempts[claimId] ?? 1); };
 /** Whether anything kept for this code is still owed another ask. */
@@ -84,8 +87,16 @@ const outcomeOf = (value: unknown): TestReviewOutcome | undefined => {
   return undefined;
 };
 
-/** The row kept for this code, read back whole or not at all (a row that does not read is no row: the requirement then reads "nobody has reviewed Rovara's test yet"). Never throws. */
-async function readKeptRow(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<KeptRow | undefined> {
+/** The proof rules version a row was kept under (a row with none is older than every stamped proof). */
+const rulesOfRow = (row: Record<string, unknown>): number => (typeof row["proofRules"] === "number" ? row["proofRules"] : 0);
+/** The rules version a proof was measured under, or undefined when it has none or does not read (then no kept review is stale for it: the reading it always had). */
+export const proofRulesOf = (testProof: unknown): number | undefined => { const parsed = TestProofSchema.safeParse(testProof); return parsed.success ? parsed.data.proofRules : undefined; };
+
+/**
+ * The row kept for this code, read back whole or not at all (a row that does not read is no row: the requirement then reads "nobody has reviewed Rovara's test yet"). Never throws. `proofRules`: the version of the proof the row is read
+ * for; a row kept under an older one is `stale` (see `KeptRow`).
+ */
+async function readKeptRow(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string, proofRules?: number): Promise<KeptRow | undefined> {
   try {
     const row = await deps.store.get(testReviewsKey(workspace, candidateDigest));
     if (row === undefined || row["candidateDigest"] !== candidateDigest || row["reviews"] === null || typeof row["reviews"] !== "object" || !Array.isArray(row["testSources"])) return undefined;
@@ -103,6 +114,7 @@ async function readKeptRow(deps: Pick<TaskFlowDeps, "store">, workspace: Documen
       const source = entry as { path?: unknown; source?: unknown };
       return typeof source.path === "string" && typeof source.source === "string" ? [{ path: source.path, source: source.source }] : [];
     });
+    if (proofRules !== undefined && rulesOfRow(row) < proofRules) return { rules: { reviews: {}, testSources }, attempts: {}, stale: true };
     return { rules: { reviews, testSources }, attempts };
   } catch {
     return undefined;
@@ -111,13 +123,15 @@ async function readKeptRow(deps: Pick<TaskFlowDeps, "store">, workspace: Documen
 
 /** Whether the reviews of this code are kept and settled (`settled`: none is owed another ask), kept with one still owed (`unsettled`), or not kept at all (`none`). Never throws. */
 export async function testReviewsState(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<"settled" | "unsettled" | "none"> {
-  const kept = await readKeptRow(deps, workspace, candidateDigest);
+  // A row kept under an older rules version than this code's may be stale for the proof the sweep holds: "unsettled", so the sweep reads the proof and asks again when it is (bounded by its own count of tries).
+  const kept = await readKeptRow(deps, workspace, candidateDigest, PROOF_RULES_VERSION);
+  if (kept?.stale === true) return "unsettled";
   return kept === undefined ? "none" : hasUnsettled(kept) ? "unsettled" : "settled";
 }
 
 /** The reviews kept for this code, read back whole or not at all. Never throws. */
-export async function readKeptTestRules(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<KeptRules | undefined> {
-  return (await readKeptRow(deps, workspace, candidateDigest))?.rules;
+export async function readKeptTestRules(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string, proofRules?: number): Promise<KeptRules | undefined> {
+  return (await readKeptRow(deps, workspace, candidateDigest, proofRules))?.rules;
 }
 
 /** The proof context with the rules live for this code (the kept reviews and test text). With none kept it is unchanged: a stamped proof is then read with nothing reviewed by the table itself (fail closed), an unstamped one as it always was. */
@@ -135,7 +149,7 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     const measured = await withKeptTestProof(deps, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
     // EMULATOR 1213: the test services of the run that checked this code (the review is told which ones Rovara provides; the pull request names them).
     const served = await withKeptTestServices({ store: deps.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
-    return withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest));
+    return withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof)));
   } catch {
     return proof;
   }
@@ -325,13 +339,13 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
   const token = await claimReview(deps, claim, task.taskId);
   if (token === undefined) return "lost";
   try {
-    const fresh = await readKeptRow(deps, workspace, digest);
+    const fresh = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof));
     if (fresh !== undefined && isSettledIn(fresh, key)) return "settled";
     const requirement = owedReview.texts.map((text) => `- ${text}`).join("\n").slice(0, REQUIREMENTS_MAX_CHARS);
     // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such: every requirement the test covers says why in words, and the task never waits on it. A test review is never made unmetered.
     const outcome: TestReviewOutcome = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
       : await reviewRovaraTest({ call, model: checking, requirement, testDiff, codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.keeps, owedReview.plannedToFail, owedReview.linked), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
-    await keepReview(deps, workspace, digest, { key, outcome, attempts: (fresh?.attempts[key] ?? 0) + 1, testSources: input.testSources });
+    await keepReview(deps, workspace, digest, { key, outcome, attempts: (fresh?.attempts[key] ?? 0) + 1, testSources: input.testSources, ...(fresh?.stale === true ? { stale: true } : {}) });
     return "asked";
   } finally {
     await releaseClaim(deps, claim, token);
@@ -348,14 +362,25 @@ async function ensureRow(deps: TaskFlowDeps, workspace: DocumentKey, digest: str
   if (!created.applied) await deps.store.update({ key, ops: [change.setIfAbsent("attempts", {})], condition: when.present() });
 }
 
-/** Writes one review into the row for this code by its own key (and its attempts), leaving every other kept review as it is. */
-async function keepReview(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { key: string; outcome: TestReviewOutcome; attempts: number; testSources: ChangedTestSource[] }): Promise<void> {
+/**
+ * Writes one review into the row for this code by its own key (and its attempts), leaving every other kept review as it is. A `stale` row (kept under older rules) is cleared first, only while it is still older than these rules, so no
+ * review of the older measurement is read under the new stamp; another asker's newer answer is never cleared.
+ */
+async function keepReview(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { key: string; outcome: TestReviewOutcome; attempts: number; testSources: ChangedTestSource[]; stale?: true }): Promise<void> {
   await ensureRow(deps, workspace, digest, input.testSources);
+  if (input.stale === true) await clearStaleRow(deps, workspace, digest);
   await deps.store.update({
     key: testReviewsKey(workspace, digest),
     ops: [change.set(["reviews", input.key], json(input.outcome)), change.set(["attempts", input.key], input.attempts), change.set("testSources", json(input.testSources)), change.set("proofRules", PROOF_RULES_VERSION), change.set("reviewedAt", (deps.now?.() ?? new Date()).toISOString())],
     condition: when.present(),
   });
+}
+
+/** Clears a row kept under older proof rules (its reviews and their counts), stamped with these rules; a row already at these rules (another asker cleared it and wrote) is left as it is. */
+async function clearStaleRow(deps: TaskFlowDeps, workspace: DocumentKey, digest: string): Promise<void> {
+  const key = testReviewsKey(workspace, digest);
+  const ops = [change.set("reviews", {}), change.set("attempts", {}), change.set("proofRules", PROOF_RULES_VERSION)];
+  await deps.store.update({ key, ops, condition: when.and(when.present(), when.or(when.lt("proofRules", PROOF_RULES_VERSION), when.notExists("proofRules"))) });
 }
 
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
@@ -364,8 +389,8 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
   if (proof === undefined || digest === undefined || proof.plan === undefined) return "not_applicable";
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
-    const kept = await readKeptRow(deps, location.workspaceKey, digest);
-    if (kept !== undefined && !hasUnsettled(kept)) return "already";
+    const kept = await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(proof.testProof));
+    if (kept !== undefined && kept.stale !== true && !hasUnsettled(kept)) return "already";
     const testSources = testSourcesOf(input.files);
     const live: KeptRules = { reviews: {}, testSources };
     const parts = proofParts(workflow, withTestRules(proof, live), read);

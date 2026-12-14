@@ -6,7 +6,7 @@
 // survivable is failing to put the agent's files back (AgentFilesRestoreError), which is rethrown exactly as TESTPROOF rethrows it. The run is bounded by what is left of the check round's budget.
 import { lstat, unlink, writeFile } from "node:fs/promises";
 import type { ProjectCommand } from "@agentx/contracts";
-import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
+import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 import { containedReportPath, readContainedReport } from "./report-file.js";
 import { SARIF_REPORT_MAX_BYTES } from "./sarif.js";
@@ -67,7 +67,7 @@ export async function runBaselineScans(scans: readonly BaselineScan[], run: Base
       // A file the candidate's run left is removed first, so one the baseline run did not write is never read as its result.
       if (run.runners.reportRoot === undefined) for (const scan of scans) await unlink(scan.path).catch(() => undefined);
       const startedAt = now();
-      const round = await runChecks(subPlan, run.runners, { budgetMs: Math.max(0, Math.min(run.capMs ?? BASELINE_CAP_MS, run.budgetMs)), signal: run.signal });
+      const round = await runChecks(subPlan, withCheckIds(run.runners, scans.map((scan) => `readiness:${String(scan.index)}`)), { budgetMs: Math.max(0, Math.min(run.capMs ?? BASELINE_CAP_MS, run.budgetMs)), signal: run.signal });
       for (const [position, scan] of scans.entries()) {
         const entry = round.entries[position];
         // A scanner that found something usually exits non-zero: a finished run is a run, whatever its code. One that timed out, was stopped or never ran has no baseline.

@@ -412,6 +412,8 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
 
   // P2: what each runner said, one row for the first run of a check on a side (a later run of the same check is a rerun, not the check's result).
   let currentCheck: string | undefined;
+  // P3: the report of the most recent project command, for the caller that reads it per command (TESTPROOF's runs on the original code).
+  let lastReport: CommandRun["report"] | undefined;
   const reportLog: CommandRun[] = [];
   const recordReport = (checkId: string, side: CommandRunSide, exitCode: number | null, report: CommandRun["report"]): void => {
     if (reportLog.length >= COMMAND_RUNS_MAX || reportLog.some((row) => row.checkId === checkId && row.side === side)) return;
@@ -431,7 +433,9 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     async sandboxName() { refuseWhenSealed(); return (await sideFor()).sandbox.name; },
     /** The check the next command belongs to (the pack names a report by it). */
     beginCheck(checkId) { currentCheck = checkId; },
+    lastReport: () => lastReport,
     async runProjectCommand(command, signal, session) {
+      lastReport = undefined;
       refuseWhenSealed();
       const side = await sideFor();
       // The id belongs to this one command: a command run later without `beginCheck` (a rerun) is not attributed to it.
@@ -441,6 +445,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
         if (side.reports === undefined) return side.runners.runProjectCommand(command, signal, session);
         // P2: the project's own test runner is asked for a structured report (never a different result: `runner-reports.ts`).
         const reported = await runWithReport({ command, folders: side.reports, run: (made) => side.runners.runProjectCommand(made, signal, session) });
+        lastReport = reported.report;
         if (reported.report !== undefined && checkId !== undefined) recordReport(checkId, side.kind, reported.result.exitCode, reported.report);
         return reported.result;
       });
@@ -459,7 +464,8 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
           const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));
           return [repository.repositoryId, named?.commit ?? repository.baseCommit ?? repository.candidateCommit] as const;
         }));
-        const baseBuild = buildSide("base", repositories.some((entry) => (entry.overlay?.length ?? 0) > 0) ? "base_with_new_tests" : "base_control", commits, async (made) => {
+        const kind: CommandRunSide = repositories.some((entry) => entry.withHeadBuild === true) ? "base_with_head_build" : repositories.some((entry) => (entry.overlay?.length ?? 0) > 0) ? "base_with_new_tests" : "base_control";
+        const baseBuild = buildSide("base", kind, commits, async (made) => {
           const from = await pristineCandidate();
           for (const repository of options.repositories) {
             const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));

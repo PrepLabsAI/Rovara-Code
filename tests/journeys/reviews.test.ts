@@ -141,7 +141,11 @@ describe("journey 14: reviews in depth", () => {
     const untouched = await flowOf(world, taskId);
     expect({ revision: untouched.revision, accepted: untouched.acceptedFindings ?? [], state: untouched.state }, "nothing was written").toEqual({ revision: flow.revision, accepted: [], state: "BLOCKED" });
     // The task page's own route accepts it, with the owner's reason (dev-routes.ts:738-741, via "page"); the draft pull request is due.
-    const viaPage = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, answers(flow, "ACCEPT", "Known."));
+    // ONE DOOR: the page's own route holds the door's rules, so without the tick it is refused and nothing is written.
+    const noTick = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, answers(flow, "ACCEPT", "Known."));
+    expect({ status: noTick.status, code: (noTick.body.error as { code?: string } | undefined)?.code }, "no tick").toEqual({ status: 400, code: "TASK_ACTION_NEEDS_INPUT" });
+    expect((await flowOf(world, taskId)).acceptedFindings ?? [], "nothing was written").toEqual([]);
+    const viaPage = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, { ...answers(flow, "ACCEPT", "Known."), securityAck: "accept_risk" });
     expect(viaPage.status, JSON.stringify(viaPage.body).slice(0, 300)).toBe(200);
     const accepted = await flowOf(world, taskId);
     expect({ stage: accepted.stage, state: accepted.state, last: sources(accepted).at(-1), reasons: (accepted.acceptedFindings ?? []).map((entry) => `${entry.role}:${entry.reason}`) }, "accepted by the owner on the page").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/TASK_OWNER", reasons: ["SECURITY:Known."] });
@@ -182,7 +186,7 @@ describe("journey 14: reviews in depth", () => {
     const toolAsked = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" } });
     expect(toolAsked.status, JSON.stringify(toolAsked.body).slice(0, 400)).toBe(200);
     const tool = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" }, confirmed: true, confirmDigest: toolAsked.body.confirmDigest });
-    expect({ status: tool.status, code: (tool.body.error as { code?: string } | undefined)?.code, said: JSON.stringify(tool.body).includes("Security findings can be accepted only on the task page.") }).toEqual({ status: 403, code: "TASK_ACTION_NEEDS_WEB", said: true });
+    expect({ status: tool.status, code: (tool.body.error as { code?: string } | undefined)?.code, said: JSON.stringify(tool.body).includes("A security finding is accepted on the Rovara task page.") }).toEqual({ status: 403, code: "TASK_ACTION_NEEDS_WEB", said: true });
     expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
     // With the tick (the page's own client): accepted, the draft pull request is due, and the view's overrides say who and why.
     const done = await world.maya("POST", door, { requestId, values: { ...values, security_ack: "accept_risk" }, confirmed: true, confirmDigest: asked.body.confirmDigest });

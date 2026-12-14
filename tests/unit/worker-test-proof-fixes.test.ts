@@ -43,9 +43,10 @@ describe("TESTPROOF review fixes", () => {
     const made = await repository({ "src/bug.ts": SOURCE_1, ".gitignore": "report.json\n" }, fixed);
     await writeFile(join(made.directory, "report.json"), ALL_PASSED_REPORT(made.directory));
     const base = fakeTestRunner(made.directory);
-    // The old run fails and, unlike the new one, writes no report.
+    // The old run fails and, unlike the new one, writes no report. P3 (rules 3): the new test did not run there, and the control run (the original code's own tests) passed, so the test needs the change to load; never the stale
+    // report's "passed" (does_not_prove).
     const proof = await runTestProof(options(made, { plan: planOf(REPORT_COMMAND), runners: base }));
-    expect(proof.items).toEqual([expect.objectContaining({ granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" })]);
+    expect(proof.items).toEqual([expect.objectContaining({ granularity: "test", verdict: "proves_change", reason: "needs_change_to_load" })]);
     // The candidate's report is back as the new run left it.
     expect(await readFile(join(made.directory, "report.json"), "utf8")).toBe(ALL_PASSED_REPORT(made.directory));
   });
