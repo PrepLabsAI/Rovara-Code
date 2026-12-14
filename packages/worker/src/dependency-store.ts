@@ -106,7 +106,8 @@ export const POETRY_INSTALL_SCRIPT = [
 const RECIPES: readonly Recipe[] = [
   { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages", steering: [".npmrc"],
     prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
-    install: () => [{ executable: "npm", args: ["ci", "--offline", "--no-audit", "--no-fund"] }] },
+    // `npm ci` refuses a repository with no lockfile (EUSAGE), so an unpinned round installs from the manifest and the prefetched cache (`npm install --offline`).
+    install: (pinned) => [{ executable: "npm", args: pinned ? ["ci", "--offline", "--no-audit", "--no-fund"] : ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"] }] },
   { ecosystem: "yarn1", lockfiles: ["yarn.lock"], manifests: ["package.json"], data: ["yarn1"], words: "yarn packages", steering: [".npmrc", ".yarnrc"],
     prefetch: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }],
     install: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }] },
@@ -488,7 +489,7 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
       await utimes(join(found, DEPENDENCY_MARKER), now, now).catch(() => undefined);
       return { ok: true, hit: true };
     }
-    options.progress?.(`Rovara has not installed these ${plan.words} for ${plan.repoPath === "." ? "this project" : plan.repoPath} before, so it is installing them now from ${plan.pinned ? plan.files.find((file) => file.path !== "package.json")?.path ?? "the lockfile" : "the manifest"} in a clean container. A first install can take several minutes; later rounds reuse it.`);
+    options.progress?.(`Rovara has not installed these ${plan.words} for ${plan.repoPath === "." ? "this project" : plan.repoPath} before, so it is installing them now from ${plan.pinned ? plan.lockfile ?? "the lockfile" : "the manifest"} in a clean container. A first install can take several minutes; later rounds reuse it.`);
     const prefetched = await prefetch.run(plan, options.signal);
     if (!prefetched.ok) return prefetched;
     const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());

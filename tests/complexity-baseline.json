@@ -218,7 +218,7 @@
     "packages/broker/src/core/intake/wiring.ts": 13,
     "packages/broker/src/core/merge/change-tier-read.ts": 118,
     "packages/broker/src/core/merge/code-owners.ts": 37,
-    "packages/broker/src/core/merge/merge-tracking.ts": 277,
+    "packages/broker/src/core/merge/merge-tracking.ts": 276,
     "packages/broker/src/core/merge/merge.ts": 124,
     "packages/broker/src/core/merge/merged.ts": 36,
     "packages/broker/src/core/merge/summary-check.ts": 14,

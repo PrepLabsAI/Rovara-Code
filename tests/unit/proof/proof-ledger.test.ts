@@ -280,6 +280,26 @@ describe("the facts each of today's two paths hands the pack", () => {
     expect(codingRunFacts({ candidate: undefined, checks: { status: "verified", checks: entries }, stopped: false, browserOutcome: undefined, pageCheckIds: undefined })).toBeUndefined();
   });
 
+  it("a coding run keeps why its clean re-run did not give the comparison in round.cleanRerunNote (bounded, strict schema); it changes no row and never `clean`", () => {
+    const candidate = [{ repositoryId: "demo", commitSha: "a".repeat(40), treeSha: "b".repeat(40) }] as never;
+    const note = "Rovara could not compare the new tests with the original code on a clean copy (the check \"npm run test\" did not pass on a clean copy (it did not run: the offline npm install failed)), so it compared them in the agent's own workspace.";
+    const withNote = codingRunFacts({ candidate, checks: { status: "verified", checks: entries }, stopped: false, browserOutcome: { saved: true }, pageCheckIds: ["pc1"], cleanRerunNote: note });
+    const without = codingRunFacts({ candidate, checks: { status: "verified", checks: entries }, stopped: false, browserOutcome: { saved: true }, pageCheckIds: ["pc1"] });
+    const pack = buildProofPackV3(withNote!);
+    expect(pack.round).toEqual({ clean: null, cleanRerunNote: note });
+    expect(ProofPackV3Schema.safeParse(pack).success).toBe(true);
+    expect(buildProofPackV3(without!).round).toEqual({ clean: null });
+    expect(pack.ledger).toEqual(buildProofPackV3(without!).ledger);
+    // Too long a note is cut to what the schema allows, never refused.
+    const long = buildProofPackV3(codingRunFacts({ candidate, checks: { status: "verified", checks: entries }, stopped: false, browserOutcome: { saved: true }, pageCheckIds: [], cleanRerunNote: "x".repeat(2000) })!);
+    expect(long.round.cleanRerunNote).toHaveLength(600);
+    expect(ProofPackV3Schema.safeParse(long).success).toBe(true);
+    // The broker's reader reads the same pack and takes `clean` only.
+    const read = readProofPack(JSON.stringify(pack), pack.bound.headDigest);
+    expect(read).toBeDefined();
+    expect(read?.roundClean).toBeUndefined();
+  });
+
   it("saves nothing for no facts", async () => {
     const saved: unknown[] = [];
     await saveProofPackV3(undefined, { sink: async (artifact) => { saved.push(artifact); }, progress: async () => undefined });

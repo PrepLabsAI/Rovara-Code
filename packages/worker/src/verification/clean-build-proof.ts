@@ -30,8 +30,11 @@ export type CleanRoundMaker = (candidate: readonly CandidateRepositoryIdentity[]
 
 export type CleanBuildOutcome =
   | { kind: "proof"; proof: TestProof; notes: string[] }
-  /** The comparison goes on in the agent's sandbox. `reason` is undefined when there was nothing to run again (nothing to say). */
-  | { kind: "fallback"; reason: string | undefined }
+  /**
+   * The comparison goes on in the agent's sandbox. `reason` is undefined when there was nothing to run again (nothing to say). `notes` are the round's own notes (what its install came from, and so on), when a round was made: they are kept
+   * with the reason so the timeline and the proof record say WHY the clean re-run did not run (redacted, one line each, bounded).
+   */
+  | { kind: "fallback"; reason: string | undefined; notes?: string[] }
   /** A check failed on the clean copy (`failedOnCleanCopy`) and the clean comparison did not finish: no comparison at all, never the agent's sandbox (which could prove what the clean copy did not pass). */
   | { kind: "no_comparison"; reason: string };
 
@@ -54,9 +57,25 @@ export interface CleanBuildProofInput {
 }
 
 /** One reason, as words for the timeline: redacted, one line, cut. */
-const oneLine = (text: string): string => redactText(text).replace(/\s+/gu, " ").trim().replace(/[.;]+$/u, "").slice(0, 220);
+const oneLine = (text: string, max = 220): string => redactText(text).replace(/\s+/gu, " ").trim().replace(/[.;]+$/u, "").slice(0, max);
 
-const fallback = (reason: string | undefined): CleanBuildOutcome => ({ kind: "fallback", reason: reason === undefined ? undefined : oneLine(reason) });
+/** The most of a failed check's own sentence a reason keeps (the step that failed and why), and the most the whole reason keeps with it. */
+const CHECK_SENTENCE_MAX = 200;
+const REASON_MAX = 360;
+/** The most round notes a fallback keeps, each cut to this many characters. */
+const ROUND_NOTES_MAX = 4;
+const ROUND_NOTE_MAX = 200;
+
+const fallback = (reason: string | undefined): CleanBuildOutcome => ({ kind: "fallback", reason: reason === undefined ? undefined : oneLine(reason, REASON_MAX) });
+
+/** The round's notes, redacted and bounded; never throws (a round that cannot say its notes says none). */
+function roundNotesOf(round: Pick<ProofRound, "notes">): string[] {
+  try {
+    return round.notes().map((note) => oneLine(note, ROUND_NOTE_MAX)).filter((note) => note.length > 0).slice(0, ROUND_NOTES_MAX);
+  } catch {
+    return [];
+  }
+}
 
 /** What decides whether a clean attempt is worth making: the checks to run again, or the reason there is no attempt (undefined: nothing to run, nothing to say). */
 async function planOfAttempt(input: CleanBuildProofInput): Promise<{ indexes: number[]; capMs: number } | { reason: string | undefined }> {
@@ -96,14 +115,20 @@ export async function cleanBuildProof(input: CleanBuildProofInput): Promise<Clea
   const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => { limit.abort(); resolve("timeout"); }, capMs); });
   const seen = { failedClean: false };
   const attempt = attemptOn(round, input, planned.indexes, limit.signal, capMs, seen);
+  // A fallback keeps the round's notes beside its reason (read before the round is closed).
+  const withNotes = (outcome: CleanBuildOutcome): CleanBuildOutcome => {
+    if (outcome.kind !== "fallback") return outcome;
+    const notes = roundNotesOf(round);
+    return notes.length === 0 ? outcome : { ...outcome, notes };
+  };
   // Once a check has failed on the clean copy, an attempt that ends without an answer is no comparison, never a fallback.
   const unanswered = (reason: string): CleanBuildOutcome => (seen.failedClean ? { kind: "no_comparison", reason: oneLine(reason) } : fallback(reason));
   try {
     const raced = await Promise.race([attempt, timedOut]);
-    return raced === "timeout" ? unanswered(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`) : raced;
+    return withNotes(raced === "timeout" ? unanswered(`it took longer than ${String(Math.round(capMs / 60_000))} minutes`) : raced);
   } catch (error) {
     if (isWorkspaceUnsafe(error)) throw error;
-    return unanswered(error instanceof Error ? error.message : "the round failed");
+    return withNotes(unanswered(error instanceof Error ? error.message : "the round failed"));
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     input.signal.removeEventListener("abort", stop);
@@ -127,7 +152,10 @@ function notPassedWords(entries: readonly CheckEntry[], wanted: number): string 
   const broken = entries.find((entry) => entry.after !== "passed" && !failedOnCleanCopy(entry));
   if (broken === undefined) return entries.length === wanted ? undefined : "a check did not run";
   const how = broken.after === "failed" ? "failed" : broken.after === "timed_out" ? "timed out" : "did not run";
-  return `the check "${oneLine(broken.label).slice(0, 80)}" did not pass on a clean copy (it ${how})`;
+  // A check that did not run carries Rovara's own sentence saying which step failed (the checkout, the install, the placing) and why; it was thrown away before, so a "did not run" could not be named from what was stored. A failed or timed-out
+  // check's output is the project's log, not a reason, so it is not copied. Only the first line is Rovara's: a check stopped when the budget ran out is `not_run` with the project's output after it, which stays out.
+  const why = broken.after === "not_run" && typeof broken.output === "string" ? oneLine(broken.output.split("\n", 1)[0] ?? "", CHECK_SENTENCE_MAX) : "";
+  return `the check "${oneLine(broken.label).slice(0, 80)}" did not pass on a clean copy (it ${how}${why.length === 0 ? "" : `: ${why}`})`;
 }
 
 async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes">, input: CleanBuildProofInput, indexes: readonly number[], signal: AbortSignal, capMs: number, seen: { failedClean: boolean }): Promise<CleanBuildOutcome> {

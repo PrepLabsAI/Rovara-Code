@@ -34,7 +34,7 @@ export const GRADLE_PREFETCH_LINE = [
 ].join(" ");
 
 export const npmPrefetch = (pinned: boolean): readonly Step[] => [step("npm", pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund")];
-export const npmOffline = (): readonly Step[] => [step("npm", "ci", "--offline", "--no-audit", "--no-fund")];
+export const npmOffline = (pinned: boolean): readonly Step[] => [pinned ? step("npm", "ci", "--offline", "--no-audit", "--no-fund") : step("npm", "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund")];
 export const yarn1Prefetch = (): readonly Step[] => [step("yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1"))];
 export const yarn1Offline = (): readonly Step[] => [step("yarn", "install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1"))];
 export const pnpmPrefetch = (): readonly Step[] => [step("pnpm", "fetch", "--store-dir", cacheFolder("pnpm-store"))];
