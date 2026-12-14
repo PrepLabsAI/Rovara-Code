@@ -365,7 +365,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       sandbox = made.sandbox;
       reportsScratch = made.reports?.scratch;
       await sandbox.start();
-      const runners = createCheckRunners({ rootPath: root, sandbox });
+      const runners = createCheckRunners({ rootPath: root, sandbox, trustedProjectPython: true });
       await installPlans(plans, runners, root, signal);
       // The install is done: each lockfile is written back exactly as committed.
       for (const entry of pointed) await writeFile(entry.path, entry.original);

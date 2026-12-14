@@ -769,6 +769,8 @@ async function runTask(
     ...(invocation.payload.workflowMode !== "IMPLEMENT" ? {} : {
       prepareCandidate: async () => {
         candidateCheckDrift = false;
+        // A new round of checks on the candidate: the reports of the last one are not this code's (workspace-reports.ts).
+        workspaceReports?.newRound();
         await commitCandidateWorktree(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep));
       },
       candidateIdentity: async () => JSON.stringify(await readCandidateRepositories(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep))),

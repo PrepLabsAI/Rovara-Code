@@ -1,5 +1,5 @@
 // Proof gaps found in the 14 December complete retest (beta). Each describe block is one gap; the evidence for each is in the pull request that adds this file.
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -129,6 +129,19 @@ describe("the runners' own reports in a coding run (the central cause: the build
     await reporting.runners.runProjectCommand(npmTest, signal);
     expect(reporting.reports()).toHaveLength(1);
     expect(reporting.reports()[0]!.side).toBe("head");
+  });
+
+  it("a new round drops the earlier round's rows even when only another check runs in it (they belong to code that may no longer be the candidate)", async () => {
+    const root = await workspace();
+    const reporting = withWorkspaceReports(sandbox(root), { rootPath: root });
+    reporting.runners.beginCheck?.("readiness:0");
+    await reporting.runners.runProjectCommand(npmTest, signal);
+    expect(reporting.reports().map((row) => row.checkId)).toEqual(["readiness:0"]);
+    reporting.newRound();
+    expect(reporting.reports()).toEqual([]);
+    reporting.runners.beginCheck?.("readiness:1");
+    await reporting.runners.runProjectCommand(npmTest, signal);
+    expect(reporting.reports().map((row) => row.checkId)).toEqual(["readiness:1"]);
   });
 
   it("a command no runner names runs as written and leaves no row; a folder that cannot be made means the command runs unchanged", async () => {
@@ -289,6 +302,19 @@ describe("X3 Rust: inline test modules are tests", () => {
     const workflow = { candidate: undefined, verification: undefined } as never;
     expect(verificationReport(workflow, files.map((file) => ({ ...file, repository: "rust" })), {}).testsAdded).toEqual([{ repository: "rust", path: "src/lib.rs" }]);
   });
+
+  it("the broker reads a Rust test attribute by the worker's rule: one on the same line as its module counts; one in a comment, a string or a block comment does not", () => {
+    const patch = (lines: string[]): string => `@@ -1,3 +1,${String(lines.length)} @@\n${lines.join("\n")}`;
+    const added = (lines: string[]): boolean | undefined => changedFilesFromHostFiles("rust", [{ path: "src/lib.rs", status: "modified", patch: patch(lines) }] as never, true).files[0]?.inlineTestsAdded;
+    expect(added(["+#[cfg(test)] mod tests { fn t() {} }"])).toBe(true);
+    expect(added(["+    #[tokio::test] async fn t() {}"])).toBe(true);
+    expect(added(["+#[test_case(1, \"]\")] fn t() {}"])).toBe(true);
+    expect(added(["+// #[test]", "+let s = \"#[test]\";", "+let x = 1; #[test]"])).toBeUndefined();
+    expect(added(["+/*", "+#[test]", "+fn nope() {}", "+*/", "+pub fn code() {}"])).toBeUndefined();
+    // Context lines open a comment too (the hunk shows only part of the file).
+    expect(added([" /*", "+#[cfg(test)]", " */"])).toBeUndefined();
+    expect(added(["+/* a */ #[test]", "+fn t() {}"])).toBeUndefined();
+  });
 });
 
 // ---- fix 5: the project's Python
@@ -300,6 +326,28 @@ describe("a bare python in a planned check is the project's", () => {
     expect((await withProjectPython(command("python3"), "/w", has)).executable).toBe(".venv/bin/python");
     expect((await withProjectPython(command("python"), "/w", has)).executable).toBe(".venv/bin/python");
     expect((await withProjectPython(command("python3.12"), "/w", has)).executable).toBe(".venv/bin/python");
+  });
+  it("in the agent's workspace a .venv/bin/python is used only when it is a link that leaves the workspace; a file the agent could have written is not", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agentx-venv-"));
+    cleanup.push(root);
+    const bin = (folder: string) => join(root, folder, ".venv", "bin");
+    // A virtual environment as the image makes it: the interpreter links to the system Python (a target this machine may not even have).
+    await mkdir(bin("linked"), { recursive: true });
+    await symlink("/usr/bin/python3-not-here", join(bin("linked"), "python"));
+    // A script written in its place, and a link that stays inside the workspace (to such a script).
+    await mkdir(bin("written"), { recursive: true });
+    await writeFile(join(bin("written"), "python"), "#!/bin/sh\necho planted\n");
+    await mkdir(bin("inside"), { recursive: true });
+    await writeFile(join(bin("inside"), "real"), "#!/bin/sh\n");
+    await symlink("real", join(bin("inside"), "python"));
+    const at = (cwd: string): ProjectCommand => ({ cwd, executable: "python3", args: ["-m", "pytest"], timeoutSeconds: 60 });
+    expect((await withProjectPython(at("linked"), root)).executable).toBe(".venv/bin/python");
+    expect((await withProjectPython(at("written"), root)).executable).toBe("python3");
+    expect((await withProjectPython(at("inside"), root)).executable).toBe("python3");
+    expect((await withProjectPython({ ...at("written"), executable: "python" }, root)).executable).toBe("python3");
+    // In a clean proof round the environment is Rovara's own, so its interpreter is preferred whatever it is.
+    expect((await withProjectPython(at("written"), root, undefined, { trusted: true })).executable).toBe(".venv/bin/python");
+    expect((await withProjectPython(at("linked"), root, undefined, { trusted: true })).executable).toBe(".venv/bin/python");
   });
   it("with none, a bare python is the image's python3 and everything else is left as written", async () => {
     const none = () => Promise.resolve(false);

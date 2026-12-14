@@ -1,7 +1,7 @@
 // Rovara Code (Plan 6 Task 13): the files a task's workspace diff names, read the way the risk rules and the pull request description need them. The shared `diffStat` (the task view's list) drops a file whose
 // header Git printed in quotes, records only the new name of a rename, and counts a file it cannot count as 0 lines. A risk judged on that list could miss a sensitive file or call a big change small, so this
 // reader keeps the real names (unquoted, both names of a rename) and leaves a count out when the diff has none to give (a new unstaged file, a binary patch, a change of mode or name only): unknown is not 0.
-import { findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
+import { blockCommentAfter, findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, rustLineOpensTest, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
 import { documentedCommandsOfPatch, isCommandDocument } from "./documented-command-text.js";
 import type { ChangedFileEntry } from "./verification-report.js";
 import { isFixturePath, isSnapshotPath, isTestConfigPath } from "./weakening-paths.js";
@@ -11,8 +11,6 @@ export const CHANGED_FILES_MAX = 200;
 /** The workspace diff's own notes that its list is not the whole change (a diff cut to fit, or a base commit that is gone so only uncommitted changes show). */
 const INCOMPLETE_NOTES = [/\[workspace diff truncated/u, /\[the commit this workspace was prepared at is not in this repository/u];
 
-/** A line a Rust source file adds that opens a test: `#[test]`, `#[tokio::test]` (and the other async runtimes' own), `#[rstest]`, `#[test_case(..)]`, or the `#[cfg(test)]` module that holds them. Rust keeps its unit tests beside the code, in the file itself. */
-const RUST_INLINE_TEST = /^\+\s*#\[(?:cfg\(test\)|(?:[\w]+::)*test(?:\([^)]*\))?|rstest|test_case\b[^\]]*)\]/u;
 /**
  * An added line that switches a test off: a skipped, pending or expected-to-fail test in the common frameworks (`it.skip`, `xit`, `@Disabled`, `t.Skip`, `pytest.skip(` and `pytest.mark.skip`, `skipif` and `xfail`, `@unittest.skip` and
  * `expectedFailure`, C#'s `[Ignore]`, JUnit's `enabled = false`).
@@ -290,9 +288,12 @@ function markRemovedTests(file: ChangedFileEntry, gone: boolean): void {
  * The files of a `workspace.diff` artifact: per repository a `## <name>` section with `### status` and `### diff`. Lines are counted only inside hunks. A file has no count when the diff gave no hunk for it
  * (a new file that Git does not track yet, a binary patch, a mode or name change alone). `complete` is false when the diff says it is cut, when its base is gone, or when it names as many files as are kept.
  */
-/** X3 Rust: remembers a Rust source file that adds a line opening a test. */
-function noteInlineTest(found: Set<ChangedFileEntry>, file: ChangedFileEntry, line: string): void {
-  if (file.path.endsWith(".rs") && RUST_INLINE_TEST.test(line)) found.add(file);
+/**
+ * X3 Rust: remembers a Rust source file that adds a line opening a test (`#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]`, `#[cfg(test)]`, alone or before code on the same line, as `#[cfg(test)] mod tests {`). It is the worker's own rule
+ * (`rustLineOpensTest`, `@agentx/contracts`): a comment or a string that mentions an attribute is not one, and neither is a line inside a block comment the diff's lines open (`inComment`, kept per hunk by the caller).
+ */
+function noteInlineTest(found: Set<ChangedFileEntry>, file: ChangedFileEntry, line: string, inComment: boolean): void {
+  if (file.path.endsWith(".rs") && line.startsWith("+") && rustLineOpensTest(line.slice(1), inComment)) found.add(file);
 }
 
 /** X3 Rust: a source file (not a test path) that adds tests beside its code counts as a test added. */
@@ -307,6 +308,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
   let section: "none" | "status" | "diff" = "none";
   let current: ChangedFileEntry | undefined;
   let inHunk = false;
+  let rustComment = false;
   const deleted = new Set<ChangedFileEntry>();
   const skipped = new Set<ChangedFileEntry>();
   const testCommand = new Set<ChangedFileEntry>();
@@ -351,13 +353,14 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       current.added ??= 0;
       current.removed ??= 0;
       startHunk(codeLines, current);
+      rustComment = false;
       continue;
     }
     if (!inHunk) continue;
     if (line.startsWith("+")) {
       current.added = (current.added ?? 0) + 1;
       if (SKIP_MARKER.test(line)) skipped.add(current);
-      noteInlineTest(inlineTests, current, line);
+      noteInlineTest(inlineTests, current, line, rustComment);
       if (COVERAGE_PRAGMA.test(line) || excludesTests(line, current.path)) excluded.add(current);
       noteTestDefinition(definitions, current, line);
     } else if (line.startsWith("-")) {
@@ -366,6 +369,8 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
       noteTestDefinition(definitions, current, line);
     }
     noteCommentLine(codeLines, current, line);
+    // A Rust block comment the hunk's lines open: its inner lines are not code (kept for the lines that are shown, added or context).
+    if (current.path.endsWith(".rs") && !line.startsWith("-")) rustComment = blockCommentAfter(line.slice(1), rustComment);
     if (TEST_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) testCommand.add(current);
     if (CI_SCRIPT_LINE.test(line) && (current.path === "package.json" || current.path.endsWith("/package.json"))) ciScript.add(current);
     if ((line.startsWith("+") || line.startsWith("-")) && API_ROUTE_LINE.test(line)) apiRoute.add(current);

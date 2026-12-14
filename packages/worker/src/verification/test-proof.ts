@@ -1,6 +1,6 @@
 // TESTPROOF: does a test the change added or changed really fail without the change?
 //
-// At the end of a CHECKS run, the test files the candidate added or changed (versus the task's start commit) are kept while every other file
+// At the end of a CHECKS run, and in the build step once its checks pass (build-test-proof-run.ts), the test files the candidate added or changed (versus the task's start commit) are kept while every other file
 // shows the original code (original-code.ts, with an overlay), and the same project checks that just passed on the candidate run once more
 // there. A new test that fails on the original code and passes now proves the change; one that passes on both proves nothing.
 //
@@ -9,14 +9,16 @@
 // "not checked", and a requirement that rests on it then reads "Couldn't check", never proven. The one thing that is not survivable is failing to put the agent's files back (AgentFilesRestoreError), which is rethrown.
 //
 // How "fails without the change" is read (ONE-PROOF-PATH P3, rules 3: fails-without-change.ts holds the rule, this file runs the sides):
-//   per test       when the runner's own report names the change's tests on the candidate (the clean round's structured reports, `headReports`, or a report the check's own command already writes): a test that RAN on the original
+//   per test       when the runner's own report names the change's tests on the candidate (the structured reports in `headReports`: the clean round's, which are trusted, or the coding run's own sandbox's (`untrustedReports`: candidate side only, never credited on the
+//                  original code), or a report the check's own command already writes): a test that RAN on the original
 //                  code and failed is `failed_on_old`; one that did not run there while the check failed is `needs_change_to_load` only when the CONTROL run (the original code with its own tests) passed, and only after the
 //                  build-file guard when a build file changed. No output text is read.
 //   per check      with no report: the output text (the patterns below and missing-new-code.ts) still words the failure, and a load failure, an assertion or a missing new name proves only when the control run passed too. A
 //                  failure the text cannot tell stays unrecognized. When the control run could not be made, the reading is exactly the older one (never a better one).
 //   text patterns  (fallback and wording only) load failure: a module, file or symbol is missing, or the code does not parse or compile; assertion: AssertionError, "expected X to be Y", pytest's `assert` lines, Go's
 //                  `--- FAIL`, Expected/Actual pairs; new code (missing-new-code.ts): the failure names only things the change itself added.
-// AgentX never alters a customer's command outside the clean round (where the runners' report flags are added on both sides alike: runner-reports.ts).
+// AgentX alters a customer's command only to ask the runner for its report (runner-reports.ts): in the clean round on both sides alike, and in the coding run's sandbox on the candidate's side (workspace-reports.ts). The build step's comparison runs in a clean round first
+// and falls back to the sandbox (clean-build-proof.ts).
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";

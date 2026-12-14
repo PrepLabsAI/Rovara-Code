@@ -21,6 +21,8 @@ export interface WorkspaceReports {
   runners: CheckRunners;
   /** The candidate's reports, one row per check of its latest round. */
   reports(): CommandRun[];
+  /** A new round of checks on the candidate begins (the agent finished a turn and the candidate is committed again): the earlier round's rows belong to code that may no longer be the candidate and are dropped, whether or not the same checks run again. */
+  newRound(): void;
   /** An original-code provider whose runs are marked, so their commands are never taken for the candidate's. */
   originalCode<Repositories>(provider: (repositories: Repositories) => OriginalCode): (repositories: Repositories) => OriginalCode;
 }
@@ -95,6 +97,7 @@ export function withWorkspaceReports(base: CheckRunners, options: WorkspaceRepor
   return {
     runners,
     reports: () => [...rows],
+    newRound() { rows = []; seen.clear(); },
     originalCode: (provider) => (repositories) => {
       const inner = provider(repositories);
       return { run: async (work) => { originalDepth += 1; try { return await inner.run(work); } finally { originalDepth -= 1; } } };
