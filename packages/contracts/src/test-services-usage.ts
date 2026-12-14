@@ -13,6 +13,8 @@ import { awsServiceKeyOrSelf } from "./aws-emulator-service-keys.js";
 export const TEST_SERVICES_USAGE_SCHEMA_VERSION = 1;
 /** The key under which a candidate check's (a preparation's) usage record rides in its result. */
 export const TEST_SERVICES_USAGE_RESULT_KEY = "testServicesUsage";
+/** The artifact a task's run saves its cumulative usage record under after every sealed round (the newest post stands: the broker's callback keeps it replaceable). The broker reads it back for the proof and the pull request. */
+export const TEST_SERVICES_USAGE_ARTIFACT = "test-services-usage.json";
 /** Why a dependency is not healthy, in fixed words (never the runtime's own error text). */
 export const TEST_SERVICES_START_FAILURES = ["pull_failed", "start_failed", "not_healthy", "seed_failed", "reset_failed"] as const;
 export type TestServicesStartFailure = (typeof TEST_SERVICES_START_FAILURES)[number];

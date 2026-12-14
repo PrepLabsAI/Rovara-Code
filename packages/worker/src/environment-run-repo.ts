@@ -18,6 +18,7 @@ import type { SessionRow } from "./environment-run.js";
 import { defaultCopyRoot, seedPackageCache } from "./environment-run-git.js";
 import { removeTree } from "./registry-guard.js";
 import { testSummaryOf } from "./environment-test-summary.js";
+import { awsCredentialNoteOf } from "./environment-aws-note.js";
 import { packageKeyAsk, packageKeyOfFailure, type PackageKeyRow } from "./package-key-files.js";
 import { proveAppStart, type AppStartFact } from "./environment-run-app.js";
 import { gradleMajorOf, otherGradle } from "@agentx/environment";
@@ -187,9 +188,17 @@ async function runChecks(ctx: RunContext, runner: Runner, work: Work, directory:
     const scanText = check.text;
     const done = await runWithOtherGradle(ctx, runner, work, check, CHECK_SECONDS);
     check.result = { status: done.timedOut ? "slow" : done.exitCode === 0 ? "passed" : "failed", seconds: done.seconds };
+    noteAwsCredentials(work, check, done);
     await noteTests(work, check, directory, done, scanText);
     if (!done.timedOut && NOT_FOUND_EXITS.has(done.exitCode)) { work.failed.push({ text: check.text, exitCode: done.exitCode, tail: done.tail }); return; }
   }
+}
+
+/** EMULATOR 1213: a test that failed for want of AWS credentials is said to need AWS, once per check (see `awsCredentialNoteOf`). */
+function noteAwsCredentials(work: Work, check: SessionRow["checks"][number], ran: { exitCode: number | null; timedOut: boolean; tail: string }): void {
+  if (ran.timedOut || ran.exitCode === 0 || ran.exitCode === null) return;
+  const note = awsCredentialNoteOf(check.label, ran.tail);
+  if (note !== undefined && !work.notes.includes(note)) work.notes.push(note);
 }
 
 /**

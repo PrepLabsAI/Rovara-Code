@@ -247,7 +247,8 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...rerunFieldOf(workflow),
     ...(otherNotTested.length === 0 ? {} : { notTested: otherNotTested }),
     ...(requirements === undefined ? planRecordedOf(workflow) : { requirements, ...notChangingOf(parts) }), ...(parts?.stale === true ? { requirementsPending: true as const } : {}),
-    ...(pack === undefined || pack.environment.dependencies === undefined ? {} : { dependencies: pack.environment.dependencies }),
+    // EMULATOR 1213: with no evidence pack for this code (a coding run that took no pictures keeps no raw evidence), the services the broker pinned and the worker's usage record named still say what the checks ran against.
+    ...((): Pick<PrVerdictInput, "dependencies"> => { const known = pack?.environment.dependencies ?? context.proof?.testServices?.dependencies; return known === undefined ? {} : { dependencies: [...known] }; })(),
     ...(pack === undefined ? {} : { testedIn: pack.environment.tier }),
     ...(read === undefined ? {} : {
       changed: {

@@ -24,6 +24,7 @@ import { NOT_VERIFIED_WORDS, TEST_RESULT_WORDS, skippedResultOf } from "./check-
 import { inertEvidenceText } from "./evidence-inert.js";
 import type { EvidenceDependency } from "./evidence.js";
 import { EVIDENCE_FALLBACK_REASON_WORDS, EVIDENCE_TIERS } from "./evidence.js";
+import { AWS_EMULATOR_ENGINE_VERSION } from "./generated/aws-emulator-services.js";
 import type { ProofSummary, ProvenBy } from "./proof-record.js";
 import { ALREADY_FAILING_WORDS, proofChecksSentence, provenByWordsOf } from "./proof-words.js";
 import { TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, type TestingReason, type TestingResult, type TestingRowStatus } from "./verification-result.js";
@@ -665,7 +666,15 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     // Only plain real services are ever left out of the line (and counted); every fake, emulator, missing service and test account stays named.
     const plain = (dependency: EvidenceDependency) => dependency.label === "real" || dependency.label === "real_project_image" || dependency.label === "company_approved";
     const plainKept = new Set(dependencies.filter(plain).slice(0, Math.max(3, LIST_MAX - dependencies.filter((dependency) => !plain(dependency)).length)));
-    const shown = dependencies.filter((dependency) => !plain(dependency) || plainKept.has(dependency)).map((dependency) => serviceWords(dependency, input.asOf));
+    // EMULATOR 1213: the services Rovara local AWS served are ONE entry that names the emulator and its release (`Rovara local AWS (AWS Emulator 1.0.1222, not real AWS): S3, DynamoDB, SQS`), where it first appears.
+    const emulatedNames = dependencies.filter((dependency) => dependency.label === "rovara_local_aws").map((dependency) => raw(dependency.name, 40) || "a service");
+    let emulatedSaid = false;
+    const shown = dependencies.filter((dependency) => !plain(dependency) || plainKept.has(dependency)).flatMap((dependency) => {
+      if (dependency.label !== "rovara_local_aws") return [serviceWords(dependency, input.asOf)];
+      if (emulatedSaid) return [];
+      emulatedSaid = true;
+      return [`Rovara local AWS (AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}, not real AWS): ${emulatedNames.join(", ")}`];
+    });
     const hidden = dependencies.filter(plain).length - plainKept.size;
     return `${[...shown, ...(hidden > 0 ? [`and ${hidden} more real ${hidden === 1 ? "service" : "services"}`] : [])].join(". ")}.`;
   })();

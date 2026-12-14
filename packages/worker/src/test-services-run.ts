@@ -34,7 +34,7 @@ import { constants as fsConstants, readFileSync } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, HOSTED_AWS_EMULATOR_FAMILY, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
+  CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, HOSTED_AWS_EMULATOR_FAMILY, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_ARTIFACT, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
   joinProofNotes, notCleanNoteOf, type CatalogEdition, type CatalogEntry, type CheckEntry, type ServiceCatalog, type TaskAwsResource, type TaskDependencyPlan, type TestEnvTaskPlan, type TestServicesStartFailure, type TestServicesUsageRecord,
 } from "@agentx/contracts";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, type TaskSandbox } from "./task-sandbox.js";
@@ -81,7 +81,7 @@ import { assertNoInstallSecrets } from "./install-secrets.js";
 import { proofStoreRoot } from "./proof-tools.js";
 
 /** The artifact the usage record is written to after every sealed round (latest wins). s1-broker's evidence step reads it by this name. */
-export const TEST_SERVICES_USAGE_ARTIFACT = "test-services-usage.json";
+export { TEST_SERVICES_USAGE_ARTIFACT };
 /**
  * How long the run's objects count as live for OTHER runs' allocation sweeps: they remove an object only once its own expiry has come (run-network.ts). A task can code for hours, so the budget stamped on a task's
  * run is generous (12 hours); a killed worker's leftovers go at the worker-start sweep, not at this expiry.
@@ -207,6 +207,22 @@ export interface TestServicesConfig {
   sleep?: (ms: number) => Promise<void>;
   /** One JSON line per event, fixed words only. Default: the worker's console. */
   log?: (event: Record<string, unknown>) => void;
+}
+
+/** What the log says of one helper that is about to start (EMULATOR 1213): ids, the catalog family and the image by repository and a short digest; for Rovara local AWS also the engine release, the region and the planned services. No credential, path or registry host. */
+function helperFactsOf(request: HelperRequest): Record<string, unknown> {
+  const digest = request.entry.image.digest;
+  return {
+    id: request.id, family: request.entry.family,
+    image: `${request.entry.image.repository}${digest === undefined ? "" : `@sha256:${digest.slice(0, 12)}`}`,
+    ...(request.entry.family === HOSTED_AWS_EMULATOR_FAMILY || request.awsServices !== undefined ? { aws: { engine: request.entry.emulator?.engineVersion ?? null, region: request.region ?? null, services: [...(request.awsServices ?? [])].slice(0, 32) } } : {}),
+  };
+}
+
+/** Why a usage record could not be saved, as the callback's own fixed error code (`CALLBACK_FORBIDDEN`), never its message. */
+function saveFailureCodeOf(error: unknown): string {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/u.test(code) ? code : "unknown";
 }
 
 const defaultLog = (event: Record<string, unknown>): void => console.log(JSON.stringify({ component: "worker", ...event }));
@@ -866,10 +882,19 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
     try { await action(); } catch (error) { log({ event: "test-services.teardown.warning", step: name, reason: redactor.text(error instanceof Error ? error.message : String(error)).slice(0, 200) }); }
   };
   /** A start that teardown can still find: if `dispose` comes while it is pending, the session it returns is stopped. */
-  const trackedStart = (input2: Parameters<ServiceRunner["start"]>[0]): Promise<ServiceSession> => {
+  const trackedStart = (input2: Parameters<ServiceRunner["start"]>[0], phase: "working" | "round"): Promise<ServiceSession> => {
+    // EMULATOR 1213 (beta smoke): a run said nothing of its services' start, so "was the emulator pulled, started, healthy" could not be read from the worker's log. Fixed fields only: the phase, the run id, each helper's id, family
+    // and image (repository and a short digest, never a registry host or a credential), and for Rovara local AWS its engine release, region and services. The start waits for every helper's health question before it returns, so a
+    // session that came back is a healthy one.
+    const startedAt = now();
+    log({ event: "test-services.start", phase, runId: input2.runId, helpers: input2.helpers.map(helperFactsOf) });
     const pending = runner.start(input2);
     pendingStarts.add(pending);
     void pending.then(() => undefined, () => undefined).finally(() => { pendingStarts.delete(pending); });
+    void pending.then(
+      (session) => { log({ event: "test-services.healthy", phase, runId: input2.runId, helpers: session.helpers.map((helper) => helper.id), ms: Math.max(0, now() - startedAt) }); },
+      (error: unknown) => { log({ event: "test-services.start.refused", phase, runId: input2.runId, reason: failureOf(error).reason }); },
+    );
     return pending;
   };
   const registry = `${config.registry}/${CATALOG_REGISTRY_ROOT}/${config.catalogEnv}`;
@@ -963,7 +988,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       // A round whose record could not be built or parsed makes the WHOLE run's record unreadable (never dropped, never a run that looks clean on its other rounds): it stays so for the rest of the run.
       if (record === undefined) { recordLost = true; cumulative = lostRecord(); }
       else if (!recordLost) cumulative = mergeUsageRecords(cumulative, record, emulatorBase?.emulator?.wide === true);
-      if (cumulative !== undefined && input.artifactSink !== undefined) await input.artifactSink({ name: TEST_SERVICES_USAGE_ARTIFACT, mediaType: "application/json", content: JSON.stringify(cumulative) }).catch(() => log({ event: "test-services.usage.save.failed" }));
+      if (cumulative !== undefined && input.artifactSink !== undefined) await input.artifactSink({ name: TEST_SERVICES_USAGE_ARTIFACT, mediaType: "application/json", content: JSON.stringify(cumulative) }).catch((error: unknown) => log({ event: "test-services.usage.save.failed", reason: saveFailureCodeOf(error) }));
     }
     await cleanupRound(open);
   };
@@ -1015,7 +1040,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
       const startedAt = now();
       try {
-        workSession = await trackedStart(startInput(runId, working, files, { sandboxes: workingSandboxAttachment(docker, input.sandbox), ...(input.signal === undefined ? {} : { signal: input.signal }) }));
+        workSession = await trackedStart(startInput(runId, working, files, { sandboxes: workingSandboxAttachment(docker, input.sandbox), ...(input.signal === undefined ? {} : { signal: input.signal }) }), "working");
       } catch (error) {
         const failure = failureOf(error);
         for (const id of ids) if (!failure.failures.has(id)) failures.set(id, failure.reason === "not_healthy" ? "not_healthy" : "start_failed");
@@ -1083,7 +1108,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
     let closeSealed: (() => Promise<void>) | undefined;
     const partial = (): Pick<RoundState, "plan" | "session" | "files" | "dnsStarted"> | undefined => (session === undefined || plan === undefined ? undefined : { plan, session, files: roundFiles, dnsStarted });
     try {
-      session = await trackedStart(startInput(`${runId}-r${String(number)}`, resolved, roundFiles, { signal }));
+      session = await trackedStart(startInput(`${runId}-r${String(number)}`, resolved, roundFiles, { signal }), "round");
       check();
       const startMs = Math.max(0, now() - startedAt);
       const view = session.network;
