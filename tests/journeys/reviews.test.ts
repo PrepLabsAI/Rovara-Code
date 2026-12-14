@@ -16,6 +16,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { REASON_WORDS, STATUS_LINES, WORKFLOW_BLOCK_REASONS, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE, openReviewFindings, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 import { FIND_TESTS_NOTE } from "../../packages/broker/src/core/build-step/prompts.js";
 import { createJourneyWorld, type JourneyWorld } from "./harness/hosted-core.js";
+import { MAYA, bearerFor } from "../support/developer-task-broker.js";
 import { findings, reviewerSteps, type ReviewerScript } from "./harness/reviews.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 import { planUntilCard, startTask } from "./harness/task.js";
@@ -140,7 +141,11 @@ describe("journey 14: reviews in depth", () => {
     const untouched = await flowOf(world, taskId);
     expect({ revision: untouched.revision, accepted: untouched.acceptedFindings ?? [], state: untouched.state }, "nothing was written").toEqual({ revision: flow.revision, accepted: [], state: "BLOCKED" });
     // The task page's own route accepts it, with the owner's reason (dev-routes.ts:738-741, via "page"); the draft pull request is due.
-    const viaPage = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, answers(flow, "ACCEPT", "Known."));
+    // ONE DOOR: the page's own route holds the door's rules, so without the tick it is refused and nothing is written.
+    const noTick = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, answers(flow, "ACCEPT", "Known."));
+    expect({ status: noTick.status, code: (noTick.body.error as { code?: string } | undefined)?.code }, "no tick").toEqual({ status: 400, code: "TASK_ACTION_NEEDS_INPUT" });
+    expect((await flowOf(world, taskId)).acceptedFindings ?? [], "nothing was written").toEqual([]);
+    const viaPage = await world.maya("POST", `/v1/app/tasks/${taskId}/review-findings`, { ...answers(flow, "ACCEPT", "Known."), securityAck: "accept_risk" });
     expect(viaPage.status, JSON.stringify(viaPage.body).slice(0, 300)).toBe(200);
     const accepted = await flowOf(world, taskId);
     expect({ stage: accepted.stage, state: accepted.state, last: sources(accepted).at(-1), reasons: (accepted.acceptedFindings ?? []).map((entry) => `${entry.role}:${entry.reason}`) }, "accepted by the owner on the page").toEqual({ stage: "PULL_REQUEST", state: "READY", last: "FINDINGS/APPROVE/TASK_OWNER", reasons: ["SECURITY:Known."] });
@@ -149,6 +154,47 @@ describe("journey 14: reviews in depth", () => {
     expect(body, "the pull request says the owner accepted it, who, and where").toContain("- [security] Security finding 1: line 1 is not trimmed. — accepted: Known. (by Maya Chen via the task page)");
     expect(body).toContain("Security review passed after the owner accepted its findings.");
     expect(world.taskRow(taskId)!.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    world.proof.assertAllCore();
+  }, 180_000);
+
+  it("the action door accepts a security finding from the web page (K1, K4, K5): a reason and the tick are required, the confirm names the security finding, and the view records who accepted it and on what the pull request opens", async () => {
+    world = await createJourneyWorld({ page: true });
+    const taskId = await reviewed(world, { CODE: [], SECURITY: [findings("Security", 1, { severity: "HIGH" })] }, 2);
+    const flow = await flowOf(world, taskId);
+    const [finding] = openReviewFindings(flow);
+    expect(finding!.role).toBe("SECURITY");
+    const door = `/v1/dev/tasks/${taskId}/actions/findings.resolve`;
+    const requestId = randomUUID();
+    const values = { [finding!.findingId]: "ACCEPT", [`${finding!.findingId}#note`]: "Test fixture only; rotated before launch." };
+    // The first press shows the confirm: it asks for the tick in the form, in Code's words, and writes nothing.
+    const asked = await world.maya("POST", door, { requestId, values });
+    expect(asked.status, JSON.stringify(asked.body).slice(0, 400)).toBe(200);
+    expect(asked.body).toMatchObject({ confirm: expect.any(String) as string, confirmDigest: expect.any(String) as string });
+    const tick = (asked.body.fields as Array<{ id: string; heading?: string; required?: boolean }> | undefined)?.find((field) => field.id === "security_ack");
+    expect(tick, "the form asks for the tick").toMatchObject({ heading: "You are accepting a security finding", required: true });
+    // Confirmed without the tick: refused, nothing written.
+    const noTick = await world.maya("POST", door, { requestId, values, confirmed: true, confirmDigest: asked.body.confirmDigest });
+    expect({ status: noTick.status, code: (noTick.body.error as { code: string }).code }).toEqual({ status: 400, code: "TASK_ACTION_NEEDS_INPUT" });
+    expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
+    // K1 (review): the same person through the same door with the Rovara CLI's own token (a signed-in person, not the web app's client), tick and reason included, is not the page: the web app's client comes only from the verified
+    // client's registration, never from a header the caller sends (an origin, a user agent or a made-up "web app" header). Refused in the fixed words, nothing written.
+    const handler = world.handler;
+    const asTool = async (body: unknown) => {
+      const response = await handler({ version: "2.0", rawPath: door, rawQueryString: "", headers: { authorization: await bearerFor(MAYA), origin: "https://cloud.example.com", "user-agent": "Mozilla/5.0", "x-rovara-web-app": "true", "x-rovara-client": "web-app" }, body: JSON.stringify(body), requestContext: { requestId: randomUUID(), http: { method: "POST" } } });
+      return { status: response.statusCode, body: JSON.parse(response.body) as Record<string, unknown> };
+    };
+    const toolAsked = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" } });
+    expect(toolAsked.status, JSON.stringify(toolAsked.body).slice(0, 400)).toBe(200);
+    const tool = await asTool({ requestId: randomUUID(), values: { ...values, security_ack: "accept_risk", webApp: "true", via: "page" }, confirmed: true, confirmDigest: toolAsked.body.confirmDigest });
+    expect({ status: tool.status, code: (tool.body.error as { code?: string } | undefined)?.code, said: JSON.stringify(tool.body).includes("A security finding is accepted on the Rovara task page.") }).toEqual({ status: 403, code: "TASK_ACTION_NEEDS_WEB", said: true });
+    expect((await flowOf(world, taskId)).acceptedFindings ?? []).toEqual([]);
+    // With the tick (the page's own client): accepted, the draft pull request is due, and the view's overrides say who and why.
+    const done = await world.maya("POST", door, { requestId, values: { ...values, security_ack: "accept_risk" }, confirmed: true, confirmDigest: asked.body.confirmDigest });
+    expect(done.status, JSON.stringify(done.body).slice(0, 400)).toBe(200);
+    const after = await flowOf(world, taskId);
+    expect({ stage: after.stage, state: after.state, accepted: (after.acceptedFindings ?? []).map((entry) => entry.role) }).toEqual({ stage: "PULL_REQUEST", state: "READY", accepted: ["SECURITY"] });
+    const view = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { view?: { overrides?: Array<{ kind: string; by: string; reason: string }> } };
+    expect(view.view?.overrides).toEqual([expect.objectContaining({ kind: "security_finding_accept", by: "Maya Chen", reason: "Test fixture only; rotated before launch." })]);
     world.proof.assertAllCore();
   }, 180_000);
 

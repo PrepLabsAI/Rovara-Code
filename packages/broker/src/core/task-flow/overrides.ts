@@ -6,10 +6,11 @@
 //                 this very code) and by the publication (the worker is told which findings were released); shown on the pull request of THAT code ("Hold released by <name>: <reason>").
 // Every text is made safe when it is written (redacted, one line); a person who is later erased is not traced from here: the name is the one the person had when they pressed, and `rewriteOverrideBody` writes "a former member" on request.
 import {
-  INDEX_EXPIRY_ATTRIBUTE, LOGIN_BYPASS_FINDINGS_MAX, LOGIN_BYPASS_KINDS, approvedAnywayLine, holdReleasedLine, queryAll, redactText, when,
-  type DocumentKey, type DocumentStore, type LoginBypassFinding, type OverrideKind, type TransactItem,
+  INDEX_EXPIRY_ATTRIBUTE, LOGIN_BYPASS_FINDINGS_MAX, LOGIN_BYPASS_KINDS, OVERRIDE_KINDS, approvedAnywayLine, openReviewFindings, holdReleasedLine, queryAll, redactText, when,
+  type DocumentKey, type DocumentStore, type LoginBypassFinding, type OverrideKind, type TransactItem, type WorkflowResolveFindingsInput, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createHash } from "node:crypto";
+import type { TaskFlowDeps } from "./deps.js";
 
 const KEEP_SECONDS = 400 * 86_400;
 const PREFIX = "OVERRIDE#";
@@ -64,14 +65,14 @@ const isText = (value: unknown): value is string => typeof value === "string";
 /** One stored override row as the typed row, or undefined for a row that does not read. */
 function overrideRowOf(row: Record<string, unknown>, taskId: string): OverrideRow | undefined {
   const kind = row["overrideKind"];
-  if (kind !== "plan_check" && kind !== "login_bypass") return undefined;
+  if (typeof kind !== "string" || !(OVERRIDE_KINDS as readonly string[]).includes(kind)) return undefined;
   const { name, reason, requestId, at, personId } = row;
   if (!isText(name) || !isText(reason) || !isText(requestId) || !isText(at) || !isText(personId)) return undefined;
   const number = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
   const text = (value: unknown): string | undefined => (isText(value) ? value : undefined);
   const [revision, artifactDigest, problemCount, problemsDigest, candidateDigest] = [number(row["revision"]), text(row["artifactDigest"]), number(row["problemCount"]), text(row["problemsDigest"]), text(row["candidateDigest"])];
   return {
-    kind, taskId, requestId, personId, name, reason, at,
+    kind: kind as OverrideKind, taskId, requestId, personId, name, reason, at,
     ...(revision === undefined ? {} : { revision }), ...(artifactDigest === undefined ? {} : { artifactDigest }),
     ...(problemCount === undefined ? {} : { problemCount }), ...(problemsDigest === undefined ? {} : { problemsDigest }),
     ...(candidateDigest === undefined ? {} : { candidateDigest }), ...(row["files"] === undefined ? {} : { files: filesOf(row["files"]) }),
@@ -89,7 +90,22 @@ export async function overridesOf(store: Pick<DocumentStore, "get" | "query">, t
  * not this code's). Never hidden: every one is listed.
  */
 export function overrideLinesOf(rows: readonly OverrideRow[], candidateDigest: string | undefined): string[] {
-  return rows.flatMap((row) => row.kind === "plan_check" ? [approvedAnywayLine(row.name, row.reason)] : row.candidateDigest === candidateDigest ? [holdReleasedLine(row.name, row.reason)] : []);
+  return rows.flatMap((row) => row.kind === "plan_check" ? [approvedAnywayLine(row.name, row.reason)] : row.kind === "login_bypass" && row.candidateDigest === candidateDigest ? [holdReleasedLine(row.name, row.reason)] : []);
+}
+
+/** The kinds of override that are an accepted review finding (K4). They are shown on the task page and the merge card; the pull request already lists each accepted finding with its reason, so they add no override line there. */
+export const isFindingAccept = (row: Pick<OverrideRow, "kind">): boolean => row.kind === "finding_accept" || row.kind === "security_finding_accept";
+
+/**
+ * K4: one row for each finding the request accepts, with who, when and the reason they gave and whether it is a security finding; bound to the code they accepted it for (a finding accepted for other code is not this code's).
+ * Written with the decision, in its transaction. A request that accepts nothing has none.
+ */
+export function findingAcceptOverrideItems(input: { taskId: string; requestId: string; person: { personId: string; displayName: string }; candidateDigest: string; revision: number; at: string; deps: Pick<TaskFlowDeps, "now">; workflow: WorkflowSnapshot; request: WorkflowResolveFindingsInput }): TransactItem[] {
+  const open = new Map(openReviewFindings(input.workflow).map((finding) => [finding.findingId, finding]));
+  return input.request.resolutions.filter((resolution) => resolution.action === "ACCEPT").map((resolution, index) => overrideItem({
+    kind: open.get(resolution.findingId)?.role === "SECURITY" ? "security_finding_accept" : "finding_accept", taskId: input.taskId, requestId: `${input.requestId}.${String(index + 1)}`, personId: input.person.personId, name: input.person.displayName, reason: resolution.note, at: input.at,
+    revision: input.revision, candidateDigest: input.candidateDigest,
+  }, input.deps.now?.() ?? new Date()));
 }
 
 /** The lines of a task's overrides for the pull request, read from the store; empty when none (or when the read fails: the description is never held back by it, logged by the caller). */

@@ -19,6 +19,7 @@ import { stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { pressedRowItem } from "./dispatch-rows.js";
 import { findingAcceptItem, type FindingAcceptMethod } from "./finding-accept.js";
+import { findingAcceptOverrideItems } from "./overrides.js";
 import { ownerNoteItem, ownerRoundPlaceOf } from "./owner-note.js";
 import { CLOSED_TASK, WAITING_FOR_SPEND, admitRound, requireStartableWorkspace, loadTaskAsFindingsAcceptor, ownerWords, parseBody, requireMayStartWork, waitingForSpend, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
@@ -79,6 +80,8 @@ export async function resolveReviewFindings(deps: TaskFlowDeps, options: TaskAct
     ...(due === undefined ? [] : [pressedRowItem(deps, task.taskId, next.revision, due, now, caller.principal.personId)]),
     ...(acting.items ?? []),
     ...(accepts === 0 ? [] : [findingAcceptItem({ taskId: task.taskId, requestId: request.requestId, candidateDigest: request.candidateDigest, person: caller.principal, method: via, fingerprints: request.resolutions.filter((resolution) => resolution.action === "ACCEPT").map((resolution) => resolution.findingId), at: now, now: deps.now?.() ?? new Date() })]),
+    // K4: each accepted finding, with who, when and the reason, beside the task's other overrides (the task page and the merge card read them).
+    ...findingAcceptOverrideItems({ taskId: task.taskId, requestId: request.requestId, person: caller.principal, candidateDigest: request.candidateDigest, revision: workflow.revision, at: now, deps, workflow, request }),
     ...(fixes === 0 ? [] : [ownerNoteItem({ taskId: task.taskId, requestId: request.requestId, ...fixInstructions(workflow, next, request), now: deps.now?.() ?? new Date(), place: ownerRoundPlaceOf(next) })]),
     ...stageAudit(deps, {
       eventId: `task.findings_resolved:${task.taskId}:${request.requestId}`, actor: { type: "person", id: caller.principal.personId }, action: "task.findings_resolved", subject: { type: "task", id: task.taskId },

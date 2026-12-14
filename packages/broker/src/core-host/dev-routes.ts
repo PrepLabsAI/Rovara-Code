@@ -8,7 +8,7 @@ import type { EvidenceView, ProofSummary, TaskView, TaskViewCore, TaskViewMergeA
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, mergeAskOf, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { routeNotServed, errorBody, mergeAskOf, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS, WorkflowResolveFindingsInputSchema, type WorkflowSnapshot } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -64,10 +64,10 @@ import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
-import type { ApprovalInput } from "../core/task-actions/index.js";
+import { PAGE_ROUTE_TICK_FIELD, requireFindingsRules, type Answer, type ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
+import { acceptedFindingsOf, approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
@@ -76,6 +76,7 @@ import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
 import { modelMembersOf, picksOfTask } from "../core/task-flow/model-picks.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
+import { FINDINGS_OUT_OF_DATE } from "../core/task-flow/review-findings.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
 import type { SessionMembers } from "../core/sessions/access.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -759,9 +760,11 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const flow = target.runtime.flow.deps;
   const risk = served.view.status === "needs_you" ? await target.mergeRisk?.(who.membership, who.caller, record).catch(() => undefined) : undefined;
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, record).catch(() => undefined))?.noCi === true;
+  // K4: the findings accepted for this code ride on the merge card, so the person merging sees them even when someone else accepted them. A read that fails leaves them out.
+  const acceptedFindings = acceptedFindingsOf(await overridesOf(flow.store, record.taskId).catch(() => []), record.workflow?.candidate?.digest);
   // A task with no proof record at all is asked the same tick (`NO_PROOF_RECORD_STANDING`); a record that could not be read now is not "no record" (the merge refuses it as unreadable).
   const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
-  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord }) };
 }
 
 /**
@@ -1176,14 +1179,33 @@ async function loadFindingsTask(ctx: RouteContext, taskId: string): Promise<Task
   }
 }
 
+/** The page route's body as an object (anything else is the move's own refusal, which names the field). */
+const findingsBodyOf = (body: unknown): Record<string, unknown> => (typeof body === "object" && body !== null && !Array.isArray(body) ? { ...body } : {});
+
+/**
+ * The answers a findings body carries, as the door reads its form: one per resolution, with its own note. A body the move's schema refuses has none here, and the move refuses it.
+ * The rules are judged on the task as read here, so a new decision for any other revision or code is refused as out of date before they are: the move then commits only at that same revision (its own check), so the
+ * findings judged (which are security, which are open) are exactly the ones it records, never a newer round's read between the two.
+ */
+function answersOfBody(workflow: WorkflowSnapshot, body: Record<string, unknown>): Answer[] {
+  const parsed = WorkflowResolveFindingsInputSchema.safeParse(body);
+  // A repeat of a decision already made is the move's own answer (the first one's, or a refusal) and writes nothing, so it is not judged again here.
+  if (!parsed.success || workflow.decisions.some((decision) => decision.requestId === parsed.data.requestId)) return [];
+  if (parsed.data.expectedRevision !== workflow.revision || parsed.data.candidateDigest !== workflow.candidate?.digest) throw agentXError("CHANGE_STALE", FINDINGS_OUT_OF_DATE, { reason: "stale", writes: "none" });
+  return parsed.data.resolutions.map((resolution) => ({ findingId: resolution.findingId, action: resolution.action, note: resolution.note }));
+}
+
 async function handleTaskPageFindings(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
   // The web page's own act: anyone else (the CLI's token, an AI tool's, another full-access client) is refused before anything is read, whatever they sent.
   if (ctx.caller.webApp !== true) throw agentXError("FORBIDDEN", SECURITY_ACCEPT_ON_THE_PAGE, { reason: "security_accept_on_page" });
   // Served only with the owner moves' own wiring (the money cap and the company's owner rule); otherwise fixed words, the same for every task id.
   const actions = requireWired(ctx.target.actions);
   // The task's owner or a People co-owner only (G1206-256): a reader who is not (an org owner or project admin included) is refused in fixed words; anyone else, another company's task, or none, reads "no such task".
-  await loadFindingsTask(ctx, taskId);
-  const body = jsonBodyOf(ctx.request);
+  const task = await loadFindingsTask(ctx, taskId);
+  // ONE DOOR: the same rules the action door's `findings.resolve` holds (`requireFindingsRules`): a security accept needs its own reason per finding and the tick (`securityAck`), and only from the web app. The tick is read and
+  // taken off the body (the move's own schema is strict); the rest is the move's own body, so the revision and digest they saw, who accepts and the override rows are the engine's, as at the door.
+  const { [PAGE_ROUTE_TICK_FIELD]: tick, ...body } = findingsBodyOf(jsonBodyOf(ctx.request));
+  if (task.workflow !== undefined) requireFindingsRules(task.workflow, answersOfBody(task.workflow, body), { via: "page", webApp: true }, typeof tick === "string" ? tick : undefined);
   // The move re-checks who accepts, the revision and digest they saw, and the round's money, then the security-accept rule (the web app's client, `via: "page"`); a refusal writes nothing.
   await actions.resolveFindings({ ...ctx.taskCaller, webApp: true }, taskId, body, "page");
   return await committedResponse(async () => {
