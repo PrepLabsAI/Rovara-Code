@@ -3,9 +3,11 @@
 // commit, and what the repository's other rows read of its base branch kept for three minutes. Nothing is kept that decides something about a head or a review: those are read every row.
 import { generateKeyPairSync, createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, ROVARA_CHECK_NAME, withoutOwnRovaraCheck } from "@agentx/contracts";
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
+import { statusOf } from "../../packages/broker/src/plugins/code-host/github/mapping.js";
+import { NO_CI_GRACE_MS, readCi } from "../../packages/broker/src/core/merge/merge-tracking.js";
 
 const REPO = "https://github.com/acme/svc";
 const SCOPE = { orgId: IMPLICIT_COMPANY_ID };
@@ -13,7 +15,7 @@ const sha = (n: number) => String(n).repeat(40).slice(0, 40);
 const TREE = "b".repeat(40);
 const phaseBudget = () => ({ signal: new AbortController().signal, beforeRequest: () => undefined });
 
-interface Fake { head: string; baseRequires: string[]; checks: Array<{ name: string; status: string; conclusion: string | null }> | null; workflows: boolean; draft: boolean; comments: unknown[]; reviews: unknown[] }
+interface Fake { head: string; baseRequires: string[]; checks: Array<{ name: string; status: string; conclusion: string | null; app?: number }> | null; workflows: boolean; draft: boolean; comments: unknown[]; reviews: unknown[] }
 
 /** A GitHub with one repository and any number of pull requests (1, 2, ...), that answers `If-None-Match` as GitHub does, and counts what it was asked. */
 function github(over: Partial<Fake> = {}) {
@@ -54,7 +56,7 @@ function github(over: Partial<Fake> = {}) {
         const body = JSON.parse(init?.body as string) as { query: string; variables: { number: number } };
         const n = body.variables.number;
         if (body.query.includes("statusCheckRollup")) {
-          const rollup = state.checks === null ? null : { state: "SUCCESS", contexts: { nodes: state.checks.map((c) => ({ __typename: "CheckRun", name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion?.toUpperCase() ?? null, detailsUrl: "https://x/y", databaseId: 9, checkSuite: { app: { databaseId: 5 } }, isRequired: false })), pageInfo: { hasNextPage: false, endCursor: null } } };
+          const rollup = state.checks === null ? null : { state: "SUCCESS", contexts: { nodes: state.checks.map((c) => ({ __typename: "CheckRun", name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion?.toUpperCase() ?? null, detailsUrl: "https://x/y", databaseId: 9, checkSuite: { app: { databaseId: c.app ?? 5 } }, isRequired: false })), pageInfo: { hasNextPage: false, endCursor: null } } };
           return answer(json(graph(n, { commits: { nodes: [{ commit: { oid: state.head, statusCheckRollup: rollup } }] } })));
         }
         if (body.query.includes("markPullRequestReadyForReview")) { state.draft = false; return answer(json({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } })); }
@@ -146,6 +148,35 @@ describe("a tracking row's requests (beta 2026-12-14: about 30 a row)", () => {
     expect((await noneRead()).headHasWorkflowFiles).toBe(true);
     await noneRead();
     expect(none.asked.filter((r) => r.path.includes("/contents/"))).toHaveLength(1);
+  });
+
+  it("a no-CI pull request reads `none` once its wait is over, after Rovara posted its own Check on the head (beta 2026-12-14: stuck 36+ minutes at \"checking whether there is CI\")", async () => {
+    // The shape on beta: the first read of a new no-CI pull request asks for the workflow files (404) and then posts the "Rovara" Check; every read after that saw a check on the head, took it as a sign of CI and
+    // stopped asking, so the head "defined checks", the core (which leaves Rovara's own Check out) found none reported, and CI stayed `pending` with no end and no time to look again.
+    const OWN_APP = 5002502;
+    const g = github({ checks: null, workflows: false, draft: true });
+    const read = () => withGithubRequestContext({ signal: new AbortController().signal, rowReads: new Map() }, () => g.provider.getPullRequestStatus(REPO, 1, SCOPE, phaseBudget()));
+    const pushedAt = g.clock.ms;
+    const first = await read();
+    expect(first.headHasWorkflowFiles).toBe(false);
+    g.state.checks = [{ name: ROVARA_CHECK_NAME, status: "in_progress", conclusion: null, app: OWN_APP }];
+    g.clock.ms = pushedAt + NO_CI_GRACE_MS + 1_000;
+    const second = await read();
+    expect(second.headHasWorkflowFiles).toBe(false);
+    const status = withoutOwnRovaraCheck(statusOf(second), String(OWN_APP));
+    expect(status.checks).toHaveLength(0);
+    expect(readCi(status, { checksEverSeen: false, lastRovaraPushAt: pushedAt, now: g.clock.ms, headByRovara: true }).ci).toBe("none");
+    // What a commit holds never changes: the workflow files were asked for once, by the first read.
+    expect(g.asked.filter((r) => r.path.includes("/contents/"))).toHaveLength(1);
+  });
+
+  it("a check named \"Rovara\" never stands for the workflow files, and any other check still does", async () => {
+    const ci = github({ checks: [{ name: ROVARA_CHECK_NAME, status: "completed", conclusion: "success", app: 77 }], workflows: true });
+    expect((await withGithubRequestContext({ signal: new AbortController().signal, rowReads: new Map() }, () => ci.provider.getPullRequestStatus(REPO, 1, SCOPE, phaseBudget()))).headHasWorkflowFiles).toBe(true);
+    expect(ci.asked.filter((r) => r.path.includes("/contents/"))).toHaveLength(1);
+    const both = github({ checks: [{ name: ROVARA_CHECK_NAME, status: "in_progress", conclusion: null, app: 5002502 }, { name: "build", status: "in_progress", conclusion: null }], workflows: false });
+    expect((await withGithubRequestContext({ signal: new AbortController().signal, rowReads: new Map() }, () => both.provider.getPullRequestStatus(REPO, 1, SCOPE, phaseBudget()))).headHasWorkflowFiles).toBe(true);
+    expect(both.asked.filter((r) => r.path.includes("/contents/"))).toHaveLength(0);
   });
 
   it("the reads that do not depend on each other are made together, a few at a time", async () => {
