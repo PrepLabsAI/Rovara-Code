@@ -31,6 +31,8 @@ async function dueClones(w: World, count: number, row: (n: number) => Record<str
 const serviceOver = (w: World, log: (entry: Record<string, unknown>) => void) => createMergeTrackingService({
   flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people,
   settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now: () => w.clock.ms, log,
+  // These pin the planned rows of a pass; the fake clock does not move while a row reads, so a pass would otherwise read every row past them (`extraRows`, tested in merge-tracking-sweep-budget.test.ts).
+  extraRows: false,
 });
 
 it("reads only as many due rows as the reads window gives their minimum time, and leaves the rest untouched for the next pass", async () => {

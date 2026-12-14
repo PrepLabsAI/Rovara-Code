@@ -333,9 +333,10 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       const owedTold = options.notifier === undefined ? 0 : await redeliverOwed(options.notifier, store, companyId).catch(() => 0);
       return report === undefined ? (owedTold > 0 ? { skipped: "no_notification_transport", owedTold } : { skipped: "no_notification_transport" }) : { ...report, ...(owedTold > 0 ? { owedTold } : {}) };
     }),
-    "merge-tracking": pass(async (store, deadlineMs) => {
+    "merge-tracking": pass(async (store, deadlineMs, hasRoom) => {
       const { tracking, failed: failedOf } = trackingIn(store);
-      const report = await tracking.sweep({ budgetMs: Math.max(0, deadlineMs - now()) });
+      // `hasRoom`: rows past the planned ones are read only while the pass's store allowance has room for a whole row.
+      const report = await tracking.sweep({ budgetMs: Math.max(0, deadlineMs - now()), hasRoom });
       const failed = failedOf();
       return { ...report, complete: mergeScan.complete && failed === 0, failed };
     }),
