@@ -127,11 +127,14 @@ export async function proofCountAwaitsFileList(deps: TaskFlowDeps, task: TaskRec
   }
 }
 
+/** Whether the task has a proof record at all: a version 1.1.0 task with a candidate. Without one nothing can be read of its proof (the merge asks the person's tick for that, `NO_PROOF_RECORD_STANDING`). */
+export const taskHasProofRecord = (workflow: WorkflowSnapshot | undefined): boolean => workflow !== undefined && workflow.definitionVersion === "1.1.0" && workflow.candidate !== undefined;
+
 /** The proof record of the task's current code; undefined (not a version 2 task, no candidate, or a read that failed). Never throws. */
 export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}): Promise<ProofSummary | undefined> {
   try {
     const candidate = workflow?.candidate;
-    if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
+    if (workflow === undefined || !taskHasProofRecord(workflow) || candidate === undefined) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
     const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);

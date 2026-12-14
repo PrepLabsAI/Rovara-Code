@@ -12,7 +12,7 @@
 //     merge without the company's rules. The route then says merging from Rovara is not set up (the person merges on GitHub). Asking the service for a person's press is a follow-up.
 // No CI mode reader on the runtime (an invalid or missing wiring): throws, and the route says merging is not set up.
 import type { AdapterRegistry, ApprovalRequest, AuditSink, CodeSettings, OrgId, Principal } from "@agentx/contracts";
-import { agentXError, mergeProofStandingOf } from "@agentx/contracts";
+import { NO_PROOF_RECORD_STANDING, agentXError, mergeProofStandingOf } from "@agentx/contracts";
 import type { CoreRuntime } from "../core-host/core-runtime.js";
 import { mergeNoCiOf } from "../core/task-view/index.js";
 import type { MergeDependencies } from "../core/merge/merge.js";
@@ -22,7 +22,7 @@ import { fixedCodeSettings } from "../core/merge/defaults.js";
 import { storeLinkedChangeRequests } from "../core/merge/linked.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
+import { proofSummaryOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
 import { pullRequestRecordOf } from "../core/build-step/records.js";
 import { askForSync } from "../core/branch-sync/human-activity.js";
 import { createMilestoneService, createRepositoryResolver, mergeTaskOf, recordPressMerge, sessionTimeline, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
@@ -84,11 +84,12 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
     requirePassingCi: true,
     // The second review that did not run waits for the owner (the merge card's wait), as everywhere else.
     mergeWait: (task) => flow.secondReview?.mergeWait(task),
-    // ONE-PLAN 1210 merge rules: the proof's requirements read fresh at the press ("Couldn't check", "Failed"). A task with no proof record (not a version 2 task, or no candidate) has none to accept; a proof that cannot be read now refuses the press.
+    // ONE-PLAN 1210 merge rules: the proof's requirements read fresh at the press ("Couldn't check", "Failed"). A task with no proof record (not a version 2 task, or no candidate) asks the person's tick for that (owner 2026-12-13, the merge gate:
+    // `NO_PROOF_RECORD_STANDING`, never a merge on the confirm alone); a proof that cannot be read now refuses the press.
     proofStanding: async (task) => {
       const record = await readTask(flow, task.taskId);
       const workflow = record?.workflow;
-      if (record === undefined || workflow === undefined || workflow.definitionVersion !== "1.1.0" || workflow.candidate === undefined) return undefined;
+      if (record === undefined || workflow === undefined || !taskHasProofRecord(workflow)) return NO_PROOF_RECORD_STANDING;
       const proof = await proofSummaryOfTask(flow, record, workflow);
       if (proof === undefined) throw new Error("the proof could not be read");
       // No CI: Rovara's own checks are the only testing, so a check that gave no verdict is named too (`mergeNoCiOf`: the same fact the task page reads). A read that fails throws, so the press refuses.
