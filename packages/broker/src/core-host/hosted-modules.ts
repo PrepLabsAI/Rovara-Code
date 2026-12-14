@@ -456,14 +456,15 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     if (spent.unknown) return state("spend_unknown");
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
-    const reached = (): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
+    // `nextMicros`: the pre-call check made the stop (the estimate of the next call, before anything more was spent), so the words say "before starting", never "reached".
+    const reached = (nextMicros?: number): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros, ...(nextMicros === undefined || nextMicros <= 0 ? {} : { nextMicros }) } });
     const within = (): RunSpendReading => ({ state: "within", taskFigures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
     // The backstop: the booked spend is already at or past the limit.
     if (spent.micros >= taskCap.micros) return reached();
     // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had is unknown spend and fails closed.
     const next = await nextCallOf(deps, companyId, taskId, projectName);
     if (next === "unknown") return state("spend_unknown");
-    if (next !== undefined && spent.micros + next > taskCap.micros) return reached();
+    if (next !== undefined && spent.micros + next > taskCap.micros) return reached(next);
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");
     if (!emergencyStopOn(deps.settings)) return within();

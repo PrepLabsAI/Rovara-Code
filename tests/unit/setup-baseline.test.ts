@@ -284,9 +284,9 @@ describe("the callback hands the baseline hook the stored row's own words and ke
   });
 });
 
-describe("the profile says Test is verified only when a baseline is stored", () => {
+describe("the profile says Test is verified when a baseline is stored, or a clean Get ready run's test command passed", () => {
   const evidenceOf = { runId: RUN, commit: COMMIT, at: "2026-12-10T10:00:00Z", logLink: "/x" };
-  const row = (status: "passed" | "failed" | "slow") => ({ repo: REPO, commit: COMMIT, outcome: "ok", verified: true, asks: [], checks: [{ id: "unit", text: "npm test", kind: "test", result: { status, seconds: 90 } }] });
+  const row = (status: "passed" | "failed" | "slow", verified = true) => ({ repo: REPO, commit: COMMIT, outcome: "ok", verified, asks: [], checks: [{ id: "unit", text: "npm test", kind: "test", result: { status, seconds: 90 } }] });
   const reading = { kind: "service", scan: { checks: [{ id: "unit", label: "unit", text: "npm test", kind: "test", source: { kind: "scan" } }] } } as never;
 
   it("a stored baseline gives the real test count and where it is kept, even when some of those tests fail (old failures are told apart)", () => {
@@ -295,11 +295,20 @@ describe("the profile says Test is verified only when a baseline is stored", () 
     expect(testCapability(reading, run)).toMatchObject({ state: "verified", value: { command: "npm test", tests: 10, baselineRef: "TESTENV#BASELINE#SETUP#LATEST" } });
   });
 
-  it("a passing test check with no stored baseline is not verified (the exit code alone proves neither a count nor a baseline), and says what is missing", () => {
+  // Beta 2026-12-14 (C1214-10): a project whose test command writes no test report (a plain `npm run test`) ran clean, and the Setup page still read "Test: Not checked ... the failing tests were not saved as a baseline".
+  it("a clean Get ready run whose test command passed records the capability with no count and no baseline, whether the baseline was refused or never asked", () => {
     for (const baseline of [undefined, { stored: false as const, reason: "tests_not_reported" as const }]) {
       const run = unitRunOfRow(row("passed"), evidenceOf, "t", baseline);
-      expect(testCapability(reading, run)).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });
+      expect(run.test).toMatchObject({ ok: true, tests: 0, baselineRef: "" });
+      expect(testCapability(reading, run)).toMatchObject({ state: "verified", source: "scan", value: { command: "npm test", tests: 0, minutes: 2, baselineRef: "" } });
+      expect(testCapability(reading, run).gap).toBeUndefined();
     }
+  });
+
+  it("a run that is not a clean copy, or whose command failed, or ran out of time, proves nothing without a baseline, and says what is missing", () => {
+    expect(testCapability(reading, unitRunOfRow(row("passed", false), evidenceOf, "t"))).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });
+    expect(testCapability(reading, unitRunOfRow(row("failed"), evidenceOf, "t"))).toMatchObject({ state: "missing", gap: { fix: { id: "profile.fix_setup" } } });
+    expect(testCapability(reading, unitRunOfRow(row("slow"), evidenceOf, "t"))).toMatchObject({ state: "missing" });
   });
 
   it("a slow check is never verified, with or without a baseline; a failing one without a baseline reads as the tests that could not run", () => {
@@ -307,10 +316,13 @@ describe("the profile says Test is verified only when a baseline is stored", () 
     expect(testCapability(reading, unitRunOfRow(row("failed"), evidenceOf, "t"))).toMatchObject({ state: "missing" });
   });
 
-  it("the profile builder itself refuses a verified Test with no baseline reference or no counted tests", () => {
+  it("the profile builder itself refuses a Test with a count and no baseline reference, a reference and no count, or a run that is not a clean copy", () => {
     const base = { ok: true, evidence: evidenceOf } as const;
-    expect(testCapability(reading, { test: { ...base, tests: 0, minutes: 1, baselineRef: "k" } })).toMatchObject({ state: "missing" });
-    expect(testCapability(reading, { test: { ...base, tests: 4, minutes: 1, baselineRef: "" } })).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { cleanCopy: true, test: { ...base, tests: 0, minutes: 1, baselineRef: "k" } })).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { cleanCopy: true, test: { ...base, tests: 4, minutes: 1, baselineRef: "" } })).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { test: { ...base, tests: 0, minutes: 1, baselineRef: "" } })).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { cleanCopy: false, test: { ...base, tests: 0, minutes: 1, baselineRef: "" } })).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { cleanCopy: true, test: { ...base, tests: 0, minutes: 1, baselineRef: "" } })).toMatchObject({ state: "verified" });
   });
 });
 

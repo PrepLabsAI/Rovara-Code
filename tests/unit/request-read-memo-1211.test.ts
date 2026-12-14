@@ -29,6 +29,11 @@ describe("which records the memo keeps", () => {
     // U1 (the front door): a person's live company membership is read once for a request, not once for each check of each row (about 14 reads a row on beta). Any other row of that person is not kept.
     expect(isMemoizedRecord({ pk: "COMPANY_MEMBER#abc", sk: "COMPANY" })).toBe(true);
     expect(isMemoizedRecord({ pk: "COMPANY_MEMBER#abc", sk: "META" })).toBe(false);
+    // TODAY-SPEED 1214: a developer's own record (every row of the same creator asked it again) and a task's engine mark.
+    expect(isMemoizedRecord({ pk: "DEVELOPER#dev1", sk: "META" })).toBe(true);
+    expect(isMemoizedRecord({ pk: "DEVELOPER#dev1", sk: "SESSION#1" })).toBe(false);
+    expect(isMemoizedRecord({ pk: "TASK_ENGINE#t1", sk: "STAMP" })).toBe(true);
+    expect(isMemoizedRecord({ pk: "TASK_ENGINE#t1", sk: "OTHER" })).toBe(false);
   });
 });
 
@@ -170,5 +175,60 @@ describe("the document client with the request memo", () => {
     expect(classifyDocumentClientCommand(new QueryCommand({ TableName: "state", KeyConditionExpression: "pk = :p", ExpressionAttributeValues: { ":p": "x" } })).kind).toBe("read");
     expect(classifyDocumentClientCommand(new PutCommand({ TableName: "state", Item: { pk: "a", sk: "b" } })).kind).toBe("write");
     expect(classifyDocumentClientCommand({ unknown: true }).kind).toBe("write");
+  });
+});
+
+describe("the store and the document client share one read of a record of the state table (TODAY-SPEED 1214)", () => {
+  const get = (pk: string, sk: string, table = "state") => new GetCommand({ TableName: table, Key: { pk, sk }, ConsistentRead: true });
+  function world() {
+    const inner = new MemoryDocumentStore();
+    let storeReads = 0, clientReads = 0;
+    const store = memoizingStore({ ...inner, indexes: inner.indexes, get: async (key: Parameters<typeof inner.get>[0]) => { storeReads += 1; return inner.get(key); }, getMany: inner.getMany.bind(inner), put: inner.put.bind(inner), update: inner.update.bind(inner), delete: inner.delete.bind(inner), query: inner.query.bind(inner), queryIndex: inner.queryIndex.bind(inner), transact: inner.transact.bind(inner) });
+    const rows = new Map<string, Record<string, unknown>>([["DEVTASK#t1\u0000META", { pk: "DEVTASK#t1", sk: "META", title: "a" }], ["DEVELOPER#d1\u0000META", { pk: "DEVELOPER#d1", sk: "META", name: "Ada" }]]);
+    const client = withRequestMemo({ send: async (command: unknown): Promise<unknown> => { clientReads += 1; if (command instanceof GetCommand) { const key = command.input.Key as { pk: string; sk: string }; return { Item: rows.get(`${key.pk}\u0000${key.sk}`), $metadata: {} }; } return {}; } });
+    return { inner, store, client, reads: () => ({ store: storeReads, client: clientReads }) };
+  }
+
+  it("a task's record read through the client is not read again through the store, and the other way round", async () => {
+    const w = world();
+    await w.inner.put({ item: { pk: "DEVTASK#t1", sk: "META", title: "a" } });
+    await withRequestReadMemo(async () => {
+      const fromClient = await w.client.send(get("DEVTASK#t1", "META")) as { Item?: { title: string } };
+      const fromStore = await w.store.get({ pk: "DEVTASK#t1", sk: "META" });
+      expect(fromClient.Item?.title).toBe("a");
+      expect(fromStore?.["title"]).toBe("a");
+    });
+    expect(w.reads()).toEqual({ store: 0, client: 1 });
+    const second = world();
+    await second.inner.put({ item: { pk: "DEVTASK#t1", sk: "META", title: "a" } });
+    await withRequestReadMemo(async () => {
+      await second.store.get({ pk: "DEVTASK#t1", sk: "META" });
+      const fromClient = await second.client.send(get("DEVTASK#t1", "META")) as { Item?: { title: string } };
+      expect(fromClient.Item?.title).toBe("a");
+    });
+    expect(second.reads()).toEqual({ store: 1, client: 0 });
+  });
+
+  it("each door is given its own copy, and a write ends the shared read for both", async () => {
+    const w = world();
+    await w.inner.put({ item: { pk: "DEVTASK#t1", sk: "META", title: "a" } });
+    await withRequestReadMemo(async () => {
+      const one = await w.client.send(get("DEVTASK#t1", "META")) as { Item: { title: string } };
+      one.Item.title = "changed";
+      expect((await w.store.get({ pk: "DEVTASK#t1", sk: "META" }))?.["title"]).toBe("a");
+      await w.store.put({ item: { pk: "DEVTASK#t1", sk: "META", title: "b" } });
+      expect((await w.store.get({ pk: "DEVTASK#t1", sk: "META" }))?.["title"]).toBe("b");
+    });
+  });
+
+  it("a record of the sign-in table (a developer's) is kept by the client alone, never shared with the store's table", async () => {
+    const w = world();
+    await withRequestReadMemo(async () => {
+      expect(await w.store.get({ pk: "DEVELOPER#d1", sk: "META" })).toBeUndefined();
+      const found = await w.client.send(get("DEVELOPER#d1", "META", "signin")) as { Item?: { name: string } };
+      expect(found.Item?.name).toBe("Ada");
+      await w.client.send(get("DEVELOPER#d1", "META", "signin"));
+    });
+    expect(w.reads()).toEqual({ store: 1, client: 1 });
   });
 });

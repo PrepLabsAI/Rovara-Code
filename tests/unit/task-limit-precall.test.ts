@@ -71,7 +71,7 @@ describe("a run is stopped before a call that could pass the task's limit", () =
     const w = setup({ projectLimit: 10_000, nextCall: async () => ONE_CALL });
     const taskId = await w.task();
     const refused = await w.runStart(taskId);
-    expect(refused).toMatchObject({ allowed: false, code: "project_task_cap", figures: { spentMicros: 0, limitMicros: 10_000 } });
+    expect(refused).toMatchObject({ allowed: false, code: "project_task_cap", figures: { spentMicros: 0, limitMicros: 10_000, nextMicros: ONE_CALL } });
     expect((refused as { message: string }).message).toContain(PROJECT_TASK_CAP_REACHED.slice(0, 40));
     expect((refused as { message: string }).message).toContain("(under $0.01 spent of $0.01)");
   });
@@ -80,7 +80,8 @@ describe("a run is stopped before a call that could pass the task's limit", () =
     const w = setup({ projectLimit: 10_000, nextCall: async () => ONE_CALL });
     const taskId = await w.task();
     await w.book(taskId, 7_798);
-    expect(await w.reading(taskId)).toEqual({ state: "project_task_cap", figures: { spentMicros: 7_798, limitMicros: 10_000 } });
+    // TODAY-SPEED 1214: the stop came from the estimate, before the next call, so it carries that estimate (the words say "before starting", never "reached").
+    expect(await w.reading(taskId)).toEqual({ state: "project_task_cap", figures: { spentMicros: 7_798, limitMicros: 10_000, nextMicros: ONE_CALL } });
   });
 
   it("the comparison is spent plus the next call against the limit: exactly the limit still runs, one micro over stops", async () => {

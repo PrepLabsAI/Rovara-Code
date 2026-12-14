@@ -74,12 +74,21 @@ describe("what a run proved becomes the profile", () => {
     expect(unit.read?.value?.rules).toEqual(["AGENTS.md"]);
   });
 
-  it("a passing test check with no baseline stored is not verified: the exit code alone proves no count and no baseline", async () => {
+  it("a clean passing test check with no baseline stored is verified, with no count and no baseline (the Setup page no longer reads Not checked after a clean Get ready)", async () => {
     const store = new MemoryDocumentStore();
     await recordRunInProfile(deps(store), await input({ baseline: undefined }));
     const unit = (await readProjectProfile(store, org, "p1"))!.units[0]!;
     expect(unit.build).toMatchObject({ state: "verified" });
-    expect(unit.test).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });
+    expect(unit.test).toMatchObject({ state: "verified", value: { command: "npm run test", tests: 0, minutes: 2, baselineRef: "" }, evidence: { runId: "t1" } });
+    expect(unit.test?.gap).toBeUndefined();
+  });
+
+  it("a test check that failed with no baseline stored is still not verified, and says the tests could not run", async () => {
+    const store = new MemoryDocumentStore();
+    const failed = row({ checks: [{ id: "unit", text: "npm run test", kind: "test", result: { status: "failed", seconds: 90 } }] });
+    await recordRunInProfile(deps(store), await input({ baseline: undefined, row: failed }));
+    const unit = (await readProjectProfile(store, org, "p1"))!.units[0]!;
+    expect(unit.test).toMatchObject({ state: "missing", gap: { fix: { id: "profile.fix_setup" } } });
   });
 
   it("a failed install lowers build with the fixed words and the fix", () => {

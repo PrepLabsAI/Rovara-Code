@@ -1150,7 +1150,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
    * The limit a spending stop blocked this step at (`StopLimit`: `task`, `project_task`, `company_day`, ...), beside `blockReason` (whose words are unchanged), so a client names the limit without reading the words. Only while the step is
    * BLOCKED by that stop: any other block drops it (`blockWorkflow`) and the broker's commit drops it when the workflow leaves BLOCKED. A string, read tolerantly: a limit a newer Code adds still reads.
    */
-  stop: z.object({ limit: z.string().min(1).max(40), overMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), spentMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), limitMicros: z.number().int().min(0).max(1_000_000_000_000).optional() }).optional(),
+  stop: z.object({ limit: z.string().min(1).max(40), overMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), spentMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), limitMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), nextMicros: z.number().int().min(0).max(1_000_000_000_000).optional() }).optional(),
   /**
    * The typed stop (code, cause, who can fix it, action) of the block, beside `blockReason` (whose words are unchanged), with the reason it was written for: it holds only while the workflow is BLOCKED with that very reason
    * (`taskStopOf`). Written where the failure is known (a review that did not answer, a planning step that failed) and carried unchanged to the task read.
