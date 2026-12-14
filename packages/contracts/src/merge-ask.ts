@@ -7,7 +7,7 @@ import { z } from "zod";
 import { STATUS_LINES } from "./task-words.js";
 import { checkCounts, mergeProofStandingOf, proofShownCounts } from "./proof-words.js";
 import { MERGE_PROOF_WORDS } from "./merge-proof-rules.js";
-import { MERGE_NOT_READY_MESSAGES } from "./rovara-code.js";
+import { MERGE_NOT_READY_MESSAGES } from "./merge-messages.js";
 import type { ProofSummary } from "./proof-record.js";
 import type { TaskViewAction } from "./task-view-action.js";
 
