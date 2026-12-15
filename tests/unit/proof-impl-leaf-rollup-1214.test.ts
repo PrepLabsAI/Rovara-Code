@@ -7,7 +7,7 @@ import { PROOF_RULES_VERSION, proofNote, testReviewKey, testReviewKeyForRequirem
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
-import { decidingParts, isImplementationDetail, leftOutNotProven } from "../../packages/broker/src/core/proof/proof-table.js";
+import { decidingParts, heldByPartWords, isImplementationDetail, leftOutNotProven } from "../../packages/broker/src/core/proof/proof-table.js";
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 
 const taskId = "7b1c52e3-1d53-4a53-9d3b-0b6e9d0e2c24";
@@ -125,7 +125,8 @@ describe("an implementation-detail part does not decide its parent", () => {
     const wrongReason: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(false), real: answer(true) } };
     const built = rows(claims, ["1.1"], { reviews: { "1.2": wrongReason } });
     expect(built[0]!.result).toBe("passed");
-    expect(built[0]!.ruleVerdict?.words).toBe(built.find((row) => row.claimId === "1.2")!.ruleVerdict?.words);
+    // Issue 8c (12-14): the part's own words, with the part named.
+    expect(built[0]!.ruleVerdict?.words).toBe(heldByPartWords("1.2", built.find((row) => row.claimId === "1.2")!.ruleVerdict!.words));
     expect(built[0]!.ruleVerdict?.words).not.toBe(built.find((row) => row.claimId === "1.1")!.ruleVerdict?.words);
   });
 

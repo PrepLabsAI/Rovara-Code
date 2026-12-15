@@ -32,7 +32,8 @@ import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRis
 import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
 import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRecords, recordsOfReport, type ProofReportSource, type TestRecord } from "./test-proof-reports.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
-import { decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
+import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
+import { controlBuiltNothingMatched, decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
 export const TEST_PROOF_CAP_MS = 10 * 60_000;
@@ -258,7 +259,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     pending.push({ index, base, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it.
-  await addControl(pending, onOriginal, options.signal);
+  await addControl(pending, onOriginal, options.signal, (index) => runnerIdOf(commands[index]!, options.rootPath));
   await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor });
   const { perCheck, perTest } = readingsOf(runIndexes, pending, settledItems, options.signal.aborted);
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -436,16 +437,40 @@ async function legacyView(report: ReportFile | undefined, old: ReadResult | unde
 const unlessUnsafe = (error: unknown): undefined => { if (isWorkspaceUnsafe(error)) throw error; return undefined; };
 
 /** C: the original code as it was, for the checks whose answer needs it. A run that could not be made leaves C unknown (the reading is then today's). */
-async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, signal: AbortSignal): Promise<void> {
+async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, signal: AbortSignal, runnerOf: (index: number) => Promise<RunnerId | undefined>): Promise<void> {
   const wanted = pending.filter((one) => needsControl(one.facts));
   if (wanted.length === 0 || signal.aborted) return;
   const run = await onOriginal(wanted.map((one) => one.index), () => []).catch(unlessUnsafe);
   if (run === undefined) return;
-  wanted.forEach((one, position) => {
+  for (const [position, one] of wanted.entries()) {
     const entry = run.entries[position];
+    if (entry === undefined) continue;
     const report = run.structured.get(one.index);
-    if (entry !== undefined) one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0 };
-  });
+    const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
+    // Issue 3 (owner option A): a filtered check whose filter named no test on the old code, in its runner's exact words and with no build or load error, built there (the new test was not there yet).
+    const builtNothingMatched = entry.after === "failed" && controlBuiltNothingMatched(await runnerOf(one.index), { after: entry.after, exitCode: entry.exitCode, output: entry.output }, ran > 0);
+    one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}) };
+  }
+}
+
+const ALL_RUNNERS: readonly RunnerRow[] = [...new Map(STACK_ROWS.flatMap((row) => row.tests.runners).map((runner) => [runner.id, runner])).values()];
+
+/** The stack table's runner row a check's command runs (its own program, or a package script that is the runner), or undefined. A fault reading the folder's package.json is no runner (the control then stays unknown). */
+export async function runnerIdOf(command: ProjectCommand, rootPath: string): Promise<RunnerId | undefined> {
+  const side: SideFiles = {
+    async read(path) {
+      try {
+        const real = await realpath(resolve(rootPath, command.cwd, path));
+        const root = await realpath(rootPath);
+        if (real !== root && !real.startsWith(`${root}${sep}`)) return undefined;
+        const info = await stat(real);
+        return info.isFile() && info.size <= 1_048_576 ? await readFile(real, "utf8") : undefined;
+      } catch { return undefined; }
+    },
+  };
+  const like = { executable: command.executable, args: command.args, ...(command.env === undefined ? {} : { env: command.env }) };
+  for (const runner of ALL_RUNNERS) if (await runner.matches(like, side).catch(() => false)) return runner.id;
+  return undefined;
 }
 
 /** BH: the original source with the change's test and build files, for the checks whose answer is a load failure while a build file changed. A run that could not be made never credits. */

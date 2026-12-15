@@ -7,7 +7,7 @@ import {
   NO_EXPORT_NAMED, NO_SUCH_FILE, NOT_A_FUNCTION, NOT_EXPORTED, PYTEST_ASSERT_WHERE, PYTEST_E_ASSERT, PYTEST_FAILED_ASSERTION, PYTHON_IMPORT_ERROR, PYTHON_NAME_NOT_DEFINED, REFERENCE_ERROR, SUITE_FAILED_TO_RUN,
   SYNTAX_ERROR, TESTING_LIBRARY_ELEMENT, TS_ERROR,
 } from "./failure-words.js";
-import type { CommandLike, FallbackWords, RunnerRow, SideFiles } from "./types.js";
+import type { CommandLike, FallbackWords, RunnerId, RunnerRow, SideFiles } from "./types.js";
 
 /** The file name of a program (`./gradlew` -> `gradlew`, `/usr/bin/python3.11` -> `python3.11`), lower case, without a Windows suffix. */
 export const programNameOf = (program: string): string => program.slice(program.lastIndexOf("/") + 1).toLowerCase().replace(/\.(?:cmd|bat|exe)$/u, "");
@@ -334,3 +334,35 @@ export const RSPEC: RunnerRow = {
 
 /** What `contracts/src/test-command.ts` `isTestRunnerCommand` recognises as a test run that no runner row models yet (T2d decides): runners by name, wrapper tools, and build-tool test targets. */
 export const RUNNERS_WITHOUT_ROWS: readonly string[] = ["mocha", "tox", "nox", "ctest", "python -m unittest", "npm/pnpm/yarn/bun/composer test", "make test", "make check", "rake test", "rake spec"];
+
+// ---- "no test matched the filter" (issue 3, owner option A, 12-14)
+
+/**
+ * What one runner prints, word for word, when its run STARTED, built what it builds, and then found no test matching the command's filter (`gradle test --tests <class>`, `mvn test -Dtest=<class>`, `pytest -k <name>`) or path. The
+ * proof's control run (the unchanged code with its own tests) runs the SAME filtered command as the check, so a check filtered to a test class the change added always meets this on the unchanged code. Read as "the unchanged code built,
+ * and the new test did not exist there yet", never as a passing old suite.
+ *   exitCode   the runner's exit code for exactly this case (Gradle, Maven, jest and vitest 1; pytest 5, "no tests collected").
+ *   sentences  the runner's own sentence; one must be in the output.
+ *   notBuilt   words that say the run did NOT build or load (a compile error, an import error, a collection error) or that a test ran and failed: any one of them and the run is never read as built.
+ * Gradle and Maven compile the main and test code before they look for a matching test; pytest imports every collected module before it deselects (an import error is exit 2, never 5). jest and vitest load nothing before they look
+ * for files, so for them "built" means only that the runner started on the unchanged code and named no test; their load-error words still refuse it.
+ */
+export interface NoTestMatchedWords {
+  readonly exitCode: number;
+  readonly sentences: readonly RegExp[];
+  readonly notBuilt: readonly RegExp[];
+}
+
+const JVM_NOT_BUILT: readonly RegExp[] = [
+  /cannot find symbol/iu, /compilation (?:failed|error|failure)/iu, /COMPILATION ERROR/u, /^e: /mu, /Unresolved reference/u, /\.(?:java|kt|groovy|scala):\[?\d+[,:\]]/u, /\berror: /u, /Could not resolve /u,
+  /There were failing tests/u, /There are test failures/u, /Build completed with \d+ failures/u, /Tests run: \d+, Failures: [1-9]/u, /Tests run: \d+, Failures: \d+, Errors: [1-9]/u, /\d+ tests? completed, [1-9]\d* failed/u,
+];
+const JS_NOT_BUILT: readonly RegExp[] = [CANNOT_FIND_MODULE, FAILED_TO_RESOLVE, MODULE_NOT_FOUND, SYNTAX_ERROR, TS_ERROR, SUITE_FAILED_TO_RUN, REFERENCE_ERROR, /\bFAIL\b/u, /\bTests?:?\s+\d+ failed\b/u];
+
+export const NO_TEST_MATCHED: Readonly<Partial<Record<RunnerId, NoTestMatchedWords>>> = {
+  "gradle-test": { exitCode: 1, sentences: [/No tests found for given includes: \[/u], notBuilt: JVM_NOT_BUILT },
+  "maven-surefire": { exitCode: 1, sentences: [/No tests matching pattern "[^"\n]*" were executed!/u, /No tests were executed!/u], notBuilt: JVM_NOT_BUILT },
+  pytest: { exitCode: 5, sentences: [/^=* ?(?:no tests ran|\d+ deselected) in \d+(?:\.\d+)?s ?=*$/mu], notBuilt: [COLLECTION_ERROR, PYTHON_IMPORT_ERROR, SYNTAX_ERROR, /\b\d+ errors?\b/u, /\b\d+ failed\b/u] },
+  jest: { exitCode: 1, sentences: [/^No tests found, exiting with code 1$/mu], notBuilt: JS_NOT_BUILT },
+  vitest: { exitCode: 1, sentences: [/^No test files found, exiting with code 1$/mu], notBuilt: JS_NOT_BUILT },
+};
