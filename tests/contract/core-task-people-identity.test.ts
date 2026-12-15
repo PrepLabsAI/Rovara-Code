@@ -406,6 +406,24 @@ describe("People on a task made by real core start", () => {
     }
   });
 
+  it("with no Slack workspace the web proof still refuses a revoked sign-in, another company's member, and anyone who is not the creator", async () => {
+    const revoked = await world("oidc", true);
+    noSlackWorkspace(revoked);
+    revoked.record.revoked = true;
+    expect(await checkTaskPersonIdentity(revoked.identity, revoked.task, revoked.developerId)).toMatchObject({ eligible: false, channelMember: false });
+    await expect(getTaskPeople(revoked.people, revoked.webCaller, revoked.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+    const elsewhere = await world("oidc", true);
+    noSlackWorkspace(elsewhere);
+    elsewhere.identity.companyMembership = async () => ({ companyId: `${elsewhere.h.deps.companyId}-other` });
+    expect(await checkTaskPersonIdentity(elsewhere.identity, elsewhere.task, elsewhere.developerId)).toMatchObject({ eligible: false, channelMember: false });
+    await expect(getTaskPeople(elsewhere.people, elsewhere.webCaller, elsewhere.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+    const stranger = await world("oidc", true);
+    noSlackWorkspace(stranger);
+    const strangerId = ownerKeyForSubject("https://signin.example.test", "someone-else");
+    await expect(checkTaskPersonIdentity(stranger.identity, stranger.task, strangerId)).rejects.toMatchObject({ code: "PROJECT_ACCESS_DENIED" });
+    await expect(getTaskPeople(stranger.people, { ...stranger.webCaller, developerId: strangerId }, stranger.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+  });
+
   it("a Slack-linked owner keeps the Slack proof when Slack is available, and on a task shared into a channel even when it is not", async () => {
     const available = await world("oidc", true);
     expect((await checkTaskPersonIdentity(available.identity, available.task, available.developerId)).identity.slackUserId).toBe("U0OWNER01");
