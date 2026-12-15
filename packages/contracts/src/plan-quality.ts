@@ -77,6 +77,11 @@ export const PLAN_QUALITY_CODES = [
    * filesChanged or decisions) leaves no `claim-not-covered`, `claim-static-only` or `claim-names-path` behind.
    */
   "implementation-claim-test-linked",
+  /**
+   * Issue 8b(i), owner 12-14: a claim that asks for a heading level, an exact order or a position in the markup ("a level-2 heading placed between the title and the table") is proved only by a check that runs a test. A page check cannot
+   * assert a level or an order, and the visual naming rule cannot read a test that matches served markup, so it would read Not proven. A built-in file check that reads the markup proves it. Shown on the card; the planner revises once.
+   */
+  "structure-claim-test-linked",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -134,6 +139,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "plan-too-big": false,
   "proves-tests-missing": false,
   "implementation-claim-test-linked": true,
+  "structure-claim-test-linked": true,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -479,6 +485,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} says how the code is written, not what it does, but a test of the code's behaviour is planned as its proof. A behaviour test does not check how the code is written, so its review cannot pass it. The plan goes back to the planner to state behaviour only.`,
         planner: `implementation-claim-test-linked: ${idList(input.claimIds)} states how the code is written (a file, a function or module used, a helper delegated to, an export list, a comment, where something sits) and a check that runs a test is named for it in proves. Requirements state behaviour only. Delete the requirement: remove it from claims and from every proves list, and put the how in filesChanged or decisions. If it hides behaviour, replace it with a requirement that states that behaviour and keep that one on the test. Do not move it to a file check (that reads as static-only) and do not leave it with no check (that reads as not covered). If deleting it leaves its parent with no parts, link the parent to the test.`,
+      };
+    case "structure-claim-test-linked":
+      return {
+        owner: `${claimWords(input.claimIds)} asks for a heading level, an exact order or a position on the page, but only a test run is planned as its proof. A browser check cannot check a level or an order, and a test of the page cannot show it, so a check that reads the file's markup is planned instead.`,
+        planner: `structure-claim-test-linked: ${idList(input.claimIds)} asks for a heading level, an exact order or a position in the markup (a level-N heading, placed between, directly above or below, in this order), and only a check that runs a test proves it. Prove it with a built-in file check instead: \`kind\` \`file-contains\` with the \`path\` of the file that holds the markup and the exact \`text\` that shows the level or the order, and remove the claim from that test check's proves and from provesTests.`,
       };
     case "proves-tests-missing":
       return {

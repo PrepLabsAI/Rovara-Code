@@ -57,7 +57,7 @@ export const STACK_ROWS: readonly StackRow[] = [
   }),
   nodeRow("pnpm", {
     detect: { lockfiles: ["pnpm-lock.yaml"], getReadyLockfiles: ["pnpm-lock.yaml"], manifests: ["package.json"], steering: [".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml"], packageManagerField: /^pnpm@\d+/u, precedence: { getReady: 1, cleanRound: 2 } },
-    install: { online: pnpmOnline, prefetch: pnpmPrefetch, offline: pnpmOffline, data: ["pnpm-store"], words: "pnpm packages", cleanRoundToday: "recipe", enablesPackageManager: true },
+    install: { online: pnpmOnline, prefetch: pnpmPrefetch, offline: pnpmOffline, data: ["pnpm-store", "pnpm-cache", "corepack"], words: "pnpm packages", cleanRoundToday: "recipe", enablesPackageManager: true },
   }),
   nodeRow("bun", {
     detect: { lockfiles: ["bun.lockb", "bun.lock"], getReadyLockfiles: ["bun.lock", "bun.lockb"], manifests: ["package.json"], steering: [], packageManagerField: /^bun@\d+/u, precedence: { getReady: 3, cleanRound: undefined } },

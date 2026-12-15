@@ -12,7 +12,7 @@ import type { ScenarioProofInput } from "../../packages/contracts/src/scenario-p
 import { ProofSummarySchema } from "../../packages/contracts/src/proof-record.js";
 import { proofParts, proofSection, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { proofSummaryOfParts, requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
-import { testProofLinesOf } from "../../packages/broker/src/core/proof/proof-table.js";
+import { heldByPartWords, testProofLinesOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { proofWithKeptTestRules, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsKey, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { reviewRovaraTest } from "../../packages/broker/src/core/build-step/test-review.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -384,10 +384,11 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     const parts = proofParts(workflowOf(), context, files)!;
     const part = parts.table.rows.find((row) => row.claimId === "1.2")!;
     expect(part.ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
-    expect(parts.table.rows.find((row) => row.claimId === "1")!.ruleVerdict).toEqual(part.ruleVerdict);
+    // Issue 8c (12-14): the part's reading, in the part's words with the part named.
+    expect(parts.table.rows.find((row) => row.claimId === "1")!.ruleVerdict).toEqual({ ...part.ruleVerdict, words: heldByPartWords("1.2", part.ruleVerdict!.words) });
     const reasons = new Map(proofSummaryOfParts(workflowOf(), parts, context, files).requirements.map((entry) => [entry.id, entry.reason]));
     expect(reasons.get("1")).toBeDefined();
-    expect(reasons.get("1")).toBe(reasons.get("1.2"));
+    expect(reasons.get("1")).toBe(`in part 1.2, ${reasons.get("1.2")!}`);
     expect(reasons.get("1")).not.toContain("nothing shows it would fail");
     // A proven part keeps its own reading, and a parent whose parts are all proven stays Proven.
     expect(parts.table.rows.find((row) => row.claimId === "1.1")!.ruleVerdict).toMatchObject({ result: "proven" });

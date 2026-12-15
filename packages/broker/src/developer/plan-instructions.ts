@@ -168,6 +168,12 @@ export const PROCESS_REQUIREMENT_GUIDANCE = "A requirement that asks for a PROCE
  */
 export const IMPLEMENTATION_CLAIM_GUIDANCE = "Requirements state behaviour only: what the code does or what a person sees, never how it is built. Only behaviour a test can observe goes in a test check's proves. Do not write a requirement about how the code is written (which file changes, a function or module it uses, a helper it delegates to, an export list such as `__all__`, a constant's table, where a method or test sits, which test file or class a test goes in, how a test is set up or in what style): no test of behaviour proves it, and Rovara's independent test review fails it. Write the behaviour the test asserts instead (\"1h parses to 3600 seconds\"), and put the how in filesChanged or decisions, not in claims. Do not link such a requirement to a file check or leave it with no check: Rovara reads that as static-only or not covered. A comment or a constant may be a requirement of its own that a file check proves.";
 
+/**
+ * Issue 8b(i) (owner 12-14, fx-orders-ui #6): "a level-2 heading placed between the page title and the table" was linked to a test that matched the served HTML. A page check cannot assert a heading level or an order, and the visual
+ * rule cannot read such a test, so the requirement read Not proven. The plan check (`structure-claim-test-linked`) sends such a plan back. Exported so the text stays pinned by a test.
+ */
+export const STRUCTURE_CLAIM_GUIDANCE = "A claim about the page's markup structure (a heading's level, an exact order, or where an element sits: \"a level-2 heading\", \"placed between the title and the table\", \"directly above the table\") is shown neither by a page check (it checks only what is visible, by role and name) nor by a test, and Rovara reads it Not proven: prove it with a built-in `file-contains` check of the file that holds the markup, with the exact text that shows the level or the order (for example `<h2>Recent orders</h2>`), and leave it out of the test check's proves and of provesTests.";
+
 export const KEEP_BEHAVIOUR_GUIDANCE = "A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test of today's behaviour that passes before and after your change: give that check `expectOnBase` \"pass\", never \"fail\" (\"fail\" is only for a test of behaviour that does not exist yet).";
 
 /**
@@ -556,6 +562,7 @@ export function planChecksInstructions(
     KEEP_BEHAVIOUR_GUIDANCE,
     PROCESS_REQUIREMENT_GUIDANCE,
     IMPLEMENTATION_CLAIM_GUIDANCE,
+    STRUCTURE_CLAIM_GUIDANCE,
     STATED_CONDITION_GUIDANCE,
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,
