@@ -706,7 +706,8 @@ jobs:
   # X86 PR-2 (design section 3.4, M10): the universal worker image, built natively on x86 and smoke-tested, on a change that shapes it (scripts/ci-plan.ts WORKER_IMAGE_PATTERNS).
   # The release builds the same Dockerfile; the per-language commands are the very ones its worker smoke runs (scripts/worker-toolchain-smoke.ts). The base image comes from the
   # pinned GHCR mirror like the other CI image builds. The candidate goes out as a one-day `docker save` artifact, which the controller loads and pushes to the beta registry:
-  # CI holds no registry credential. Node runs the smoke script directly, so this job installs nothing from the repository.
+  # CI holds no registry credential. Node runs the smoke script directly. After the smoke, the job installs the repository (npm ci + build) only to run the clean-round install recipes
+  # (tests/linux/clean-round-recipes.test.ts) against the candidate image: offline pnpm/Poetry/uv/npm installs with --network none.
   worker-image:
     needs: plan
     if: needs.plan.outputs.worker_image == 'true'
@@ -744,6 +745,12 @@ jobs:
           [ "$size" -le 6000000000 ] || { echo "::error::the worker image is $size bytes unpacked, over the 6 GB budget (the X86 design, section 3.2, as raised by the owner 2026-12-12)"; exit 1; }
       - name: Smoke-test every language
         run: node scripts/worker-toolchain-smoke.ts agentx-worker:ci
+      - run: npm ci
+      - run: npm run build
+      - name: Clean-round install recipes on the worker image
+        env:
+          ROVARA_WORKER_IMAGE: agentx-worker:ci
+        run: npx vitest run tests/linux/clean-round-recipes.test.ts
       - name: Save the candidate image
         run: |
           mkdir "$RUNNER_TEMP/worker-image"
