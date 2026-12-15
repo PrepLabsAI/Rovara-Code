@@ -13,6 +13,7 @@ import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js
 import type { ChannelMemberRule } from "../core/channel/company.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { readyRunsAheadOfCheck } from "../core/merge/check-hold.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
 import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
@@ -93,6 +94,8 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       const host = served.view.wait?.code === "READY_TO_MERGE" ? await mergeHostHoldOf(store, companyId, record).catch(() => undefined) : undefined;
       return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(host === undefined ? {} : { mergeAsk: mergeAskOf(proof, host) }), ...(served.card === undefined ? {} : { card: served.card }) });
     },
+    // The "Rovara" Check on GitHub must not lag behind a "Ready to merge" the chat, the ticket or the inbox would say (beta 2026-12-15: Slack said it two minutes before the Check turned green): held until it catches up, for a short while.
+    holdReady: (taskId, view) => readyRunsAheadOfCheck(store, companyId, taskId, view, inputs.now()),
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {
       const record = await readTask(flow, taskId);

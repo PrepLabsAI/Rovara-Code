@@ -74,6 +74,18 @@ describe("the Slack adapter's front", () => {
     expect(handedOff).toHaveLength(1);
   });
 
+  it("E2E-1215c: hands on the app_mention of an @Rovara reply and never its plain copy (the channel API could not tell the copy from a plain reply, and answered `@Rovara 1. a` with \"Mention @Rovara to answer\")", async () => {
+    const { handler, handedOff } = front([THREAD]);
+    const text = "<@U0AGENTX01> 1. a\n2. a";
+    await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
+    await handler(slackEvent({ type: "app_mention", channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
+    expect(handedOff.map((message) => [message.addressed, message.text])).toEqual([[undefined, "1. a\n2. a"]]);
+    // A plain reply that mentions someone else is still a plain reply.
+    await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text: "<@U0SOMEONE1> can you look", ts: "1695500000.000012", thread_ts: THREAD }));
+    expect(handedOff).toHaveLength(2);
+    expect(handedOff[1]).toMatchObject({ addressed: false });
+  });
+
   it("drops Rovara's own messages before anything is handed on", async () => {
     const { handler, handedOff } = front([THREAD]);
     await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0AGENTX01", text: "Got it.", ts: "1695500000.000010", thread_ts: THREAD }));
