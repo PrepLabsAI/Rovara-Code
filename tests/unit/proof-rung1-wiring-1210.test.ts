@@ -570,7 +570,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
     expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_asked"], ["passed", "review_not_asked"]]);
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
-    expect(prompts.length).toBeGreaterThan(0);
+    expect(prompts).toHaveLength(2);
   });
 
   // Kills: a reviewer that throws (not just one that answers badly) leaving no row or a pass.
