@@ -162,12 +162,18 @@ function checkReading(facts: CheckFacts): Reading {
   // C could not run (time, a fault): today's reading, never a better one. N5: today's reading of an exception is "unclear", so it needs a control that passed (an old suite that already fails here says nothing).
   // Review of #2216: missing new code with a changed build or dependency file needs BH, which runs only after a control that passed (a missing package segment the change's code imports, kotlinc "Unresolved reference 'gson'", reads as
   // an added name): with no control it is a load failure, never a credit.
-  if (control === "unknown") return base.kind === "exception" ? UNRECOGNIZED_ON_OLD : base.kind === "new_code" && facts.buildChanged ? LOAD_FAILURE_ON_OLD : facts.base.text;
+  if (control === "unknown") return checkWithoutControl(facts, base.kind);
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
   if (base.kind === "assertion" || base.kind === "exception") return facts.base.text;
   if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;
   const fromHeadBuild = headBuildCheck(facts.headBuild, headReported);
   return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);
+}
+
+/** The whole check's reading when C could not run: today's reading, never a better one (an exception, or missing new code beside a changed build file, never credits). */
+function checkWithoutControl(facts: CheckFacts, kind: CheckClass["kind"]): Reading {
+  if (kind === "exception") return UNRECOGNIZED_ON_OLD;
+  return kind === "new_code" && facts.buildChanged ? LOAD_FAILURE_ON_OLD : facts.base.text;
 }
 
 /** BH's reading of the whole check: it decides once a build file changed. BH that did not run never credits. */
