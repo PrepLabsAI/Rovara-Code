@@ -20,22 +20,24 @@ const detailOf = (d: RawDetail): ChangeDetail => ({
   causingEntity: typeof d.CausingEntity === "string" ? d.CausingEntity : null,
 });
 
+const replacementOf = (value: unknown): ChangeRow["replacement"] =>
+  value === "True" || value === "False" || value === "Conditional" ? value : null;
+
+const detailFieldsOf = (raw: unknown): Pick<ChangeRow, "changedProperties" | "details"> => {
+  if (!Array.isArray(raw)) return {};
+  const details = raw as RawDetail[];
+  return { changedProperties: [...new Set(details.map(targetOf).filter((n) => n !== ""))], details: details.map(detailOf) };
+};
+
+const rowOf = (rc: Record<string, unknown>): ChangeRow => ({
+  action: str(rc.Action),
+  logicalId: str(rc.LogicalResourceId),
+  physicalId: typeof rc.PhysicalResourceId === "string" ? rc.PhysicalResourceId : null,
+  resourceType: str(rc.ResourceType),
+  replacement: replacementOf(rc.Replacement),
+  ...detailFieldsOf(rc.Details),
+});
+
 export function parseChangeRows(changes: unknown): ChangeRow[] {
-  const rows: ChangeRow[] = [];
-  for (const change of (changes as Array<{ ResourceChange?: Record<string, unknown> }> | undefined) ?? []) {
-    const rc = change.ResourceChange ?? {};
-    const replacement = rc.Replacement === "True" || rc.Replacement === "False" || rc.Replacement === "Conditional" ? rc.Replacement : null;
-    const details = Array.isArray(rc.Details) ? (rc.Details as RawDetail[]) : null;
-    const changedProperties = details === null ? undefined : [...new Set(details.map(targetOf).filter((n) => n !== ""))];
-    rows.push({
-      action: str(rc.Action),
-      logicalId: str(rc.LogicalResourceId),
-      physicalId: typeof rc.PhysicalResourceId === "string" ? rc.PhysicalResourceId : null,
-      resourceType: str(rc.ResourceType),
-      replacement,
-      ...(changedProperties === undefined ? {} : { changedProperties }),
-      ...(details === null ? {} : { details: details.map(detailOf) }),
-    });
-  }
-  return rows;
+  return ((changes as Array<{ ResourceChange?: Record<string, unknown> }> | undefined) ?? []).map((change) => rowOf(change.ResourceChange ?? {}));
 }
