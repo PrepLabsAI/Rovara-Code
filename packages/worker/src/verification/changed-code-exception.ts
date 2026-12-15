@@ -54,15 +54,19 @@ function pythonTracebackTops(lines: readonly string[]): string[] {
   const tops: string[] = [];
   let current: string | undefined;
   let inside = false;
+  const flush = (): void => {
+    if (current !== undefined) tops.push(current);
+    current = undefined;
+  };
   for (const line of lines) {
-    if (PYTHON_TRACEBACK.test(line)) { if (current !== undefined) tops.push(current); current = undefined; inside = true; continue; }
+    if (PYTHON_TRACEBACK.test(line)) { flush(); inside = true; continue; }
     if (!inside) continue;
     const frame = PYTHON_FRAME.exec(line);
     if (frame !== null) { current = frame[1]!; continue; }
     // A source line under a frame is indented; the exception line is the first one that is not.
-    if (/^\S/u.test(line)) { if (current !== undefined) tops.push(current); current = undefined; inside = false; }
+    if (/^\S/u.test(line)) { flush(); inside = false; }
   }
-  if (current !== undefined) tops.push(current);
+  flush();
   return tops;
 }
 
