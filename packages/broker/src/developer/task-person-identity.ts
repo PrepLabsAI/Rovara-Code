@@ -456,7 +456,12 @@ async function taskCreatorIdentity(deps: TaskPersonIdentityDependencies, stored:
   if (record === undefined || (isHostedTaskProvider(stored.provider) ? !isHostedTaskSignInMethod(record.provider) : record.provider !== stored.provider) || record.developerId !== developerId || typeof record.issuer !== "string"
     || typeof record.subject !== "string" || ownerKeyForSubject(record.issuer, record.subject) !== developerId) return refuse();
   const method = record.provider;
-  const linked = recordMethod(method) && stored.slackUserId !== undefined;
+  // A Slack link on the record makes the creator a `slack` identity only while Slack can prove it. A hosted task with no share, on a project the company
+  // never linked to a Slack channel (or an install with no Slack for it), has no workspace to ask: every check of a `slack` identity would throw the
+  // build's own error, which a People read turns into TASK_ACCESS_DENIED for the task's own owner. That creator is a `web` identity, proved by live
+  // membership and grant (plan 4.1, rule 3 and 4), exactly like a creator with no Slack link.
+  const slackProvable = !(isHostedTaskProvider(stored.provider) && stored.share === undefined && deps.slackUnavailable !== undefined);
+  const linked = recordMethod(method) && stored.slackUserId !== undefined && slackProvable;
   if (linked && !SlackUserIdSchema.safeParse(stored.slackUserId).success) return refuse();
   if (method === "slack") {
     return { developerId, slackUserId: record.subject, name: safeName(record.displayName, record.subject), method, issuer: record.issuer, subject: record.subject };
