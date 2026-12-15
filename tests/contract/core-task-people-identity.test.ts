@@ -393,7 +393,7 @@ describe("People on a task made by real core start", () => {
     // The same read through the route Cloud forwards to (GET /v1/dev/tasks/{id}/people).
     const path = `/v1/dev/tasks/${w.task.taskId}/people`;
     const routes = createCoreTaskRuleRoutes(() => w.people as unknown as DeveloperTaskRouteDependencies);
-    const answer = await routes.route({ request: { method: "GET", path, headers: {} }, path, person: { developerId: w.developerId, name: "Owner" }, companyId: w.h.deps.companyId, task: w.task as unknown as Record<string, unknown>, store: w.h.store, authorize: async () => { throw new Error("unused"); } } as never);
+    const answer = await routes.route({ request: { method: "GET", path, headers: {} }, path, person: { developerId: w.developerId, name: "Owner" }, companyId: w.h.deps.companyId, task: w.task as unknown as Record<string, unknown>, store: w.h.store, authorize: async () => { throw new Error("unused"); } });
     expect(answer.statusCode).toBe(200);
   });
 

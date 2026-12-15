@@ -297,7 +297,7 @@ describe("the route wiring (developerTaskRouteDependencies)", () => {
     w.db.delete(`DEVTASK#${TASK_A}`, `PERSON#${P_GALE}`);
     w.db.delete(`DEVTASK#${TASK_A}`, `PERSON_SUBJECT#${GALE_ID}`);
     w.db.set({ pk: `DEVELOPER#${GALE_ID}`, sk: "META", ...galeRecord({ slackUserId: SAM }) });
-    const meta = task({ developerId: GALE_ID, provider: provider as never, developerName: "Gale GitHub", slackUserId: SAM, client: "web" as never, shared: false });
+    const meta = task({ developerId: GALE_ID, provider: provider as never, developerName: "Gale GitHub", slackUserId: SAM, client: "web", shared: false });
     delete (meta as { share?: unknown }).share;
     w.db.set(meta as unknown as Record<string, unknown>);
     return meta;
