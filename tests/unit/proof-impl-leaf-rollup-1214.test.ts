@@ -346,9 +346,71 @@ describe("False Proven stays 0: behaviour with placement, style or order words s
       "The method is added to the Orders class after cancel, so members cannot cancel.",
       "A new OrdersControllerTest uses MockMvc in the same style as GreetingControllerTest and validates the input.",
       "The test clears the module cache so requests without credentials are denied.",
+    ]) expect(isImplementationDetail({ id: "x", text }, false)).toBe(false);
+    // Wordings the placement reader itself still takes: only the guards on top keep them behaviour.
+    for (const text of [
+      "The method is added to the Strings class after authorize.",
+      "Tests are added to the existing test class for the admin role.",
+      "A new OrdersControllerTest uses MockMvc in the same style as GreetingControllerTest and validates the input.",
+      "Tests use the 404 fixture like OrdersTest.",
     ]) {
       expect(describesPlacementOrStyle(text)).toBe(true);
       expect(isImplementationDetail({ id: "x", text }, false)).toBe(false);
     }
+  });
+
+  // Q2 review 1214: behaviour said by a code subject beside a placement or style wording. Each one, failing its review, still keeps the parent from Proven.
+  // Kills: the product-code wordings matched anywhere in the sentence (not the whole sentence), the order-sensitive guard dropped, the test-behaviour guard dropped, or a test style wording allowed for any verb.
+  const BEHAVIOUR_BESIDE_PLACEMENT = [
+    "The function writes the file in the same way as exportCsv.",
+    "The new ReportExporter writes CSV like CsvExporter.",
+    "The ImportJob adds rows like ExportJob.",
+    "The handler retries three times like FetchClient.",
+    "The controller logs the request id in the same style as UserController.",
+    "The SyncWorker is idempotent like ImportWorker.",
+    "The CacheModule expires entries after 60 seconds like RedisCache.",
+    "The UploadHandler writes the file to disk like DownloadHandler.",
+    "A new MetricsCollector records latency like RequestTimer.",
+    "The function is written like the existing parseDate and accepts ISO strings.",
+    "The class follows the pattern of Repository and caches lookups.",
+    "The handler mirrors the existing retry and backs off exponentially.",
+    "The method is added to the Strings class and handles null.",
+    "The method is added to the Strings class after reverse and caches results.",
+    "The function is moved into the utils module and memoises results.",
+    "The constant is defined in the config module with a value of 30.",
+    "The function is kept in the same file and called twice.",
+    "The handler is put in the same module and logs every call.",
+    "The handler is added to the router after auth.",
+    "The middleware is placed after cors.",
+    "The migration is placed after createUsers.",
+    "The test clears the cache and checks the counter is 0.",
+    "The tests restore the env so PORT defaults to 3000.",
+    "Tests are added to the existing test class and pass.",
+    "The test resets the state so the second import adds no rows.",
+    "The tests reset the cache after each case and the cache expires entries after 60 s.",
+    "Test cases that create two orders are added.",
+    "The new ImportTest writes the file in the same style as ExportTest.",
+    "The ImportTest deletes the rows in the same style as ExportTest.",
+  ];
+  it.each(BEHAVIOUR_BESIDE_PLACEMENT)("%s: not a detail, and failing its review keeps the parent from Proven", (text) => {
+    expect(describesPlacementOrStyle(text)).toBe(false);
+    expect(isImplementationDetail({ id: "x", text }, false)).toBe(false);
+    const claims: PlanClaim[] = [{ id: "1", text: "The service answers its callers.", children: [{ id: "1.1", text: "Totals include tax." }, { id: "1.2", text }] }];
+    expect(rows(claims, ["1.2"])[0]!.result).not.toBe("proven");
+    expect(notesOf(rows(claims, ["1.2"]), "1.2")).not.toContain(NOTE);
+  });
+
+  // The whole-sentence product-code wordings still take pure placement and style.
+  it.each([
+    "The function is written like the existing parseDate.",
+    "The function is written in the same way as parseDate.",
+    "The class follows the pattern of Repository.",
+    "The helper mirrors the existing slugify helper.",
+    "The constant is defined in the same module.",
+    "The `isPalindrome` method is added to the `Strings` class after `reverse`.",
+    "The function is moved into the utils module.",
+  ])("%s: still a detail", (text) => {
+    expect(describesPlacementOrStyle(text)).toBe(true);
+    expect(isImplementationDetail({ id: "x", text }, false)).toBe(true);
   });
 });

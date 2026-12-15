@@ -619,7 +619,15 @@ export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): 
 export function describesPlacementOrStyle(text: string): boolean {
   const plain = text.trim();
   if (VISIBLE_THING.test(plain) || !hasCodeSubject(plain)) return false;
-  return [PLACED_IN_CODE, PLACED_NEXT_TO_NAME, SAME_STYLE_AS, LIKE_CODE_NAME, TEST_TIDINESS, NAMED_TESTS_ADDED].some((pattern) => pattern.test(plain));
+  // A sentence about a test describes the test, not the product: the wider wordings hold, unless it also says what the test checks or what follows from it.
+  // A style wording counts only for what the test uses ("uses MockMvc in the same style as ..."), never for what it does ("writes the file in the same style as ...").
+  if (hasTestSubject(plain)) {
+    return !TEST_SAYS_BEHAVIOUR.test(plain) && ([PLACED_IN_CODE, PLACED_NEXT_TO_NAME, TEST_TIDINESS, NAMED_TESTS_ADDED].some((pattern) => pattern.test(plain))
+      || (TEST_USES.test(plain) && [SAME_STYLE_AS, LIKE_CODE_NAME].some((pattern) => pattern.test(plain))));
+  }
+  // Q2 review 1214: about product code ("The function writes the file in the same way as exportCsv", "The CacheModule expires entries after 60 seconds like RedisCache", "The method is added to the Strings class and handles null")
+  // the WHOLE sentence must be the placement or the style, nothing beside it, and never an order that changes what runs (a handler, a middleware, a migration ... placed after another).
+  return !ORDER_SENSITIVE.test(plain) && [CODE_PLACED_IN, CODE_PLACED_NEXT_TO, CODE_WRITTEN_LIKE].some((pattern) => pattern.test(plain));
 }
 const CODE_NOUN = /^(?:methods?|functions?|class(?:es)?|tests?|modules?|helpers?|handlers?|controllers?|constants?|imports?)$/iu;
 /** A name in code in CamelCase (`EchoControllerTest`, GreetingController): case-sensitive on purpose, so a plain capitalised word ("Users") is not one. */
@@ -646,6 +654,29 @@ const LIKE_CODE_NAME = /\b(?:like|mirrors?|Like|Mirrors?)\s+\x60?[A-Z][a-z0-9]+(
 const TEST_TIDINESS = /^(?:(?:a|an|the|new|each|every|all|its)\s+)*tests?\s+(?:\S+\s+)?(?:clears?|resets?|re-?requires?|re-?imports?|re-?loads?|restores?|cleans?\s+up|tears?\s+down)\s+(?:the\s+)?(?:\S+\s+)?(?:module|cache|mocks?|stubs?|spies|state|env|environment|globals?|fixtures?|registry)\b/iu;
 /** "Test methods testHoursOnly and testMinutesOnly are added": the names of new tests, not what they check. */
 const NAMED_TESTS_ADDED = /^(?:(?:a|an|the|new)\s+)*test\s+(?:methods?|cases?)\s+\S.*\b(?:are|is)\s+added\s*(?:[.;]|$)/iu;
+/** The subject is a test: "The test", "Tests", "Test methods", "A new EchoControllerTest". */
+function hasTestSubject(text: string): boolean {
+  const words = text.split(/\s+/u).map((word) => word.replace(/[.,;:]+$/u, ""));
+  const head = words.slice(words.findIndex((word) => !DETERMINER.test(word))).slice(0, 2);
+  return head.some((word) => /^tests?$/iu.test(word) || (CAMEL_NAME.test(word) && /Tests?\x60?$/u.test(word)));
+}
+/** A test sentence that says what is checked ("checks the counter is 0"), what follows from it ("so PORT defaults to 3000"), or that it passes, or adds another clause ("and the cache expires entries after 60 s"): behaviour. "so ... in other tests" (test isolation) is not. */
+const TEST_SAYS_BEHAVIOUR = /\b(?:that|checks?|verif\w*|asserts?|expects?|covers?|confirms?|ensures?|proves?|defaults?|which|until|unless|when|if)\b|\band\s+(?:then\s+)?(?:pass(?:es)?|fails?)\b|\b(?:and|then|while)\s+(?:the|a|an|it|its|each|every|all|no)\b|\bwhile\b|\bso\s+(?![^.;]*\b(?:in|between|across)\s+(?:the\s+)?other\s+tests\b)/iu;
+/** "Tests use ...", "A new EchoControllerTest uses ...": the verb right after the subject is use. */
+const TEST_USES = /^(?:(?:a|an|the|new|each|every|all|its|existing|extra|added)\s+)*(?:\S+\s+)?uses?\b/iu;
+/** An order that changes what runs: one of these placed after or before another is behaviour, not layout. */
+const ORDER_SENSITIVE = /\b(?:handlers?|middlewares?|routers?|routes?|hooks?|interceptors?|filters?|plugins?|listeners?|migrations?|steps?|jobs?|tasks?|pipelines?|chains?|queues?|calls?|called|runs?|ran|executes?|executed|invoked?|triggered|fired)\b/iu;
+/** The subject: up to five words, no conjunction ("The method", "The `isPalindrome` method", "A new StringUtils helper"). */
+const SUBJECT = String.raw`^(?:(?!(?:and|or|so|then)\b)\S+\s+){1,5}?`;
+const CODE_NAME = String.raw`\x60?[A-Za-z_]\w*(?:\(\))?\x60?`;
+const NEXT_TO = String.raw`(?:after|before|next\s+to|beside|below|above)\s+${CODE_NAME}`;
+const END = String.raw`\s*\.?$`;
+/** The whole sentence: "The method is added to the Strings class", "... to the Strings class after reverse", "The constant is defined in the same module". */
+const CODE_PLACED_IN = new RegExp(String.raw`${SUBJECT}${PLACED}\s+(?:to|in|into|inside|within)\s+(?:the\s+)?(?:existing\s+|same\s+|new\s+)?(?:\S+\s+)?(?:class(?:es)?|files?|modules?|packages?)(?:\s+${NEXT_TO})?${END}`, "iu");
+/** The whole sentence: "The method is placed after reverse", "The isPalindrome method sits after reverse". */
+const CODE_PLACED_NEXT_TO = new RegExp(String.raw`${SUBJECT}(?:${PLACED}|sits?)\s+${NEXT_TO}${END}`, "iu");
+/** The whole sentence: "The function is written like the existing parseDate", "The class follows the pattern of Repository", "The helper mirrors the existing slugify helper". */
+const CODE_WRITTEN_LIKE = new RegExp(String.raw`${SUBJECT}(?:(?:is|are)\s+(?:written|structured|organi[sz]ed|laid\s+out|formatted|implemented)\s+(?:like\s+(?:the\s+)?(?:existing\s+)?|(?:in|with|following|matching)\s+the\s+same\s+(?:style|pattern|structure|way)\s+as\s+(?:the\s+)?(?:existing\s+)?)|follows?\s+the\s+(?:existing\s+)?(?:style|pattern|conventions?)\s+of\s+(?:the\s+)?(?:existing\s+)?|mirrors?\s+the\s+existing\s+)${CODE_NAME}(?:\s+(?:class|method|function|helper|module|one))?${END}`, "iu");
 /**
  * Words of something a person or caller sees (a return value, output, a response, a status code, a route, a mapping of inputs to outputs). `namesCodeStructure` matches any file path or "uses"/"maps" beside a code name, so
  * "src/app.js serves GET /health" or "the charmap maps `u` to `ue`" would read as details: a leaf with these words always decides its parent (it errs toward the old roll-up, never toward Proven).
