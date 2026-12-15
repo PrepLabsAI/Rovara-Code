@@ -114,7 +114,7 @@ const causeOf = (error: unknown): string | undefined => {
   return typeof reason === "string" && /^[a-z0-9_]{1,40}$/u.test(reason) ? reason : undefined;
 };
 /** Failures that are Rovara's own (not the asker's and not the provider's): the Ask did not run, so it does not use up a rate slot. */
-const OWN_FAILURES: ReadonlySet<string> = new Set(["access_lost", "no_answerer", "no_context", "no_model", "provider_not_set_up", "no_credential", "sign_in_failed", "request_not_allowed", "not_set_up", "paused", "over_budget", "source_unsupported", "byo_model", "byo_refused", "allowance_used"]);
+const OWN_FAILURES: ReadonlySet<string> = new Set(["access_lost", "no_answerer", "no_context", "no_model", "provider_not_set_up", "no_credential", "sign_in_failed", "request_not_allowed", "not_set_up", "paused", "over_budget", "source_unsupported", "byo_model", "byo_refused", "allowance_used", "source_stopped", "source_held"]);
 
 /** A shared counter in a window (a person's hour, a task's day): whether there is room, and the write that takes one place, conditioned on the counter as it was read. */
 async function rateStep(store: DocumentStore, key: { pk: string; sk: string }, scope: { orgId: OrgId; sessionId?: string }, limit: number, windowMs: number, nowMs: number): Promise<{ room: boolean; resetsAtMs: number; item: TransactItem }> {

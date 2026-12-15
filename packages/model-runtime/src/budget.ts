@@ -8,8 +8,8 @@ import { RUN_PRICE_REFUSED_MESSAGE } from "./provider-failure.js";
  * it in `error.limit` (W-STOP), or by its refusal's words for a gateway that sends none; an eval stage's own held budget (`stage`); the control plane's refusal to mint a key also names the agent's, a chain's (Plan 4) and a
  * member's testing allowance (the budget levels of Plan 3). `other` is a limit this release does not know: the generic stop.
  */
-export type ModelBudgetScope = "org" | "company_day" | "member" | "task" | "project_task" | "project" | "upkeep" | "rovara_allowance" | "reviewer" | "stage" | "agent" | "chain" | "test" | "other";
-const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "company_day", "member", "task", "project_task", "project", "upkeep", "rovara_allowance", "reviewer", "stage", "agent", "chain", "test", "other"];
+export type ModelBudgetScope = "org" | "company_day" | "member" | "task" | "project_task" | "project" | "upkeep" | "rovara_allowance" | "customer_source" | "customer_source_held" | "reviewer" | "stage" | "agent" | "chain" | "test" | "other";
+const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "company_day", "member", "task", "project_task", "project", "upkeep", "rovara_allowance", "customer_source", "customer_source_held", "reviewer", "stage", "agent", "chain", "test", "other"];
 
 /** The model's budget ran out; a task that hits it ends with the words of the limit it reached (the generic words when the scope is not one a customer sets), and the owner can raise the budget and continue. */
 export class ModelBudgetExhaustedError extends Error {
@@ -32,6 +32,10 @@ const GATEWAY_LIMIT_SCOPES: ReadonlyMap<string, ModelBudgetScope> = new Map<stri
   ["task", "task"], ["person", "member"], ["project", "project"], ["company", "org"], ["upkeep", "upkeep"], ["reviewer", "reviewer"], ["stage", "stage"],
   // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance row.
   ["allowance", "rovara_allowance"],
+  // GATEWAY-LIMIT-1215: the gateway paused the project's use of the company's OWN AI account (a call billed more than its hold): its own stop, never the organisation's month.
+  ["customer_source", "customer_source"],
+  // A stop only the operator clears (OpenRouter, an unexpected write): its own scope, so its words never promise 24 hours.
+  ["customer_source_held", "customer_source_held"],
 ]);
 
 /**

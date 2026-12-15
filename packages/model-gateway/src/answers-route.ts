@@ -31,7 +31,7 @@ export const ANSWERS_DEFAULT_MONTH_MICROS = 20_000_000;
 export const ANSWERS_PAUSE_HEADER = "x-rovara-answers-pause";
 /** The settled cost of THIS call in US dollars (a plain decimal, six places), on a complete non-streaming success with an exact price; absent when unknown (L4-E2). Code's AnswersGateway reads it for the per-answer ceiling. */
 export const ANSWERS_COST_HEADER = "x-rovara-cost-usd";
-export const ANSWERS_PAUSE_REASONS = ["no_provider", "monthly_limit", "no_budget", "cost_too_high", "source_unsupported", "byo_model", "byo_refused", "allowance_used"] as const;
+export const ANSWERS_PAUSE_REASONS = ["no_provider", "monthly_limit", "no_budget", "cost_too_high", "source_unsupported", "byo_model", "byo_refused", "allowance_used", "source_stopped", "source_held"] as const;
 export type AnswersPauseReason = typeof ANSWERS_PAUSE_REASONS[number];
 export const ANSWERS_PAUSE_MESSAGES: Readonly<Record<AnswersPauseReason, string>> = Object.freeze({
   no_provider: "Answers are paused because the company's selected AI source cannot serve answers yet.",
@@ -43,8 +43,12 @@ export const ANSWERS_PAUSE_MESSAGES: Readonly<Record<AnswersPauseReason, string>
   byo_refused: "Answers are paused because AWS refused Rovara's use of the company's Bedrock role. Test the Bedrock connection again in settings.",
   // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up.
   allowance_used: "Rovara AI allowance used. Answers are paused until a company admin connects your own AI key.",
+  // GATEWAY-LIMIT-1215: a stop on the company's own provider account (source-stop.ts): not a spending limit.
+  source_stopped: "Answers are paused because the company's own AI account billed more than Rovara reserved for a call. Rovara paused this project's use of that account for up to 24 hours. No spending limit was reached.",
+  // A stop only the operator clears (the company's OpenRouter account, or an unexpected write): no time is promised.
+  source_held: "Answers are paused because a call on the company's own AI account was billed in a way Rovara did not reserve for. Rovara paused this project's use of that account until Rovara's team clears it. No spending limit was reached.",
 });
-const STATUS: Readonly<Record<AnswersPauseReason, number>> = { no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422, source_unsupported: 403, byo_model: 403, byo_refused: 403, allowance_used: 422 };
+const STATUS: Readonly<Record<AnswersPauseReason, number>> = { no_provider: 403, monthly_limit: 422, no_budget: 422, cost_too_high: 422, source_unsupported: 403, byo_model: 403, byo_refused: 403, allowance_used: 422, source_stopped: 422, source_held: 422 };
 export const answersPaused = (reason: AnswersPauseReason): RouteRefusal => ({ ok: false, status: STATUS[reason], code: "answers_paused", message: ANSWERS_PAUSE_MESSAGES[reason], headers: { [ANSWERS_PAUSE_HEADER]: reason } });
 // The shared route knows the learning reasons (and the answers-only ones); the answers flavor has no lessons switch, so "lessons_off" is never asked for.
 const learningReason = (reason: RoutePauseReason): AnswersPauseReason => {
