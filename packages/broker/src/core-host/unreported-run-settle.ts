@@ -12,7 +12,7 @@
 //         A proven $0 marker.
 //   (ii-b) `no_key` (NO-KEY-RUN-SETTLE): zero when the broker NEVER issued the run a model key (`core/model-gateway/key-issues.ts`): on an install with a model gateway (`keysRecorded`) every chargeable call needs such a key, so no
 //         call was charged. Only for a run created well after this company's keys began to be recorded (`modelKeysRecordedFor`); an older run proves nothing by a missing mark. When the gateway can be asked, it is
-//         asked too: a run it has a record of is settled by that record (`gateway_actual`), and an answer that fails falls to the actual-figure path below. A proven $0 marker, and the task's hold is given back.
+//         asked too: a run it has a record of is settled by that record (`gateway_actual`), and an answer that fails falls to the actual-figure path below. A proven $0 marker; the task's hold is given back only when no other run of the task owes (another owed run is estimated at the hold's room).
 //         The live case (beta, a REVIEW run): the key was refused before any model call (the run price could not be had) and the hold's whole room ($9.21) was booked as an estimate, putting the task at its limit.
 //   (iii) `estimate` (LOST-RUN-ACTUAL-SPEND: first `lost-run-actual.ts` asks the gateway for the ACTUAL figure and books it (`gateway_actual`), or waits for it; this is the fallback past the wait, or with no gateway to ask):
 //         neither is knowable. ONLY the task's hold room is booked as a MARKED estimate (`keepHoldAsEstimate`: entry `usage:<run>:settled`, the one id every settlement of a run uses, in the task's total, drawn from the hold; the hold then
@@ -102,7 +102,7 @@ async function gatewayKnowsNothing(deps: UnreportedRunSettlerDeps, taskId: strin
 }
 
 /** Settles one ended run that owes a usage report, by the case `classifyUnreportedRun` decides. Answers the case settled, or undefined when this money stop cannot settle it (the next call tries again). */
-async function settleOneRun(deps: UnreportedRunSettlerDeps, task: TaskRecord, run: OperationRecord): Promise<UnreportedRunCase | undefined> {
+async function settleOneRun(deps: UnreportedRunSettlerDeps, task: TaskRecord, run: OperationRecord, onlyOwed: boolean): Promise<UnreportedRunCase | undefined> {
   const taskId = task.taskId;
   const mark = { operationId: run.id, taskId };
   const classified = await classifyUnreportedRun(deps.store, deps.companyId, taskId, run, { keysRecorded: deps.keysRecorded });
@@ -114,9 +114,10 @@ async function settleOneRun(deps: UnreportedRunSettlerDeps, task: TaskRecord, ru
     if (figure === "estimate") await deps.moneyStop.keepHoldAsEstimate!(task.admissionReservationId, mark);
     return figure === "settled" ? "gateway_actual" : "estimate";
   }
-  // (i) the gateway's record is in the total already, or (ii) it is provable no call was made: a $0 marker, no hold touched; (ii-b) no key was ever issued: a $0 marker and the hold given back.
+  // (i) the gateway's record is in the total already, or (ii) it is provable no call was made: a $0 marker, no hold touched; (ii-b) no key was ever issued: a $0 marker, and the hold given back when no other run of the task owes.
   if (deps.moneyStop.settleUnreported === undefined) return undefined;
-  await deps.moneyStop.settleUnreported(mark, decided, decided === "no_key" ? task.admissionReservationId : undefined);
+  // The hold is the TASK's, shared by its runs: it is given back only when this is the task's one owed run. Another owed run may have spent, and its estimate is the hold's room (a released hold has none: $0).
+  await deps.moneyStop.settleUnreported(mark, decided, decided === "no_key" && onlyOwed ? task.admissionReservationId : undefined);
   return decided;
 }
 
@@ -137,7 +138,7 @@ export function createUnreportedRunSettler(deps: UnreportedRunSettlerDeps): (tas
     for (const run of ledger.owing) {
       if (run.companyId !== companyId) continue;
       if (!pastGrace(run, deps.now, graceMs)) continue;
-      const outcome = await settleOneRun(deps, task, run);
+      const outcome = await settleOneRun(deps, task, run, ledger.owing.length === 1);
       if (outcome === undefined) continue;
       note({ event: "task_flow.unreported_run_settled", case: outcome, taskId });
       settled.push({ operationId: run.id, case: outcome });

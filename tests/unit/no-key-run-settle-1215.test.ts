@@ -181,6 +181,17 @@ describe("a run the broker never issued a model key for is settled at $0", () =>
     expect(await w.total()).toBe(400_000);
   });
 
+  it("two owed runs, the first never keyed and the second keyed with nothing the gateway can say: the $0 leaves the hold open, so the second is still counted at the hold's room (never $0)", async () => {
+    const w = await world({ gateway: async () => "not_served" });
+    const first = await w.addRun({ createdAt: START - 800_000 });
+    const second = await w.addRun();
+    await w.mint(second);
+    expect(await w.read()).toBe(HOLD / 1_000_000);
+    expect(await w.entry(unreportedSettleEntryId(first))).toMatchObject({ modelId: "no-key", micros: 0 });
+    expect(await w.entry(unreportedSettleEntryId(second))).toMatchObject({ provider: "rovara-unflushed-estimate", modelId: "hold-estimate", micros: HOLD });
+    expect(settledCases(w.logs)).toEqual(["no_key", "estimate"]);
+  });
+
   it("the read-only count names the case", async () => {
     const w = await world();
     await w.addRun();
