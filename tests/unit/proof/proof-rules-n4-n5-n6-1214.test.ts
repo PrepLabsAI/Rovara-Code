@@ -300,7 +300,7 @@ describe("N4: a requirement to keep behaviour", () => {
     // A test that failed on the old code is not "the same as before" either (the rule before N4 sent it to the review as "failed before, passes now").
     expect(keepVerdict({ proofItems: [testItem("si::TestInRange", "proves_change", "failed_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
     // Could not load for a reason the change did not add: as before.
-    expect(keepVerdict({ proofItems: [testItem("si::TestInRange", "could_not_run_on_old", "load_failure_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+    expect(keepVerdict({ proofItems: [testItem("si::TestInRange", "could_not_run_on_old", "load_failure_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_needed_new_code" });
   });
 
   it("a test linked by name to the requirement must itself have passed before and after: another test passing beside it does not stand in", () => {

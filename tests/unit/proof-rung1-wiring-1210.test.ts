@@ -526,6 +526,21 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     expect(plain.prompts.every((prompt) => !prompt.includes('"keepsBehaviour"'))).toBe(true);
   });
 
+  // E2E 1215 (W1, W4): kills the review path keeping its own keep reading after the rule dropped it (`keepReader` without the failed-on-old measurement): the plan predicted "pass" (a name filter that matched no test on the old
+  // code), the test proof measured the check failing there, so the reviewer must not be told the requirement is one to keep.
+  it("a 'pass' prediction measured failing on the old code: the reviewer is not told keep, and a test that asserts the result is Proven as a change", async () => {
+    const passPlan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, expectOnBase: { ui: "pass", api: "pass" } } };
+    for (const reason of ["new_code_missing_on_old", "assertion_failed_on_old"]) {
+      const proof: ProofContext = { ...baseProof, plan: passPlan, testProof: withItems("proves_change", reason) };
+      const { deps, task, prompts } = world({ call: async (prompt) => ruleReviewer(prompt) });
+      await runTestReviews(deps, task, { workflow: workflowOf(), proof, read: files, files: patched });
+      expect(prompts.length, reason).toBeGreaterThan(0);
+      expect(prompts.every((prompt) => !prompt.includes('"keepsBehaviour"')), reason).toBe(true);
+      const rows = proofParts(workflowOf(), await proofWithKeptTestRules(deps, task, workflowOf(), proof), files)!.table.rows;
+      expect(rows.map((row) => [row.result, row.ruleVerdict?.reason]), reason).toEqual([["proven", "test_failed_before_passes_now"], ["proven", "test_failed_before_passes_now"]]);
+    }
+  });
+
   // Kills: a requirement read to keep only because the plan's "fail" prediction was measured wrong reaching the reviewer as an ordinary keep (the reviewer is never told the test was planned as a test of something new).
   it("a keep reading from a wrong fail prediction: the reviewer is told the plan expected a failure", async () => {
     const wrongPlan: PlanDocument = { ...PLAN, claims: [{ id: "1", text: 'The "Export CSV" button on the orders page is unchanged' }, PLAN.claims[1]!], checks: { ...PLAN.checks!, expectOnBase: { ui: "fail", api: "fail" } } };
