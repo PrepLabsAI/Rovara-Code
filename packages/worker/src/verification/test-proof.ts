@@ -447,15 +447,20 @@ async function addControl(pending: readonly PendingCheck[], onOriginal: OnOrigin
     if (entry === undefined) continue;
     const report = run.structured.get(one.index);
     const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
-    // Issue 3 (owner option A): a filtered check whose filter named no test on the old code, in its runner's exact words and with no build or load error, built there (the new test was not there yet).
-    // Review 1214: never when B ITSELF (the old code WITH the change's tests laid over it) says the same "nothing matched": B then did not fail to load the new test, it never had it (a test file the overlay did not
-    // carry), so its failure says nothing about the change and must not read "needs the change to load".
-    const runner = entry.after === "failed" ? await runnerOf(one.index) : undefined;
-    const baseRan = one.facts.base.tests.kind === "read" && one.facts.base.tests.statuses.size > 0;
-    const baseNothingMatched = one.baseOutput !== undefined && controlBuiltNothingMatched(runner, { after: one.facts.base.after, exitCode: one.facts.base.exitCode, output: one.baseOutput }, baseRan);
-    const builtNothingMatched = entry.after === "failed" && !baseNothingMatched && controlBuiltNothingMatched(runner, { after: entry.after, exitCode: entry.exitCode, output: entry.output }, ran > 0);
+    const builtNothingMatched = await controlBuiltNothing(one, entry, ran > 0, runnerOf);
     one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}) };
   }
+}
+
+/** Whether the control (C) built on the old code with nothing matching the check's filter, and B did not say the same of itself (see addControl). */
+async function controlBuiltNothing(one: PendingCheck, entry: CheckEntry, controlRan: boolean, runnerOf: (index: number) => Promise<RunnerId | undefined>): Promise<boolean> {
+  // Issue 3 (owner option A): a filtered check whose filter named no test on the old code, in its runner's exact words and with no build or load error, built there (the new test was not there yet).
+  // Review 1214: never when B ITSELF (the old code WITH the change's tests laid over it) says the same "nothing matched": B then did not fail to load the new test, it never had it (a test file the overlay did not
+  // carry), so its failure says nothing about the change and must not read "needs the change to load".
+  const runner = entry.after === "failed" ? await runnerOf(one.index) : undefined;
+  const baseRan = one.facts.base.tests.kind === "read" && one.facts.base.tests.statuses.size > 0;
+  const baseNothingMatched = one.baseOutput !== undefined && controlBuiltNothingMatched(runner, { after: one.facts.base.after, exitCode: one.facts.base.exitCode, output: one.baseOutput }, baseRan);
+  return entry.after === "failed" && !baseNothingMatched && controlBuiltNothingMatched(runner, { after: entry.after, exitCode: entry.exitCode, output: entry.output }, controlRan);
 }
 
 const ALL_RUNNERS: readonly RunnerRow[] = [...new Map(STACK_ROWS.flatMap((row) => row.tests.runners).map((runner) => [runner.id, runner])).values()];
