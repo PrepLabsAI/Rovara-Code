@@ -23,3 +23,13 @@ it.each([0, -1, NaN, Infinity, "100"])("starts no work for invalid budget %s", a
   expect(await pass.pass({ budgetMs: budgetMs as number })).toEqual({ complete: false, reason: "budget" });
   expect(work).not.toHaveBeenCalled();
 });
+
+it("room is asked for as many rows as read at once: the 1000 items and 4 MiB leave room for eight rows (120 items, 512 KiB each), not nine; one is the default", async () => {
+  const seen: boolean[] = [];
+  const pass = boundedCorePass(new MemoryDocumentStore(), () => 0, async (_limited, _deadline, hasRoom) => {
+    seen.push(hasRoom(), hasRoom(1), hasRoom(8), hasRoom(9));
+    return { complete: true };
+  });
+  expect(await pass.pass({ budgetMs: 10_000 })).toEqual({ complete: true });
+  expect(seen).toEqual([true, true, true, false]);
+});

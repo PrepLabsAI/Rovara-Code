@@ -14,7 +14,7 @@ import { createSessionService } from "../services/sessions.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
 import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
 import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
-import { createMergeTrackingService, createMilestoneService } from "../services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, SWEEP_ROW_LANES } from "../services/merge-tracking.js";
 import { rovaraCheckSource } from "../services/rovara-check.js";
 import type { MergePeople } from "../core/merge/people.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
@@ -227,7 +227,7 @@ export const SESSION_PASS_SCAN_MAX = 40;
 const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_tracking.ready_held_head", "merge_tracking.step_refused", "merge_tracking.autonomy_unreadable"] as const;
 /** The sweep lines a deployed job logs, and the only fields of them it keeps (fixed words, numbers and class names: never a message, an id of GitHub's, a path or a token). */
 const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.allowance_spent", "sweep.claim_failed", "sweep.pass", "github.request", ...MARK_READY_LOG_EVENTS]);
-const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "attempted"] as const;
+const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted"] as const;
 export function sweepLogEntryOf(entry: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!SWEEP_LOG_EVENTS.has(String(entry["event"]))) return undefined;
   const kept: Record<string, unknown> = {};
@@ -292,7 +292,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     };
     const trackingDeps = depsFor(recoveryStore(store, companyId));
     propagatePrFeedbackDecisions(flow.deps, trackingDeps);
-    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, scan: mergeScan, paidStore: flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
+    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, scan: mergeScan, paidStore: flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext, rowLanes: SWEEP_ROW_LANES,
       ciMode: ci.ciMode,
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
       ciEvidence: evalCheckEvidencePort({ store, companyId }),

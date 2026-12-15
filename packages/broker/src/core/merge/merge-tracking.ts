@@ -7,7 +7,7 @@
 //
 // Merge tracking never presses merge: a person always does (owner decision 1). It marks a draft ready and asks for reviewers; fixes and syncs are other tasks' deciders.
 import type { OwnChecks } from "./merge.js";
-import { owedLevelOf } from "./grown-owed.js";
+import { growthOwedOf, owedLevelOf } from "./grown-owed.js";
 import { createHash } from "node:crypto";
 import { providerOf } from "../../plugins/routing.js";
 import {
@@ -719,6 +719,25 @@ async function assessReady(
 }
 
 /**
+ * Whether a change that grew still owes the higher level's reviews at the heads its open pull requests have now (`growthOwedOf`, with this pull request at the head the code host shows): the merge card says "running the standard
+ * checks" and Merge refuses until they are on the record, so nothing may say "ready" before that (`readyAt`, the `pr_ready` milestone). A read that fails is owed: the next pass asks again.
+ */
+async function readyToSayOf(readyNow: boolean, store: MergeTrackingDependencies["store"], task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }, pullRequest: { repositoryId: string; number: number }, status: ChangeRequestStatus): Promise<boolean> {
+  if (!readyNow) return false;
+  return !(await growthOwedAt(store, task, pullRequest, status));
+}
+async function growthOwedAt(store: MergeTrackingDependencies["store"], task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }, pullRequest: { repositoryId: string; number: number }, status: ChangeRequestStatus): Promise<boolean> {
+  if (owedLevelOf(task.workflow) === undefined) return false;
+  try {
+    const others = (await readMergeTracking(store, task.taskId, task.orgId)).filter((item) => item.repositoryId !== pullRequest.repositoryId || item.number !== pullRequest.number);
+    const here = { repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: status.headRevision, state: status.state };
+    return growthOwedOf(task.workflow, [...others, here]) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Follows every pull request of the task once: reads GitHub, keeps the tracking items, marks a draft ready for review and asks for the project's reviewers, and runs
  * `nextMergeAction`. Returns `gone` for a task that is closed, finished, not tracked or has no org, `changed` when an item or the workflow was written, else `unchanged`.
  */
@@ -968,6 +987,10 @@ async function trackOne(
     }
   }
 
+  // Ready for review is not "ready" while a grown change still owes its higher level's reviews on this head: the pull request may leave draft and get its reviewers, but `readyAt` and the `pr_ready` milestone wait until the
+  // reviews are on the record (beta 2026-12-15 E2E-1215b: "ready" was said, and counted, while the card still said "running the standard checks"). The pass after the tier pass records them (it wakes the row) says it.
+  const readyToSay = await readyToSayOf(readyNow, deps.store, task, pullRequest, status);
+
   // The reviews: each reviewer's permission is looked up (once a pass); a pass that runs out of requests here reads the reviews as asked-for and not decided (never approved),
   // writes the item, and then tries again.
   let capped = false;
@@ -1023,7 +1046,7 @@ async function trackOne(
       task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state },
       ci: ci.ci, ciMode, headByRovara: fields.headByRovara,
       // Ready for THIS head only while the task waits for the merge: `readyAt` outlives a head, and a head of a fix round or a sync is still being worked on.
-      ready: (readyNow || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING",
+      ready: (readyToSay || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING",
     });
   };
 
@@ -1062,12 +1085,12 @@ async function trackOne(
     const stamp = new Date(now).toISOString();
     // TE-E0 option A: the results this attempt will tell are the ones the item it read does not already hold as told (a racing pass may have told them first).
     const told = pipeline?.toTell(current) ?? [];
-    const base = { ...fields, ...(readyNow && current?.readyAt === undefined ? { readyAt: stamp } : current?.readyAt === undefined ? {} : { readyAt: current.readyAt }) };
+    const base = { ...fields, ...(readyToSay && current?.readyAt === undefined ? { readyAt: stamp } : current?.readyAt === undefined ? {} : { readyAt: current.readyAt }) };
     const nextFields = asked && base.reviewersRequestedAt === undefined ? { ...base, reviewersRequestedAt: stamp } : base;
     // What the item says about the parts only other tasks' writes change is whatever is stored now.
     const merged = { ...nextFields, nudges: current?.nudges ?? nextFields.nudges, syncs: current?.syncs ?? nextFields.syncs, ...(current?.mergeClaim === undefined ? {} : { mergeClaim: current.mergeClaim }) };
     const digested = withDigest(merged);
-    const justReady = readyNow && current?.readyAt === undefined;
+    const justReady = readyToSay && current?.readyAt === undefined;
     const flipped = current !== undefined && current.headByRovara !== merged.headByRovara;
     const unchanged = current !== undefined && current.decisionDigest === digested.decisionDigest && !justReady;
     const nextItem: MergeTrackingItem = { ...digested, version: (current?.version ?? 0) + 1, observedAt: stamp };

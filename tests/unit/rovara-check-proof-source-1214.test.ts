@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_PROOF, ROVARA_PROOF_UNREAD, rovaraCheckOf, type ProofSummary } from "../../packages/contracts/src/index.js";
 import { ORG, TASK_ID, mergeWorld, wrapStore } from "../support/merge-world.js";
+import { recordTierReview } from "../../packages/broker/src/core/decisions/change-tier.js";
 
 const proof = vi.hoisted((): { value: ProofSummary | undefined; awaitsFileList: boolean } => ({ value: undefined, awaitsFileList: false }));
 vi.mock("../../packages/broker/src/core/build-step/requirement-proof.js", async (importOriginal) => ({
@@ -57,6 +58,21 @@ describe("the proof-standing source of the Check", () => {
     expect(standing.notReady).toBe(true);
     expect(colourOf(standing)).toBe("neutral");
     expect(rovaraCheckOf({ proof: standing, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 }).title).toBe("Proven 1 of 1 by Rovara's checks, but the pull request is not ready to merge yet (a conflict, a requested change or review, or a draft) (it does not block the merge)");
+  });
+  // E2E-1215b: `readyAt` and the pull requests' own reading ignore a grown change's reviews (`growthOwedFor`), so a proven head could be green on GitHub while the card said "running the standard checks". Owner: green only when the card says Ready.
+  it("a proven, ready head of a change that grew and still owes the higher level's reviews is grey; once they are on the record for the head, green", async () => {
+    const { read, world } = await sourceOf();
+    const at = new Date(0).toISOString();
+    const stored = (await world.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: "META" }))!;
+    const flow = { ...((stored["workflow"] as { flow?: object }).flow ?? {}), rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at }, grewAfterBuild: { from: "small", to: "standard", at } };
+    await world.setWorkflow({ flow });
+    const owed = await read();
+    expect(owed.notReady).toBe(true);
+    expect(colourOf(owed)).toBe("neutral");
+    await world.setWorkflow({ flow: recordTierReview(flow as never, { level: "standard", headSha: world.prs[0]!.head, findings: 0, mustFix: 0, at }) });
+    const recorded = await read();
+    expect(recorded.notReady).toBeUndefined();
+    expect(colourOf(recorded)).toBe("success");
   });
   it("a ready pull request carries no such flag", async () => {
     expect((await (await sourceOf()).read()).notReady).toBeUndefined();
