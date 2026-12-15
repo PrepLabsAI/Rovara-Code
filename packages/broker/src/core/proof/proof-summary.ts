@@ -73,10 +73,10 @@ export interface ProofSummaryInput {
 
 const clean = (text: string, max: number): string => inertLine(text, max);
 /**
- * The rules' reasons that say the change weakened a test or the suite, or (N4, integration review 1214c) that a requirement to keep behaviour was not shown unchanged (its test did not pass on the unchanged code): a detail row held back
+ * The rules' reasons that say the change weakened a test or the suite, or (N4, integration review 1214c) that a requirement to keep behaviour was not shown unchanged (its test did not pass on the unchanged code, or needed the new code: `test_keep_not_shown`, `test_keep_needed_new_code`): a detail row held back
  * by one still decides the merge.
  */
-const WEAKENED_REASONS: ReadonlySet<string> = new Set(["test_weakened_existing", "run_suite_weakened", "test_keep_not_shown"]);
+const WEAKENED_REASONS: ReadonlySet<string> = new Set(["test_weakened_existing", "run_suite_weakened", "test_keep_not_shown", "test_keep_needed_new_code"]);
 /**
  * The merge gate's other structural signal (owner 2026-12-14): the table left this implementation-detail row out of its parent's decision (`ProofRow.implementationDetail`), and it reads Not proven or Couldn't check (`shown`: absent for
  * a proven row). A row the weakened-suite rules kept from Proven is never exempt (a weakened test is a fault of the change, not a gap in a detail's proof); a failed row never is; a pending review refuses Merge on its own flag whatever this says.

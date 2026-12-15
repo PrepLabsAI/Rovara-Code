@@ -910,7 +910,7 @@ describe("bounded pull request merge observation", () => {
   it("starts no request after cancellation or after beforeRequest refuses admission", async () => {
     const aborted = fixture();
     aborted.controller.abort(new Error("budget expired"));
-    await expect(aborted.provider.getPullRequestMergeObservation("https://github.com/ps06756/personal-website-test", 42, aborted.budget)).rejects.toThrow();
+    await expect(aborted.provider.getPullRequestMergeObservation("https://github.com/ps06756/personal-website-test", 42, aborted.budget)).rejects.toMatchObject({ name: "GithubBudgetExhaustedError" });
     expect(aborted.fetchImplementation).not.toHaveBeenCalled();
 
     let admitted = 0;

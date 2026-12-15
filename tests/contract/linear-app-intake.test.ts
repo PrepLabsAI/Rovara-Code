@@ -21,7 +21,7 @@ import { companyMembershipFromDynamo, membershipKey } from "../../packages/broke
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
 import { handleLinearAppWebhook } from "../../packages/broker/src/aws/linear-app-webhook.js";
 import { STOP_NOT_YOURS } from "../../packages/broker/src/core/task-flow/stop-request.js";
-import { AGENT_COULD_NOT, AGENT_NONE_WORDS, AGENT_SKIP_NO_ASK, skippedWords, AGENT_ALREADY, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_SKIP_BEFORE_PICK, AGENT_SKIP_ENDED, AGENT_SKIP_HISTORY, AGENT_SKIP_NO_PICK, AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_OTHER_TEAM, AGENT_SKIP_SESSION, AGENT_SKIP_UNPROVEN, AGENT_STARTED, agentActivityIdOf, agentLinksOf, AGENT_NO_PROJECT_FOR_TEAM, AGENT_CONNECT_TEAM, linearAppIntakeDeliver, linearAppIntakeUnrouted, linearAppIssueTeam, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
+import { AGENT_COULD_NOT, AGENT_NONE_WORDS, AGENT_SKIP_NO_ASK, skippedWords, AGENT_ALREADY, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_SKIP_BEFORE_PICK, AGENT_SKIP_ENDED, AGENT_SKIP_HISTORY, AGENT_SKIP_NO_PICK, AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_OTHER_TEAM, AGENT_SKIP_SESSION, AGENT_SKIP_UNPROVEN, AGENT_QUEUED, AGENT_STARTED, agentActivityIdOf, agentLinksOf, AGENT_NO_PROJECT_FOR_TEAM, AGENT_CONNECT_TEAM, linearAppIntakeDeliver, linearAppIntakeUnrouted, linearAppIssueTeam, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
 import { linearActOf } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { INTAKE_WAIT_REASON_WORDS } from "@agentx/contracts";
 import type { IntakePorts } from "../../packages/broker/src/core/intake/engine.js";
@@ -62,6 +62,8 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
   const presses: Array<{ companyId: OrgId; input: { account: { provider: string; tenant: string; accountId: string }; ticket: { id: string; url: string; container: string }; commentId: string; text: string } }> = [];
   const pressAnswer: { next: TicketPressOutcome | { outcome: "no_task" } | undefined } = { next: undefined };
   const told = new Set<string>();
+  /** The next start's task waits in its person's line (no session yet, nothing bound): the start answers it queued. */
+  const queueNext = { on: false };
   const portsFor = (asked: OrgId, actAt?: string): IntakePorts => ({
     table: { store, now: () => T },
     log: (event, fields) => logs.push({ event, fields }),
@@ -73,8 +75,8 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
     mayStart: async (orgId) => orgId === asked,
     start: async (orgId, developerId, request) => {
       started.push({ orgId, developerId, request });
-      if (request.binding?.kind === "tracker_item") bound.add(`${orgId}:${request.binding.system}:${request.binding.id}`);
-      return { task: { taskId: `task-${String(started.length)}` }, sessionId: `ses_${String(started.length).padStart(20, "0")}` };
+      if (!queueNext.on && request.binding?.kind === "tracker_item") bound.add(`${orgId}:${request.binding.system}:${request.binding.id}`);
+      return { task: { taskId: `task-${String(started.length)}` }, sessionId: `ses_${String(started.length).padStart(20, "0")}`, ...(queueNext.on ? { queued: true as const } : {}) };
     },
     sessionOfTicket: async (orgId, binding) => {
       const key = `${orgId}:${binding.system}:${binding.id}`;
@@ -83,7 +85,7 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
     freeTicket: async (orgId) => { for (const key of [...bound]) if (key.startsWith(`${orgId}:`)) bound.delete(key); },
   });
   return {
-    store, started, logs, asks, links, endTask: (orgId: string, id: string) => ended.add(`${orgId}:linear:${id}`),
+    store, started, logs, asks, links, queueNext, endTask: (orgId: string, id: string) => ended.add(`${orgId}:linear:${id}`),
     intakeFor: async (companyId: OrgId, intakeOptions?: { actAt?: string | undefined }) => { asks.push({ companyId, actAt: intakeOptions?.actAt }); return options.noIntake === true ? undefined : portsFor(companyId, intakeOptions?.actAt); },
     rootBuilt: () => options.rootBuilt !== false,
     prompts, promptAnswer,
@@ -554,6 +556,17 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     const readAt = bodies.findIndex((body) => body.includes("history(first: 25)"));
     expect(ackAt).toBeGreaterThan(-1);
     expect(ackAt).toBeLessThan(readAt);
+  });
+
+  it("S-1q created: a task that only waits in line is said to wait (never \"started\", never \"the start was refused\"), with the task's link, and the Linear session follows the session the task will have", async () => {
+    const w = await world();
+    w.intake.queueNext.on = true;
+    const id = w.issue("ENG-40", { assigneeId: "user-dana", delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    expect(await w.appHook(sessionBody(id))).toEqual(OK);
+    expect(w.intake.started).toHaveLength(1);
+    expect(said(w)).toEqual([["thought", AGENT_LOOKING], ["response", `${AGENT_QUEUED} ${AGENT_OPEN_TASK} ${TASK_LINK}`]]);
+    const follows = ((await w.intake.store.find(() => true)) as Array<Record<string, unknown>>).filter((entry) => entry["entityType"] === "NOTIFY_LINEAR_SESSION");
+    expect(follows).toMatchObject([{ linearSessionId: SESSION }]);
   });
 
   it("S-2 created: the body is not trusted: a body that names a linked member and a title, for an issue Linear says an unlinked person delegated, waits as `unlinked` and the session is told why", async () => {

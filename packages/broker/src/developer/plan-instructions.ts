@@ -177,6 +177,12 @@ export const STRUCTURE_CLAIM_GUIDANCE = "A claim about the page's markup structu
 export const KEEP_BEHAVIOUR_GUIDANCE = "A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test of today's behaviour that passes before and after your change: give that check `expectOnBase` \"pass\", never \"fail\" (\"fail\" is only for a test of behaviour that does not exist yet).";
 
 /**
+ * E2E 1215 (W1, W4, X3): the planner proved a NEW function or route with a name filter (`node --test --test-name-pattern=slugify`, `cargo test -- tests::truncate_`) and predicted "pass" on the unchanged code, because on today's code the filter
+ * matches no test and the runner exits 0. A check that proves new behaviour must FAIL on today's code, or it proves nothing (and the proof table then reads the "pass" as a requirement to keep). Exported so the text stays pinned by a test.
+ */
+export const NEW_BEHAVIOUR_CHECK_GUIDANCE = "A check that proves NEW behaviour (a new function, route or option) must actually FAIL on today's code, with `expectOnBase` \"fail\": put the new tests in a NEW test file and run that file by its path (it does not exist today, so the run fails), or use a runner option that fails when no test matches. Never select the new tests by a name filter that matches nothing on today's code (`node --test-name-pattern`, `pytest -k`, `cargo test -- <name>`, `go test -run`, `--grep`) and predict \"pass\": the runner exits 0 when nothing matches, so the check passes with no test and proves nothing.";
+
+/**
  * With no verified test command for the project, nothing says which test runner is installed where the checks run. The planner is told not to assume one: Rovara's setup installs only what the project declares, so an unlisted runner
  * (`.venv/bin/pytest`, `python3 -m pytest`) fails with "No such file or directory" or "No module named pytest" before and after. Exported so the text stays pinned by a test.
  */
@@ -560,6 +566,7 @@ export function planChecksInstructions(
     CHECK_ARGUMENT_GUIDANCE,
     CHECK_RUNNABLE_GUIDANCE,
     KEEP_BEHAVIOUR_GUIDANCE,
+    NEW_BEHAVIOUR_CHECK_GUIDANCE,
     PROCESS_REQUIREMENT_GUIDANCE,
     IMPLEMENTATION_CLAIM_GUIDANCE,
     STRUCTURE_CLAIM_GUIDANCE,

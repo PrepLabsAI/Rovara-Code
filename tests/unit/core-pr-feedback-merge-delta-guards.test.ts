@@ -1,6 +1,6 @@
 import { createPrFeedbackRoutes } from "../../packages/broker/src/core-host/pr-feedback-routes.js";
 import { randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { mergeTrackingKey, type CodeHost } from "@agentx/contracts";
 import { feedbackWorld } from "../support/pr-feedback-world.js";
 import { createHarness } from "../support/task-flow-harness.js";
@@ -13,6 +13,12 @@ import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
+import { forgetFeedbackCollections } from "../../packages/broker/src/services/merge-tracking.js";
+
+// The sweep keeps "this task's feedback was collected and found nothing to do" in a module-level memo (`feedbackCollectedAt`), keyed by company and task, and read against the test's fixed clock. The shared-module
+// project (vitest.config.ts, isolate: false) runs files one after another on one module graph, so a file before this one with the same company, task and clock left that note, and MT1/MT2's sweep skipped the feedback
+// read (`read` called 0 times). Each test starts with no note, as a fresh process would.
+beforeEach(() => { forgetFeedbackCollections(); });
 
 it("MT1: unread feedback no longer holds tracking: the pull request is still read and its tracking item written (W1 a), and feedback is asked again in one poll", async () => {
   const w = await feedbackWorld();

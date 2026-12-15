@@ -1,4 +1,5 @@
 import { createHash, createSign } from "node:crypto";
+import { hostReadCancelled } from "../../../host-read-cancelled.js";
 import { githubUserOfCode, userControlledInstallations, UserAuthorizationRefused, type ControlledInstallation } from "./user-authorization.js";
 import { DEPLOYMENT_STATES_OF_GITHUB } from "./events.js";
 import { findEvalWrapperPullRequestOn, openEvalWrapperPullRequestOn } from "./eval-wrapper-pr.js";
@@ -868,9 +869,9 @@ export class GitHubAppCredentialProvider {
    */
   private boundedProvider(budget: GithubMergeReadBudget): GitHubAppCredentialProvider {
     const boundedFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-      if (budget.signal.aborted) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub merge observation was cancelled");
+      if (budget.signal.aborted) throw hostReadCancelled();
       budget.beforeRequest();
-      if (budget.signal.aborted) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub merge observation was cancelled");
+      if (budget.signal.aborted) throw hostReadCancelled();
       const signals = [budget.signal, init?.signal, AbortSignal.timeout(5_000)]
         .filter((signal): signal is AbortSignal => signal instanceof AbortSignal);
       const response = await this.fetchImplementation(input, { ...init, signal: AbortSignal.any(signals) });

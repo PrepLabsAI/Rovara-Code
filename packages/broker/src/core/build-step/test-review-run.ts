@@ -21,7 +21,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
-import { checkIdOfProofItem, keepReadingOf, planRuleCheckProves } from "../proof/proof-table.js";
+import { checkIdOfProofItem, failedOnOldChecksOf, keepReadingOf, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { withKeptTestProof } from "../proof/kept-test-proof.js";
 import { providedAwsServicesOf, withKeptTestServices } from "../proof/kept-test-services.js";
@@ -351,9 +351,11 @@ const keepReader = (proof: ProofContext, workflow: WorkflowSnapshot): ((claimId:
   const proves = planRuleCheckProves(plan);
   const parsed = TestProofSchema.safeParse(proof.testProof);
   const recorded = recordedCheckIdsOf(workflow);
-  const passedOnOld = new Set(parsed.success && parsed.data.candidateDigest === workflow.candidate?.digest
-    ? parsed.data.items.filter((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old").flatMap((item) => checkIdOfProofItem(item.checkId, recorded) ?? []) : []);
-  return (claimId) => keepReadingOf(plan, proves, claimId, passedOnOld);
+  const items = parsed.success && parsed.data.candidateDigest === workflow.candidate?.digest ? parsed.data.items : [];
+  const passedOnOld = new Set(items.filter((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old").flatMap((item) => checkIdOfProofItem(item.checkId, recorded) ?? []));
+  // The same measurement the rule reads: a "pass" prediction a linked check was measured failing on the unchanged code is no keep reading for a requirement whose words do not say so (E2E 1215 W1, W4, X3).
+  const failedOnOld = failedOnOldChecksOf(items, recorded);
+  return (claimId) => keepReadingOf(plan, proves, claimId, passedOnOld, failedOnOld);
 };
 
 /** How long a claim on one test's review holds: longer than a review call may take (its deadline, with the meter's reads before it). A claim older than this was left by an asker that stopped; it may be taken again. */

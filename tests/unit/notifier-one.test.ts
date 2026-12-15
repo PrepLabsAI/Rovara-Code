@@ -243,7 +243,7 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
     w.next();
     const result = await w.notifier.notify(TASK);
     expect(result).toMatchObject({ sent: 4, failed: 0, skipped: 0 });
-    expect(w.sent.slice(2).map((s) => [s.kind, s.notice.mode])).toEqual([["slack", "edit"], ["slack", "post"], ["linear", "activity"], ["web", "feed"]]);
+    expect(w.sent.slice(2).map((s) => [s.kind, s.notice.mode])).toEqual([["slack", "post"], ["slack", "edit"], ["linear", "activity"], ["web", "feed"]]);
     const eventIds = w.sent.map((s) => s.eventId);
     expect(new Set(eventIds).size).toBe(eventIds.length);
   });
