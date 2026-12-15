@@ -361,7 +361,7 @@ function headlineWordsOf(status: TaskViewStatus, stage: TaskViewStage, input: Vi
     case "waiting": return join(sentence(line.reason), sentence(line.nextOthers ?? STATUS_LINES.decisionWaiting.nextOthers), gate?.alsoDecides === true ? ALSO_DECIDES_WORDS : undefined);
     case "queued": return join("Queued.", sentence(line.reason));
     default: {
-      const open = pullRequestOpenWords(input, stage, status);
+      const open = pullRequestOpenWords(input, stage, status, line.reason);
       if (open !== undefined) return open;
       // The step is named in the stage's own words ("Planning", "Building", "Checking": the words the task page's chips say), never the strip's internal step titles ("Spec layer 3: Steps", "Design review (lighter)"): Slack, Linear and the page then say the same thing.
       const step = input.state.step === undefined ? undefined : STAGE_ACTION_LABEL[stage];
@@ -378,10 +378,16 @@ function pullRequestOpenOf(input: ViewInput, stage: TaskViewStage, status: TaskV
   return input.facts.ciSettling === true ? "draft" : "open";
 }
 
-/** "Draft pull request open · checking whether this repository has CI to wait for." for a pull request that is open (draft while Rovara looks for CI): never "Opening a pull request" for one that exists. */
-function pullRequestOpenWords(input: ViewInput, stage: TaskViewStage, status: TaskViewStatus): string | undefined {
+/**
+ * "Draft pull request open · checking whether this repository has CI to wait for." for a pull request that is open (draft while Rovara looks for CI): never "Opening a pull request" for one that exists. A line that has its own
+ * reason (a grown change's higher reviews run on the open pull request) keeps it after the step: "Pull request open. This change grew, so Rovara is running the standard checks."
+ */
+function pullRequestOpenWords(input: ViewInput, stage: TaskViewStage, status: TaskViewStatus, reason: string | undefined): string | undefined {
   const open = pullRequestOpenOf(input, stage, status);
-  return open === undefined ? undefined : join(PULL_REQUEST_OPEN_LABEL[open], "·", `${open === "draft" ? CI_SETTLING_WORDS : PULL_REQUEST_CHECKING_WORDS}.`);
+  if (open === undefined) return undefined;
+  const own = reason !== undefined && reason !== STATUS_LINES.pullRequestSettling.reason && reason !== STATUS_LINES.pullRequestChecking.reason;
+  if (own) return join(`${PULL_REQUEST_OPEN_LABEL[open]}.`, sentence(reason));
+  return join(PULL_REQUEST_OPEN_LABEL[open], "·", `${open === "draft" ? CI_SETTLING_WORDS : PULL_REQUEST_CHECKING_WORDS}.`);
 }
 
 const waitOf = (gate: Gate | undefined, input: ViewInput): TaskWait | undefined => {

@@ -223,6 +223,14 @@ describe("issue 9: a pull request that is open never reads 'Opening a pull reque
     expect(named.pullRequestOpen).toBe("open");
     expect(stageActionOf(named)).toBe("Pull request open");
   });
+  it("a grown change's higher reviews on the open pull request keep their own reason: the step words lead, the reason is not lost", () => {
+    const workflow = { stage: "WAIT_FOR_MERGE", state: "WAITING", path: "QUICK", definitionVersion: "1.1.0", revision: 5 } as StandingWorkflow;
+    const owed = { level: "standard", state: "reviewing", words: "w", reason: "This change grew, so Rovara is running the standard checks", next: "n" } as never;
+    const core = viewOf({ closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow, pullRequestReady: true, growthOwed: owed });
+    expect(core).toMatchObject({ status: "working", pullRequestOpen: "open" });
+    expect(core.headline).toBe("Pull request open. This change grew, so Rovara is running the standard checks.");
+    expect(core.headline).not.toContain("Opening a pull request");
+  });
   it("after the wait with no CI: ready to merge, as before (the status is not Checking and no open-pull-request words)", async () => {
     const { core } = await world({ ci: "none", checksEverSeen: false, review: "not_requested", observedAt: new Date(Date.parse(NOW) + 9 * 60_000).toISOString() }, Date.parse(NOW) + 10 * 60_000);
     expect(core.wait?.code).toBe("READY_TO_MERGE");
