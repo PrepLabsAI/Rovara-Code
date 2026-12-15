@@ -264,7 +264,7 @@ describe("People lifecycle with web identities (real proof wired in)", () => {
 
 describe("the route wiring (developerTaskRouteDependencies)", () => {
   const SIGNIN = "signin";
-  function routeWorld(options: { slackTeamId?: string; membershipCompany?: string; grantRole?: string; channelPolicy?: boolean; projectCompany?: string; membership?: Record<string, unknown> | null; noCompanies?: true; recordShape?: "key" | "attribute" | "mismatch" } = {}) {
+  function routeWorld(options: { slackTeamId?: string; membershipCompany?: string; grantRole?: string; channelPolicy?: boolean; projectCompany?: string; membership?: Record<string, unknown> | null; noCompanies?: true; recordShape?: "key" | "attribute" | "mismatch"; workspaces?: true } = {}) {
     const db = new FakeDynamoDb();
     const meta = task();
     db.set(meta as unknown as Record<string, unknown>);
@@ -286,9 +286,53 @@ describe("the route wiring (developerTaskRouteDependencies)", () => {
       signInTableName: SIGNIN, issuer: "https://code.example.test", ...(options.noCompanies === true ? {} : { companies: companyMembershipFromDynamo(db, SIGNIN) }),
       ...(options.slackTeamId === undefined ? {} : { slackTeamId: options.slackTeamId, taskPersonProof: vi.fn() }),
     };
-    const deps = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer, now: () => T0, tasks: {} } as never, GALE_CALLER);
+    // The company's Slack workspace service; the company has no workspace rows, so a clean read finds no link for any project.
+    const workspaces = options.workspaces === true ? { workspaces: { requireCompany: async () => COMPANY_A } } : {};
+    const deps = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer, now: () => T0, tasks: {}, ...workspaces } as never, GALE_CALLER);
     return { db, deps, meta };
   }
+
+  /** Gale, Slack-linked (GitHub sign-in carrying Slack user SAM), as the unregistered creator of an unshared hosted task. */
+  function linkedHostedCreator(w: ReturnType<typeof routeWorld>, provider = "rovara-sign-in") {
+    w.db.delete(`DEVTASK#${TASK_A}`, `PERSON#${P_GALE}`);
+    w.db.delete(`DEVTASK#${TASK_A}`, `PERSON_SUBJECT#${GALE_ID}`);
+    w.db.set({ pk: `DEVELOPER#${GALE_ID}`, sk: "META", ...galeRecord({ slackUserId: SAM }) });
+    const meta = task({ developerId: GALE_ID, provider: provider as never, developerName: "Gale GitHub", slackUserId: SAM, client: "web" as never, shared: false });
+    delete (meta as { share?: unknown }).share;
+    w.db.set(meta as unknown as Record<string, unknown>);
+    return meta;
+  }
+  const personRows = (w: ReturnType<typeof routeWorld>) => w.db.find(row => row.pk === `DEVTASK#${TASK_A}` && /^(PERSON#|PERSON_SUBJECT#)/u.test(String(row.sk)));
+
+  describe("a Slack-linked creator of an unshared hosted task (PR #2198)", () => {
+    it("is proved on the web proof only when a clean read finds the project has no Slack link", async () => {
+      const w = routeWorld({ workspaces: true });
+      const meta = linkedHostedCreator(w);
+      const proof = await w.deps.checkTaskPerson!(meta, GALE_ID);
+      expect(proof).toMatchObject({ eligible: true, channelMember: true, identity: { developerId: GALE_ID, method: "github" } });
+      expect(proof.identity.slackUserId).toBeUndefined();
+    });
+
+    it("stays `slack` and refuses when the workspace read fails (an outage is never \"not linked\"), and registers nobody", async () => {
+      const w = routeWorld({ workspaces: true });
+      const meta = linkedHostedCreator(w);
+      w.db.injectFault({ command: "QueryCommand", match: input => (input.ExpressionAttributeValues as Record<string, unknown> | undefined)?.[":team"] === "TEAM#", error: { name: "ProvisionedThroughputExceededException" } });
+      await expect(w.deps.checkTaskPerson!(meta, GALE_ID)).rejects.toMatchObject({ name: "SlackWorkspaceRefused" });
+      expect(personRows(w)).toEqual([]);
+    });
+
+    it("stays `slack` and refuses on an install whose company layer has no workspace service (a refusal, not \"not linked\")", async () => {
+      const w = routeWorld();
+      const meta = linkedHostedCreator(w);
+      await expect(w.deps.checkTaskPerson!(meta, GALE_ID)).rejects.toMatchObject({ name: "SlackWorkspaceRefused" });
+    });
+
+    it("never falls back on a task that is not hosted", async () => {
+      const w = routeWorld({ workspaces: true });
+      const meta = linkedHostedCreator(w, "github");
+      await expect(w.deps.checkTaskPerson!(meta, GALE_ID)).rejects.toMatchObject({ name: "SlackWorkspaceRefused" });
+    });
+  });
 
   it.each([["developer"], ["administrator"]])("accepts a live %s grant", async (role) => {
     const { deps, meta } = routeWorld({ grantRole: role });

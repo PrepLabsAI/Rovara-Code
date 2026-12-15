@@ -118,6 +118,11 @@ export interface TaskPersonWebProofReaders {
    */
   slackUnavailable?: Error;
   /**
+   * Set (with `slackUnavailable`) only when the caller KNOWS the task's project has no Slack link: a clean read, never an outage or a refusal.
+   * Only then is a Slack-linked creator of an unshared hosted task proved as a `web` identity (PR #2198). Absent: a Slack-linked creator stays `slack`.
+   */
+  slackNotLinked?: true;
+  /**
    * C4 (plan 4.2 "Add a person from the web"): the developer ids holding a grant on the project (its PROJECT_MEMBERS# rows), at most `limit` of them
    * (`complete` false when there are more). Each id is only a lead: every one is proved live before it is offered or registered. A throw: unreadable.
    */
@@ -457,10 +462,10 @@ async function taskCreatorIdentity(deps: TaskPersonIdentityDependencies, stored:
     || typeof record.subject !== "string" || ownerKeyForSubject(record.issuer, record.subject) !== developerId) return refuse();
   const method = record.provider;
   // A Slack link on the record makes the creator a `slack` identity only while Slack can prove it. A hosted task with no share, on a project the company
-  // never linked to a Slack channel (or an install with no Slack for it), has no workspace to ask: every check of a `slack` identity would throw the
-  // build's own error, which a People read turns into TASK_ACCESS_DENIED for the task's own owner. That creator is a `web` identity, proved by live
-  // membership and grant (plan 4.1, rule 3 and 4), exactly like a creator with no Slack link.
-  const slackProvable = !(isHostedTaskProvider(stored.provider) && stored.share === undefined && deps.slackUnavailable !== undefined);
+  // never linked to a Slack channel, has no workspace to ask: every check of a `slack` identity would throw the build's own error, which a People read
+  // turns into TASK_ACCESS_DENIED for the task's own owner. That creator is a `web` identity, proved by live membership and grant (plan 4.1, rule 3
+  // and 4), exactly like a creator with no Slack link. Only the definite "not linked" answer does this: an outage stays a refusal (this kind is saved).
+  const slackProvable = !(isHostedTaskProvider(stored.provider) && stored.share === undefined && deps.slackUnavailable !== undefined && deps.slackNotLinked === true);
   const linked = recordMethod(method) && stored.slackUserId !== undefined && slackProvable;
   if (linked && !SlackUserIdSchema.safeParse(stored.slackUserId).success) return refuse();
   if (method === "slack") {

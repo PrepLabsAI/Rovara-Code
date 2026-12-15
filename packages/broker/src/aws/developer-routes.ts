@@ -8,7 +8,7 @@ import { taskStartRequestRoute } from "./task-start-request-routes.js";
 import { connectionImpactRoute } from "./connection-impact.js";
 import { taskOwnerView } from "../developer/task-owner-view.js";
 import { slackRecordScope } from "./slack-workspace-tokens.js";
-import { listSlackWorkspaceScopes, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
+import { listSlackWorkspaceScopes, SlackProjectNotLinked, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
 import { projectMemberRoleOf, routeNotServed, type ProjectMemberRole, SlackWorkspaceScopeSchema, type SignInAlertRef, type SlackWorkspaceScope } from "@agentx/contracts";
 import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanyPreapprovalList, type CompanySelfCreateResponse } from "@agentx/contracts";
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
@@ -2313,6 +2313,9 @@ export function developerTaskRouteDependencies(
     }
     // The project's workspace is wherever its links are, a paused one included (a paused link is no target, but a share that finds only it must say so, not be refused as no workspace).
     const teams = [...new Set((await bindingsOf(deps, undefined, companyId)).filter((row) => row.projectName === project).map((row) => row.teamId))];
+    // A complete, clean read of the company's links with none for the project is the one definite "not linked" answer (every read above throws on
+    // failure). Two workspaces is a refusal, not "not linked".
+    if (teams.length === 0) throw new SlackProjectNotLinked();
     if (teams.length !== 1) throw new SlackWorkspaceRefused();
     return callerWorkspace(deps, caller, { companyId }, teams[0]);
   };
@@ -2377,8 +2380,12 @@ export function developerTaskRouteDependencies(
   const webOnlyIdentityDependencies = (cause: unknown): TaskPersonIdentityDependencies => {
     const slackUnavailable = cause instanceof Error ? cause : agentXError("SLACK_UNAVAILABLE", "task person identity proof is unavailable");
     const noSlack = async (): Promise<never> => { throw slackUnavailable; };
+    // Only the definite answer (the project has no Slack link) lets a Slack-linked creator be proved on the web proof; an outage or any other
+    // refusal keeps them a `slack` identity, whose check throws this error, so nothing is registered as `web` because a read failed.
+    const slackNotLinked = cause instanceof SlackProjectNotLinked;
     return {
       documentClient: deps.documentClient, tableName: deps.tableName, slackTeamId: "", now: deps.now, uuid: randomUUID, slackUnavailable,
+      ...(slackNotLinked ? { slackNotLinked } : {}),
       taskPersonProof: noSlack, developerRecord, projectChannelIds: noSlack, targetProjectAccess: noSlack, ...webProof,
       ...(trustedCaller === null ? {} : { trustedCaller }),
     };
