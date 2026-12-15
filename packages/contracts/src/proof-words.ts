@@ -3,7 +3,7 @@
 // Pure, browser-safe, no model text: every sentence is fixed words and numbers. Free text (a requirement's own words) is only ever returned as data (`unprovenRequirements`), for the caller to make inert.
 import { standInProvenByNote } from "./sign-in-mark.js";
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
-import { uncheckedCount, type MergeProofStanding } from "./merge-proof-rules.js";
+import { MERGE_DETAIL_IDS_MAX, uncheckedCount, type MergeProofStanding } from "./merge-proof-rules.js";
 import { redactText } from "./redaction.js";
 import { TEST_REQUIREMENT_WORDS } from "./test-requirement-proof.js";
 import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofCheck, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
@@ -280,12 +280,12 @@ export const detailNotDeciding = (requirement: Pick<ProofRequirement, "status" |
  * The counts that decide the merge: `proofShownCounts` without the implementation-detail rows that do not decide it (`detailNotDeciding`), and how many those are (`detailsNotProven`). The ONE reading both the merge ask (the card) and
  * the merge standing (the door, the tick, the merge core) take, so they cannot disagree. Every row still reads its own state on the page; only what Merge asks changes.
  */
-export function mergeDecidingCounts(proof: ProofSummary): ProofShownCounts & { detailsNotProven: number } {
+export function mergeDecidingCounts(proof: ProofSummary): ProofShownCounts & { detailsNotProven: number; detailIds: string[] } {
   const shown = proofShownCounts(proof);
   const details = consistentProof(proof).requirements.filter(detailNotDeciding);
   const notProven = details.filter((requirement) => requirementShownState(requirement) === "not_proven").length;
   const couldNotCheck = details.filter((requirement) => requirementShownState(requirement) === "could_not_check").length;
-  return { total: shown.total - details.length, proven: shown.proven, notProven: shown.notProven - notProven, couldNotCheck: shown.couldNotCheck - couldNotCheck, failed: shown.failed, detailsNotProven: details.length };
+  return { total: shown.total - details.length, proven: shown.proven, notProven: shown.notProven - notProven, couldNotCheck: shown.couldNotCheck - couldNotCheck, failed: shown.failed, detailsNotProven: details.length, detailIds: details.map((requirement) => requirement.id) };
 }
 
 /** The words that say why a check gave no verdict on the change because it failed the same way before it. */
@@ -308,7 +308,7 @@ export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: bool
   const deciding = mergeDecidingCounts(proof);
   if (deciding.detailsNotProven > 0 && deciding.total > 0) {
     const ready = standingOfCounts(proof, deciding, options);
-    if (uncheckedCount(ready) === 0 && ready.failed === 0 && (ready.reviewPending ?? 0) === 0) return { ...ready, detailsNotProven: deciding.detailsNotProven };
+    if (uncheckedCount(ready) === 0 && ready.failed === 0 && (ready.reviewPending ?? 0) === 0) return { ...ready, detailsNotProven: deciding.detailsNotProven, detailIds: deciding.detailIds.slice(0, MERGE_DETAIL_IDS_MAX) };
   }
   return standingOfCounts(proof, proofShownCounts(proof), options);
 }

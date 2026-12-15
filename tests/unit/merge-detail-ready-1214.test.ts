@@ -5,8 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_PROOF, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, PROOF_RULES_VERSION, ProofSummarySchema, detailNotDeciding, mergeAskOf, mergeDecidingCounts, mergeProofInputsOf, mergeProofRefusal, mergeProofStandingOf, proofNote, proofSafeSentence, proofShownCounts,
-  readyWithDetailsHeadline, testReviewKey, testReviewKeyForRequirement, type PlanClaim, type PlanDocument, type ProofRequirement, type ProofSummary,
+  EMPTY_PROOF, MERGE_DETAIL_IDS_MAX, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, PROOF_RULES_VERSION, ProofSummarySchema, detailNotDeciding, mergeAskOf, mergeDecidingCounts, mergeProofInputsOf, mergeProofRefusal, mergeProofStandingOf, proofNote, proofSafeSentence, proofShownCounts,
+  mergedWithDetailsWords, readyWithDetailsHeadline, testReviewKey, testReviewKeyForRequirement, type PlanClaim, type PlanDocument, type ProofRequirement, type ProofSummary,
 } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
@@ -169,7 +169,7 @@ describe("everything else still blocks, and then counts the detail as it always 
     expect(mergeProofInputsOf(mergeProofStandingOf(proof)).map((field) => field.id)).toContain("failed_reason");
     // The row itself is never left out: the deciding counts keep it, failed.
     expect(detailNotDeciding(DETAIL("1.2", { state: "failed" }))).toBe(false);
-    expect(mergeDecidingCounts(proof)).toEqual({ total: 3, proven: 2, notProven: 0, couldNotCheck: 0, failed: 1, detailsNotProven: 0 });
+    expect(mergeDecidingCounts(proof)).toEqual({ total: 3, proven: 2, notProven: 0, couldNotCheck: 0, failed: 1, detailsNotProven: 0, detailIds: [] });
   });
 
   // Kills: the exemption read before the failed checks (a failed check beside only details would read Ready).
@@ -214,7 +214,7 @@ describe("everything else still blocks, and then counts the detail as it always 
   it("a detail that couldn't be checked is a detail too: Ready", () => {
     const proof = proofOf([PROVEN("1"), PROVEN("1.1"), DETAIL("1.2", { status: "not_checked", state: "could_not_check", reason: "the test did not run on the change" })]);
     expect(mergeAskOf(proof).state).toBe("proven");
-    expect(mergeDecidingCounts(proof)).toEqual({ total: 2, proven: 2, notProven: 0, couldNotCheck: 0, failed: 0, detailsNotProven: 1 });
+    expect(mergeDecidingCounts(proof)).toEqual({ total: 2, proven: 2, notProven: 0, couldNotCheck: 0, failed: 0, detailsNotProven: 1, detailIds: ["1.2"] });
   });
 
   // Kills: the gate reading the note's words instead of the structural flag.
@@ -302,7 +302,8 @@ async function coreWorld(proof: ProofSummary) {
   const deps: MergeDependencies = { ...w.deps, proofStanding: async () => mergeProofStandingOf(proof) };
   const prepared = await prepareMerge(deps, { taskId: TASK_ID, requestId: w.requestId() });
   const accepted = (): Array<Record<string, unknown>> => (w.audit.events as unknown as Array<Record<string, unknown>>).filter((event) => event["action"] === MERGE_PROOF_ACCEPTED_AUDIT);
-  return { w, deps, prepared, accepted };
+  const requested = async (): Promise<Array<{ details: Record<string, unknown> }>> => Promise.resolve((w.audit.events as unknown as Array<{ action?: string; details: Record<string, unknown> }>).filter((event) => event.action === "pull_request.merge_requested"));
+  return { w, deps, prepared, accepted, requested };
 }
 const refusal = async (run: () => Promise<unknown>): Promise<string | undefined> => run().then(() => undefined, (error: { code?: string }) => error.code ?? "error");
 
@@ -317,6 +318,30 @@ describe("the door agrees with the card", () => {
     expect((await pressAsOwner(t.deps, t.prepared)).status).toBe("MERGED");
     expect(t.accepted()).toHaveLength(0);
     expect(OWNER_PERSON_ID).toBeTruthy();
+  });
+
+  // Kills: a merge with details not proven that leaves no trace (owner 2026-12-14: the merge audit names them), or naming them where none were left out.
+  it("W1: the committed merge fact names the implementation details not proven; a fully proven merge names none", async () => {
+    const t = await coreWorld(recordOf(W1, ["1.3"]));
+    expect((await pressAsOwner(t.deps, t.prepared)).status).toBe("MERGED");
+    const [fact] = await t.requested();
+    expect(fact?.details).toMatchObject({ detailsNotProven: 1, detailIds: ["1.3"], detailsNotProvenWords: "merged with 1 implementation detail not proven: 1.3" });
+    const two = await coreWorld(proofOf([PROVEN("1"), DETAIL("1.1"), DETAIL("1.2")]));
+    expect((await pressAsOwner(two.deps, two.prepared)).status).toBe("MERGED");
+    expect((await two.requested())[0]?.details).toMatchObject({ detailsNotProven: 2, detailIds: ["1.1", "1.2"], detailsNotProvenWords: "merged with 2 implementation details not proven: 1.1, 1.2" });
+    const clean = await coreWorld(proofOf([PROVEN("1"), PROVEN("1.1")]));
+    expect((await pressAsOwner(clean.deps, clean.prepared)).status).toBe("MERGED");
+    const cleanFacts = await clean.requested();
+    expect(cleanFacts).toHaveLength(1);
+    expect(cleanFacts[0]!.details).not.toHaveProperty("detailsNotProven");
+  });
+
+  it("the words cap the ids and say how many more", () => {
+    expect(mergedWithDetailsWords(3, ["1.1", "1.2"])).toBe("merged with 3 implementation details not proven: 1.1, 1.2 and 1 more");
+    const ids = Array.from({ length: 25 }, (_, index) => `9.${String(index)}`);
+    const standing = mergeProofStandingOf(proofOf([PROVEN("1"), ...ids.map((id) => DETAIL(id))]));
+    expect(standing.detailsNotProven).toBe(25);
+    expect(standing.detailIds).toHaveLength(MERGE_DETAIL_IDS_MAX);
   });
 
   it("a detail beside a couldn't-check behaviour: the press without the tick is refused, the tick of both merges", async () => {

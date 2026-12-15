@@ -41,7 +41,19 @@ export type MergeProofStanding = {
    * them nor counts them. Absent: none.
    */
   detailsNotProven?: number | undefined;
+  /** The requirement ids of those details, in the record's order (at most `MERGE_DETAIL_IDS_MAX`): the merge audit names them. Present only beside `detailsNotProven`. */
+  detailIds?: string[] | undefined;
 };
+
+/** How many implementation-detail ids the standing (and so the merge audit) names. */
+export const MERGE_DETAIL_IDS_MAX = 20;
+
+/** "merged with 2 implementation details not proven: 1.3, 2.1" (owner 2026-12-14): the merge audit's fixed words for a merge whose only unproven rows were implementation details. Ids are the plan's own, cut to 64 characters each. */
+export function mergedWithDetailsWords(count: number, ids: readonly string[]): string {
+  const named = ids.map((id) => id.slice(0, 64)).join(", ");
+  const more = count > ids.length ? ` and ${String(count - ids.length)} more` : "";
+  return `merged with ${String(count)} implementation ${count === 1 ? "detail" : "details"} not proven${named === "" ? "" : `: ${named}${more}`}`;
+}
 
 /** The standing of a task that has no proof record: nothing to count, and the merge asks the person's tick for that. */
 export const NO_PROOF_RECORD_STANDING: MergeProofStanding = Object.freeze({ couldNotCheck: 0, failed: 0, noProofRecord: true as const });
