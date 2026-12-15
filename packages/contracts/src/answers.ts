@@ -114,6 +114,8 @@ export const ANSWER_WORDS = {
   byoRefused: "AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in settings.",
   /** AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up (the gateway's `answers_paused` with `allowance_used`): not a monthly pause. */
   allowanceUsed: "Rovara AI allowance used. A company admin can connect your own AI key in Admin, Models and spending.",
+  /** GATEWAY-LIMIT-1215: the gateway paused the project's use of the company's OWN AI account (`answers_paused` with `source_stopped`): not a limit, and nobody raises anything; it ends by itself. */
+  sourceStopped: "Your company's own AI account billed more than Rovara reserved for an answer, so Rovara paused this project's use of it for up to 24 hours. No spending limit was reached.",
   /** The company's monthly answers limit or budget has no room (the gateway's `answers_paused`), or one answer cannot fit it. */
   paused: "Answers are paused for this month.",
   badRequest: "An answer needs a request ID and a question of 1 to 1,000 characters.",

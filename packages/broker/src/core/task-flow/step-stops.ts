@@ -21,7 +21,7 @@ export function limitStopOfWords(error: string | undefined): Stop | undefined {
   if (error === undefined) return undefined;
   const text = error.replace(/^MODEL_NOT_ALLOWED: /u, "");
   if (text === ROVARA_AI_ALLOWANCE_USED_MESSAGE) return { limit: "rovara_allowance" };
-  const limit = [...SPEND_LIMIT_STATES, "rovara_allowance" as const].find((kind) => budgetExhaustedWords(kind) === text);
+  const limit = [...SPEND_LIMIT_STATES, "rovara_allowance" as const, "customer_source" as const].find((kind) => budgetExhaustedWords(kind) === text);
   return limit === undefined ? undefined : { limit };
 }
 

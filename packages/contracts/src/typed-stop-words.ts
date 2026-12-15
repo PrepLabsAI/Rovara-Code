@@ -6,6 +6,7 @@ import { StopError, TypedStopSchema, type StopCode, type StopFixer, type StopPar
 import type { TaskViewAction } from "./task-view-action.js";
 import { ROVARA_AI_PAUSED_MESSAGE } from "./model-sources.js";
 import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE } from "./run-price-rose.js";
+import { CUSTOMER_SOURCE_STOP_CAUSE } from "./customer-source-stop.js";
 
 /** AI-ALLOWANCE 1214: the `reason` of the AI_NOT_SET_UP stop a task paused at the company's used-up one-time Rovara AI allowance carries (the stop limit `rovara_allowance`). */
 export const ROVARA_ALLOWANCE_REASON = "allowance_used";
@@ -71,7 +72,15 @@ const spendLimitOf = (params: StopParams): SpendLimitState | undefined => SPEND_
 export const SPEND_LIMIT_SHORT: Readonly<Record<SpendLimitState, string>> = Object.freeze({
   org: "the company's monthly limit is reached", project: "the project's monthly limit is reached", member: "your monthly limit is reached", company_day: "today's spending limit is reached", upkeep: "upkeep's monthly limit is reached",
 });
-const shortOf = (code: StopCode, params: StopParams): string => { const limit = code === "COMPANY_LIMIT_REACHED" ? spendLimitOf(params) : undefined; return limit === undefined ? STOP_SHORT_WORDS[code] : SPEND_LIMIT_SHORT[limit]; };
+/**
+ * GATEWAY-LIMIT-1215: the `state` of the COMPANY_LIMIT_REACHED stop a run carries when the model gateway paused the project's use of the company's OWN AI account (stop limit `customer_source`). It is in the limit family (it stops the run
+ * the same way, and Continue resumes it) but it is NOT a spending limit: not in SPEND_LIMIT_STATES, so it never links to Spending limits and never names an admin to raise anything.
+ */
+export const CUSTOMER_SOURCE_STATE = "customer_source";
+const isCustomerSourceStop = (code: StopCode, params: StopParams): boolean => code === "COMPANY_LIMIT_REACHED" && param(params, "state") === CUSTOMER_SOURCE_STATE;
+/** Its few words (the kicker, the Today row): never "the company limit". */
+export const CUSTOMER_SOURCE_SHORT = "your own AI account is paused";
+const shortOf = (code: StopCode, params: StopParams): string => { if (isCustomerSourceStop(code, params)) return CUSTOMER_SOURCE_SHORT; const limit = code === "COMPANY_LIMIT_REACHED" ? spendLimitOf(params) : undefined; return limit === undefined ? STOP_SHORT_WORDS[code] : SPEND_LIMIT_SHORT[limit]; };
 /** The label of the link to where a spending limit is raised. */
 export const OPEN_SPENDING_LIMITS_LABEL = "Open spending limits";
 
@@ -83,6 +92,7 @@ export const OPEN_SPENDING_LIMITS_LABEL = "Open spending limits";
 export function limitStopOf(stop: { limit: string } | undefined): TypedStop | undefined {
   if (stop === undefined) return undefined;
   if (stop.limit === "rovara_allowance") return stopOf("AI_NOT_SET_UP", { reason: ROVARA_ALLOWANCE_REASON });
+  if (stop.limit === CUSTOMER_SOURCE_STATE) return stopOf("COMPANY_LIMIT_REACHED", { state: CUSTOMER_SOURCE_STATE });
   const state = SPEND_LIMIT_STATES.find((limit) => limit === stop.limit);
   return state === undefined ? undefined : stopOf("COMPANY_LIMIT_REACHED", { state });
 }
@@ -105,6 +115,8 @@ export const STOP_TABLE: Record<StopCode, Row> = {
       // The price refusals are stops of the AI limit's family (the run's price grant no longer fits), kept in their stored words: the customer is told the price moved and that starting the step again approves it.
       if (param(p, "state") === "price_rose") return RUN_PRICE_ROSE_MESSAGE;
       if (param(p, "state") === "price_changed") return RUN_PRICE_REFUSED_MESSAGE;
+      // GATEWAY-LIMIT-1215: the gateway paused the company's own AI account for this project: its own words, never a limit's.
+      if (param(p, "state") === CUSTOMER_SOURCE_STATE) return CUSTOMER_SOURCE_STOP_CAUSE;
       // A spending limit a run was stopped at (the limit's own state): the words say WHICH limit and how it is raised, the same sentences every surface says for that limit (`budgetExhaustedWords`, without its "Stopped:").
       const limit = spendLimitOf(p);
       if (limit !== undefined) return SPEND_LIMIT_CAUSE[limit];
@@ -112,6 +124,8 @@ export const STOP_TABLE: Record<StopCode, Row> = {
     },
     shape: (p) => {
       if (param(p, "state") === "price_rose" || param(p, "state") === "price_changed") return { fixer: "requester", action: button("step.retry", "Start the step again") };
+      // Nobody raises anything: the pause ends by itself, and the task's own Continue resumes the step.
+      if (param(p, "state") === CUSTOMER_SOURCE_STATE) return { fixer: "requester", action: button("step.retry", "Continue") };
       const limit = spendLimitOf(p);
       // The day's limit is the install's: nobody in the company can raise it here, and it starts again tomorrow. The month's, the project's, a person's and upkeep's are an admin's to raise.
       return limit === undefined ? undefined : limit === "company_day" ? { fixer: "rovara", action: { whose: "rovara" } } : { fixer: "admin", action: { whose: "admin" } };
@@ -177,6 +191,8 @@ export function stopFixLinkOf(code: StopCode, links: StopLinkFacts, params: Stop
   const label = code === "AI_NOT_SET_UP" && param(params, "reason") === ROVARA_ALLOWANCE_REASON ? CONNECT_OWN_AI_LABEL : code === "COMPANY_LIMIT_REACHED" && spendLimitOf(params) !== undefined ? OPEN_SPENDING_LIMITS_LABEL : fix?.label;
   // The install's day limit is raised by whoever runs the install, not on a page of the company's: no link.
   if (code === "COMPANY_LIMIT_REACHED" && param(params, "state") === "company_day") return undefined;
+  // GATEWAY-LIMIT-1215: a paused own AI account is no page's to fix (it ends by itself): no link, never "Open spending limits".
+  if (isCustomerSourceStop(code, params)) return undefined;
   return fix === undefined || href === undefined || label === undefined ? undefined : { label, href };
 }
 /** "See what failed" (a failed install): the project's setup page, where the run and its result are read. Undefined when the project is not known. */
