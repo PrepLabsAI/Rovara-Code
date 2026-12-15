@@ -16,7 +16,7 @@ import type { ProofRound } from "../proof-round.js";
 import type { CandidateRepositoryIdentity } from "./candidate.js";
 import { runChecks, withCheckIds, type CheckPlan } from "./checks.js";
 import { isWorkspaceUnsafe } from "./original-code.js";
-import { runTestProof, testChecksToRerun, type TestProofRepository } from "./test-proof.js";
+import { changedTestFiles, runTestProof, testChecksToRerun, type TestProofRepository } from "./test-proof.js";
 
 /** The longest the whole clean attempt may take (making the round, the checks run again, and the comparison). */
 export const CLEAN_BUILD_PROOF_CAP_MS = 12 * 60_000;
@@ -35,6 +35,8 @@ export type CleanBuildOutcome =
    * with the reason so the timeline and the proof record say WHY the clean re-run did not run (redacted, one line each, bounded).
    */
   | { kind: "fallback"; reason: string | undefined; notes?: string[] }
+  /** No clean re-run was made because no planned check runs the tests (every check read as `not_a_test_check`): `note` says so, for the timeline and the proof pack. The comparison goes on in the agent's sandbox, as for a fallback. Nothing reads it for a verdict. */
+  | { kind: "not_attempted"; note: string }
   /** A check failed on the clean copy (`failedOnCleanCopy`) and the clean comparison did not finish: no comparison at all, never the agent's sandbox (which could prove what the clean copy did not pass). */
   | { kind: "no_comparison"; reason: string };
 
@@ -77,16 +79,34 @@ function roundNotesOf(round: Pick<ProofRound, "notes">): string[] {
   }
 }
 
+/** The words for a plan none of whose passing checks runs the changed tests. */
+export const NO_TEST_CHECK_NOTE = "No clean re-run: no planned check runs the tests.";
+
+/**
+ * True when tests were added or changed and some planned check passed, yet none of the passing checks reads as a test check (`runTestProof` calls each of them `not_a_test_check`). False when there is nothing to say: no changed test, no project check, or
+ * no passing check (the comparison names those itself). Only called when there is nothing to run again.
+ */
+async function passingChecksRunNoTests(input: CleanBuildProofInput): Promise<boolean> {
+  try {
+    const commands = input.plan.source === "project" ? input.plan.readiness ?? [] : [];
+    if (!commands.some((_command, index) => input.entries.some((entry) => entry.id === `readiness:${String(index)}` && entry.after === "passed"))) return false;
+    const changed = await Promise.all(input.repositories.map((repository) => changedTestFiles(repository)));
+    return changed.some((repository) => repository.present.length > 0);
+  } catch {
+    return false;
+  }
+}
+
 /** What decides whether a clean attempt is worth making: the checks to run again, or the reason there is no attempt (undefined: nothing to run, nothing to say). */
-async function planOfAttempt(input: CleanBuildProofInput): Promise<{ indexes: number[]; capMs: number } | { reason: string | undefined }> {
+async function planOfAttempt(input: CleanBuildProofInput): Promise<{ indexes: number[]; capMs: number } | { reason: string | undefined } | { note: string }> {
   let indexes: number[];
   try {
     indexes = await testChecksToRerun({ plan: input.plan, newEntries: input.entries, repositories: input.repositories });
   } catch {
     return { reason: "the changed tests could not be read" };
   }
-  // Nothing to prove on a clean copy (no changed test, no passing test check): the comparison says so itself.
-  if (indexes.length === 0) return { reason: undefined };
+  // Nothing to prove on a clean copy: the comparison says so itself, except when tests changed and checks passed but none of them runs tests (said here, so the timeline is not silent).
+  if (indexes.length === 0) return await passingChecksRunNoTests(input) ? { note: NO_TEST_CHECK_NOTE } : { reason: undefined };
   const capMs = Math.min(input.capMs ?? CLEAN_BUILD_PROOF_CAP_MS, input.budgetMs);
   return capMs < (input.minBudgetMs ?? CLEAN_BUILD_PROOF_MIN_BUDGET_MS) ? { reason: "not enough time was left in the checks' budget" } : { indexes, capMs };
 }
@@ -102,6 +122,7 @@ function roundOf(input: CleanBuildProofInput): { round: Pick<ProofRound, "runner
 
 export async function cleanBuildProof(input: CleanBuildProofInput): Promise<CleanBuildOutcome> {
   const planned = await planOfAttempt(input);
+  if ("note" in planned) return { kind: "not_attempted", note: planned.note };
   if ("reason" in planned) return fallback(planned.reason);
   const made = roundOf(input);
   if ("reason" in made) return fallback(made.reason);
