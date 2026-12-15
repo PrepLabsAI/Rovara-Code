@@ -48,7 +48,7 @@ export interface SourceStop {
   cause?: SourceStopCause; clearedBy?: string; clearedAt?: number; clearReason?: string;
 }
 /**
- * GATEWAY-LIMIT-1215 (recovery without the operator CLI): a stop lasts this long after it latched, then the source is used again. If the holds are still wrong,
+ * GATEWAY-LIMIT-1215 (recovery without the operator CLI): an own-Bedrock overage stop lasts this long after it latched, then the source is used again (an OpenRouter or unexpected-write stop never expires: operator clear only). If the holds are still wrong,
  * the next call over its hold beyond the tolerance latches a new stop at once, so at most the project's in-flight calls (CUSTOMER_SOURCE_SLOTS per class) can run
  * over in each window. An operator can still clear it sooner (`runOperatorClear`). There is no owner or admin action in the web app yet.
  */
@@ -62,12 +62,13 @@ export const CUSTOMER_SOURCE_STOP_MESSAGE = "Your company's own AI account bille
  * Why a row that reads `stopped` no longer refuses (nothing is written; the row keeps what it says until a new stop or a clear replaces it):
  * - `tolerated`: an own-Bedrock row whose own figures show a bill within the tolerance of its hold (a stop the versions before latched on any overage, like
  *   beta's 95-micro row). Own Bedrock latches for nothing but an overage. OpenRouter has no tolerance (charge-settlement.ts), so its rows are never read this way.
- * - `expired`: `SOURCE_STOP_EXPIRES_MS` have passed since it latched.
+ * - `expired`: `SOURCE_STOP_EXPIRES_MS` have passed since it latched (own Bedrock overage stops only; old company-wide rows too, when they are own-Bedrock rows).
  * A row with no figures or no time stays live: unknown is never read as clear.
  */
 export function dormantStop(row: SourceStop | undefined, now: number): "tolerated" | "expired" | undefined {
-  if (row?.stopped !== true) return undefined;
-  if (row.source === "bedrock_byo" && row.cause !== "unexpected_write" && whole(row.costMicros) && whole(row.heldMicros) && !overageBeyondTolerance(row.costMicros, row.heldMicros)) return "tolerated";
+  // Only an own-Bedrock overage stop can go dormant. An OpenRouter stop and an unexpected-write stop stay until the operator clears them (no tolerance, no expiry).
+  if (row?.stopped !== true || row.source !== "bedrock_byo" || row.cause === "unexpected_write") return undefined;
+  if (whole(row.costMicros) && whole(row.heldMicros) && !overageBeyondTolerance(row.costMicros, row.heldMicros)) return "tolerated";
   if (whole(row.stoppedAt) && now - row.stoppedAt >= SOURCE_STOP_EXPIRES_MS) return "expired";
   return undefined;
 }

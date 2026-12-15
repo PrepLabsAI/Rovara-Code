@@ -265,3 +265,38 @@ describe("a dormant stop's hold is fenced on its stop id", () => {
     expect(await meter.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", scope.pid)).toMatchObject({ stopped: true, stopId: NEW_STOP, slots: 0 });
   });
 });
+
+describe("only an own-Bedrock overage stop expires: OpenRouter and unexpected-write stops wait for the operator", () => {
+  const live = (source: "bedrock_byo" | "openrouter", extra: Record<string, unknown> = {}) => ({ pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#${source}#agent#${scope.pid}`, source, routeClass: "agent", pid: scope.pid, stopped: true, stopId: BETA_STOP_ID, callId: BETA_STOP_ID.slice(0, -2), stoppedAt: now, costMicros: HELD + 50_000, heldMicros: HELD, slots: 0, ...extra });
+  const later = now + 10 * SOURCE_STOP_EXPIRES_MS;
+  it("an OpenRouter stop still refuses long after 24 hours (Dynamo and the stop reading)", async () => {
+    const w = world(true, { at: later });
+    await w.db.put(w.tables.meter, live("openrouter", { cause: "overage" }));
+    expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid), later)).toBeUndefined();
+    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: BETA_STOP_ID } });
+  });
+  it("an unexpected-write stop still refuses long after 24 hours, whatever its source", async () => {
+    for (const source of ["openrouter", "bedrock_byo"] as const) {
+      const w = world(true, { at: later });
+      await w.db.put(w.tables.meter, live(source, { cause: "unexpected_write", costMicros: HELD }));
+      expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, source, "agent", scope.pid), later)).toBeUndefined();
+      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source" });
+    }
+  });
+  it("an old company-wide row expires only when it is an own-Bedrock overage row", async () => {
+    const companyWide = (source: "bedrock_byo" | "openrouter") => { const { pid: _pid, ...rest } = live(source); void _pid; return { ...rest, sk: `SOURCESTOP#${source}#agent` }; };
+    const byo = world(true, { at: later }); await byo.db.put(byo.tables.meter, companyWide("bedrock_byo"));
+    expect((await byo.reserve("agent")).ok).toBe(true);
+    const or = world(true, { at: later }); await or.db.put(or.tables.meter, companyWide("openrouter"));
+    expect(await or.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source" });
+  });
+  it("an OpenRouter stop latched by a real call refuses after 24 hours (memory)", async () => {
+    const clock = { at: now };
+    const meter = new InMemoryMeter(() => clock.at);
+    const h = await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" });
+    if (!h.ok) throw new Error("hold refused");
+    await meter.settleV2({ reservationId: h.reservation.id, receipt: receiptFor(h.reservation.id, HELD, HELD + 1, "openrouter") });
+    clock.at = later;
+    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source" });
+  });
+});
