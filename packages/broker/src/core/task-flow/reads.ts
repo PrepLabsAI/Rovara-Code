@@ -225,3 +225,14 @@ async function queueFieldsOf(deps: TaskFlowDeps, task: TaskRecord): Promise<Queu
     ...(task.limitLoweredWhileQueued === undefined ? {} : { limitLoweredWhileQueued: { ...task.limitLoweredWhileQueued, words: limitLoweredWords(task.limitLoweredWhileQueued.limitMicros), cardWords: limitLoweredCardWords(task.limitLoweredWhileQueued.limitMicros) } }),
   };
 }
+
+/**
+ * The key under which a store that answers some reads from a short memo (`aws/task-record-memo.ts`: a task record read in the last few seconds of the same pass) hands out a reader that always asks the store. A read a
+ * decision is made from (the task is closed or stopped, the pull request is marked ready, its Check is finished) uses it (`readTaskFresh`), so it is never seconds behind another writer (a person's stop, the worker's callback).
+ */
+export const FRESH_READS: unique symbol = Symbol.for("rovara.store.freshReads");
+/** The task as the store holds it now, never a memo's earlier answer. A store without a memo is read as it is. */
+export async function readTaskFresh(deps: Pick<TaskFlowDeps, "store">, taskId: string): Promise<TaskRecord | undefined> {
+  const fresh = Reflect.get(deps.store, FRESH_READS) as Pick<TaskFlowDeps["store"], "get"> | undefined;
+  return fromDocument<TaskRecord>(await (fresh ?? deps.store).get(taskKey(taskId)));
+}
