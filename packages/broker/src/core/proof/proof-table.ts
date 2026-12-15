@@ -984,6 +984,10 @@ export function judgedOnlyFromPictures(plan: Pick<PlanDocument, "noCheck" | "pag
   return !namedByACheck && (plan.provesTests?.[claimId] ?? []).length === 0;
 }
 
+/** The requirements whose own page check read Proven: failed before, passes now (the only page verdict that proves; `candidate_not_run`, `base_not_run`, `passes_without_change`, `negative_only` and the rest never count). */
+export const pageProvenClaimIdsOf = (verdicts: readonly PageCheckProofVerdict[] | undefined): ReadonlySet<string> =>
+  new Set((verdicts ?? []).filter((verdict) => verdict.result === "proven" && verdict.reason === "failed_before_passes_now").map((verdict) => verdict.claimId));
+
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
   // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
@@ -995,10 +999,12 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   const sourced = new Set(rules.testSources.map((file) => file.path));
   const checkProves = ruleCheckProves(input.plan, suiteFactsOf(input, proof));
   const passedOnOld = checksWith(proofItemsOf(proof, recorded), recorded, "does_not_prove", new Set(["passed_on_old"]));
+  // Issue 8a: the requirements a page check of their OWN proved on Rovara's run (each verdict is for a requirement the check's `proves` names; a parent or child of it gets nothing here).
+  const pageProven = pageProvenClaimIdsOf(input.pageChecks);
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -1038,9 +1044,23 @@ const resultOfRule = (verdict: Pick<RequirementProofVerdict, "result">): ProofRe
  * and never the generic "it passed, but nothing shows it would fail".
  */
 const WEAKEST_RULE_FIRST: readonly RequirementProofVerdict["result"][] = ["failed", "checked_not_proven", "could_not_check"];
-function shownRuleVerdict(own: ProofRuleVerdict | undefined, parts: ReadonlyArray<ProofRuleVerdict | undefined>): ProofRuleVerdict | undefined {
+function shownRuleVerdict(own: ProofRuleVerdict | undefined, parts: ReadonlyArray<{ claimId: string; verdict: ProofRuleVerdict | undefined }>): ProofRuleVerdict | undefined {
   if (own !== undefined && own.result !== "proven") return own;
-  return WEAKEST_RULE_FIRST.flatMap((result) => parts.filter((part) => part?.result === result))[0] ?? own;
+  const part = WEAKEST_RULE_FIRST.flatMap((result) => parts.filter((entry) => entry.verdict?.result === result))[0];
+  // Issue 8c: the row names the part that holds it back, so a row whose own evidence passed (a proven page check) never reads as if that evidence failed.
+  return part?.verdict === undefined ? own : { ...part.verdict, words: heldByPartWords(part.claimId, part.verdict.words) };
+}
+
+/** The part's words with the part named: "Not proven: in part 1.1, the test does not name what the requirement names". */
+export function heldByPartWords(partId: string, words: string): string {
+  const label = /^(Not proven|Couldn't check|Failed): /u.exec(words);
+  const rest = label === null ? words : words.slice(label[0].length);
+  // A part that was itself held back by one of ITS parts already names the deepest one: kept as it is.
+  if (/^in part /iu.test(rest)) return words;
+  if (label === null) return `In part ${partId}: ${words}`;
+  // A plain leading word reads lower case after the comma; a name ("Rovara") keeps its capital.
+  const lead = /^(?:The|A|An|This|That|No|It|Its|One|Every|Some|Nothing)\b/u.test(rest) ? `${rest.charAt(0).toLowerCase()}${rest.slice(1)}` : rest;
+  return `${label[1]}: in part ${partId}, ${lead}`;
 }
 
 /** The scenarios the plan says prove this requirement (or one under it), as evidence of the requirement. */
@@ -1058,7 +1078,7 @@ function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: st
 }
 
 /** The verdicts of the parts that held a requirement back, only when they did (the row then says the part's reason). */
-const partVerdictsOf = (heldBack: boolean, verdicts: ReadonlyArray<ProofRuleVerdict | undefined>): ReadonlyArray<ProofRuleVerdict | undefined> => (heldBack ? verdicts : []);
+const partVerdictsOf = (heldBack: boolean, verdicts: ReadonlyArray<{ claimId: string; verdict: ProofRuleVerdict | undefined }>): ReadonlyArray<{ claimId: string; verdict: ProofRuleVerdict | undefined }> => (heldBack ? verdicts : []);
 
 /** The table's reading under the rule: never better than the rule's own reading of the requirement. */
 const underRuleOf = (older: ProofResult, ruled: RequirementProofVerdict | undefined): ProofResult => (ruled === undefined ? older : weakerOf(older, resultOfRule(ruled)));
@@ -1274,7 +1294,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const result = notBetterThanPartsOf(underRule, deciding);
     // A part left out that is not proven (and did not fail: a failure decides the parent) says it does not decide it.
     markDetails(leftOutNotProven(childResults, deciding));
-    const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => weakenedClaims.get(entry.child.id))));
+    const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => ({ claimId: entry.child.id, verdict: weakenedClaims.get(entry.child.id) }))));
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);

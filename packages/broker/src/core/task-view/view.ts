@@ -7,7 +7,7 @@
 // a block the engine has not typed yet is `PLATFORM_ERROR`, its cause the block's own sentence, until the typed-stop lane raises it at the source. The old pill (`standing.pill`) stays for older readers and is NOT derived from the status: a
 // blocked step the owner may retry is a "Needs you" pill there and Stopped here (an intended difference, see the tests).
 import {
-  PLAN_CARD_WORDS, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
+  CI_SETTLING_WORDS, PLAN_CARD_WORDS, PULL_REQUEST_CHECKING_WORDS, PULL_REQUEST_OPEN_LABEL, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
   CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
@@ -361,11 +361,33 @@ function headlineWordsOf(status: TaskViewStatus, stage: TaskViewStage, input: Vi
     case "waiting": return join(sentence(line.reason), sentence(line.nextOthers ?? STATUS_LINES.decisionWaiting.nextOthers), gate?.alsoDecides === true ? ALSO_DECIDES_WORDS : undefined);
     case "queued": return join("Queued.", sentence(line.reason));
     default: {
+      const open = pullRequestOpenWords(input, stage, status, line.reason);
+      if (open !== undefined) return open;
       // The step is named in the stage's own words ("Planning", "Building", "Checking": the words the task page's chips say), never the strip's internal step titles ("Spec layer 3: Steps", "Design review (lighter)"): Slack, Linear and the page then say the same thing.
       const step = input.state.step === undefined ? undefined : STAGE_ACTION_LABEL[stage];
       return join(`${pillOf(input.state.pill === "decision" ? "working" : input.state.pill).words}${step === undefined ? "" : `: ${step}`}.`, sentence(line.reason));
     }
   }
+}
+
+/** `draft` while Rovara looks for CI that has not reported (`ciSettling`), `open` for any other time the task works at its pull request step with the pull request there. Absent before the pull request exists and in every other status. */
+function pullRequestOpenOf(input: ViewInput, stage: TaskViewStage, status: TaskViewStatus): "draft" | "open" | undefined {
+  const workflow = input.facts.workflow;
+  // The wait for the merge is the pull request being open by definition; the step before it counts once the record names one.
+  if (status !== "working" || stage !== "pull_request" || workflow === undefined || input.facts.failedChecks || (workflow.stage !== "WAIT_FOR_MERGE" && (workflow.pullRequests?.length ?? 0) === 0)) return undefined;
+  return input.facts.ciSettling === true ? "draft" : "open";
+}
+
+/**
+ * "Draft pull request open · checking whether this repository has CI to wait for." for a pull request that is open (draft while Rovara looks for CI): never "Opening a pull request" for one that exists. A line that has its own
+ * reason (a grown change's higher reviews run on the open pull request) keeps it after the step: "Pull request open. This change grew, so Rovara is running the standard checks."
+ */
+function pullRequestOpenWords(input: ViewInput, stage: TaskViewStage, status: TaskViewStatus, reason: string | undefined): string | undefined {
+  const open = pullRequestOpenOf(input, stage, status);
+  if (open === undefined) return undefined;
+  const own = reason !== undefined && reason !== STATUS_LINES.pullRequestSettling.reason && reason !== STATUS_LINES.pullRequestChecking.reason;
+  if (own) return join(`${PULL_REQUEST_OPEN_LABEL[open]}.`, sentence(reason));
+  return join(PULL_REQUEST_OPEN_LABEL[open], "·", `${open === "draft" ? CI_SETTLING_WORDS : PULL_REQUEST_CHECKING_WORDS}.`);
 }
 
 const waitOf = (gate: Gate | undefined, input: ViewInput): TaskWait | undefined => {
@@ -412,6 +434,7 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
     ...(action === undefined ? {} : { action }), secondary: endMovesOf([...(stop === undefined ? own.secondary : stop.secondary), ...stopWhileWorkingOf(input, status, stop === undefined && gate === undefined)], action, input, status),
     ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted,
     ...queueMembersOf(input, status, firstStepStarted),
+    ...((open) => (open === undefined ? {} : { pullRequestOpen: open }))(pullRequestOpenOf(input, stage, status)),
   };
 }
 

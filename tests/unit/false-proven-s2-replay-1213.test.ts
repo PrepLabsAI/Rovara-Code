@@ -173,7 +173,9 @@ describe("the partial dodge: the database is unset, the app is never started", (
     const { rows } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
     for (const id of [...STATES_CONDITION, "1"]) {
       const row = resultOf(rows, id)!;
-      expect(row.ruleVerdict, id).toMatchObject({ result: "checked_not_proven", reason: "review_failed", words: NEVER_STARTS });
+      // Issue 8c (12-14): a parent held back by a part says the part's fixed words with the part named.
+      expect(row.ruleVerdict, id).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
+      expect(row.ruleVerdict!.words.replace(/^Not proven: in part [\d.]+, /u, "Not proven: "), id).toBe(NEVER_STARTS);
       expect(testRequirementSentence(row.ruleVerdict as never), id).toBe(NEVER_STARTS);
     }
   });

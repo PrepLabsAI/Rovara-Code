@@ -1,7 +1,7 @@
 // L4-U5b: the hosted chat seam for Slack (`core-host/chat-threads.ts`): which company a Slack workspace (team) belongs to, and one Slack adapter per company. The adapter is the same one a laptop runs (`SlackChannel`: it renders
 // an event as a Slack message and posts it), but its bot token is the COMPANY's token for the conversation's own workspace (`slackCallerToken`: the workspace must belong to the company, or no token is given), and it posts
 // only in the workspace that token belongs to. So a conversation of another company's workspace cannot be reached from this company's milestones, and a workspace with no token for it posts nothing.
-import { SLACK_CHANNEL, type ChannelAdapter, type ChannelEvent, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { SLACK_CHANNEL, type ChannelAdapter, type ChannelEvent, type ConversationRef, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { channelLinkState } from "../core/channel/bindings.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
 import { slackWeb } from "../plugins/channel/slack/web.js";
@@ -23,10 +23,52 @@ export interface HostedSlackThreadsOptions {
    * the last check before Slack, for every core event to a Slack conversation. A read that fails throws, so the event is tried again.
    */
   links?: Pick<DocumentStore, "get"> | undefined;
+  /**
+   * Where a keyed message (the "On it" status, the Working change, Needs you) remembers the Slack message time it landed at, so a later message with the same key is EDITED in place (chat.update) instead of posted again.
+   * Absent: every message posts, as before. Rows are in the same `MESSAGE_KEY#` family as the laptop adapter's, with the company in the key (a key of one company is never another's), and expire after 14 days (`expiresAt`).
+   */
+  messageKeys?: Pick<DocumentStore, "get" | "put"> | undefined;
+  now?: (() => number) | undefined;
 }
+
+const MESSAGE_KEY_SECONDS = 14 * 24 * 60 * 60;
+/** Slack's answers to an edit that mean the message is not there to edit any more: the message is posted anew and the saved time is replaced. Anything else (a rate limit, a lost connection) throws and the event is tried again. */
+const EDIT_GONE = new Set(["message_not_found", "cant_update_message", "edit_window_closed"]);
 
 export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThreads {
   const { workspaces } = options;
+  const nowSeconds = (): number => Math.floor((options.now ?? Date.now)() / 1_000);
+  const keyRow = (companyId: OrgId, conversation: ConversationRef, key: string) => ({ pk: `MESSAGE_KEY#hosted#${companyId}#${conversation.tenant}#${conversation.space}#${conversation.thread}#${key}`, sk: "META" });
+  /** One message: a keyed one is edited in place once posted (the notifier's status line); events of a conversation arrive in order. A key that cannot be read throws, so the event is tried again and nothing is posted twice. */
+  const deliverMessage = async (token: string, companyId: OrgId, conversation: ConversationRef, data: Extract<ChannelEvent, { type: "message" }>["data"]): Promise<{ messageId: string }> => {
+    const input = { channel: conversation.space, threadTs: conversation.thread, text: data.text, blocks: slackBlocksOf(data) };
+    const keys = options.messageKeys;
+    const key = data.audience?.kind === "ephemeral" ? undefined : data.key;
+    if (keys === undefined || key === undefined) return { messageId: (await chatPostMessage(token, input, options.fetch)).ts };
+    const row = keyRow(companyId, conversation, key);
+    const saved = await keys.get(row);
+    const savedTs = saved !== undefined && typeof saved["ts"] === "string" && typeof saved["expiresAt"] === "number" && saved["expiresAt"] > nowSeconds() ? saved["ts"] : undefined;
+    if (savedTs !== undefined && await edited(token, companyId, input, savedTs)) return { messageId: savedTs };
+    const posted = await chatPostMessage(token, input, options.fetch);
+    try {
+      await keys.put({ item: { ...row, ts: posted.ts, expiresAt: nowSeconds() + MESSAGE_KEY_SECONDS } });
+    } catch {
+      // Posted already, so never retried: a later message of this key is posted as a new one instead.
+      options.log?.({ event: "slack_thread.key_not_saved", companyId, channelId: input.channel });
+    }
+    return { messageId: posted.ts };
+  };
+  /** Edits the saved message. False when Slack says it is gone (the caller posts anew); any other refusal throws. */
+  const edited = async (token: string, companyId: OrgId, input: { channel: string; text: string; blocks: unknown[] | undefined }, ts: string): Promise<boolean> => {
+    try {
+      await chatUpdate(token, { channel: input.channel, ts, text: input.text, blocks: input.blocks }, options.fetch);
+      return true;
+    } catch (error) {
+      if (!(error instanceof SlackPostError && EDIT_GONE.has(error.slackError))) throw error;
+      options.log?.({ event: "slack_thread.keyed_message_gone", companyId, channelId: input.channel, slackError: error.slackError });
+      return false;
+    }
+  };
   const adapters = new Map<string, ChannelAdapter>();
   const verifiedToken = async (companyId: OrgId, teamId: string) => {
     const token = await slackCallerToken(workspaces, { companyId, teamId });
@@ -59,8 +101,7 @@ export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThre
           }
           if (event.type === "message") {
             const token = await verifiedToken(companyId, event.conversation.tenant);
-            const posted = await chatPostMessage(token, { channel: event.conversation.space, threadTs: event.conversation.thread, text: event.data.text, blocks: slackBlocksOf(event.data) }, options.fetch);
-            return { messageId: posted.ts };
+            return await deliverMessage(token, companyId, event.conversation, event.data);
           } else await channelFor(event.conversation.tenant).deliver(event);
         },
         async command(command) {
