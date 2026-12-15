@@ -5,7 +5,7 @@
 //   3. The company's DAY cap came back as ORG_BUDGET_EXCEEDED and was worded as the monthly limit: it has its own words.
 import { describe, expect, it } from "vitest";
 import {
-  COMPANY_DAY_CAP_PREFIX, OPEN_SPENDING_LIMITS_LABEL, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_CAUSE, SPEND_LIMIT_STATES, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, limitStopOf, stopSentence, stopWords, workflowStopOf,
+  COMPANY_DAY_CAP_PREFIX, OPEN_SPENDING_LIMITS_LABEL, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_CAUSE, SPEND_LIMIT_SHORT, SPEND_LIMIT_STATES, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, limitStopOf, stopSentence, stopWords, workflowStopOf,
   type ActionOffer, type StopLimit, type TaskView, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
@@ -51,6 +51,13 @@ describe("a spending-limit stop is that limit's own stop, never a Rovara error (
     expect(core.headline).toContain(SPEND_LIMIT_CAUSE[limit].slice(0, 40));
     expect(core.stop!.action).toMatchObject({ id: "link.fix", label: OPEN_SPENDING_LIMITS_LABEL, href: "/app/admin/ai-spending", allowed: true });
     expect(core.secondary.some((offer) => offer.id === "step.retry" && offer.label === "Continue")).toBe(true);
+  });
+
+  it.each(SPEND_LIMIT_STATES)("the %s limit's few words (the kicker, the Today row) name that limit, never 'the company limit' for another one", (limit) => {
+    const short = coreOf(blockedAt(limit), { admin: true, owner: true }).stop!.short!;
+    expect(short).toBe(SPEND_LIMIT_SHORT[limit]);
+    if (limit !== "org") expect(short).not.toMatch(/company/u);
+    expect(short.length).toBeLessThanOrEqual(80);
   });
 
   it("a reader who cannot raise the limit is told whom to ask, and is given no link", () => {

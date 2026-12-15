@@ -67,6 +67,11 @@ export const SPEND_LIMIT_CAUSE: Readonly<Record<SpendLimitState, string>> = Obje
   upkeep: "This project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
 });
 const spendLimitOf = (params: StopParams): SpendLimitState | undefined => SPEND_LIMIT_STATES.find((state) => state === param(params, "state"));
+/** The stop in a few words for each of those limits (the kicker, the Today row): which limit, never "the company limit" for a project's, a person's, the day's or upkeep's. */
+export const SPEND_LIMIT_SHORT: Readonly<Record<SpendLimitState, string>> = Object.freeze({
+  org: "the company's monthly limit is reached", project: "the project's monthly limit is reached", member: "your monthly limit is reached", company_day: "today's spending limit is reached", upkeep: "upkeep's monthly limit is reached",
+});
+const shortOf = (code: StopCode, params: StopParams): string => { const limit = code === "COMPANY_LIMIT_REACHED" ? spendLimitOf(params) : undefined; return limit === undefined ? STOP_SHORT_WORDS[code] : SPEND_LIMIT_SHORT[limit]; };
 /** The label of the link to where a spending limit is raised. */
 export const OPEN_SPENDING_LIMITS_LABEL = "Open spending limits";
 
@@ -193,7 +198,7 @@ export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtr
     code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer, action,
     ...(extras.evidence === undefined ? {} : { evidence: extras.evidence.slice(0, 2000) }),
     ...(extras.attempts === undefined ? {} : { attempts: extras.attempts }),
-    short: STOP_SHORT_WORDS[code],
+    short: shortOf(code, params),
     ...(stopTriedLines(extras.attempts) === undefined ? {} : { tried: stopTriedLines(extras.attempts)! }),
     ...(extras.incidentRef === undefined ? {} : { incidentRef: extras.incidentRef }),
   };

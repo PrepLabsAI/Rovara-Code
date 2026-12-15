@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { sharedTaskKey, type SlackThread, type TaskView } from "@agentx/contracts";
 import { createNotifier, documentSeenStore, renderMessage, type Binding, type Sink } from "../../packages/broker/src/core/notifier/index.js";
+import { NOTICE_CLAIM_STALE_MS } from "../../packages/broker/src/core/notifier/seen-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { withStartFence, withStartFenceExtras } from "../../packages/broker/src/core/task-flow/start-fence.js";
 import { slackThreadGuardItem } from "../../packages/broker/src/aws/slack-core-start.js";
@@ -174,13 +175,31 @@ describe("a pointer is sent only by the run that holds the reply it points at, a
 
   function world() {
     const store = new MemoryDocumentStore();
-    const seen = documentSeenStore(store, () => 1_000);
+    let clock = 1_000;
+    const seen = documentSeenStore(store, () => clock);
     const said: string[] = [];
     const sink: Sink = { async send(_b, notice) { if (notice.target === "slack") said.push(`${notice.mode}:${notice.message.text}`); } };
     let view: TaskView = base;
-    const notifier = createNotifier({ viewOf: async () => view, bindings: async () => [binding], seen, sinks: { slack: sink }, now: () => 1_000, log: () => undefined });
-    return { said, seen, notifier, move: () => { view = stopped; } };
+    const notifier = createNotifier({ viewOf: async () => view, bindings: async () => [binding], seen, sinks: { slack: sink }, now: () => clock, log: () => undefined });
+    return { said, seen, notifier, move: () => { view = stopped; }, later: (ms: number) => { clock += ms; } };
   }
+
+  it("a reply whose holder died is still owed, and a run after the claim went stale sends the reply and then the pointer (it is never lost)", async () => {
+    const w = world();
+    await w.notifier.notify(TASK);
+    w.said.length = 0;
+    w.move();
+    // The holder took the reply and died before its send: it never gives the claim back.
+    expect(await w.seen.claim!(TASK, binding, loudKey)).toBe(true);
+    // A run that finds it taken sends nothing, but the place is still owed (the notices pass comes back for it).
+    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, sent: 0, owed: 1 });
+    expect(w.said).toEqual([]);
+    // Once the claim is stale the next run takes it and says both, in order, and nothing is owed any more.
+    w.later(NOTICE_CLAIM_STALE_MS + 1);
+    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, owed: 0 });
+    expect(w.said.map((line) => line.split(":")[0])).toEqual(["post", "edit"]);
+    expect(w.said[1]).toBe("edit:Stopped: see the message below.");
+  });
 
   it("a status message of a task that is working, waiting or queued never reads 'see the message below'", () => {
     for (const status of ["working", "waiting", "queued"] as const) {
@@ -196,7 +215,7 @@ describe("a pointer is sent only by the run that holds the reply it points at, a
     w.move();
     // Another run holds the loud reply (its send is still in flight): this run must not point at it.
     expect(await w.seen.claim!(TASK, binding, loudKey)).toBe(true);
-    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, sent: 0 });
+    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, sent: 0, owed: 1 });
     expect(w.said).toEqual([]);
     // The other run's send failed and it gave the reply back: the retry sends the reply, then the pointer.
     await w.seen.release!(TASK, binding, loudKey);
