@@ -52,6 +52,22 @@ describe("a queued Slack task has its thread's guard row", () => {
     await started(h, thread(2), "second");
     await expect(started(h, thread(2), "third")).rejects.toThrow();
   });
+
+  it("a queued task started from the line during another Slack start never takes that start's thread (the caller's fence is not the queued task's)", async () => {
+    const h = createHarness({ limits: { member: 1, organization: 5 }, understandFirst: true });
+    hosted(h);
+    await h.registerProject();
+    await started(h, thread(1), "first");
+    const waiting = await started(h, thread(2), "second");
+    expect(waiting.queued).toMatchObject({ position: 1 });
+    // A place opens (the limit is raised); the next Slack start lets the older queued task go first, inside its own call.
+    h.deps.limits = { member: 2, organization: 5 };
+    const third = await started(h, thread(3), "third");
+    // The queued task keeps its own thread; the new thread's row names the new task, never the one started from the line.
+    expect(await h.store.get(sharedTaskKey(thread(2)))).toMatchObject({ taskId: waiting.task.taskId });
+    expect(await h.store.get(sharedTaskKey(thread(3)))).toMatchObject({ taskId: third.task.taskId });
+    expect(third.task.taskId).not.toBe(waiting.task.taskId);
+  });
 });
 
 describe("a ticket whose task only queued is not told the start was refused", () => {

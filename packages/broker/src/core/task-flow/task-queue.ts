@@ -17,7 +17,7 @@ import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./
 import { readTask, taskViewOf } from "./reads.js";
 import { toDocument, type QueueRecordFields, type TaskRecord } from "./records.js";
 import { iso, limitsOf, log, newId } from "./support.js";
-import { startFenceItems } from "./start-fence.js";
+import { startFenceItems, withoutStartFence } from "./start-fence.js";
 
 export const QUEUE_FULL_WORDS = `you already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start; cancel one, or wait for a task to finish`;
 /** What a start from the queue needs from the entry: the ids the queued task already has, and the quote it was given. */
@@ -252,7 +252,8 @@ const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXErr
  */
 async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean> {
   try {
-    await start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison } });
+    // The queued task's own start: never under the fence of the call that set it off (another person's or another thread's start); its own fence was written when it queued.
+    await withoutStartFence(() => start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison } }));
     const now = await readTask(deps, task.taskId);
     if (now !== undefined && now.queued === undefined && now.closedAt === undefined) await notify(deps, { kind: "started", task: now });
     return true;
