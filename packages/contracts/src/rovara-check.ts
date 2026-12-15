@@ -3,24 +3,26 @@
 // `rovaraCheckOf` turns what Rovara knows about one head into the Check's status, conclusion and words. The conclusion is a fixed table, in this order (the first that applies wins):
 //   1. a Rovara problem, or Rovara's checks did not run                -> neutral   (a Rovara fault must never block a customer's merge)
 //   2. the full suite after the draft failed                           -> failure
-//   3. CI not readable, "No CI", sandbox only by choice                -> neutral
+//   3. CI not readable                                                 -> neutral
 //   4. the full suite is still running                                 -> in_progress
 //   5. the full suite could not run                                    -> neutral
-//   6. the change proof was judged                   -> success
-//   7. nothing judged yet                                              -> in_progress
+//   6. the merge standing of the proof (owner 2026-12-14; the SAME standing the merge card and the door read, `mergeProofStateOf`):
+//        every behaviour proven (a task whose only unproven rows are implementation details counts), no failing rerun, and no CI problem -> success ("Proven 6 of 6 by Rovara's checks", plus "; no CI on this repository" with no CI)
+//        anything else (unproven, couldn't check, a requirement or check failed, a test review pending, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
+//   7. nothing judged yet (Rovara is still working on the head)        -> in_progress
+// Green is Ready to merge and nothing else: the repository's CI passing never makes an unproven head green, and a repository with no CI never keeps a proven one grey. Red is only a failed full suite.
 // An in-progress Check older than `ROVARA_CHECK_STALE_MS`, or one whose task Rovara stopped following, is neutral ("Rovara could not finish"): a required check must not hang.
 // GitHub counts `success`, `neutral` and `skipped` as passing for a required check, and `failure` as blocking.
 //
-// L4-C B4: with a `verdict` (the pull request's verdict object, rendered by the broker: `prVerdictOf`) the Check says the same words as the description. The title of a Ready (success) Check is the verdict's heading, unless the
-// verdict's result is one that failed or could not run (a green Check must never be titled "Code failed"); a neutral reason and a refusal keep their own sentence as the title. The text starts with the verdict's
-// lines and its "Check these before you approve" list, then the three parts above (Change proof, Your CI, Full suite), which are the gate. The verdict never changes the conclusion: the table above is the only thing that does.
+// L4-C B4: with a `verdict` (the pull request's verdict object, rendered by the broker: `prVerdictOf`) the Check's text says the same words as the description: it starts with the verdict's lines and its "Check these before you approve"
+// list, then the three parts above (Change proof, Your CI, Full suite), which are the gate. The title is the gate's own sentence (the counts above), never the verdict's heading. The verdict never changes the conclusion: the table above is the only thing that does.
 //
 // Every word is fixed. Input is checked at runtime: anything that does not fit is a fixed
 // neutral refusal that echoes nothing, never a throw and never a guess.
 import { z } from "zod";
-import { PROVEN_BY_WORDS } from "./proof-words.js";
+import { MERGE_PROOF_STATES, mergeProofStateOf } from "./merge-ask.js";
+import type { ProofSummary } from "./proof-record.js";
 import type { ChangeRequestStatus } from "./plugins/code-host.js";
-import { NO_CI_OWN_CHECKS_WORDS } from "./rovara-code.js";
 
 /** The Check's name on the code host. One Check of this name per head, from Rovara's own App. */
 export const ROVARA_CHECK_NAME = "Rovara";
@@ -36,12 +38,18 @@ export const ROVARA_CHECK_FULL_SUITE = ["not_needed", "pending", "passed", "fail
 const CI_STATES = ["none", "pending", "passing", "failing", "unreadable", "required_missing"] as const;
 const CI_MODES = ["sandbox_only", "their_ci_watch", "their_ci_fix", "rovara_real_run"] as const;
 const COUNT = z.number().int().min(0).max(1_000_000);
+/** The counts a title says (from the merge standing's own counts): absent where the proof could not be read. */
+const ProofCountsSchema = z.object({
+  total: COUNT, proven: COUNT, couldNotCheck: COUNT, failed: COUNT, failedChecks: COUNT, noResultChecks: COUNT,
+  detailsNotProven: COUNT.optional(),
+}).strict();
 const CLOCK = z.number().int().min(0).max(8_640_000_000_000_000);
 
 const RovaraCheckInputSchema = z.object({
   proof: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("not_judged") }).strict(),
-    z.object({ kind: z.literal("proceed"), provenCount: COUNT }).strict(),
+    /** The merge standing of the head's proof (`rovaraProofOf`): the state the merge card and the door read, with its counts. `counts` absent: the proof could not be read; `noRecord`: the task has none. */
+    z.object({ kind: z.literal("standing"), state: z.enum(MERGE_PROOF_STATES), counts: ProofCountsSchema.optional(), noRecord: z.literal(true).optional() }).strict(),
   ]),
   problem: z.enum(ROVARA_CHECK_PROBLEMS).optional(),
   ci: z.enum(CI_STATES),
@@ -83,8 +91,6 @@ export interface RovaraCheckPayload {
 const COULD_NOT_FINISH = "Rovara could not finish";
 /** G1204-100: said above the verdict while the Check is in progress, so a verdict heading such as "Rovara's checks passed" is never read as the gate's final result. */
 export const CHECK_STILL_RUNNING_WORDS = "Still running: this is what Rovara's own checks showed so far. The result is not final.";
-/** Verdict results under which a Ready (success) Check keeps its own title: the heading would read as a failure on a green Check. */
-const VERDICT_BAD_RESULTS: ReadonlySet<string> = new Set(["code_failed", "blocked_by_environment", "checks_failed", "checks_could_not_run"]);
 
 const PROBLEM_TITLES: Readonly<Record<RovaraCheckProblem, string>> = Object.freeze({
   rovara_problem: "Rovara had a problem with this change (it does not block the merge)",
@@ -114,14 +120,62 @@ const AGENT_RERUN_CHECK_WORDS: Readonly<Record<"failed" | "partly", string>> = O
 
 const agentRerunLines = (rerun: "failed" | "partly" | undefined): string[] => (rerun === undefined ? [] : [AGENT_RERUN_CHECK_WORDS[rerun]]);
 
-/**
- * The result for a head whose proof proceeds. A rerun of the builder's own tests that failed is never a green "Ready", even where the customer's CI passed (a warning: neutral; the customer's branch rule decides what blocks).
- * A proof is claimed only where one was judged and proved something; a head that is ready with nothing judged says only "Ready".
- */
-function proceedResult(proof: Extract<RovaraCheckInput["proof"], { kind: "proceed" }>, rerun: "failed" | "partly" | undefined): { conclusion: RovaraCheckConclusion; title: string; ready: boolean } {
-  if (rerun !== undefined) return { conclusion: "neutral", title: `${AGENT_RERUN_CHECK_WORDS[rerun]} (it does not block the merge)`, ready: false };
-  return { conclusion: "success", title: proof.provenCount > 0 ? "Ready: the change proof holds" : "Ready", ready: true };
+/** The merge standing of a head's proof as the Check takes it (`rovaraProofOf`). */
+export type RovaraCheckProofStanding = Extract<RovaraCheckInput["proof"], { kind: "standing" }>;
+type Standing = RovaraCheckProofStanding;
+const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
+
+/** The sentence a head's proof standing says, in one voice for the title and the "Change proof" part: "Proven 6 of 6 by Rovara's checks", "Review needed: 2 of 6 proven". Fixed words and numbers only. */
+function standingWords(proof: Standing): string {
+  const counts = proof.counts;
+  if (counts === undefined) return proof.noRecord === true ? "Review needed: Rovara has no proof record for this change" : "Review needed: Rovara has not finished reading the proof";
+  switch (proof.state) {
+    case "proven": {
+      const details = counts.detailsNotProven ?? 0;
+      return `Proven ${String(counts.proven)} of ${String(counts.total)} by Rovara's checks${details > 0 ? `; ${String(details)} implementation ${plural(details, "detail", "details")} not proven (does not decide the merge)` : ""}`;
+    }
+    case "checking": return "Review needed: Rovara is still checking the tests";
+    case "failed": return counts.failed > 0 ? `Review needed: ${String(counts.failed)} of ${String(counts.total)} ${plural(counts.total, "requirement", "requirements")} failed` : `Review needed: ${String(counts.failedChecks)} ${plural(counts.failedChecks, "check", "checks")} failed`;
+    case "could_not_check":
+      return counts.couldNotCheck > 0 ? `Review needed: Rovara couldn't check ${String(counts.couldNotCheck)} of ${String(counts.total)}` : `Review needed: all ${String(counts.total)} proven, but ${String(counts.noResultChecks)} ${plural(counts.noResultChecks, "check", "checks")} gave no result`;
+    case "none": return counts.total === 0 ? "Review needed: the plan names no requirement, so nothing is proven" : `Review needed: 0 of ${String(counts.total)} proven`;
+    case "partly": return `Review needed: ${String(counts.proven)} of ${String(counts.total)} proven`;
+    case "host_blocked": return "Review needed: the code host is holding this pull request";
+  }
 }
+
+/** Where a proven head's CI stands in the title, when it is not passing (the head is then not Ready: the Check is a warning, never green). */
+const CI_NOT_PASSING_TAIL: Readonly<Partial<Record<(typeof CI_STATES)[number], string>>> = Object.freeze({
+  pending: "your CI is still running",
+  failing: "your CI is failing",
+  required_missing: "a required check has not reported",
+});
+
+/**
+ * The result for a head whose proof was judged: the merge standing decides (green only where the card reads Ready to merge). A rerun of the builder's own tests that failed is never a green "Ready", even where the customer's CI passed
+ * (a warning: neutral; the customer's branch rule decides what blocks). With no CI (or a project checked in Rovara's sandbox by its own choice) Rovara's checks are the only testing, and the title says so.
+ */
+function standingResult(proof: Standing, input: { ci: (typeof CI_STATES)[number]; ciMode: (typeof CI_MODES)[number]; rerun: "failed" | "partly" | undefined }): { conclusion: RovaraCheckConclusion; title: string } {
+  const words = standingWords(proof);
+  if (proof.state !== "proven" || proof.counts === undefined) return { conclusion: "neutral", title: words };
+  if (input.rerun !== undefined) return { conclusion: "neutral", title: `${AGENT_RERUN_CHECK_WORDS[input.rerun]} (it does not block the merge)` };
+  const notPassing = CI_NOT_PASSING_TAIL[input.ci];
+  if (notPassing !== undefined) return { conclusion: "neutral", title: `${words}, but ${notPassing} (it does not block the merge)` };
+  const only = input.ci === "none" ? "; no CI on this repository" : input.ciMode === "sandbox_only" ? "; checked in Rovara's sandbox only" : "";
+  return { conclusion: "success", title: `${words}${only}` };
+}
+
+/**
+ * The proof input the Check takes, from the proof record read the way the merge card and the door read it (`mergeProofStateOf`: the same standing, so GitHub, the card and the door never disagree). `undefined` proof: it could not be read
+ * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`).
+ */
+export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; noRecord?: boolean | undefined } = {}): Standing {
+  const { state, counts } = mergeProofStateOf(proof, { noCi: options.noCi });
+  if (counts === undefined) return { kind: "standing", state, ...(options.noRecord === true ? { noRecord: true as const } : {}) };
+  return { kind: "standing", state, counts: { total: counts.total, proven: counts.proven, couldNotCheck: counts.couldNotCheck, failed: counts.failed, failedChecks: counts.failedChecks, noResultChecks: counts.noResultChecks, ...((counts.detailsNotProven ?? 0) > 0 ? { detailsNotProven: counts.detailsNotProven! } : {}) } };
+}
+/** The proof input of a head whose proof could not be read at all (no source, or a read that failed): never green. */
+export const ROVARA_PROOF_UNREAD: Standing = Object.freeze({ kind: "standing" as const, state: "could_not_check" as const });
 
 const refusal = (): RovaraCheckPayload => finish({ status: "completed", conclusion: "neutral", title: COULD_NOT_FINISH, lines: ["Rovara could not work out a result for this head, so it does not block the merge."] });
 
@@ -142,8 +196,7 @@ function finish(input: { status: RovaraCheckPayload["status"]; conclusion?: Rova
 }
 
 function proofLines(proof: z.infer<typeof RovaraCheckInputSchema>["proof"]): string[] {
-  if (proof.kind === "not_judged") return ["Not judged yet."];
-  return [proof.provenCount > 0 ? `${PROVEN_BY_WORDS.test}. ${String(proof.provenCount)} ${proof.provenCount === 1 ? "test fails" : "tests fail"} on the old code and ${proof.provenCount === 1 ? "passes" : "pass"} with the change.` : "Not held."];
+  return proof.kind === "not_judged" ? ["Not judged yet."] : [`${standingWords(proof)}.`];
 }
 
 /** The Check for one head. Never throws: input that does not fit is a fixed neutral refusal. */
@@ -161,10 +214,8 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   const verdict = input.verdict === undefined || !checkedVerdict.success ? undefined : checkedVerdict.data;
   // The verdict is said in the text whatever the conclusion; it is the title only of a Ready Check whose result did not fail (the gate's own sentence is the title everywhere else).
   const verdictLines = verdict === undefined ? undefined : [`**${verdict.heading}**`, ...verdict.body];
-  const done = (conclusion: RovaraCheckConclusion, title: string, ready = false): RovaraCheckPayload => {
-    const shown = ready && conclusion === "success" && verdict !== undefined && !VERDICT_BAD_RESULTS.has(verdict.resultKind) ? verdict.heading : title;
-    return finish({ status: "completed", conclusion, title: shown, lines: [shown], sections, ...(verdictLines === undefined ? {} : { verdictLines }) });
-  };
+  const done = (conclusion: RovaraCheckConclusion, title: string): RovaraCheckPayload =>
+    finish({ status: "completed", conclusion, title, lines: [title], sections, ...(verdictLines === undefined ? {} : { verdictLines }) });
   const running = (title: string): RovaraCheckPayload => {
     if (input.stopped === true) return done("neutral", `${COULD_NOT_FINISH}: Rovara stopped following this pull request`);
     if (input.nowMs - input.firstSeenAtMs > ROVARA_CHECK_STALE_MS) return done("neutral", `${COULD_NOT_FINISH} in time (it does not block the merge)`);
@@ -173,14 +224,12 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
 
   if (input.problem !== undefined) return done("neutral", PROBLEM_TITLES[input.problem]);
   if (input.fullSuite === "failed") return done("failure", FULL_SUITE_WORDS.failed);
-  if (input.ciMode === "sandbox_only") return done("neutral", "Checked in Rovara's sandbox only, by the project's choice");
   if (input.ci === "unreadable") return done("neutral", "CI not readable: Rovara won't merge until it can read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub");
-  if (input.ci === "none") return done("neutral", `${NO_CI_OWN_CHECKS_WORDS.replace(/\.$/u, "")} (it does not block the merge)`);
   if (input.fullSuite === "pending") return running("Draft checked; full suite running");
   if (input.fullSuite === "not_run") return done("neutral", "Full suite not run (it does not block the merge)");
-  if (input.proof.kind === "proceed") {
-    const result = proceedResult(input.proof, input.agentRerun);
-    return done(result.conclusion, result.title, result.ready);
+  if (input.proof.kind === "standing") {
+    const result = standingResult(input.proof, { ci: input.ci, ciMode: input.ciMode, rerun: input.agentRerun });
+    return done(result.conclusion, result.title);
   }
   return running("Rovara is checking this change");
 }

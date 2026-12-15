@@ -1,5 +1,6 @@
 // Lane L4-PRP (design pr-redesign.md 2.6 and rule 2.1.7): the verdict the "Rovara" Check carries is built from the very same facts, by the same functions, as the description's heading, six lines and list. Driven over the four
 // golden tasks (green, clean green, exceptions with a hostile variant, largest), so a wording or a layout change shows in both places or in neither.
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { describe, expect, it } from "vitest";
 import { WorkflowStageSchema, rovaraCheckOf } from "../../packages/contracts/src/index.js";
 import { workflowPullRequestBody, workflowPullRequestCheckVerdict } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
@@ -46,15 +47,16 @@ describe("the Check says the description's words", () => {
     const items = verdict.body.filter((line) => /^\d+\. \*\*/u.test(line));
     expect(items.length).toBeGreaterThanOrEqual(10);
     expect(verdict.body).toContain("### Check these before you approve");
-    const payload = rovaraCheckOf({ proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
+    const payload = rovaraCheckOf({ proof: PROVEN_6_OF_6, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
     for (const line of items) expect(payload.text).toContain(line);
     expect(payload.text).toContain("A check failed.");
     expect(payload.text).toContain("A service was a fake made by Rovara.");
   });
-  it("a clean green task titles a ready Check with its heading", () => {
+  it("a clean green task says its heading in the text of a ready Check, whose title is the proof's sentence", () => {
     const verdict = verdictOf(SCENARIOS.find((entry) => entry.name === "green-clean")!.build())!;
-    const payload = rovaraCheckOf({ proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
-    expect(payload.title).toBe("Verified · Low risk · nothing extra to check");
+    const payload = rovaraCheckOf({ proof: PROVEN_6_OF_6, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
+    expect(payload.title).toBe("Proven 6 of 6 by Rovara's checks");
+    expect(payload.text).toContain("**Verified · Low risk · nothing extra to check**");
   });
 });
 

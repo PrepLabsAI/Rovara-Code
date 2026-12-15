@@ -1,5 +1,6 @@
 // MARK-READY (owner 2026-11-30, design b): where the repository has no CI at all, Rovara itself takes its draft pull request out of draft once ITS OWN checks and reviews are done, through the one
 // ready-for-review path it already has. It never does so when Rovara's own work is not finished, a hold applies, the head is not the recorded one, the checks are merely unreadable, or the project's autonomy is "suggest".
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { describe, expect, it } from "vitest";
 import { CI_STATE_WORDS, MERGE_NOT_READY_MESSAGES as M, NO_CI_OWN_CHECKS_WORDS } from "../../packages/contracts/src/index.js";
 import { mergeReadiness, type MergePullRequestFacts, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
@@ -115,10 +116,11 @@ describe("what the card and the Check say", () => {
     expect(none).toMatchObject({ view: { ready: false, message: M.noCi } });
     expect(none).not.toHaveProperty("code");
   });
-  it("the Rovara Check on a no-CI head says only Rovara's own checks ran, and still does not block the merge", () => {
-    const payload = rovaraCheckOf({ proof: { kind: "proceed", provenCount: 0 }, ci: "none", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 });
-    expect(payload.conclusion).toBe("neutral");
-    expect(payload.title).toContain(NO_CI_OWN_CHECKS_WORDS.replace(/\.$/u, ""));
-    expect(payload.title).toContain("does not block the merge");
+  it("the Rovara Check on a proven no-CI head is green and says there is no CI; one that is not proven stays grey (owner 2026-12-14)", () => {
+    const payload = rovaraCheckOf({ proof: PROVEN_6_OF_6, ci: "none", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 });
+    expect(payload.conclusion).toBe("success");
+    expect(payload.title).toBe("Proven 6 of 6 by Rovara's checks; no CI on this repository");
+    expect(payload.text).toContain("No CI ran on this pull request.");
+    expect(rovaraCheckOf({ proof: { kind: "standing", state: "could_not_check" }, ci: "none", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 }).conclusion).toBe("neutral");
   });
 });

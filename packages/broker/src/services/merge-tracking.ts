@@ -39,6 +39,7 @@ import { outOfOrderMilestoneItems } from "../core/merge/order-watch.js";
 import { registryRepositoryResolver } from "../core/merge/resolver.js";
 import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import { createPullRequestVerdictSource } from "../core/build-step/pull-request-verdict.js";
+import { summaryCheckOf } from "./rovara-check.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, MergeTask, SessionTimeline } from "../core/merge/seams.js";
 import { readMergeTracking, recoveryRowKey, workflowUpdateItem } from "../core/merge/store.js";
 import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
@@ -595,7 +596,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     ...(flow.workEvents === true ? { workEvents: (task: { taskId: string; orgId: OrgId; project: string }, before: WorkflowSnapshot, after: WorkflowSnapshot, room: number) => flowWorkEventItems({ enabled: true, orgId: task.orgId, project: task.project, before, after, room }) } : {}),
     // L4-PRP: the verdict of a pull request, the words of its description: for the Check (when the host asks for one) and for the "ready for review" line.
     verdict: verdictSource,
-    ...(options.summaryCheck === undefined ? {} : { summaryCheck: { ...options.summaryCheck, verdict: options.summaryCheck.verdict ?? verdictSource } }),
+    // Owner 2026-12-14: the Check's colour is the merge standing of the proof (the card's and the door's), read here from the flow.
+    ...(options.summaryCheck === undefined ? {} : { summaryCheck: summaryCheckOf(options.summaryCheck, flow, verdictSource) }),
     ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     log: (event, fields) => log({ component: "merge_tracking", event, ...fields }),
   };

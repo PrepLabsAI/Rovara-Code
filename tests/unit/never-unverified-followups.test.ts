@@ -1,5 +1,6 @@
 // Never quietly unverified, the review follow-ups: (1) the "Rovara" Check on a head whose rerun of the builder's tests failed is never a green Ready, (2) the reviewers are told the rerun result as data,
 // (3) a part of a split run records its commands, so the final rerun covers the parts.
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { partRecorder, partRecordingExtension, recordPart, rootedReplay } from "
 import { ORG, mergeWorld } from "../support/merge-world.js";
 
 const DIGEST = "d".repeat(64);
-const READY: RovaraCheckInput = { proof: { kind: "proceed", provenCount: 0 }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 };
+const READY: RovaraCheckInput = { proof: PROVEN_6_OF_6, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 };
 
 describe("the Rovara Check never says Ready for a head whose rerun of the builder's tests failed", () => {
   it("is neutral, says Rovara's test run failed, and names it in the text, even where the customer's CI passed", () => {
@@ -22,13 +23,12 @@ describe("the Rovara Check never says Ready for a head whose rerun of the builde
       expect(check.conclusion).toBe("neutral");
       expect(check.title).toBe(`${words} (it does not block the merge)`);
       expect(check.text).toContain(`**Rovara's test run**\n- ${words}`);
-      expect(`${check.title}${check.summary}`).not.toContain("Ready");
+      expect(`${check.title}${check.summary}`).not.toContain("Proven");
     }
   });
-  it("is the green Ready it was when no rerun failed", () => {
+  it("is the green it was when no rerun failed", () => {
     expect(rovaraCheckOf(READY).text).not.toContain("Rovara's test run");
-    expect(rovaraCheckOf(READY)).toMatchObject({ conclusion: "success", title: "Ready" });
-    expect(rovaraCheckOf({ ...READY, proof: { kind: "proceed", provenCount: 2 } }).title).toBe("Ready: the change proof holds");
+    expect(rovaraCheckOf(READY)).toMatchObject({ conclusion: "success", title: "Proven 6 of 6 by Rovara's checks" });
   });
   it("a failed full suite is still the failure it was", () => {
     expect(rovaraCheckOf({ ...READY, agentRerun: "failed", fullSuite: "failed" })).toMatchObject({ conclusion: "failure", title: "The full suite failed." });
@@ -42,7 +42,7 @@ describe("the Rovara Check never says Ready for a head whose rerun of the builde
     const pr = w.prs[0]!;
     const task = await w.task();
     const host = (await w.host.repository("web", 1, "app", ORG))!.codeHost;
-    const result = await syncSummaryCheck({ store: w.store, now: () => 5, source: { enabled: () => true } }, {
+    const result = await syncSummaryCheck({ store: w.store, now: () => 5, source: { enabled: () => true, proofStanding: async () => PROVEN_6_OF_6 } }, {
       task: { ...task, orgId: ORG, workflow: { ...task.workflow, candidate: { digest: candidateDigest }, verification } as unknown as WorkflowSnapshot }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG },
       status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
     });

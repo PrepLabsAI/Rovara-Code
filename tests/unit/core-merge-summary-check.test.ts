@@ -1,17 +1,18 @@
 // TE-B4: the tracking pass keeps one "Rovara" Check per head (O48). Driven through the real tracking pass over the in-memory store and the fake host, and once through the real GitHub client
 // over the fake GitHub HTTP API (token, lookup, create, update, refusal).
 import { generateKeyPairSync } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { ROVARA_CHECK_STALE_MS } from "../../packages/contracts/src/index.js";
+import { describe, expect, it, vi } from "vitest";
+import { ROVARA_CHECK_STALE_MS, ROVARA_PROOF_UNREAD } from "../../packages/contracts/src/index.js";
 import {
-  SUMMARY_CHECK_PERMISSION_RETRY_MS, taskRecordKey, summaryCheckKey, syncSummaryCheck, trackPullRequest, type MergeTrackingDependencies, type SummaryCheckSource,
+  PROOF_READ_MAX_MS, SUMMARY_CHECK_PERMISSION_RETRY_MS, readProofStanding, taskRecordKey, summaryCheckKey, syncSummaryCheck, trackPullRequest, type MergeTrackingDependencies, type SummaryCheckSource,
 } from "../../packages/broker/src/core/merge/index.js";
 import { githubCodeHost } from "../../packages/broker/src/plugins/code-host/github/index.js";
 import { GitHubAppCredentialProvider, rovaraCheckBody } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { GitHubFixtureApi } from "../support/ports/github-fixture-api.js";
 import { ORG, TASK_ID, mergeWorld } from "../support/merge-world.js";
+import { PROVEN_6_OF_6, standing } from "../support/rovara-check-proof.js";
 
-const source = (over: Partial<SummaryCheckSource> = {}): SummaryCheckSource => ({ enabled: () => true, personName: async () => "Priya", detailsUrl: () => "https://rovara.example.test/tasks/1", ...over });
+const source = (over: Partial<SummaryCheckSource> = {}): SummaryCheckSource => ({ enabled: () => true, proofStanding: async () => PROVEN_6_OF_6, personName: async () => "Priya", detailsUrl: () => "https://rovara.example.test/tasks/1", ...over });
 /** A source that says the full suite after the draft failed: the one way the Check is a failure now. */
 const FAILED_SUITE = (): SummaryCheckSource => source({ facts: async () => ({ fullSuite: "failed" }) });
 
@@ -28,6 +29,71 @@ async function world(options: { draft?: boolean; check?: SummaryCheckSource | un
   const latest = () => checks()[checks().length - 1];
   return { w, pr, tracking, checks, latest, logs };
 }
+
+// Owner 2026-12-14: the colour is the merge standing of the proof (the card's and the door's), read through the source's `proofStanding`.
+describe("the colour through the pass is the merge standing", () => {
+  async function written(proofStanding: SummaryCheckSource["proofStanding"], over: { ci?: "passing" | "none" | "failing"; ready?: boolean; check?: Partial<SummaryCheckSource> } = {}) {
+    const w = await mergeWorld();
+    const pr = w.prs[0]!;
+    const task = await w.task();
+    const host = (await w.host.repository("web", 1, "app", ORG))!.codeHost;
+    const result = await syncSummaryCheck({ store: w.store, now: () => 5, source: { enabled: () => true, ...(proofStanding === undefined ? {} : { proofStanding }), ...over.check } }, {
+      task: { ...task, orgId: ORG }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG },
+      status: { headRevision: pr.head, draft: false, state: "open" }, ci: over.ci ?? "passing", ciMode: "their_ci_fix", headByRovara: true, ready: over.ready ?? true,
+    });
+    expect(result).toBe("written");
+    return pr.model.summaryChecks[pr.model.summaryChecks.length - 1]!.payload;
+  }
+  it("proven on a repository with no CI: success, and says so", async () => {
+    expect(await written(async () => PROVEN_6_OF_6, { ci: "none" })).toMatchObject({ status: "completed", conclusion: "success", title: "Proven 6 of 6 by Rovara's checks; no CI on this repository" });
+  });
+  it("proven with CI passing: success", async () => {
+    expect(await written(async () => PROVEN_6_OF_6)).toMatchObject({ conclusion: "success", title: "Proven 6 of 6 by Rovara's checks" });
+  });
+  it("2 of 6 proven with CI passing: neutral", async () => {
+    expect(await written(async () => standing("partly", { total: 6, proven: 2 }))).toMatchObject({ status: "completed", conclusion: "neutral", title: "Review needed: 2 of 6 proven" });
+  });
+  it("detail-only: success", async () => {
+    expect(await written(async () => standing("proven", { total: 5, proven: 5, detailsNotProven: 1 }))).toMatchObject({ conclusion: "success" });
+  });
+  it("a test review still pending: neutral", async () => {
+    expect(await written(async () => standing("checking", { total: 6, proven: 3 }))).toMatchObject({ conclusion: "neutral", title: "Review needed: Rovara is still checking the tests" });
+  });
+  it("a failed full suite is failure, whatever the proof says", async () => {
+    expect(await written(async () => PROVEN_6_OF_6, { check: { facts: async () => ({ fullSuite: "failed" }) } })).toMatchObject({ conclusion: "failure" });
+  });
+  it("a proven head whose CI is failing is never green", async () => {
+    expect((await written(async () => PROVEN_6_OF_6, { ci: "failing" })).conclusion).toBe("neutral");
+  });
+  it("no proof source and a source that throws: the proof is unread, so neutral and never green", async () => {
+    for (const proofStanding of [undefined, async () => { throw new Error("boom"); }] as const) {
+      expect(await written(proofStanding)).toMatchObject({ conclusion: "neutral", title: "Review needed: Rovara has not finished reading the proof" });
+    }
+  });
+  it("a source that never answers is read as unread after the limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = readProofStanding(() => new Promise<never>(() => undefined), { task: {} as never, repositoryId: "app", number: 1, headSha: "a".repeat(40) });
+      await vi.advanceTimersByTimeAsync(PROOF_READ_MAX_MS);
+      expect(await read).toEqual(ROVARA_PROOF_UNREAD);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("a head Rovara is still working on is in progress and the proof is not even asked", async () => {
+    let asked = 0;
+    const payload = await written(async () => { asked += 1; return PROVEN_6_OF_6; }, { ready: false });
+    expect(payload.status).toBe("in_progress");
+    expect(asked).toBe(0);
+  });
+  it("the proof source is asked for this task, repository, pull request and head", async () => {
+    const seen: unknown[] = [];
+    const w = await mergeWorld();
+    const pr = w.prs[0]!;
+    await written(async (input) => { seen.push({ task: input.task.taskId, repositoryId: input.repositoryId, number: input.number, headSha: input.headSha }); return PROVEN_6_OF_6; });
+    expect(seen).toEqual([{ task: TASK_ID, repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head }]);
+  });
+});
 
 describe("the conclusion through the pass", () => {
   it("Rovara's own failure Check is not read as the customer's CI (no fix loop, CI stays passing)", async () => {

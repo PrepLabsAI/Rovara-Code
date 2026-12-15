@@ -1,6 +1,7 @@
 // G1204-100 / G1204-109 (same bug as prod G1204-66): the pull request body said "0 of N requirements proven ... not tested" while the task page said "N of N criteria proven", for a README-only change whose requirements
 // are about the file's text. The rule: for a change with no runtime behaviour, a passing check that reads the file proves a requirement about its text; a requirement about behaviour keeps the strict rule. The two real-shaped
 // cases are the beta Quick task (one requirement) and the beta Full task (six requirements, a parent with children).
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { builtinFileCheckCommand, provenRequirementCount, rovaraCheckOf, type PlanDocument } from "../../packages/contracts/src/index.js";
@@ -273,7 +274,7 @@ describe("the headline says whose checks passed, and the Check says it is still 
     expect(running.status).toBe("in_progress");
     expect(running.text.indexOf("Still running")).toBeGreaterThan(-1);
     expect(running.text.indexOf("Still running")).toBeLessThan(running.text.indexOf("Rovara's checks passed"));
-    const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0 }, ci: "passing" });
+    const done = rovaraCheckOf({ ...base, proof: PROVEN_6_OF_6, ci: "passing" });
     expect(done.status).toBe("completed");
     expect(done.text).not.toContain("Still running");
   });

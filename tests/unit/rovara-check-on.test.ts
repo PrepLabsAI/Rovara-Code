@@ -9,6 +9,7 @@ import { companyScopedGitHubProvider } from "../../packages/broker/src/aws/core-
 import { SUMMARY_CHECK_PERMISSION_RETRY_MS, summaryCheckKey, syncSummaryCheck, type SummaryCheckPass } from "../../packages/broker/src/core/merge/index.js";
 import { githubCodeHost } from "../../packages/broker/src/plugins/code-host/github/index.js";
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { rovaraCheckSource } from "../../packages/broker/src/services/index.js";
 import { writeEvalCheckSetting } from "../../packages/broker/src/core/ci-evidence/eval-check-setting.js";
 import { GITHUB_REPO_URL, GitHubFixtureApi } from "../support/ports/github-fixture-api.js";
@@ -105,7 +106,7 @@ describe("the hosted code host writes the Check through the company's own rules 
       task: { ...(await w.host.loadTask(TASK_ID))!, orgId }, pullRequest: { repositoryId: "app", number: pr.number }, codeHost: (await w.host.repository("web", 1, "app", ORG))!.codeHost, repositoryUrl: GITHUB_REPO_URL, scope: { orgId },
       status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
     });
-    const deps = { store: w.store, now: () => w.now.value, source: rovaraCheckSource(), log: (event: string, fields: Record<string, unknown>) => { logs.push({ event, fields }); } };
+    const deps = { store: w.store, now: () => w.now.value, source: { ...rovaraCheckSource(), proofStanding: async () => PROVEN_6_OF_6 }, log: (event: string, fields: Record<string, unknown>) => { logs.push({ event, fields }); } };
     return { w, pr, api: () => api!, passOf, deps, logs };
   }
 
