@@ -44,7 +44,9 @@ export const NO_EXPORTED_MEMBER = /has no exported member (?:named )?'([^']+)'/g
 export const CANNOT_IMPORT_NAME = /cannot import name '([^']+)'/gu;
 export const NO_ATTRIBUTE = /has no attribute '([^']+)'/gu;
 export const PYTHON_NAME_NOT_DEFINED = /name '([^']+)' is not defined/gu;
-export const GO_UNDEFINED_NAME = /\bundefined: ([A-Za-z_]\w*)/gu;
+// E2E 1215c: from an external test package the name follows its package (`undefined: sliceutil.Chunk`), and a missing method reads `s.Peek undefined (type *Stack has no field or method Peek)`.
+export const GO_UNDEFINED_NAME = /\bundefined: (?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)/gu;
+export const GO_MISSING_METHOD = /\bundefined \(type [^)\n]{1,200} has no field or method ([A-Za-z_]\w*)/gu;
 /** javac, kotlinc, C#, rustc, swiftc and scalac (today `COMPILED_MISSING_NAME`, in this order). */
 export const COMPILED_MISSING_NAME_PATTERNS: readonly RegExp[] = [
   /^\s*(?:\[ERROR\]\s+)?symbol:\s+(?:method|variable|class|interface|enum)\s+([A-Za-z_$][\w$]*)/gu,

@@ -105,6 +105,12 @@ const GO_EVENT_START = /^\s*\{"/u;
 /** About what the end of a command's output keeps (`MAX_COMMAND_OUTPUT_BYTES`, 1 MiB): an output this long may have lost its start. */
 export const GO_OUTPUT_CUT_BYTES = 1_000_000;
 
+/**
+ * The events whose `Output` is text `go test` prints. E2E 1215c (L1, X9): since Go 1.24 `-json` reports the compiler's messages as `build-output` events, not `output` ones, so a new test that did not compile on the old code read
+ * only `FAIL\t<pkg> [build failed]`; the `undefined: Chunk` lines that name what is missing were dropped, and the failure could never read as the change's missing code.
+ */
+const GO_TEXT_ACTIONS: ReadonlySet<unknown> = new Set(["output", "build-output"]);
+
 /** `go test -json`'s events as the text `go test` prints: the `Output` fields in order, and a line that is not an event as it is. The check's output is then the text every other reader of it expects (summary lines, failure messages), as if no flag was added. */
 export function goEventsAsText(stdout: string): string {
   const lines: string[] = [];
@@ -112,7 +118,7 @@ export function goEventsAsText(stdout: string): string {
     if (!GO_EVENT_START.test(line)) { if (line.trim() !== "") lines.push(`${line}\n`); continue; }
     try {
       const event = JSON.parse(line) as { Action?: unknown; Output?: unknown };
-      if (event.Action === "output" && typeof event.Output === "string") lines.push(event.Output);
+      if (GO_TEXT_ACTIONS.has(event.Action) && typeof event.Output === "string") lines.push(event.Output);
     } catch { lines.push(`${line}\n`); }
   }
   return lines.join("");

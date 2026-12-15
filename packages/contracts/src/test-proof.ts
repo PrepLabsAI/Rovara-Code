@@ -124,6 +124,14 @@ const proofShape = {
   durationMs: z.number().int().nonnegative(),
 };
 
+/** The most a test proof keeps of why its comparison was not made on a clean copy of the code (`cleanRerunNote`). */
+export const TEST_PROOF_CLEAN_NOTE_MAX = 600;
+/**
+ * #2208, E2E 1215c: why the build's comparison was not made on a clean copy of the code ("No clean re-run: ..."), in the worker's words, redacted and bounded. The proof pack keeps it too (`round.cleanRerunNote`), but no broker reads the
+ * pack's round, so the note reached only the Activity stream; kept here, the pull request's and the task page's test-proof lines say it. Read by people, never by a verdict. Absent: the comparison was made on a clean copy, or no note.
+ */
+const cleanRerunNote = z.string().min(1).max(TEST_PROOF_CLEAN_NOTE_MAX).optional();
+
 /** What the WORKER writes (strict). */
 export const TestProofWriteSchema = z.object({
   ...proofShape,
@@ -133,6 +141,7 @@ export const TestProofWriteSchema = z.object({
   weakening: z.array(TestProofWeakeningSchema).max(64).optional(),
   /** TE-B3: the checks that were run on the original code and could not be compared, with the fixed reason. */
   weakeningNotCompared: z.array(z.object(notComparedShape).strict()).max(64).optional(),
+  cleanRerunNote,
 }).strict();
 
 /** What READERS parse: the same, but a key a newer writer added is dropped, and a weakening part that does not read is dropped alone (the rest of the proof still reads). */
@@ -144,5 +153,7 @@ export const TestProofSchema = z.object({
   madeByRovara: fakesRead.optional(),
   weakening: z.array(TestProofWeakeningReadSchema).max(64).optional().catch(undefined),
   weakeningNotCompared: z.array(z.object(notComparedShape)).max(64).optional().catch(undefined),
+  // Words for people only: one that does not read is dropped alone.
+  cleanRerunNote: cleanRerunNote.catch(undefined),
 });
 export type TestProof = z.infer<typeof TestProofSchema>;
