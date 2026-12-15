@@ -1,3 +1,4 @@
+import { RECORDING_ANSWERS_MODEL } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { record } from "./model-gateway-token.js";
 import { priceDate } from "./price-classify.js";
 import { DAY_MS, MAX_OVERRIDES, OVERRIDE_MAX_DAYS } from "./price-constants.js";
@@ -16,6 +17,7 @@ import { validEntry, type PriceEntry } from "./price-snapshot.js";
  */
 export const PRICE_OVERRIDES: readonly unknown[] = [
   { provider: "openai", model: "gpt-6.2-sol", kind: "chat", verifiedOn: "2026-12-06", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-06: gpt-6.2-sol $2 in / $10 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 2_000_000, outputMicrosPerMTok: 10_000_000 } },
+  { provider: "openai", model: RECORDING_ANSWERS_MODEL, kind: "chat", verifiedOn: "2026-12-13", expiresOn: "2027-03-04", reason: `OpenAI pricing page 2026-12-13: ${RECORDING_ANSWERS_MODEL} $8 in / $40 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it`, rates: { inputMicrosPerMTok: 8_000_000, outputMicrosPerMTok: 40_000_000 } },
   { provider: "openai", model: "gpt-6.2-astra", kind: "chat", verifiedOn: "2026-12-07", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-07: gpt-6.2-astra $8 in / $40 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 8_000_000, outputMicrosPerMTok: 40_000_000 } },
   { provider: "openai", model: "gpt-6.1-terra", kind: "chat", verifiedOn: "2026-12-06", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-06: gpt-6.1-terra $1 in / $5 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 5_000_000 } },
   { provider: "openai", model: "gpt-6-luna", kind: "chat", verifiedOn: "2026-12-06", expiresOn: "2027-03-04", reason: "OpenAI pricing page 2026-12-06: gpt-6-luna $0.10 in / $0.50 out per million (https://developers.openai.com/api/docs/pricing); gap until a price feed carries it", rates: { inputMicrosPerMTok: 100_000, outputMicrosPerMTok: 500_000 } },

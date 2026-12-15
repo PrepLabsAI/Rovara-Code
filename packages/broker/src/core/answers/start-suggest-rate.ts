@@ -9,6 +9,7 @@ const HOUR_MS = 3_600_000;
 const KEPT_PAST_HOUR_MS = 2 * HOUR_MS;
 
 export interface StartSuggestRate {
+  takeRecording(project: string, personId: string): Promise<boolean>;
   /** Takes one place for the person on the project now: true when there was room. Throws when the counter cannot be written (or the names are not ids). */
   take(project: string, personId: string): Promise<boolean>;
   /** The same for a typing hint, against its own allowance, in a row family of its own (`HINT#` in the key, so a hint never takes a place from the press of Start): stored too, so the cap holds however many requests or instances the hints come through. */
@@ -19,11 +20,11 @@ export function createStartSuggestRate(input: { store: DocumentStore; companyId:
   // Can only be lowered: no caller can raise the placeholder.
   const limit = Math.min(START_SUGGESTS_PER_PERSON_PER_HOUR, input.limit ?? START_SUGGESTS_PER_PERSON_PER_HOUR);
   const hintLimit = Math.min(START_HINTS_PER_PERSON_PER_HOUR, input.hintLimit ?? START_HINTS_PER_PERSON_PER_HOUR);
-  const sweep = async (project: string, personId: string, window: number, kind: "suggest" | "hint"): Promise<void> => {
+  const sweep = async (project: string, personId: string, window: number, kind: "suggest" | "hint" | "recording"): Promise<void> => {
     const page = await input.store.query({ pk: startSuggestRatePartition(input.companyId), sk: { op: "beginsWith", prefix: startSuggestRatePrefix(project, personId, kind) }, limit: 10 });
     for (const item of page.items) if (Number(item.sk.slice(item.sk.lastIndexOf("#") + 1)) < window) await input.store.delete({ key: item });
   };
-  const takeOne = async (project: string, personId: string, most: number, kind: "suggest" | "hint"): Promise<boolean> => {
+  const takeOne = async (project: string, personId: string, most: number, kind: "suggest" | "hint" | "recording"): Promise<boolean> => {
     const window = Math.floor(input.now() / HOUR_MS) * HOUR_MS;
     const ttl = input.store.ttlAttribute;
     const result = await input.store.update({
@@ -42,5 +43,5 @@ export function createStartSuggestRate(input: { store: DocumentStore; companyId:
     if (result.applied) await sweep(project, personId, window, kind).catch(() => undefined);
     return result.applied;
   };
-  return { take: (project, personId) => takeOne(project, personId, limit, "suggest"), takeHint: (project, personId) => takeOne(project, personId, hintLimit, "hint") };
+  return { takeRecording: (project, personId) => takeOne(project, personId, 6, "recording"), take: (project, personId) => takeOne(project, personId, limit, "suggest"), takeHint: (project, personId) => takeOne(project, personId, hintLimit, "hint") };
 }

@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
+import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
+import { answerRateQuote, RATE_QUOTE_AUDIENCE, RATE_QUOTE_PURPOSE_HEADER, type RateQuoteOptions } from "../../packages/model-gateway/src/rate-quote.js";
+import { RECORDING_MODEL } from "../../packages/model-gateway/src/recording-answers.js";
+import { claims } from "./model-gateway-fixture.js";
 import { offeredDisplayName, offeredFacts, offeredModelsFor, ANTHROPIC_KEY_AGENT_MODELS, OPENAI_KEY_AGENT_MODELS, OFFERED_MODELS_MAX } from "../../packages/model-gateway/src/offered-models.js";
 import type { CatalogModel, CatalogSnapshot, CatalogSource } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import type { CatalogOverlay } from "../../packages/model-gateway/src/model-catalog-store.js";
@@ -21,6 +25,43 @@ const live = (snaps: Partial<Record<CatalogSource, CatalogSnapshot>>, overlay: C
 };
 const SEED = new Map([["claude-opus-5-5", "us.anthropic.claude-opus-5-5"], ["us.amazon.ergo-1.0", "us.amazon.ergo-1.0"]]);
 const hide = (source: string, name: string, hidden: boolean, version = 1): CatalogOverlay => ({ version, entries: { [`${source}/${name}`]: { hidden, reason: "r", actor: "arn:aws:sts::111111111111:assumed-role/Op/me", at: T } } });
+
+describe("recording quotes with a workspace provider restriction", () => {
+  const model = RECORDING_MODEL;
+  async function quote(catalog: CatalogLive, srcs: ("openai_key" | "anthropic_key")[], answers = true, connected = true) {
+    const prices = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: { litellm: { fetchedAt: T - 100, count: 1,
+      entries: [{ provider: "openai", model, kind: "chat", inputMicrosPerMTok: 8_000_000, outputMicrosPerMTok: 40_000_000 }] } } }), save: async () => false }, { now: () => T, overrides: [] });
+    await prices.reload();
+    const options: RateQuoteOptions = {
+      prices, catalog, now: () => T, region: "us-west-2", switchedOn: new Set(["openai", "anthropic"]), offeredProviders: new Set(["openai", "anthropic"]),
+      verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE, srcs }),
+      sources: { sourceFor: async () => "openai_key" },
+      keys: { connected: async () => connected, identityFor: async () => ({ sourceId: "company", versionId: "r1" }) },
+    };
+    return (await answerRateQuote(options, { method: "GET", url: "/v1/service/companies/" + claims.cid + "/rate-quote?model=" + model + "&runPrice=1",
+      headers: { authorization: "Bearer fixture", ...(answers ? { [RATE_QUOTE_PURPOSE_HEADER]: "answers" } : {}) } })).body;
+  }
+
+  it("quotes the fixed recording model before discovery without advertising an agent or changing the pin", async () => {
+    const { view } = live({});
+    const expected = { state: "available", runPrice: { provider: "openai", catalogModel: model, sourceId: "company" } };
+    expect(await quote(view, ["openai_key"])).toMatchObject(expected);
+    expect(await quote(view, ["anthropic_key", "openai_key"])).toMatchObject(expected);
+    expect(await quote(view, ["anthropic_key"])).toMatchObject({ state: "unavailable" });
+    expect(await quote(view, ["openai_key"], false)).toMatchObject({ state: "unavailable" });
+    expect(await quote(view, ["openai_key"], true, false)).toMatchObject({ state: "unavailable" });
+  });
+
+  it("does not override an operator hide or a discovered model awaiting verification", async () => {
+    for (const { view } of [live({}, hide("openai", model, true)), live({ openai: snap("openai", [verified(model, model, { probe: undefined })]) })]) {
+      await view.reload();
+      expect(await quote(view, ["openai_key"])).toMatchObject({ state: "unavailable" });
+    }
+    const { view } = live({ openai: snap("openai", [verified(model)]) });
+    await view.reload();
+    expect(await quote(view, ["openai_key"])).toMatchObject({ state: "available" });
+  });
+});
 
 describe("a gateway that never read a catalog serves exactly what it always served", () => {
   it("seeds in, nothing else; Ergo stays offered; a company's saved choice keeps working", () => {

@@ -88,6 +88,7 @@ describe("the /v1/app route table", () => {
     // L4-SC: the Update setup offers, making a candidate from one, and "Not now".
         // Lead 4 J3: the start box's path suggestion.
     ["POST", "/v1/app/projects/payments/code/suggest", "full"],
+    ["POST", "/v1/app/projects/payments/code/recording-draft", "full"],
     // Lead 4 J1: the smart Just answer.
     ["POST", "/v1/app/projects/payments/answers", "full"],
     // Lead 4 J5: answers feed the wiki (additive: no existing row changed).

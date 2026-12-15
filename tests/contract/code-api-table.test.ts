@@ -58,9 +58,10 @@ describe("the one route table", () => {
     // Batch WIKI-CODE (12-13, Code API 1.48) adds four app rows (/wiki/tree, /wiki/history, /wiki/settings, /wiki/answers) to CONNECTORS' three (119 + 4 + 3 = 126).
     // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
     // HOSTED ASK (12-14): two app rows, POST /v1/app/sessions/{sessionId}/ask and GET /v1/app/sessions/{sessionId}/asks/{askId} (a full sign-in; Ask about this task answered by AI from the task's own data), 129 became 131. Plain `full` rows: no schema, the 1.48 digest is untouched.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 131]);
+    // Recording adds one signed app route for drafting a request in the selected project.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 132]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("753a363b7e0df6e93313c5d547dac868bd49e123aaad7015e8543480b5bd2eb2");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("329309a7d46efb774b318bb941d251fa2837b01c8a96b9276a1eebfd727ec339");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

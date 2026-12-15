@@ -538,6 +538,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/delete", requires: "full" },
   // Lead 4 J3: the start box's path suggestion (core-host/start-suggest-routes.ts): full access only, then any live role on the project. Starts nothing, stores nothing.
   { method: "POST", path: "/v1/app/projects/{project}/code/suggest", requires: "full" },
+  { method: "POST", path: "/v1/app/projects/{project}/code/recording-draft", requires: "full" },
   // Lead 4 J1: the smart Just answer (core-host/answer-routes.ts): full access only, then any live role on the project. It spends on the company's own key through the gateway's answers purpose.
   { method: "POST", path: "/v1/app/projects/{project}/answers", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/tasks/{taskId}/answers", requires: "full" },

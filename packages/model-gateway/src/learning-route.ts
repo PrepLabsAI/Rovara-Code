@@ -31,6 +31,8 @@ import type { PriceSource } from "./price.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import { guardRequest, type GuardFailure, type ModelLimitsSource } from "./guard.js";
 import { guardOpenAi, OpenAiUsageCollector } from "./learning-openai.js";
+import { guardRecording } from "./recording-answers.js";
+import { OpenAiResponsesUsageCollector } from "./product-openai.js";
 import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
 import { dropRefusedSampling } from "./sampling-params.js";
@@ -244,7 +246,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
   return {
     caps: learningCaps,
     route(path, query) {
-      const parsed = parseLearningPath(path, query, flavor.pathPrefix, flavor.clientBasePath === true);
+      const recording = flavor.purpose === "answers" && path === "/v1/answers/openai/recording" && query === "";
+      const parsed = recording ? { provider: "openai" as const } : parseLearningPath(path, query, flavor.pathPrefix, flavor.clientBasePath === true);
       if (parsed === undefined) return undefined;
       const provider = parsed.provider;
       const transport = provider === "anthropic" ? options.transport : options.transports?.[provider];
@@ -319,7 +322,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
         },
         guard(bytes, headers, claims): RouteCall | GuardFailure {
           const checked = provider === "anthropic" ? guardRequest(bytes, headers, claims.mdl, options.modelLimits)
-            : provider === "openai" ? guardOpenAi(bytes, headers, options.modelLimits)
+            : provider === "openai" ? (recording ? guardRecording : guardOpenAi)(bytes, headers, options.modelLimits)
             : provider === "gemini" ? guardGemini(bytes, headers, geminiPath!, options.modelLimits)
             : target === undefined ? unavailableGuard : guardVertex(bytes, headers, vertexPath!, target, options.modelLimits);
           // Every provider: the model is one of the token's (Code decides which model a learning call uses); then the admitted source's own call shape.
@@ -370,7 +373,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
         admittedLog: (claims) => byo?.swapped === undefined ? undefined : { event: "answers_model_swapped", company: claims.cid, from: byo.swapped.from, to: byo.swapped.to },
         get transport() { return byo !== undefined ? byo.transport : rovara !== undefined ? rovara.ai.transport : transport; },
         line: (claims, model) => rovara === undefined ? undefined : { source: "rovara_ai", charge: rovara.ai.exempt.has(claims.cid) ? "exempt" : "customer", model },
-        usage: () => provider === "anthropic" ? new UsageCollector() : provider === "openai" ? new OpenAiUsageCollector() : new GeminiUsageCollector(),
+        usage: () => provider === "anthropic" ? new UsageCollector() : provider === "openai" ? (recording ? new OpenAiResponsesUsageCollector() : new OpenAiUsageCollector()) : new GeminiUsageCollector(),
         // Gemini, Vertex and OpenAI: the first bytes of a failed answer are read to tell a refused key from a refused request.
         get failureBody() { return provider !== "anthropic" || rovara !== undefined || byo !== undefined; },
         // Bedrock on Rovara's own account: a call that fails after it was sent settles at what was used (failed-call.ts).

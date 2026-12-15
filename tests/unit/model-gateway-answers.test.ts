@@ -36,7 +36,7 @@ class Limits implements AnswersLimits {
   async limitFor(cid: string): Promise<number | null | undefined> { this.reads.push(cid); if (this.fail) throw new Error("down"); return this.byCompany.get(cid); }
 }
 
-function answersGateway(options: { companyMonth?: number; transport?: ProviderTransport; overrides?: Partial<GatewayDependencies>; withLearning?: boolean } = {}) {
+function answersGateway(options: { openai?: ProviderTransport; companyMonth?: number; transport?: ProviderTransport; overrides?: Partial<GatewayDependencies>; withLearning?: boolean } = {}) {
   const customer = new CustomerKeys();
   const limits = new Limits();
   const agentKeyReads: string[] = [];
@@ -46,7 +46,7 @@ function answersGateway(options: { companyMonth?: number; transport?: ProviderTr
   const learningMeter = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agentMeter });
   const companyCaps = new FixedCapsSource({ ...agentCaps, companyMonth: options.companyMonth ?? 1_000_000_000 });
   const transport: ProviderTransport = options.transport ?? (async (request) => { answerCalls.push(request); return { status: 200, body: answer() }; });
-  const answers = createAnswersRoutes({ keys: customer, meter: answersMeter, companyCaps, limits, modelLimits: { maxOutputTokens: () => 128_000 }, transport: async (r) => { if (options.transport !== undefined) answerCalls.push(r); return transport(r); } });
+  const answers = createAnswersRoutes({ ...(options.openai ? { transports: { openai: options.openai } } : {}), keys: customer, meter: answersMeter, companyCaps, limits, modelLimits: { maxOutputTokens: () => 128_000 }, transport: async (r) => { if (options.transport !== undefined) answerCalls.push(r); return transport(r); } });
   const learning = options.withLearning === true ? createLearningRoutes({ keys: customer, meter: learningMeter, companyCaps, lessons: { isOn: async () => true }, modelLimits: { maxOutputTokens: () => 128_000 }, transport }) : undefined;
   const base = setup({ meter: agentMeter, caps: companyCaps, keys: { keyFor: async (c) => { agentKeyReads.push(c.cid); return "rovara-install-key"; } }, answers, ...(learning === undefined ? {} : { learning }), ...options.overrides });
   return { ...base, agentMeter, answersMeter, learningMeter, customer, limits, agentKeyReads, answerCalls, answers };
@@ -79,6 +79,30 @@ describe("answers class: the purpose on the token", () => {
     expect(g.answerCalls[0]!.key).toBe(keyOf(cidA));
     expect(g.agentKeyReads).toEqual([]);
     expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", route: "answers" }));
+  });
+
+  it("routes a recording to Responses on the company key and accounts for usage only in Answers", async () => {
+    const requests: ProviderRequest[] = [];
+    const model = "gpt-6.3-astra", path = "/v1/answers/openai/recording";
+    const jpeg = Buffer.from("ffd8ffe000040102ffc0000b080010001001011100ffda0008010100003f0000ffd9", "hex").toString("base64");
+    const body = { model, system: "Return JSON", transcript: "Invoice view", frames: [jpeg], maxTokens: 1800, pcm: Buffer.alloc(32000).toString("base64") };
+    const g = answersGateway({ openai: async request => {
+      requests.push(request);
+      return { status: 200, body: (async function* () {
+        yield Buffer.from(JSON.stringify({ object: "response", status: "completed", model, usage: { input_tokens: 201, output_tokens: 35, total_tokens: 236 } }));
+      })() };
+    } });
+    expect((await ask(g.deps, { mdl: [model], stp: "build" }, body, path)).status).toBe(401);
+    expect((await ask(g.deps, { mdl: [model], srcs: ["anthropic_key"] }, body, path)).status).toBe(403);
+    expect(requests).toHaveLength(0);
+    const response = await ask(g.deps, { mdl: [model], srcs: ["openai_key"] }, body, path);
+    expect(response.status, response.text()).toBe(200);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ key: keyOf(cidA), path: "/v1/responses" });
+    expect(g.agentKeyReads).toEqual([]);
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", route: "answers" }));
+    expect(JSON.stringify(g.logs)).not.toContain("Invoice view");
+    expect((await g.answersMeter.read(answersScope())).some(r => r.committed > 0)).toBe(true);
   });
 
   it("an answers token is refused on the agent route with the fixed 401, nothing held or sent (wrong purpose)", async () => {

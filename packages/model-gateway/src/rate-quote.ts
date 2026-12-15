@@ -1,5 +1,6 @@
 // Signed company price read. No reservation or provider invocation; sealed endpoint metadata is projected privately.
 import type { CatalogLive } from "./model-catalog-view.js";
+import { RECORDING_MODEL } from "./recording-answers.js";
 import { openRouterAdmittedPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
@@ -38,7 +39,7 @@ export interface RateQuoteOptions extends AgentSourcePorts {
   region: string;
   disabled?: ReadonlySet<string>;
   /** The live model catalog (model-catalog-view.ts): the own-key sources' offered models beyond their seeds. Absent: the seeds only. */
-  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "loaded">>;
+  catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "loaded" | "snapshot">>;
   now?: () => number;
   switchedOn: ReadonlySet<string>;
   /** The company's own Bedrock connection (a chosen `bedrock_byo` is quoted from it; never a default, DEC 254zzz525). */
@@ -76,6 +77,23 @@ async function byoModelId(connection: BedrockConnection, model: string, answers:
 }
 /** The header the hosted answers and the Slack chat send with their quote read: a model the company's own Bedrock lacks is then quoted as the Claude model the answers call will use instead (byo-substitute.ts). Agents and learning never send it. */
 export const RATE_QUOTE_PURPOSE_HEADER = "x-rovara-quote-purpose";
+// Astra recording analysis has its own Responses guard. It is not an additional coding model.
+// Before discovery, treat it as a seed only for Answers. Once discovered, respect its actual
+// catalog state, including a failed probe. Key admission also checks the operator's hidden list.
+function recordingServed(options: RateQuoteOptions): boolean {
+  const row = options.catalog?.snapshot?.("openai")?.models.find(entry => entry.name === RECORDING_MODEL);
+  const seeds = row?.origin === "discovered" ? [] : [RECORDING_MODEL];
+  return keyServed(options, "openai", seeds, RECORDING_MODEL);
+}
+
+function servesKeyModel(options: RateQuoteOptions, provider: string, model: string, answers: boolean, check: boolean): boolean {
+  if (answers && model === RECORDING_MODEL) return provider === "openai" && recordingServed(options);
+  if (!check) return true;
+  if (provider === "anthropic") return keyServed(options, provider, ANTHROPIC_KEY_AGENT_MODELS, model);
+  if (provider === "openai") return keyServed(options, provider, openAiKeySeeds(Date.now(), options.catalog), model);
+  return model.includes("/");
+}
+
 export async function answerRateQuote(options: RateQuoteOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
   const target = RATE_QUOTE_PATH.exec(request.url);
   if (target === null) return { status: 404, body: { error: { type: "not_found" } } };
@@ -92,7 +110,9 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
   try {
     const resolved = await resolveAgentSource({ sources: options.sources, keys: options.keys, ...(options.rovara === undefined ? {} : { exempt: options.rovara.exempt }) }, claims.iss, claims.cid);
     // SOURCE-PIN: only the sources the company's "Use AI from" choice allows are quoted (the same order the call itself is admitted on).
-    const order = sourceOrderOf(resolved, claims.srcs, "anthropic_key" as const);
+    const allowed = sourceOrderOf(resolved, claims.srcs, "anthropic_key" as const);
+    // A recording must never be quoted as a substituted Bedrock Claude, even when it comes first.
+    const order = answers && model === RECORDING_MODEL ? allowed.filter(s => s === "openai_key") : allowed;
     let selected: { source: string; provider: string; modelId: string; region: string; id: string; revision: string; aliases?: string[] } | undefined;
     for (const source of order) {
       if (!agentSourceSwitchedOn(source, options.switchedOn)) continue;
@@ -106,7 +126,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         if (!options.offeredProviders.has(provider)) continue;
         if (provider === "openrouter" && openRouterAdmittedPolicy(options.openRouter, model) === undefined) continue;
         // With a fallback, admission tests whether this source serves this model before moving on.
-        if (choosingAmong(order, claims.srcs) && (provider === "anthropic" ? !keyServed(options, "anthropic", ANTHROPIC_KEY_AGENT_MODELS, model) : provider === "openai" ? !keyServed(options, "openai", openAiKeySeeds(Date.now(), options.catalog), model) : !model.includes("/"))) continue;
+        if (!servesKeyModel(options, provider, model, answers, choosingAmong(order, claims.srcs))) continue;
         if (!await options.keys.connected(claims.iss, claims.cid, provider)) continue;
         const identity = await options.keys.identityFor?.(claims.iss, claims.cid, provider);
         if (identity === undefined || !identity.sourceId || !identity.versionId) return unavailable;

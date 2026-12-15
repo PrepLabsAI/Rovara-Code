@@ -1,11 +1,16 @@
 import { runPriceFor } from "../support/hosted-run-price.js";
+import { routeRecording } from "../../packages/broker/src/core-host/recording-route.js";
+import { ASTRA, RECORDING_PATH } from "../../packages/broker/src/core-host/recording-wire.js";
+import { guardRecording } from "../../packages/model-gateway/src/recording-answers.js";
+import { guardRequest } from "../../packages/model-gateway/src/guard.js";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 // Lead 4 L4-AG: the hosted answers adapter over the gateway's "answers" purpose (Cloud #125, DEC 254z-amend2). An injected fetch stands in for the gateway; nothing reaches a network and no key exists.
 // What is proved: the token names ONLY the answers step and the caller's company, on the one answers path; a pause or a missing key is its own fixed outcome; two companies never share a token, a
 // reservation or a refusal; nothing the gateway or the model sent is echoed.
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { CORE_ANSWERS_MODEL_VARIABLE, TaskTokenClaimsSchema, type OrgId } from "@agentx/contracts";
+import { ANSWER_WORDS, CORE_ANSWERS_MODEL_VARIABLE, TaskTokenClaimsSchema, type OrgId } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, readGatewayModelAccess, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import {
@@ -47,6 +52,88 @@ function recording(answer: (n: number) => Response | Promise<Response> = () => r
 }
 const gatewayWith = (fetchImpl: typeof fetch, extra: Partial<Parameters<typeof createHttpAnswersGateway>[0]> = {}) =>
   createHttpAnswersGateway({ gatewayUrl: GATEWAY, issuer: ISSUER, signer: taskKey(), model: MODEL, fetch: fetchImpl, now: () => NOW, timeoutMs: 200, runPrice: async (companyId, model) => ({ ...runPriceFor(model, NOW), companyId }), ...extra });
+describe("recording draft through a signed Answers reservation", () => {
+  // A minimal JPEG header with a single 16x16 component. No external media or provider calls.
+  const jpeg = Buffer.from("ffd8ffe000040102ffc0000b080010001001011100ffda0008010100003f0000ffd9", "hex").toString("base64");
+  const frames = [0, 10, 20, 30].map(atMs => ({ atMs, jpeg }));
+  const pcm = Buffer.alloc(32000).toString("base64");
+  const clip = { mode: "workspace", durationMs: 1000, notes: "Keep sorting", frames };
+  const good = { change: "Export rows", preserve: ["Sorting"], checks: ["CSV matches visible rows"], questions: [], evidence: [{ frame: 4, observation: "Sorted" }] };
+  const limits = { maxOutputTokens: () => 8192 };
+  function create(mode: string, result: unknown = good, wrongSource = false) {
+    const store = new MemoryDocumentStore();
+    const astra = mode === "astra";
+    const { seen, fetchImpl } = recording(() => result instanceof Response ? result : astra ? reply({ model: ASTRA, status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] })
+      : reply({ content: [{ type: "text", text: JSON.stringify(result) }] }));
+    const model = astra ? ASTRA : MODEL;
+    const gateway = gatewayWith(fetchImpl, { model, runPrice: async companyId => ({ ...runPriceFor(model, NOW), companyId, catalogModel: model,
+      ...(astra && !wrongSource ? { provider: "openai" as const, inputUsdPerMillion: 16, outputUsdPerMillion: 80, cacheWriteUsdPerMillion: 32, cacheReadUsdPerMillion: 16,
+        baseBand: { upToInputTokens: 200_000, inputUsdPerMillion: 8, outputUsdPerMillion: 40, cacheWriteUsdPerMillion: 16, cacheReadUsdPerMillion: 8 } } : {}) }) });
+    const post = (data: unknown, role: "view" | "none" = "view") => routeRecording({
+      request: { method: "POST", body: JSON.stringify(data) }, path: "/v1/app/projects/alpha/code/recording-draft", companyId: ORG_A,
+      personId: "ada", now: () => NOW, store, wiring: { standing: async () => ({ access: role }),
+        [astra ? "astra" : "model"]: () => createGatewayAnswerModel(gateway, ORG_A) },
+    });
+    return { post, seen };
+  }
+  it.each(["workspace", "astra"])("validates four frames, the token, metering and wire shape for %s", async mode => {
+    const w = create(mode);
+    const res = await w.post(mode === "astra" ? { ...clip, mode, pcm } : clip);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual(good);
+    expect(w.seen).toHaveLength(1);
+    const sent = w.seen[0]!, astra = mode === "astra", model = astra ? ASTRA : MODEL;
+    expect(sent.url).toBe(GATEWAY + (astra ? RECORDING_PATH : ANSWERS_MESSAGES_PATH));
+    expect(TaskTokenClaimsSchema.parse(claimsOf(tokenOf(sent)))).toMatchObject({ cid: ORG_A, pid: "alpha", stp: ANSWERS_STEP, mdl: [model] });
+    if (typeof sent.init.body !== "string") throw new Error("Expected a JSON request");
+    const body = Buffer.from(sent.init.body);
+    const headers = sent.init.headers as Record<string, string>;
+    const call = astra ? guardRecording(body, headers, limits) : guardRequest(body, headers, [model], limits);
+    expect(call.ok).toBe(true);
+    if (!call.ok) return;
+    expect(call.images?.tokens).toBeGreaterThan(0);
+    if (astra) {
+      expect(call.bytes.toString()).toContain('"store":false');
+      expect(call.bytes.toString()).toContain("data:audio/wav;base64,UklGR");
+      expect(call.images?.tokens).toBeGreaterThan(4 * 32768);
+      const input = JSON.parse(body.toString()) as Record<string, unknown>;
+      for (const extra of [{ tools: [] }, { frames: ["https://example.invalid/file.jpg"] }, { pcm: "bad" }, { model: MODEL }, { store: true }]) {
+        expect(guardRecording(Buffer.from(JSON.stringify({ ...input, ...extra })), headers, limits).ok).toBe(false);
+      }
+    } else expect(body.toString()).not.toContain("pcm");
+  });
+  it("refuses malformed input, missing standing, wrong price source and mismatched references with no echo or fallback", async () => {
+    const w = create("workspace", { ...good, evidence: [{ frame: 5, observation: "private" }] });
+    expect((await w.post({}, "none")).statusCode).toBe(404);
+    for (const bad of [{ ...clip, pcm }, { ...clip, frames: [...frames].reverse() }, { ...clip, notes: "" }, { ...clip, video: "raw" }]) {
+      expect((await w.post(bad)).statusCode).toBe(400);
+    }
+    expect((await w.post({ ...clip, mode: "astra" })).statusCode).toBe(503);
+    expect(w.seen).toHaveLength(0);
+    const reply = await w.post(clip);
+    expect(reply.statusCode).toBe(503);
+    expect(reply.body).not.toContain("private");
+    expect(w.seen).toHaveLength(1);
+    const other = create("astra", good, true);
+    expect((await other.post({ ...clip, mode: "astra" })).statusCode).toBe(503);
+    expect(other.seen).toHaveLength(0);
+  });
+  it("reports an exhausted Rovara AI allowance without retrying or leaking gateway words", async () => {
+    const w = create("workspace", refusal(422, "answers_paused", "allowance_used"));
+    const result = await w.post(clip);
+    expect(result.statusCode).toBe(403);
+    expect(JSON.parse(result.body)).toMatchObject({ error: { code: "MODEL_NOT_ALLOWED", message: ANSWER_WORDS.allowanceUsed } });
+    expect(result.body).not.toContain("gateway words");
+    expect(w.seen).toHaveLength(1);
+  });
+  it("counts six requests per hour before provider dispatch", async () => {
+    const w = create("workspace");
+    for (let i = 0; i < 6; ++i) expect((await w.post(clip)).statusCode).toBe(200);
+    expect((await w.post(clip)).statusCode).toBe(429);
+    expect(w.seen).toHaveLength(6);
+  });
+});
+
 const tokenOf = (seen: Seen) => (seen.init.headers as Record<string, string>)["x-api-key"]!;
 const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
 const headerOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[0]!, "base64url").toString()) as Record<string, unknown>;
