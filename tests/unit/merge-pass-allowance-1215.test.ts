@@ -1,0 +1,101 @@
+// Beta 2026-12-15 (E2E 15c): the merge pass's store allowance (`CORE_PASS_MAX_BYTES`, 4 MiB) ran out in nearly every pass (`sweep.allowance_spent`: 45 rows cut off mid-read in 40 passes, 19:15 to 19:55), and five
+// pull requests sat at "checking" for 20 to 37 minutes. Measured on the pass's store: one row's read read its task record (`DEVTASK#<id>` / `META`, 30 to 50 KB on beta; R1's was 39.8 KB) about fourteen times,
+// about 550 KB a row, so the six rows of a three-lane pass needed more than the whole allowance. These run the deployed pass (`createBrokerCoreServices`, its bounded store, three lanes) on the real verify, reconcile and
+// feedback over records of beta's size.
+import { beforeEach, expect, it } from "vitest";
+import { change, when, type DocumentKey } from "@agentx/contracts";
+import { host, ORG } from "../support/service-host.js";
+import { TASK_ID } from "../support/merge-world.js";
+import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
+import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
+import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
+import { memoTaskRecords, TASK_RECORD_MEMO_MS } from "../../packages/broker/src/aws/task-record-memo.js";
+import { forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
+
+beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
+
+/** A task record of beta's size: the fixture's record and 45 KB of the plan, critique and check history a real task carries. */
+const BETA_RECORD_PAD = 45_000;
+
+async function world(tasks: number) {
+  const w = await host();
+  w.h.deps.codeHosts = w.registry;
+  const meta = (await w.h.store.get(taskKey(TASK_ID)))!;
+  const ids = [TASK_ID];
+  for (let n = 0; n < tasks - 1; n += 1) {
+    const id = `${String(n + 10).padStart(2, "0")}000000-0000-4000-8000-000000000000`;
+    // A pull request of its own on the same repository, linked to this task, as a real task has.
+    const model = w.world.prs[0]!.model;
+    const branch = `agentx/${id}`;
+    const head = model.commit(branch, { [`src/t${String(n)}.ts`]: `export const t = ${String(n)};\n` });
+    const { cr } = model.reconcile({ sourceBranch: branch, targetBranch: "main", title: `Task ${String(n)}` });
+    model.setChecks(head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: String(100 + n) }]);
+    const workflow = JSON.parse(JSON.stringify(meta["workflow"])) as { taskId: string; pullRequests: Array<Record<string, unknown>> };
+    const pullRequests = workflow.pullRequests.map((pr) => ({ ...pr, number: Number(cr.id), headSha: head, url: model.crUrl(cr.id) }));
+    await w.h.store.put({ item: { ...meta, ...taskKey(id), taskId: id, sessionId: `ses_${String(n).padStart(20, "0")}`, workflow: { ...workflow, taskId: id, pullRequests } } });
+    await w.h.store.transact([linkedChangeRequestStep({ hostKind: "github", repositoryAddress: "https://github.com/acme/app", changeRequestId: cr.id, repositoryId: "app", number: Number(cr.id), url: model.crUrl(cr.id), taskId: id, workspaceId: "ws-1", candidateDigest: "c".repeat(64), createdAt: new Date(w.clock.ms).toISOString() })!]);
+    await w.h.store.put({ item: { ...(await w.h.store.get(coreTaskMarkKey(TASK_ID)))!, ...coreTaskMarkKey(id), taskId: id } });
+    await w.h.store.put({ item: { ...recoveryRowKey(id), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: id, nextAttemptAt: 0, attempts: 0, quiet: 0, lastAttemptAt: 0, lastHintAt: 0 } });
+    ids.push(id);
+  }
+  for (const id of ids) await w.h.store.update({ key: taskKey(id), ops: [change.set("history", "h".repeat(BETA_RECORD_PAD))] });
+  const lines: Array<Record<string, unknown>> = [];
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
+  return { ...w, ids, lines, services };
+}
+
+it("a three-lane pass over nine due rows with task records of beta's size reads all nine to the end: none deferred, none cut off by the pass's allowance", async () => {
+  const w = await world(9);
+  const report = await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
+  expect(w.lines.filter((line) => line["event"] === "sweep.allowance_spent")).toEqual([]);
+  const pass = w.lines.find((line) => line["event"] === "sweep.pass")!;
+  // Measured before: the nine rows' reads of their records alone were 3.98 MB of the 4.03 MB the pass read; the pass stopped one row short (`hasRoom`) and, on beta's larger reads, cut rows off mid-read.
+  expect(pass).toMatchObject({ lanes: 3, candidates: 9, attempted: 9, deferred: 0 });
+  expect(report).toMatchObject({ attempted: pass["attempted"] });
+  expect(pass["attempted"] as number).toBeGreaterThanOrEqual(6);
+  // Every row read was settled as a finished read (no claim left on it).
+  for (const id of w.ids) {
+    const row = (await w.h.store.get(recoveryRowKey(id)))!;
+    if ((row["lastAttemptAt"] ?? 0) !== 0) expect(row["lastFailure"]).toBeUndefined();
+  }
+});
+
+it("the pass reads each task record from the store once per row, not about fourteen times", async () => {
+  const w = await world(1);
+  let reads = 0;
+  const get = w.h.store.get.bind(w.h.store);
+  w.h.store.get = async (key: DocumentKey) => { if (key.pk === `DEVTASK#${TASK_ID}` && key.sk === "META") reads += 1; return await get(key); };
+  await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
+  expect(w.lines.find((line) => line["event"] === "sweep.pass")).toMatchObject({ attempted: 1 });
+  // One read, and one more after each write the pass made to the record (its workflow and its view).
+  expect(reads).toBeGreaterThan(0);
+  expect(reads).toBeLessThanOrEqual(4);
+});
+
+it("the memo never answers with a record older than a write the pass made, nor longer than its time, and a changed answer never changes the next one", async () => {
+  const w = await host();
+  let at = 1_000;
+  const store = memoTaskRecords(w.h.store, () => at);
+  const key = taskKey(TASK_ID);
+  const first = (await store.get(key))!;
+  first["title"] = "changed by a caller";
+  expect((await store.get(key))!["title"]).not.toBe("changed by a caller");
+  await store.update({ key, ops: [change.set("title", "written")] });
+  expect((await store.get(key))!["title"]).toBe("written");
+  // A write by someone else is seen once the memo's time is over.
+  await w.h.store.update({ key, ops: [change.set("title", "elsewhere")] });
+  expect((await store.get(key))!["title"]).toBe("written");
+  at += TASK_RECORD_MEMO_MS;
+  expect((await store.get(key))!["title"]).toBe("elsewhere");
+  // A write that failed its condition drops it too: a retry reads the store.
+  await w.h.store.update({ key, ops: [change.set("title", "raced")] });
+  await store.update({ key, ops: [change.set("title", "x")], condition: when.eq("title", "nope") }).catch(() => undefined);
+  expect((await store.get(key))!["title"]).toBe("raced");
+  // Other keys are never kept.
+  const other = recoveryRowKey(TASK_ID);
+  await store.get(other);
+  await w.h.store.update({ key: other, ops: [change.set("attempts", 7)] });
+  expect((await store.get(other))!["attempts"]).toBe(7);
+});
