@@ -468,7 +468,7 @@ function commandLintFindings(plan: PlanDocument, needs: PlanQualityNeeds = {}): 
     const proved = plan.checks?.proves[check.id] ?? [];
     const wording = [check.label, ...proved.map(textOf)].join(" ");
     // D1: a check that only reads a code file may not prove what the code does (a built-in file check is no exception: its meaning is fixed, but what it can prove is not). It is reported beside any other lint of the command.
-    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command) || inlineScriptReadsFile(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.map((id) => ({ id, text: textOf(id), ancestors: ancestorsOf(id) })) }).length > 0;
+    const readsCode = claimsProvedByReadingCode({ reads: isStaticReaderCommand(check.command) || inlineScriptReadsFile(check.command), codeFiles: codeFilesReadBy(check.command, builtinFileCheckOf(check.command)?.path), claims: proved.filter((id) => !markupProvedByFileCheck(check, textOf(id))).map((id) => ({ id, text: textOf(id), ancestors: ancestorsOf(id) })) }).length > 0;
     const other = lintOf(check, wording);
     // Owner 2026-12-08: a requirement about the text of a file is proved by Rovara's own file check; a script that reads the file cannot be shown to only read it, so it proves nothing. A check that only reads files (grep, sed -n) is left to its own lints.
     const byScript = !isStaticReaderCommand(check.command) && proved.length > 0 && proved.every((id) => { const claim = textOf(id); return fileTextRequirementFiles(claim).length > 0 || textRequirementFiles(claim, ancestorsOf(id)).length > 0; });
@@ -599,7 +599,17 @@ const mayBeStaticOnly = (id: string, needs: PlanQualityNeeds): boolean => needs.
 function provedByReadingItsText(plan: PlanDocument, id: string, text: string | undefined): boolean {
   const files = text === undefined ? [] : textRequirementFiles(text);
   const proving = coverageChecksOf(plan).filter((check) => (plan.checks?.proves[check.id] ?? []).includes(id));
+  if (text !== undefined && proving.length > 0 && proving.every((check) => markupProvedByFileCheck(check, text))) return true;
   return files.length > 0 && proving.length > 0 && proving.every((check) => readsOneOf(check.command, files));
+}
+
+/**
+ * A heading level, an exact order or a position in the markup is proved by a built-in file check that reads the file holding the markup: it is what `structure-claim-test-linked` tells the planner to do, so the other plan checks must
+ * not send the plan back for doing it (`claim-static-only`, and `check-command-lint` reads-code-text for a template such as index.html). One revise round satisfies both. A claim that names code structure is left to
+ * `implementation-claim-test-linked`.
+ */
+function markupProvedByFileCheck(check: Pick<WorkflowCheck, "command">, text: string): boolean {
+  return builtinFileCheckOf(check.command) !== undefined && asksForMarkupStructure(text) && !namesCodeStructure(text);
 }
 
 /** The checks that cover claims: the plan's proposed checks, and the project's own checks the plan lists as proving a claim (they run on every task, so they count like the proposed ones). */

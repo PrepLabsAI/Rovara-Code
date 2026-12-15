@@ -3,7 +3,7 @@
 //   N2: a README / section / note requirement is proved by a file read even when its words include "users", "fail" or "run"; a named `.md` is a text file (D1, S3, S4, W4 row 4).
 //   N3: `uvx --with-editable . pytest` is a test run; a Gradle task or Maven goal the plan links (`gradle check-names`) counts as a test check.
 import { describe, expect, it } from "vitest";
-import { createWorkflowSnapshot, fileTextRequirementFiles, isTestRunnerCommand, requirementIsAboutFileText, textRequirementFiles, type PlanDocument } from "@agentx/contracts";
+import { builtinFileCheckCommand, createWorkflowSnapshot, fileTextRequirementFiles, isTestRunnerCommand, requirementIsAboutFileText, textRequirementFiles, type PlanDocument } from "@agentx/contracts";
 import { namesCodeStructure, planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { autoRevisableFindings } from "../../packages/broker/src/developer/plan-self-check.js";
 import { IMPLEMENTATION_CLAIM_GUIDANCE } from "../../packages/broker/src/developer/plan-instructions.js";
@@ -87,6 +87,24 @@ describe("N1a: the planner writes behaviour only, and one revise round satisfies
     expect(finding.plannerLine).not.toMatch(/level 3 claim/u);
     const revised = planWith([{ id: "1", text: "Orders are listed newest first." }], { unit: ["1"] }, [unit], { filesChanged: ["src/app/orders.ts"] });
     expect(loopCodes(revised)).toEqual([]);
+  });
+
+  // Kills: the two "send it back" lines pulling a plan opposite ways. `structure-claim-test-linked` (a heading level or position on the page) says move the claim to a built-in file check; ours says delete the how. A claim only one of
+  // them names must be satisfied by that one fix, and the other check must stay quiet about it (no claim-static-only for the markup claim after it moves).
+  it("a markup-structure claim moved to a file check, beside a deleted implementation row, leaves no finding to revise", () => {
+    const fileCheck: Check = { id: "markup", label: "heading markup", command: { ...builtinFileCheckCommand({ kind: "file-contains", cwd: "app", path: "public/index.html", text: "<h2>Recent orders</h2>" }), timeoutSeconds: 10 } };
+    const claims = [
+      { id: "1", text: "The orders page shows a Recent orders heading." },
+      { id: "2", text: "A level-2 heading is placed between the page title and the table." },
+      { id: "3", text: "The function uses strings.Fields and a seen set." },
+    ];
+    const first2 = planWith(claims, { unit: ["1", "2", "3"] }, [unit]);
+    expect(autoRevisableFindings(codesOf(first2), true).map((finding) => finding.code).sort()).toEqual(["implementation-claim-test-linked", "structure-claim-test-linked"]);
+    const revised2 = planWith(claims.slice(0, 2), { unit: ["1"], markup: ["2"] }, [unit, fileCheck]);
+    expect(autoRevisableFindings(codesOf(revised2), true)).toEqual([]);
+    // Only the markup claim is let through: a behaviour claim proved by reading the same template is still sent back (the file check does not show what it does).
+    const behaviour = planWith([{ id: "1", text: "The orders page shows a Recent orders heading when a customer signs in." }], { markup: ["1"] }, [unit, fileCheck]);
+    expect(codesOf(behaviour).map((finding) => finding.code)).toEqual(expect.arrayContaining(["claim-static-only", "check-command-lint"]));
   });
 
   // Kills: a widened detector that flags real behaviour (every behaviour test would be sent back): the behaviour-word exclusion stays.
