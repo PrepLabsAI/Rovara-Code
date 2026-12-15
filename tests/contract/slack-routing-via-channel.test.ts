@@ -41,6 +41,11 @@ function slackEvent(event: Record<string, unknown>, options: { signWith?: string
   return { rawPath: "/v1/slack/events", body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": signature } };
 }
 
+/** A signed Slack mention event (the one place this file builds that body shape, as `mention` does in slack-ingress.test.ts). */
+function slackMention(event: Record<string, unknown>, options: { signWith?: string } = {}) {
+  return slackEvent({ type: "app_mention", ...event }, options);
+}
+
 function front(rovaraThreads: string[] = []) {
   const handedOff: InboundMessage[] = [];
   const handler = createSlackAdapterFront({
@@ -68,17 +73,17 @@ describe("the Slack adapter's front", () => {
 
   it("marks a message posted through another app, keeps an empty mention, and refuses a bad signature", async () => {
     const { handler, handedOff } = front();
-    await handler(slackEvent({ type: "app_mention", channel: CHANNEL, user: "U0123456789", text: "<@U0AGENTX01>", ts: THREAD, bot_id: "B0OTHER" }));
+    await handler(slackMention({ channel: CHANNEL, user: "U0123456789", text: "<@U0AGENTX01>", ts: THREAD, bot_id: "B0OTHER" }));
     expect(handedOff[0]).toMatchObject({ text: " ", viaApp: true });
-    expect((await handler(slackEvent({ type: "app_mention", channel: CHANNEL, user: "U0123456789", text: "x", ts: THREAD }, { signWith: "wrong" }))).statusCode).toBe(401);
+    expect((await handler(slackMention({ channel: CHANNEL, user: "U0123456789", text: "x", ts: THREAD }, { signWith: "wrong" }))).statusCode).toBe(401);
     expect(handedOff).toHaveLength(1);
   });
 
-  it("E2E-1215c: hands on the app_mention of an @Rovara reply and never its plain copy (the channel API could not tell the copy from a plain reply, and answered `@Rovara 1. a` with \"Mention @Rovara to answer\")", async () => {
+  it("E2E-1215c: hands on the mention event of an @Rovara reply and never its plain copy (the channel API could not tell the copy from a plain reply, and answered `@Rovara 1. a` with \"Mention @Rovara to answer\")", async () => {
     const { handler, handedOff } = front([THREAD]);
     const text = "<@U0AGENTX01> 1. a\n2. a";
     await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
-    await handler(slackEvent({ type: "app_mention", channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
+    await handler(slackMention({ channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
     expect(handedOff.map((message) => [message.addressed, message.text])).toEqual([[undefined, "1. a\n2. a"]]);
     // A plain reply that mentions someone else is still a plain reply.
     await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text: "<@U0SOMEONE1> can you look", ts: "1695500000.000012", thread_ts: THREAD }));

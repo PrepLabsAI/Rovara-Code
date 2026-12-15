@@ -33,7 +33,7 @@
     "tests/contract/slack-install-workspace-company.test.ts": 3,
     "tests/contract/slack-interactivity.test.ts": 1,
     "tests/contract/slack-presses-via-channel.test.ts": 1,
-    "tests/contract/slack-routing-via-channel.test.ts": 4,
+    "tests/contract/slack-routing-via-channel.test.ts": 3,
     "tests/contract/slack-shared-channel-followups.test.ts": 6,
     "tests/contract/slack-shared-channel-outsider.test.ts": 4,
     "tests/contract/slack-workspaces.test.ts": 5,
