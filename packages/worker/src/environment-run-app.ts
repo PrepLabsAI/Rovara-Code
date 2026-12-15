@@ -5,11 +5,12 @@
 // What it guarantees (each is a test):
 //   - the command is the detector's, never the model's or the worker's invention, and is run only when it is made of plain words (no `;`, `&`, `|`, quote, backtick, redirect, substitution or newline): nothing else reaches the shell;
 //   - it runs on the CLEAN copy in the fresh sandbox (no secret in it), after the install lines and checks, and the sandbox is disposed by the caller whatever happens (that also ends the app);
+//   - a seed step the repository DECLARES (`agentx.e2e.recipe.seed`, read by `declaredSeedOf`) runs first, in the same script and the same sandbox, with its own time limit; a seed that fails ends the run before the app starts, and the row says why (`appFailure`);
 //   - it needs a real answer: the ready path returns 2xx on the port within the time limit, and the app is still running when it does (a program that exited, or a port something else holds, is no proof);
 //   - a time limit of its own (`APP_START_SECONDS`), never more than the run's own clock leaves.
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { boundedReader, detectAppStart, type AppStartCandidate } from "@agentx/environment";
+import { boundedReader, detectAppStart, seedFailureOf, seedPrelude, type AppStartCandidate } from "@agentx/environment";
 import { trackedPathsOf } from "./environment-citations.js";
 
 /** The longest the app may take to answer, in seconds, and the longest the whole probe command may run. */
@@ -40,11 +41,13 @@ export async function appStartOfClone(directory: string, repo: string, commit: s
   return (await detectAppStart(bounded.reader)).find((candidate) => candidate.runnable);
 }
 
-/** The probe as one shell command, or undefined when the candidate is not made of plain words. The app is started in the background with PORT and HOST set, polled once a second, and stopped; the last line says the status. */
-export function appProbeCommand(candidate: Pick<AppStartCandidate, "start" | "port" | "health">): string | undefined {
+/** The probe as one shell command, or undefined when the candidate is not made of plain words. The app is started in the background with PORT and HOST set (a port variable the repository declares is already in the candidate's own start line, `declaredListenOf`), polled once a second, and stopped; the last line says the status. */
+export function appProbeCommand(candidate: Pick<AppStartCandidate, "start" | "port" | "health"> & { seed?: AppStartCandidate["seed"] }): string | undefined {
   if (!PLAIN_WORDS.test(candidate.start) || !PLAIN_PATH.test(candidate.health) || !Number.isInteger(candidate.port) || candidate.port < 1_024 || candidate.port > 65_535) return undefined;
   const url = `http://127.0.0.1:${String(candidate.port)}${candidate.health}`;
   return [
+    // The seed step the repository declares runs first, in the same script (so "Show commands" shows it and the app inherits the variables it exports); a seed that fails ends the script before the app starts.
+    ...(candidate.seed === undefined ? [] : [seedPrelude(candidate.seed)]),
     `PORT=${String(candidate.port)} HOST=0.0.0.0 ${candidate.start} >/dev/null 2>&1 &`,
     "app=$!", "status=000", "i=0",
     `while [ $i -lt ${String(APP_START_SECONDS)} ]; do`,
@@ -60,6 +63,9 @@ export function appProbeCommand(candidate: Pick<AppStartCandidate, "start" | "po
   ].join("\n");
 }
 
+/** How long the whole probe may run: the app's wait and the margin, and the declared seed's own limit when there is one. */
+export const appProbeSeconds = (candidate: Pick<AppStartCandidate, "seed">): number => APP_PROBE_TIMEOUT_SECONDS + (candidate.seed?.timeoutSeconds ?? 0);
+
 /** The status the probe printed, when it is a 2xx answer. */
 export function appStatusOf(output: string): number | undefined {
   const found = new RegExp(`${APP_STATUS_MARK}(\\d{3})\\s*$`, "u").exec(output.trimEnd());
@@ -73,13 +79,17 @@ export function appStatusOf(output: string): number | undefined {
 export async function proveAppStart(input: {
   candidate: AppStartCandidate | undefined;
   exec: (command: string, seconds: number, onData: (data: Buffer) => void) => Promise<number | null>;
+  /** Told, once, why the app was not started when the repository's declared seed step failed (a plain sentence, never the app's output). */
+  seedFailed?: (why: string) => void;
 }): Promise<AppStartFact | undefined> {
   const { candidate } = input;
   if (candidate === undefined || !candidate.runnable) return undefined;
   const command = appProbeCommand(candidate);
   if (command === undefined) return undefined;
   let output = "";
-  const exit = await input.exec(command, APP_PROBE_TIMEOUT_SECONDS, (data) => { output = (output + data.toString("utf8")).slice(-4_096); }).catch(() => null);
+  const exit = await input.exec(command, appProbeSeconds(candidate), (data) => { output = (output + data.toString("utf8")).slice(-4_096); }).catch(() => null);
+  const failure = candidate.seed === undefined ? undefined : seedFailureOf(output, candidate.seed);
+  if (failure !== undefined) input.seedFailed?.(failure);
   const status = exit === 0 ? appStatusOf(output) : undefined;
   return status === undefined ? undefined : { start: candidate.start, port: candidate.port, health: candidate.health, status };
 }

@@ -30,6 +30,8 @@ export interface ProfileRow {
   asks: ReadonlyArray<{ kind?: string | undefined; name?: string | undefined }>;
   /** N3: the app start the run saw answer 2xx on its clean copy (only on a verified row). */
   app?: { start: string; port: number; health: string; status: number } | undefined;
+  /** Why the app was not started when the repository's declared seed step failed (only on a verified row); Run-the-app then reads "could not start" with these words. */
+  appFailure?: string | undefined;
   /** PR-5: the tool versions the run's commands used (`{ node: "24" }`), reported by the worker and checked on arrival. */
   toolchain?: Readonly<Record<string, string>> | undefined;
 }
@@ -74,6 +76,8 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
     ...(test === undefined ? {} : { test }),
     // N3: only a verified row's start counts, and only a 2xx answer (the row schema holds both; checked again here, the profile is what a browser run later reads).
     ...(row.app === undefined || !row.verified || row.app.status < 200 || row.app.status > 299 ? {} : { app: { ok: true, evidence, start: row.app.start, port: row.app.port, health: row.app.health, pages: [row.app.health] } }),
+    // A seed step that failed: the app was never started. Only the words are read (`appCapability` returns before it reads the rest).
+    ...(row.app !== undefined || !row.verified || row.appFailure === undefined ? {} : { app: { ok: false, evidence, why: row.appFailure, start: "", port: 0, health: "/", pages: [] } }),
     // The Gradle the run's lines used and the versions the worker's commands used (runtime-select.ts); a tool in both says what the worker's selection says.
     ...(toolchainUsedOf(row) === undefined && row.toolchain === undefined ? {} : { toolchainUsed: { ...toolchainUsedOf(row), ...row.toolchain } }),
     cleanCopy: row.verified,

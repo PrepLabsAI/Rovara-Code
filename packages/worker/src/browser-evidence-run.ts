@@ -17,6 +17,7 @@ import {
 } from "@agentx/contracts";
 import { executorContainerArgs, runBrowserEvidence, runSignedInUnits, verifyExecutorSeccompProfile, type SignedInUnitRunner, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
 import { assertionIdsOf, assertionsField, pageChecksRun, takeAssertionLine, verdictsOnPage } from "./browser-evidence-page-checks.js";
+import { seedPreludeOfManifest } from "@agentx/environment";
 import { isWorkspaceUnsafe, type OriginalCode, type OriginalCodeRepository } from "./verification/original-code.js";
 import { candidateChanges } from "./verification/diff.js";
 import type { CheckRunners } from "./verification/checks.js";
@@ -334,6 +335,21 @@ export function keepingCandidateFiles<T>(input: Pick<BrowserEvidenceWorkInput, "
 /** The reason a look gives for a side that did not answer: its time limit and a taken port are its own; everything else is an app that did not start. */
 const lookReasonOf = (answer: "app_did_not_start" | "port_in_use" | "time_limit" | "sign_in_failed"): "app_did_not_start" | "port_in_use" | "time_limit" => (answer === "time_limit" || answer === "port_in_use" ? answer : "app_did_not_start");
 
+/**
+ * The script that starts the app on one side: the recipe's start command, with the repository's declared seed step in front when its package.json declares one (`seedPreludeOfManifest`, the one reading Get ready's app start uses too).
+ * The manifest is read in the sandbox the app runs in, from the side's own checkout. Anything that cannot be read is no seed: the start command alone, as before.
+ */
+export async function seededStartScript(input: Pick<SideInput, "runners" | "cwd" | "signal">, startCommand: string): Promise<string> {
+  try {
+    const manifest = await input.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: input.cwd, executable: "cat", args: ["package.json"], timeoutSeconds: 10 }), AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]));
+    const prelude = manifest.exitCode === 0 && !manifest.timedOut && manifest.stdout.length <= 262_144 ? seedPreludeOfManifest(manifest.stdout) : undefined;
+    return prelude === undefined ? startCommand : `${prelude}\n${startCommand}`;
+  } catch (error) {
+    if (isWorkspaceUnsafe(error)) throw error;
+    return startCommand;
+  }
+}
+
 /** One side: start the app in the sandbox, take every page in one capture container, stop the app. Everything the app and the container leave behind is removed before this returns. */
 async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCaptureAnswer> | "app_did_not_start" | "port_in_use" | "time_limit" | "sign_in_failed"> {
   const { recipe, signal } = input;
@@ -351,9 +367,11 @@ async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCap
   };
   // Nothing may already answer on the port: it would be photographed as this code's app.
   if (!(await portFree())) return "port_in_use";
+  // The seed step the repository declares (the same reading and the same lines as Get ready's app start) runs first, in the same script, and leaves the accounts file and data folder for the app. A seed that fails ends the script: the app is "did not start".
+  const startScript = await seededStartScript(input, recipe.startCommand);
   let command;
   try {
-    command = ProjectCommandSchema.parse({ cwd: input.cwd, executable: "/bin/sh", args: ["-c", recipe.startCommand], timeoutSeconds: Math.max(1, Math.ceil(left() / 1000) + 5), env: { PORT: String(recipe.port) } });
+    command = ProjectCommandSchema.parse({ cwd: input.cwd, executable: "/bin/sh", args: ["-c", startScript], timeoutSeconds: Math.max(1, Math.ceil(left() / 1000) + 5), env: { PORT: String(recipe.port) } });
   } catch { return "app_did_not_start"; }
   const stopApp = new AbortController();
   // The app is one long command of the sandbox's runners, ended by aborting it (the runners stop its whole process group). It ending by itself before the pages are taken is an app that did not stay up.
