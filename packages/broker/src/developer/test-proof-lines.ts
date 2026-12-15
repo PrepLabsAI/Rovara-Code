@@ -28,6 +28,17 @@ export function testProofPullRequestLines(proof: unknown, candidateDigest: strin
   return bound === undefined ? [] : linesOfBoundProof(bound, inert);
 }
 
+/** Every `<`, `>` and backtick removed outright (no pattern to rebuild by nesting), so no HTML comment, tag or code span can hide or reshape the rest of the description. */
+const plainText = (text: string) => text.replace(/[<>`]/gu, "");
+
+/**
+ * #2208, E2E 1215c: why the comparison was not made on a clean copy of the code ("No clean re-run: ..."), said after the counts. The worker's words, which may quote a check's command the agent wrote: redacted, made plain and inert like a name.
+ */
+function cleanRerunLines(note: string | undefined, inert: (line: string) => string): string[] {
+  const said = note === undefined ? "" : plainText(inert(plainText(redactText(note)).replace(/\s+/gu, " "))).trim();
+  return said === "" ? [] : [said];
+}
+
 function linesOfBoundProof(bound: TestProof, inert: (line: string) => string): string[] {
   if (bound.status !== "checked") return [];
   const count = (verdict: TestProof["items"][number]["verdict"]) => bound.items.filter((item) => item.verdict === verdict).length;
@@ -49,6 +60,7 @@ function linesOfBoundProof(bound: TestProof, inert: (line: string) => string): s
   const names = doesNot.map((item) => quoted(item.test === undefined ? item.label : `${item.label}: ${item.test}`));
   return [
     ...(parts.length > 0 ? [`Test proof: ${parts.join("; ")}`] : []),
+    ...cleanRerunLines(bound.cleanRerunNote, inert),
     ...(doesNot.length > 0
       ? [`New tests did not prove the change: ${doesNot.length} ${noun(doesNot.length)} also pass${doesNot.length === 1 ? "es" : ""} on the original code (${names.slice(0, NAMES_LISTED).join(", ")}${names.length > NAMES_LISTED ? `, and ${names.length - NAMES_LISTED} more` : ""})`]
       : []),

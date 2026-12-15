@@ -161,7 +161,8 @@ describe("the hosted tier review call", () => {
     expect(await restarted.built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: 10, prompt: PROMPT })).toBe("unavailable");
     failing = false;
     expect(await restarted.built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: 10, prompt: PROMPT })).toBe(true);
-    expect([...shared.rows.keys()], "the row is gone once booked").toEqual([]);
+    // NO-KEY-RUN-SETTLE: the key's own record (the run's KEYISSUED mark and the company's MODEL_KEYS row) stays; only the unbooked usage row goes.
+    expect([...shared.rows.keys()].filter((key) => !key.includes("|KEYISSUED#") && !key.includes("#MODEL_KEYS|")), "the row is gone once booked").toEqual([]);
   });
 
   it("keeps a booking that failed and refuses the task's next call until it is booked", async () => {

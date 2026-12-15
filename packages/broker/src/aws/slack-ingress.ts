@@ -373,10 +373,15 @@ export async function recordThreadNoteThroughBroker(
   return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }), ...noticeDetailsOf(body) };
 }
 
-/** The words a notice carries beyond its code: the task's page for `plan_note_saved`, the task's status line (bounded) for `status_answer`. */
+/** The notices that carry the task's page (the plan note, and the typed decision words: said with the page where the decision is made). */
+const NOTICES_WITH_LINK: ReadonlySet<unknown> = new Set(["plan_note_saved", "decision_typed", "decision_none", "decision_queued"]);
+/** The notices said IN the thread (never privately), by the mention's own copy: a typed decision word that decides nothing, and answers that were taken (a word or an answer that gets no visible reply reads as ignored). */
+const SAID_IN_THREAD: ReadonlySet<unknown> = new Set(["decision_typed", "decision_none", "decision_queued", "answers_saved"]);
+
+/** The words a notice carries beyond its code: the task's page for `plan_note_saved` and the decision words, the task's status line (bounded) for `status_answer`. */
 function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string } {
   return {
-    ...((body.notice === "plan_note_saved" || body.notice === "decision_typed") && typeof body.link === "string" ? { link: body.link } : {}),
+    ...(NOTICES_WITH_LINK.has(body.notice) && typeof body.link === "string" ? { link: body.link } : {}),
     ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}),
   };
 }
@@ -485,21 +490,14 @@ export function createSlackAdapterFront(deps: {
     if (directAnswer !== undefined) return directAnswer;
     const mention = parseMention(payload);
     if ("reason" in mention) return refusedMention(deps, mention, log);
-    if (mention.kind === "message") {
-      let ours: boolean;
-      try {
-        ours = await deps.isRovaraThread(mention.thread);
-      } catch (error) {
-        // Nothing was handed on: Slack's retry is handled as new.
-        log("adapter.thread_lookup_failed", { eventId: mention.eventId, errorName: errorName(error) });
-        return respond(500, { error: "thread could not be checked" });
-      }
-      if (!ours) return ignore(log, "not_rovara_thread");
-    }
+    const plainRefused = await plainReplyRefusal(deps, mention, log);
+    if (plainRefused !== undefined) return plainRefused;
     // #1650: every workspace goes through its company; with no Slack company wiring nothing is handed on.
     if (deps.workspaces === undefined) return ignore(log, "workspace_not_connected");
     const refused = await adapterCompanyRefusal({ ...deps, workspaces: deps.workspaces }, mention, log, now);
     if (refused !== undefined) return refused;
+    // After every refusal of the speaker or the channel (they are said and logged as before), the plain copy of an @Rovara reply is dropped: its app_mention copy is the one handed on (`plainReplyRefusal`).
+    if (isPlainMentionCopy(mention)) return ignore(log, "mention_copy", { eventId: mention.eventId });
     try {
       await deps.handOff(inboundOfSlackMention(mention, now()));
     } catch (error) {
@@ -509,6 +507,24 @@ export function createSlackAdapterFront(deps: {
     log("adapter.handed_off", { eventId: mention.eventId, kind: mention.kind });
     return respond(200, { ok: true });
   };
+}
+
+/**
+ * What the adapter's front says of a plain thread reply before anything is handed on, or undefined to hand it on (a mention always is): a plain reply is read only in a thread Rovara posted in. Slack also sends an @Rovara reply in a thread twice,
+ * as an app_mention and as a plain message: the plain copy is never handed on (dropped after the company's refusals): the channel API gets the text with the mention taken out, so it could not tell the copy from a plain reply, and answered
+ * the copy of `@Rovara 1. a / 2. a` with "This task is waiting for answers. Mention @Rovara ..." while the mention copy answered the questions (beta 2026-12-15).
+ */
+async function plainReplyRefusal(deps: { isRovaraThread: (thread: SlackThread) => Promise<boolean> }, mention: SlackMention, log: SlackIngressLog): Promise<HttpResponse | undefined> {
+  if (mention.kind !== "message") return undefined;
+  let ours: boolean;
+  try {
+    ours = await deps.isRovaraThread(mention.thread);
+  } catch (error) {
+    // Nothing was handed on: Slack's retry is handled as new.
+    log("adapter.thread_lookup_failed", { eventId: mention.eventId, errorName: errorName(error) });
+    return respond(500, { error: "thread could not be checked" });
+  }
+  return ours ? undefined : ignore(log, "not_rovara_thread");
 }
 
 /** A parsed Slack mention or reply as the channel API takes it: the bot's own mention removed, the rest as typed. */
@@ -1005,18 +1021,18 @@ async function workflowThreadReply(
 }
 
 /**
- * The core's two notices that are a hint and no more, so nothing else is done with the reply: a plain reply while the task waits for answers (told once per thread how to answer), and BETA FIX 1: a typed "approve" or "reject" while the plan
- * waits, which decides nothing in a chat (said privately by the mention's own copy, never by the plain copy Slack also sends of a mention). Undefined for any other answer.
+ * The core's notices that are said and nothing more is done with the reply: a plain reply while the task waits for answers (told once per thread how to answer); BETA FIX 1: a typed "approve" or "reject", which decides nothing in a chat (with
+ * a plan waiting, or with none); and answers that were taken. Each is said in the thread by the mention's own copy, never by the plain copy Slack also sends of a mention. Undefined for any other answer.
  */
 async function coreHint(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string, answer: ThreadNoteAnswer): Promise<HttpResponse | undefined> {
   if (answer.core !== true) return undefined;
   if (answer.notice === "mention_to_answer") return await answerHint(dependencies, log, mention, taskId);
-  if (answer.notice !== "decision_typed") return undefined;
+  if (!SAID_IN_THREAD.has(answer.notice) || answer.notice === undefined) return undefined;
   // Said IN the thread, where the owner who typed the word and everyone reading it can see it (a private note was invisible to the person's own check, and a typed word that gets no visible answer reads as ignored). The broker answers
-  // this only to the person the task runs for, so it is never said to a stranger; the mention's plain copy stays quiet (one answer).
+  // these only to the person the task runs for, so they are never said to a stranger; the mention's plain copy stays quiet (one answer). Answers that were taken are said only once (a repeat is `duplicate`, never here).
   if (!isPlainMentionCopy(mention)) {
-    log("thread_note.decision_typed", { eventId: mention.eventId, taskId });
-    await post(dependencies, log, mention.thread, threadInputWordsOf("decision_typed", answer.link), "decision_typed.reply_failed");
+    log(`thread_note.${answer.notice}`, { eventId: mention.eventId, taskId });
+    await post(dependencies, log, mention.thread, threadInputWordsOf(answer.notice, answer.link), `${answer.notice}.reply_failed`);
   }
   return respond(200, { ok: true });
 }

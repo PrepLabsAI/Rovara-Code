@@ -23,10 +23,23 @@ export const CHANGES_SENT_WORDS = `Sent. ${CHANGES_ASKED_WORDS}`;
 /** The same, when the review limit of the PR feedback round is used (`WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX`): the ask is refused in words, never dropped. */
 export const REVIEW_LIMIT_WORDS = "Rovara has already reviewed changes on this pull request as many times as it starts on its own. Change it on GitHub, or merge it as it is.";
 
-/** A typed "approve" or "reject" in a plan's thread: a typed reply decides nothing in a chat, so it is told where the decision is made (the buttons of the plan message, or the Rovara page). */
+/**
+ * A typed "approve" or "reject" in a plan's thread: a typed reply decides nothing in a chat, so it is told exactly where the decision is made. The Rovara page always decides, so it comes first, with its link; the plan message's Approve button is
+ * named only as "when it shows one" (a plan that needs a reason, an acceptance or a higher limit has no Approve button in the chat, only a link: beta 2026-12-15 read "use the buttons" on a message that showed none).
+ */
 export function decisionTypedWords(url?: string): string {
   const link = pageOf(url);
-  return `Nothing was approved or rejected: a typed reply does not decide a plan. Use the buttons on the plan message in this thread${link === undefined ? "." : `, or decide on the Rovara page: ${link}`}`;
+  return `Nothing was approved or rejected: a typed reply does not decide a plan. ${link === undefined ? "Decide on the Rovara page" : `Decide on the Rovara page: ${link}`} (or press Approve on the plan message in this thread, when it shows that button).`;
+}
+
+/**
+ * A typed "approve" or "reject" from the task's owner while NO plan waits (beta 2026-12-15: on a queued task the word got no answer at all): nothing was decided, and the person is told why (the task still waits in line to start, or no plan waits
+ * for a decision now) and where the plan will be decided once it is ready, with the task's page.
+ */
+export function decisionNoneWords(url?: string, queued = false): string {
+  const link = pageOf(url);
+  const why = queued ? "this task is still waiting in line to start, so there is no plan to approve yet" : "no plan is waiting for a decision in this task right now";
+  return `Nothing was approved or rejected: ${why}. When a plan is ready it is posted in this thread, and you decide it on the Rovara page${link === undefined ? "." : `: ${link}`}`;
 }
 
 /** Whether a reply is only a decision word ("approve", "approved", "reject", with at most "it", "this" or "please" after it). */

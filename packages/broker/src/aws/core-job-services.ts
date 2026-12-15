@@ -28,6 +28,7 @@ import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
 import type { WebDrainDeps } from "../core/notifier/index.js";
 import { boundedCorePass } from "./core-job-pass.js";
+import { memoTaskRecords } from "./task-record-memo.js";
 import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { evalCheckEvidencePort } from "../core/ci-evidence/eval-check-setting.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
@@ -334,13 +335,14 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       return report === undefined ? (owedTold > 0 ? { skipped: "no_notification_transport", owedTold } : { skipped: "no_notification_transport" }) : { ...report, ...(owedTold > 0 ? { owedTold } : {}) };
     }),
     "merge-tracking": pass(async (store, deadlineMs, hasRoom) => {
-      const { tracking, failed: failedOf } = trackingIn(store);
+      // Task records are read once per row, not about fourteen times (`memoTaskRecords`): the reads of six rows in flight no longer run the pass's allowance out mid-read.
+      const { tracking, failed: failedOf } = trackingIn(memoTaskRecords(store, now));
       // `hasRoom`: rows past the planned ones are read only while the pass's store allowance has room for a whole row.
       const report = await tracking.sweep({ budgetMs: Math.max(0, deadlineMs - now()), hasRoom });
       const failed = failedOf();
       return { ...report, complete: mergeScan.complete && failed === 0, failed };
     }),
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
-    "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(store).tracking.tierChecks({ endsAt: deadlineMs }) })),
+    "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(memoTaskRecords(store, now)).tracking.tierChecks({ endsAt: deadlineMs }) })),
   };
 }

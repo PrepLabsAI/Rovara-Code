@@ -223,9 +223,17 @@ const STACK_BUILD_PATTERNS: readonly RegExp[] = STACK_ROWS.flatMap((row) => row.
 /** The settings a test's loading depends on that are no stack row's file yet: compilers, bundlers and test runners. */
 const RUNNER_SETTINGS = /^(?:tsconfig(?:\.[\w-]+)?\.json|jsconfig\.json|(?:vite|vitest|jest|babel|webpack|rollup|esbuild|swc|karma|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)|karma\.conf\.[cm]?js|\.mocharc(?:\.[\w]+)?|\.babelrc(?:\.[cm]?js|\.json)?|\.swcrc|pytest\.ini|tox\.ini|noxfile\.py|Makefile|CMakeLists\.txt|build\.sbt|Directory\.Build\.(?:props|targets)|global\.json|nuget\.config)$/u;
 
+/**
+ * Review of #2225: Go files that decide where a package comes from and are no stack row's file: a workspace (`go.work`, which can `use` or `replace` a module) and the vendored module list. Without them a changed module source
+ * would let a qualified `undefined: lib.Name` read as code the change wrote with no BH run.
+ */
+const GO_RESOLUTION = /^go\.work(?:\.sum)?$/u;
+const GO_VENDOR_LIST = "vendor/modules.txt";
+
 /** Whether a changed path is a build or dependency file of any ecosystem (the build-file guard; a superset is only one more run). */
 export function isBuildFile(path: string): boolean {
   const name = path.split("/").at(-1) ?? "";
+  if (GO_RESOLUTION.test(name) || path === GO_VENDOR_LIST || path.endsWith(`/${GO_VENDOR_LIST}`)) return true;
   return STACK_BUILD_FILES.some((file) => (file.includes("/") ? path === file || path.endsWith(`/${file}`) : name === file)) || STACK_BUILD_PATTERNS.some((pattern) => pattern.test(name)) || RUNNER_SETTINGS.test(name);
 }
 

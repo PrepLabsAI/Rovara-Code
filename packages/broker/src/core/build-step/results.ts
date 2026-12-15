@@ -25,6 +25,7 @@ import { alreadyFailingForResults } from "../proof/verification-result.js";
 import { withFailingBeforeUnchanged } from "./failing-before.js";
 import { isReapprovalStop, liveSteerChangeItems, liveSteerCodingStop, settleLiveSteerReapproval } from "../sessions/live-steer-reapproval.js";
 import { DISPATCH_EXHAUSTED_ERROR } from "../task-flow/dispatch.js";
+import { keepGoingStopOf } from "../task-flow/keep-going.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 import type { StepOutcome } from "../task-flow/outcome.js";
 import { toDocument, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
@@ -60,6 +61,15 @@ export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: 
   // A run a spending limit stopped says so and what to do (raise the limit, then Continue), never "failed": the typed stop travels beside the error and nothing reads the error's text.
   return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? stepEndedWords(step, status, stop === undefined ? undefined : stopWords(stop));
 }
+
+/**
+ * A review run the task's OWN limit stopped waits on the decision "Keep going?", as a planning step does (`blockStoppedStep`): its stop is the `keep_going` stop, whose words name that decision, so the task page, Slack and Linear offer Keep going and
+ * never a Retry that the spent limit would refuse (beta 2026-12-15: a review at the task's $10.00 limit read "The review step failed" with a Retry reviews that did nothing). Any other end is as it was.
+ */
+const pausedAtOwnLimit = (ended: Ended): Ended => {
+  const keepGoing = keepGoingStopOf(ended.stop);
+  return keepGoing === undefined ? ended : { ...ended, stop: keepGoing };
+};
 
 /** The typed stop a block keeps, only while the block is that stop's own words (`workflowStopOf` reads it back by them). */
 const stoppedAt = (ended: Ended, reason: string): { stop?: Stop } => (ended.stop !== undefined && sameStopWords(reason, ended.stop) ? { stop: ended.stop } : {});
@@ -436,7 +446,8 @@ function qualificationOf(workflow: WorkflowSnapshot, candidateDigest: string, ro
  * After the reviews ended. Failed: the step blocks (the owner's Retry, or Rovara's own one automatic retry, runs it again). Succeeded: every report must be for this very code, from this very
  * run, and exactly the reviews the step asked for; each is recorded with the engine's own transition. Passed reviews make the pull request due; findings block the step.
  */
-export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
+export async function recordReviewed(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, endedRun: Ended): Promise<void> {
+  const ended = pausedAtOwnLimit(endedRun);
   const workflow = task.workflow;
   if (workflow === undefined || operation.workflowRevision === undefined || workflow.revision !== operation.workflowRevision || workflow.state !== "RUNNING" || workflow.stage !== "REVIEW") return;
   if (ended.status === "CANCELLED") return;

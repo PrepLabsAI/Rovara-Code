@@ -327,7 +327,7 @@ describe("the read-only count of tasks stuck this way (item 4)", () => {
     await clean.addRun({ status: "SUCCEEDED", booked: 1_000_000 });
     const keys = (store: MemoryDocumentStore) => JSON.stringify([...(store as unknown as { rows?: Map<string, unknown> }).rows?.keys() ?? []]);
     const before = [keys(w.store), await w.total(), await w.day(), await w.hold()];
-    expect(await countUnreportedRuns(w.store, A, [w.taskId, randomUUID()])).toEqual({ tasks: 2, running: 0, unreadable: 1, clean: 0, stuck: 1, runs: { gateway_record: 1, no_call: 1, estimate: 2 } });
+    expect(await countUnreportedRuns(w.store, A, [w.taskId, randomUUID()])).toEqual({ tasks: 2, running: 0, unreadable: 1, clean: 0, stuck: 1, runs: { gateway_record: 1, no_call: 1, no_key: 0, estimate: 2 } });
     expect(await countUnreportedRuns(running.store, A, [running.taskId])).toMatchObject({ running: 1, stuck: 0 });
     expect(await countUnreportedRuns(clean.store, A, [clean.taskId])).toMatchObject({ clean: 1, stuck: 0 });
     expect([keys(w.store), await w.total(), await w.day(), await w.hold()]).toEqual(before);

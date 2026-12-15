@@ -42,6 +42,8 @@ describe("the colour through the pass is the merge standing", () => {
       status: { headRevision: pr.head, draft: false, state: "open" }, ci: over.ci ?? "passing", ciMode: "their_ci_fix", headByRovara: true, ready: over.ready ?? true,
     });
     expect(result).toBe("written");
+    // When it was written is kept, so a ready notice waits only for a grey Check left over from before readiness (`check-hold.ts`).
+    expect((await w.store.get(summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number)))?.["writtenAtMs"]).toBe(5);
     return pr.model.summaryChecks[pr.model.summaryChecks.length - 1]!.payload;
   }
   it("proven on a repository with no CI: success, and says so", async () => {

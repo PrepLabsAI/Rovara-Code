@@ -2,7 +2,7 @@
 import { ContinueDeveloperTaskRequestSchema, agentXError, workflowIsReviewOnly, workflowCheckResultCleared, type ContinueDeveloperTaskRequest } from "@agentx/contracts";
 import { startReview } from "../build-step/start.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, parseBody, refuseRetryWhilePausedAtLimit, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, parseBody, pauseAtSpentLimit, refuseRetryWhilePausedAtLimit, PAUSED_AT_LIMIT_REFUSAL, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import type { OperationRecord, TaskRecord } from "./records.js";
 import { fromDocument } from "./records.js";
@@ -31,7 +31,11 @@ export async function reviewTaskOnRequest(deps: TaskFlowDeps, options: TaskActio
   // A task paused at its limit is not reviewed again until "Keep going": the same words as a Retry gets.
   refuseRetryWhilePausedAtLimit(workflow);
   const retrying = requireReviewCandidate(workflow, request);
-  await admitRound(deps, options, { task, caller, requestId: request.requestId });
+  // A blocked review retried at a spent limit that its block never named: the limit is recorded now and the owner is told to use Keep going (beta 2026-12-15).
+  await admitRound(deps, options, { task, caller, requestId: request.requestId }).catch(async (error: unknown) => {
+    if (await pauseAtSpentLimit(deps, options, task, error)) throw agentXError("CONFIG_INVALID", PAUSED_AT_LIMIT_REFUSAL, { reason: "over_limit", writes: "done" });
+    throw error;
+  });
   const result = await startReview(deps, { taskId, workflowRevision: workflow!.revision }, {
     retry: retrying, manual: { requestId: request.requestId, note: ownerWords(request.instructions), extra: acting.items ?? [] },
   });

@@ -5,6 +5,7 @@ import type { TaskTokenDeadline } from "./deadline.js";
 import { invalidModelAccess } from "./cx-a/access-error.js";
 import { taskRunPrice } from "./cx-a/run-price.js";
 import { signTaskToken } from "./cx-a/sign-token.js";
+import type { ModelKeyIssueRecorder } from "./key-issues.js";
 
 export type TaskTokenSigner = TokenSigner;
 export interface TaskTokenOperation { workspaceId: string; operationId: string; fence: number; reviewerSlot?: string }
@@ -22,7 +23,11 @@ export interface TaskTokenDescriber {
  * gateway refuses a token with a claim it does not know, and a pinned call is never sent without it (rollout order: the gateway first, then Code).
  */
 export type SourcePinReader = (companyId: string) => Promise<readonly string[] | undefined>;
-export interface TaskTokenDeps { signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: (model: string) => Promise<RunPrice | undefined>; sourcePin?: SourcePinReader | undefined }
+export interface TaskTokenDeps {
+  signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: (model: string) => Promise<RunPrice | undefined>; sourcePin?: SourcePinReader | undefined;
+  /** NO-KEY-RUN-SETTLE: records, before the key is signed, that the run got a key (`key-issues.ts`). A throw refuses the key. Absent: nothing is recorded (an install whose runs are never settled at $0 for want of a key). */
+  recordKeyIssued?: ModelKeyIssueRecorder | undefined;
+}
 export { MODEL_ACCESS_INVALID, invalidModelAccess } from "./cx-a/access-error.js";
 
 export async function mintTaskToken(deps: TaskTokenDeps, operation: TaskTokenOperation, records?: TaskTokenRecords, deadline?: TaskTokenDeadline): Promise<{ token: string; expiresAt: number; companyId: string; models: string[]; runPrice?: RunPrice }> {
@@ -37,6 +42,9 @@ export async function mintTaskToken(deps: TaskTokenDeps, operation: TaskTokenOpe
   const runPrice = await taskRunPrice(deps, operation, description, deadline);
   // The pin is read for the company the description was checked to bind (above), never from the request; a read that fails refuses the token.
   const pin = await deps.sourcePin?.(description.companyId);
+  deadline?.check();
+  // NO-KEY-RUN-SETTLE: the mark goes first, so a key never exists without it (a mark left by a key that was then not signed only keeps the run's conservative settlement).
+  await deps.recordKeyIssued?.({ companyId: description.companyId, taskId: description.taskId, operationId: operation.operationId });
   deadline?.check();
   return signTaskToken(deps, operation, description, runPrice, deadline, pin);
 }

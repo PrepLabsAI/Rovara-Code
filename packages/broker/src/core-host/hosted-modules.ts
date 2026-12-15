@@ -34,7 +34,8 @@ import {
 import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, type HoldRequest, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import type { NextCallReader } from "./next-call-bound.js";
-import { RUN_START_ACTION, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
+import { isReadFailure } from "./gateway-read-retry.js";
+import { RUN_START_ACTION, SPEND_READ_FAILED_STOP_REASON, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import type { CoreService } from "./core-runtime.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -372,15 +373,7 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
       // Work with no one present starts only where a run is also stopped at its cap (until then unattended triggers stay off).
       if (request?.action === "automation.run" && !runStopWired) return refuse("run_stop_not_wired", RUN_STOP_NOT_WIRED);
       // A model run about to be dispatched (the per-run stop's gate): holds nothing, refused where the stop would stop it at once.
-      if (request?.action === RUN_START_ACTION) {
-        if (typeof request.companyId !== "string" || !isAllowed(request.companyId)) return refuse("company_not_allowed", COMPANY_NOT_ALLOWED);
-        const taskId = request.subject?.type === "task" && typeof request.subject.id === "string" && request.subject.id !== "" ? request.subject.id : undefined;
-        if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
-        const reading = await runSpendReading({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap, nextCallMicros: options.nextCallMicros }, request.companyId, taskId, request.projectName);
-        if (reading.state === "within") return { allowed: true };
-        // The staff emergency stop has its own plain words, not the daily limit's.
-        return installStopped(settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
-      }
+      if (request?.action === RUN_START_ACTION) return runStartDecision({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap, nextCallMicros: options.nextCallMicros }, request, isAllowed);
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const earlier = await heldBefore(request);
         if (earlier !== undefined) return earlier;
@@ -432,6 +425,8 @@ type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">
 /** `runSpendState` and, when it is the task's own cap that was reached, what the task had spent and that cap (micro-dollars), so the stop can say them. */
 export interface RunSpendReading {
   state: RunSpendState;
+  /** Only with `spend_unknown`: the cause was a read of the gateway that FAILED (`isReadFailure`: no answer in time, a dropped connection, a 5xx), not a figure that was read and is unusable. Asked again; the money stays fail closed. */
+  readFailed?: true;
   figures?: SpendFigures;
   /** A run within every limit also reports what the task had spent and the limit it is held to (the task's own: the project's when lower), so the 75% and 90% warnings can be said (money-warning.ts). */
   taskFigures?: SpendFigures;
@@ -475,9 +470,22 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     const total = await deps.store.get({ pk: costPartition(companyId, taskId), sk: "TOTAL" });
     const holdId = total?.["holdId"];
     return companyOfReservation(holdId) === companyId && (await openHoldRoom(deps.store, holdId, utcDayOf(deps.now()))) > 0 ? within() : state("company_day_cap");
-  } catch {
-    return state("spend_unknown");
+  } catch (error) {
+    return isReadFailure(error) ? { state: "spend_unknown", readFailed: true } : state("spend_unknown");
   }
+}
+
+/** The run-start check (the per-run stop's gate): holds nothing, and refuses a model run the stop would stop at once. */
+async function runStartDecision(deps: RunSpendDeps, request: AdmissionRequest, isAllowed: (companyId: string) => boolean): Promise<AdmissionDecision> {
+  if (typeof request.companyId !== "string" || !isAllowed(request.companyId)) return refuse("company_not_allowed", COMPANY_NOT_ALLOWED);
+  const taskId = request.subject?.type === "task" && typeof request.subject.id === "string" && request.subject.id !== "" ? request.subject.id : undefined;
+  if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
+  const reading = await runSpendReading(deps, request.companyId, taskId, request.projectName);
+  if (reading.state === "within") return { allowed: true };
+  // A read of the gateway that FAILED (no answer in time) is its own refusal, so the dispatcher asks again before it stops the run (money-stop.ts `SPEND_READ_RETRIES`); a figure that was read and is unusable stays `spend_unknown` and stops at once.
+  if (reading.state === "spend_unknown" && reading.readFailed === true) return refuse("spend_read_failed", SPEND_READ_FAILED_STOP_REASON);
+  // The staff emergency stop has its own plain words, not the daily limit's.
+  return installStopped(deps.settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
 }
 
 /** The refusal of a model run the per-run stop would stop at once. */
@@ -493,6 +501,8 @@ export const unflushedEntryId = (operationId: string): string => `usage:${operat
 export const UNREPORTED_SETTLE_PROVIDER = "rovara-unreported-settle";
 /** The model id of a settlement booked at the gateway's actual figure (`settleFromGateway`): a run with such an entry is closed to later worker reports. */
 export const GATEWAY_ACTUAL_MODEL_ID = "gateway-actual";
+/** NO-KEY-RUN-SETTLE: the model id of the $0 settlement of a run the broker never issued a model key for (`core/model-gateway/key-issues.ts`). */
+export const NO_KEY_MODEL_ID = "no-key";
 /**
  * The ONE entry id a run is settled under, whichever way (a $0 marker, the gateway's actual, or the hold's room as an estimate): the company's once-guard is then the mutual exclusion between the settlers, so a run is never
  * counted twice by two of them (never an estimate AND an actual). The run then counts as booked (`ENTRY#usage:<run>:`). `unflushedEntryId` is the id earlier releases booked an estimate under, still read.
@@ -540,13 +550,15 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
   });
   return {
     ...timing,
-    async settleUnreported(mark, how) {
-      // The marker is the run's booked end; no hold is touched. `no_call` is a proven $0. `gateway_record` follows the receipts rule: the gateway's own calls are in the total, but nothing proves its record COMPLETE, so the
-      // marker is `awaiting_usage` (no dollar figure): the spend reads again when the gateway finalizes (the reader refuses it as unpriced until then).
+    async settleUnreported(mark, how, reservationId) {
+      // The marker is the run's booked end. `no_call` is a proven $0. `gateway_record` follows the receipts rule: the gateway's own calls are in the total, but nothing proves its record COMPLETE, so the
+      // marker is `awaiting_usage` (no dollar figure): the spend reads again when the gateway finalizes (the reader refuses it as unpriced until then). Neither touches a hold.
+      // NO-KEY-RUN-SETTLE: `no_key` is a proven $0 (no key was ever issued, so the gateway served no call): the marker, under the one settlement id (so it excludes an estimate or an actual), then the hold is given back.
       const base = { companyId: deps.companyId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), taskId: mark.taskId };
       const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       if (how === "gateway_record") await estimates.recordUsage({ ...base, usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: "gateway-record", tokens } }, { status: "awaiting_usage" });
-      else await estimates.recordUsage({ ...base, usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: "no-call", tokens }, reportedCost: { micros: 0, currency: "USD" } });
+      else await estimates.recordUsage({ ...base, usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: how === "no_key" ? NO_KEY_MODEL_ID : "no-call", tokens }, reportedCost: { micros: 0, currency: "USD" } });
+      if (how === "no_key" && companyOfReservation(reservationId) === deps.companyId) await closeHold(deps.store, reservationId, { kind: "release" }, deps.now);
     },
     async planUnflushed(reservationId, mark) {
       const covered = (await deps.store.query({ pk: costPartition(deps.companyId, mark.taskId), sk: { op: "beginsWith", prefix: `ENTRY#usage-charge:${mark.operationId}:` }, limit: 1 })).items.length > 0;
