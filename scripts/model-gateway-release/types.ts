@@ -31,6 +31,16 @@ export interface ChangeRow {
   resourceType: string;
   replacement: "True" | "False" | "Conditional" | null;
   changedProperties?: string[];
+  /** Each `Details` entry's evaluation, source and cause, in order (absent when the change set gave no details). */
+  details?: ChangeDetail[];
+}
+
+/** One `ResourceChange.Details` entry: `target` is `Attribute` or `Attribute:Name`, as in changedProperties. */
+export interface ChangeDetail {
+  target: string;
+  evaluation: string;
+  changeSource: string;
+  causingEntity: string | null;
 }
 
 export interface ChangeCounts {

@@ -10,12 +10,26 @@ export interface ImageRowRule {
   logicalIdPattern: string;
 }
 
+/**
+ * A row an image-only change may carry only as a no-op re-evaluation: CloudFormation lists the service's autoscaling target
+ * (ResourceId reads the service's Name) and its policies (ScalingTargetId reads the target's Ref) as Modify, Replacement
+ * Conditional, whenever the service is modified, even though nothing they read changes. Accepted only when every detail is
+ * Dynamic, from `changeSource`, on one of `properties`, caused by the entity `causePattern` matches (group 1: its logical id),
+ * and that cause is in the same change set and is not replaced.
+ */
+export interface ImageReevaluationRule extends ImageRowRule {
+  properties: string[];
+  changeSource: "ResourceAttribute" | "ResourceReference";
+  causePattern: string;
+}
+
 export interface ProtectedList {
   schema: 1;
   parts: Record<string, Record<string, string>>;
   statefulTypes: string[];
   dataRewrites: Record<string, string[]>;
   imageRows: ImageRowRule[];
+  imageReevaluationRows: ImageReevaluationRule[];
   imageOnlyCodePaths: string[];
 }
 
@@ -66,6 +80,23 @@ function validateImageRows(rows: unknown): ImageRowRule[] {
   return rows as ImageRowRule[];
 }
 
+function validateReevaluationRows(rows: unknown): ImageReevaluationRule[] {
+  if (rows === undefined) return [];
+  if (!Array.isArray(rows)) throw new Error("protected.json: imageReevaluationRows must be a list");
+  for (const rule of rows as Array<Partial<Record<keyof ImageReevaluationRule, unknown>>>) {
+    if (typeof rule.resourceType !== "string" || typeof rule.logicalIdPattern !== "string" || typeof rule.causePattern !== "string") {
+      throw new Error("protected.json: each image re-evaluation row needs resourceType, logicalIdPattern and causePattern");
+    }
+    if (!isStringList(rule.properties)) throw new Error("protected.json: each image re-evaluation row needs a non-empty properties list");
+    if (rule.changeSource !== "ResourceAttribute" && rule.changeSource !== "ResourceReference") {
+      throw new Error("protected.json: an image re-evaluation row's changeSource must be ResourceAttribute or ResourceReference");
+    }
+    new RegExp(rule.logicalIdPattern, "u");
+    if (new RegExp(`${rule.causePattern}|`, "u").exec("")!.length < 2) throw new Error("protected.json: an image re-evaluation row's causePattern must capture the cause's logical id");
+  }
+  return rows as ImageReevaluationRule[];
+}
+
 export function parseProtected(raw: string): ProtectedList {
   let file: Partial<ProtectedList>;
   try { file = JSON.parse(raw) as Partial<ProtectedList>; } catch (error) {
@@ -77,7 +108,8 @@ export function parseProtected(raw: string): ProtectedList {
   if (!isStringList(file.imageOnlyCodePaths)) throw new Error("protected.json: imageOnlyCodePaths must be a non-empty list");
   const dataRewrites = validateDataRewrites(file.dataRewrites);
   const imageRows = validateImageRows(file.imageRows);
-  return { schema: 1, parts, statefulTypes: file.statefulTypes, dataRewrites, imageRows, imageOnlyCodePaths: file.imageOnlyCodePaths };
+  const imageReevaluationRows = validateReevaluationRows(file.imageReevaluationRows);
+  return { schema: 1, parts, statefulTypes: file.statefulTypes, dataRewrites, imageRows, imageReevaluationRows, imageOnlyCodePaths: file.imageOnlyCodePaths };
 }
 
 export function isReplacement(row: ChangeRow): boolean {
@@ -87,6 +119,40 @@ export function isReplacement(row: ChangeRow): boolean {
 function isImageRow(list: ProtectedList, row: ChangeRow): boolean {
   return row.action === "Modify"
     && list.imageRows.some((rule) => rule.resourceType === row.resourceType && new RegExp(rule.logicalIdPattern, "u").test(row.logicalId));
+}
+
+/**
+ * The rows of an image-only change accepted as no-op re-evaluations. A cause is stable when its own row is an image row with
+ * Replacement False (the service keeps its Name) or is itself accepted here (the target keeps its Ref); repeated to a fixed
+ * point so the policies follow the target. A Static detail, any other property, source or cause, a cause missing from the change
+ * set, a replaced cause, or a row that would certainly be replaced (Replacement True) is never accepted.
+ */
+export function acceptedReevaluations(list: ProtectedList, rows: readonly ChangeRow[]): Set<string> {
+  const byId = new Map(rows.map((row) => [row.logicalId, row]));
+  const accepted = new Set<string>();
+  const ruleOf = (row: ChangeRow) => list.imageReevaluationRows.find((rule) => rule.resourceType === row.resourceType && new RegExp(rule.logicalIdPattern, "u").test(row.logicalId));
+  const stableCause = (id: string) => {
+    const cause = byId.get(id);
+    if (cause === undefined) return false;
+    return accepted.has(id) || (isImageRow(list, cause) && cause.replacement === "False");
+  };
+  const isNoOp = (row: ChangeRow, rule: ImageReevaluationRule) =>
+    row.action === "Modify" && row.replacement !== "True" && row.details !== undefined && row.details.length > 0
+    && row.details.every((detail) => {
+      const cause = detail.causingEntity === null ? null : new RegExp(rule.causePattern, "u").exec(detail.causingEntity);
+      return detail.evaluation === "Dynamic" && detail.changeSource === rule.changeSource
+        && rule.properties.some((name) => detail.target === `Properties:${name}`)
+        && cause !== null && cause[1] !== undefined && cause[1] !== row.logicalId && stableCause(cause[1]);
+    });
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const row of rows) {
+      if (accepted.has(row.logicalId)) continue;
+      const rule = ruleOf(row);
+      if (rule !== undefined && isNoOp(row, rule)) { accepted.add(row.logicalId); grew = true; }
+    }
+  }
+  return accepted;
 }
 
 function checkProtectedRow(
@@ -133,15 +199,17 @@ export function checkProtected(list: ProtectedList, record: Pick<ChangeSetRecord
   let checkedRows = 0;
   const stateful = new Set(list.statefulTypes);
   const listed = list.parts[record.part] ?? {};
+  const reevaluations = options.imageOnly ? acceptedReevaluations(list, record.rows) : new Set<string>();
   for (const row of record.rows) {
     checkedRows += 1;
     if (row.resourceType === METADATA_TYPE) continue;
     const where = `${record.part}/${row.logicalId} (${row.resourceType})`;
     failures.push(...checkProtectedRow(list, listed, stateful, row, where));
-    if (options.imageOnly && !isImageRow(list, row)) {
+    if (options.imageOnly && !isImageRow(list, row) && !reevaluations.has(row.logicalId)) {
       failures.push(`${where}: ${row.action} is not one of the image rows, but the gateway infra is unchanged (image-only change)`);
     }
   }
   if (options.imageOnly) notes.push("gateway: image-only change, rows limited to the known image rows");
+  if (reevaluations.size > 0) notes.push(`gateway: accepted as no-op Dynamic re-evaluations of an unreplaced cause: ${[...reevaluations].join(", ")}`);
   return { failures, notes, checkedRows };
 }
