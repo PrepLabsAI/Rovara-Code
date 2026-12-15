@@ -171,6 +171,30 @@ describe("the dispatcher's company-budget reader: a read that failed is told fro
     await expect(d.readers.cap(A, "web", "t-5")).rejects.toMatchObject({ readFailed: true });
   });
 
+  it("the last good answer never crosses to another company or project, and one check asks the helper once while it stands in", async () => {
+    const B = "org_bbbbbbbbbbbbbbbbbbbb";
+    let mode: "ok" | "timeout" = "ok";
+    let sends = 0;
+    const d = dispatcher(async () => { sends += 1; return mode === "timeout" ? Promise.reject(timeout()) : reply({ state: "known", capMicros: 2_000_000, defaultMicros: 1_000_000 }); });
+    expect(await d.readers.cap(A, "web", "t-1")).toBe(2_000_000);
+    mode = "timeout";
+    d.clock.now += 31_000;
+    // Another company, or another project of the same company, has no last good answer of its own: the failure stands.
+    await expect(d.readers.cap(B, "web", "t-1")).rejects.toMatchObject({ readFailed: true });
+    await expect(d.readers.cap(A, "api", "t-1")).rejects.toMatchObject({ readFailed: true });
+    sends = 0;
+    // The same company and project: the hard cap, the cap and the default of one check are one ask of the helper.
+    expect(await d.readers.cap(A, "web", "t-1")).toBe(2_000_000);
+    expect(await d.readers.default(A, "web", "t-1")).toBe(1_000_000);
+    expect(await d.readers.cap(A, "web", "t-1")).toBe(2_000_000);
+    expect(sends).toBe(1);
+    // A few seconds on, it is asked again (and a refresh that answers wins).
+    mode = "ok";
+    d.clock.now += 11_000;
+    expect(await d.readers.cap(A, "web", "t-1")).toBe(2_000_000);
+    expect(sends).toBe(2);
+  });
+
   it("the helper says unreadable for an answer it cannot use, and read_failed for any other way of not getting one (a failed read, a failed signature, a store that fails)", async () => {
     const store = new MemoryDocumentStore();
     const taskId = randomUUID();

@@ -18,6 +18,8 @@ export { COMPANY_TASK_CAP_SOURCE };
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 const Event = z.object({ source: z.literal(COMPANY_TASK_CAP_SOURCE), companyId: OrgIdSchema, taskId: z.string().regex(TASK_ID), project: z.string().min(1).max(200).optional() }).strict();
 const KNOWN_FOR_MS = 30_000;
+/** How long a last good answer that stood in for a failed refresh is kept as the task's answer: asked for again soon, not for another 30 seconds. */
+const STALE_FOR_MS = 10_000;
 
 /**
  * Why the company's budget is unknown (fixed words, never a message, a name or a figure of a company). `read_failed`: the gateway could not be asked or did not answer (a timeout, a dropped connection, a 5xx) or the store could not
@@ -102,6 +104,8 @@ export function companyTaskReadersFromBroker(env: NodeJS.ProcessEnv, clientConfi
       const held = transientFailure(stage, reason) ? lastGood.get(`${companyId}/${project}`) : undefined;
       if (held === undefined) return fail(stage, reason);
       logUnknown(log, { event: "dispatch.company_task_cap_last_good_used", companyId, taskId, stage, reason });
+      // Kept for a few seconds as this task's answer, so the other readers of the same check (the hard cap, the cap, the default) do not each wait on the helper again: one check asks it once.
+      remembered.set(key, { value: held, until: now() + STALE_FOR_MS });
       return held;
     };
     if (taskId === undefined) return fail("invoke", "no_task");
