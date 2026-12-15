@@ -150,7 +150,8 @@ describe("N4: the plan's document link is in the plan message", () => {
     fail = false;
     clock.ms += 61_000;
     expect(await notifier.notify(TASK)).toMatchObject({ failed: 0 });
-    expect(sent.at(-1)).toContain("The plan: https://example.slack.com/docs/F1");
+    // The reply that carries the plan's link goes first; the status line that points at it follows.
+    expect(sent.some((text) => text.includes("The plan: https://example.slack.com/docs/F1"))).toBe(true);
   });
 });
 
