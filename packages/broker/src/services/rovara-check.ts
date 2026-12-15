@@ -8,7 +8,7 @@ import { ROVARA_PROOF_UNREAD, rovaraProofOf } from "@agentx/contracts";
 import { proofCountAwaitsFileList, proofSummaryOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
 import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import type { MergeTask } from "../core/merge/seams.js";
-import { mergeHostHoldOf, mergeNoCiOf } from "../core/task-view/index.js";
+import { mergeHostHoldOf, mergeNoCiOf, pullRequestReadyOf } from "../core/task-view/index.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 
@@ -23,7 +23,7 @@ export function rovaraCheckSource(options: RovaraCheckSourceOptions = {}): Summa
 }
 
 /**
- * The merge standing of a head's proof, read the way the merge card and the door read it: this company's task, its proof record (`proofSummaryOfTask`), whether the repository has no CI (`mergeNoCiOf`), whether the code host's own rules hold the pull request (`mergeHostHoldOf`), and the count held for the code host's
+ * The merge standing of a head's proof, read the way the merge card and the door read it: this company's task, its proof record (`proofSummaryOfTask`), whether the repository has no CI (`mergeNoCiOf`), whether the code host's own rules hold the pull request (`mergeHostHoldOf`), whether the card reads the pull requests as ready right now (`pullRequestReadyOf`), and the count held for the code host's
  * list of changed files (the card then says the proof is not read), then `rovaraProofOf` over `mergeProofStateOf`. Another company's task, a closed one and a proof that cannot be read are never proven (the Check is neutral). Never throws.
  */
 export function createProofStandingSource(flow: TaskFlowDeps): NonNullable<SummaryCheckSource["proofStanding"]> {
@@ -39,7 +39,9 @@ export function createProofStandingSource(flow: TaskFlowDeps): NonNullable<Summa
       // A read that fails throws to the catch below: never read as "has CI" or "nothing held" (the door's own reads throw, so the press refuses).
       const noCi = (await mergeNoCiOf(flow.store, flow.companyId, task)).noCi === true;
       const hostHold = (await mergeHostHoldOf(flow.store, flow.companyId, task)) !== undefined;
-      return rovaraProofOf(proof, { noCi, hostHold });
+      // The card's own live reading of the pull requests (`readyToMerge`: open, not a draft, CI, reviews approved or not asked, no conflict, Rovara's head), never the "was once marked ready" stamp (`readyAt`): anything but a clear yes is not ready.
+      const notReady = (await pullRequestReadyOf(flow.store, flow.companyId, task)) !== true;
+      return rovaraProofOf(proof, { noCi, hostHold, notReady });
     } catch {
       return ROVARA_PROOF_UNREAD;
     }

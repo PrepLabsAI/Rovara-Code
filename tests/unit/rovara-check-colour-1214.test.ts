@@ -92,3 +92,16 @@ describe("the code host's own rules", () => {
     }
   });
 });
+
+describe("a pull request that is not ready right now", () => {
+  it("a proven head the card does not read as ready (a conflict, a change requested) is grey, a ready one green", () => {
+    const proven = proofOf([requirement("1", "proven")]);
+    expect(checkOf(rovaraProofOf(proven, { notReady: true }))).toMatchObject({ conclusion: "neutral" });
+    expect(checkOf(rovaraProofOf(proven, { notReady: false })).conclusion).toBe("success");
+    expect(checkOf(rovaraProofOf(proven)).conclusion).toBe("success");
+  });
+  it("an unproven head stays titled by its proof, and the flag never makes it red", () => {
+    const partly = proofOf([requirement("1", "proven"), requirement("2", "not_proven")]);
+    expect(checkOf(rovaraProofOf(partly, { notReady: true }))).toMatchObject({ conclusion: "neutral", title: "Review needed: 1 of 2 proven" });
+  });
+});

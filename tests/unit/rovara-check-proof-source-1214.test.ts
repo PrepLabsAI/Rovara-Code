@@ -46,6 +46,21 @@ describe("the proof-standing source of the Check", () => {
   it("a hold that is clear holds nothing", async () => {
     expect(colourOf(await (await sourceOf({ hostHold: "clear" })).read())).toBe("success");
   });
+  it.each([
+    ["a conflict", { branch: "conflicted" }],
+    ["changes requested", { review: "changes_requested" }],
+    ["a review still being asked", { review: "requested" }],
+    ["a draft", { draft: true }],
+    ["a pull request no longer open", { state: "closed" }],
+  ] as const)("a head with %s is grey even though it was once marked ready (readyAt is kept)", async (_label, seed) => {
+    const standing = await (await sourceOf({ ...seed, readyAt: new Date(0).toISOString() })).read();
+    expect(standing.notReady).toBe(true);
+    expect(colourOf(standing)).toBe("neutral");
+    expect(rovaraCheckOf({ proof: standing, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 }).title).toBe("Proven 1 of 1 by Rovara's checks, but the pull request is not ready to merge yet (a conflict, a requested change or review, or a draft) (it does not block the merge)");
+  });
+  it("a ready pull request carries no such flag", async () => {
+    expect((await (await sourceOf()).read()).notReady).toBeUndefined();
+  });
   it("a proof that cannot be read, or whose count waits on the file list, is never green", async () => {
     proof.value = undefined;
     expect(colourOf(await (await sourceOf()).read())).toBe("neutral");

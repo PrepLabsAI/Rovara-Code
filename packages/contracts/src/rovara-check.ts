@@ -8,7 +8,7 @@
 //   5. the full suite could not run                                    -> neutral
 //   6. the merge standing of the proof (owner 2026-12-14; the SAME standing the merge card and the door read, `mergeProofStateOf`):
 //        every behaviour proven (a task whose only unproven rows are implementation details counts), no failing rerun, and no CI problem -> success ("Proven 6 of 6 by Rovara's checks", plus "; no CI on this repository" with no CI)
-//        the code host's own merge rules hold the pull request (the card says "GitHub is holding this"), or anything else (unproven, couldn't check, a requirement or check failed, a test review pending, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
+//        the pull request is not ready as the card reads it right now (a conflict, a change requested, a draft, a review still asked), or the code host's own merge rules hold the pull request (the card says "GitHub is holding this"), or anything else (unproven, couldn't check, a requirement or check failed, a test review pending, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
 //   7. nothing judged yet (Rovara is still working on the head)        -> in_progress
 // Green is Ready to merge and nothing else: the repository's CI passing never makes an unproven head green, and a repository with no CI never keeps a proven one grey. Red is only a failed full suite.
 // An in-progress Check older than `ROVARA_CHECK_STALE_MS`, or one whose task Rovara stopped following, is neutral ("Rovara could not finish"): a required check must not hang.
@@ -48,8 +48,8 @@ const CLOCK = z.number().int().min(0).max(8_640_000_000_000_000);
 const RovaraCheckInputSchema = z.object({
   proof: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("not_judged") }).strict(),
-    /** The merge standing of the head's proof (`rovaraProofOf`): the state the merge card and the door read, with its counts. `counts` absent: the proof could not be read; `noRecord`: the task has none. */
-    z.object({ kind: z.literal("standing"), state: z.enum(MERGE_PROOF_STATES), counts: ProofCountsSchema.optional(), noRecord: z.literal(true).optional() }).strict(),
+    /** The merge standing of the head's proof (`rovaraProofOf`): the state the merge card and the door read, with its counts. `counts` absent: the proof could not be read; `noRecord`: the task has none; `notReady`: the pull request is not ready to merge as the card reads it right now (a conflict, a change requested, a draft, a review still asked, not open), whatever the proof says. */
+    z.object({ kind: z.literal("standing"), state: z.enum(MERGE_PROOF_STATES), counts: ProofCountsSchema.optional(), noRecord: z.literal(true).optional(), notReady: z.literal(true).optional() }).strict(),
   ]),
   problem: z.enum(ROVARA_CHECK_PROBLEMS).optional(),
   ci: z.enum(CI_STATES),
@@ -144,6 +144,9 @@ function standingWords(proof: Standing): string {
   }
 }
 
+/** Said after a proven head's words when the pull request is not ready to merge as the card reads it now (a conflict, a change requested, a draft, a review still asked, or not open): never green. */
+const NOT_READY_TAIL = "the pull request is not ready to merge yet (a conflict, a requested change or review, or a draft)";
+
 /** Where a proven head's CI stands in the title, when it is not passing (the head is then not Ready: the Check is a warning, never green). */
 const CI_NOT_PASSING_TAIL: Readonly<Partial<Record<(typeof CI_STATES)[number], string>>> = Object.freeze({
   pending: "your CI is still running",
@@ -161,21 +164,23 @@ function standingResult(proof: Standing, input: { ci: (typeof CI_STATES)[number]
   if (input.rerun !== undefined) return { conclusion: "neutral", title: `${AGENT_RERUN_CHECK_WORDS[input.rerun]} (it does not block the merge)` };
   const notPassing = CI_NOT_PASSING_TAIL[input.ci];
   if (notPassing !== undefined) return { conclusion: "neutral", title: `${words}, but ${notPassing} (it does not block the merge)` };
+  if (proof.notReady === true) return { conclusion: "neutral", title: `${words}, but ${NOT_READY_TAIL} (it does not block the merge)` };
   const only = input.ci === "none" ? "; no CI on this repository" : input.ciMode === "sandbox_only" ? "; checked in Rovara's sandbox only" : "";
   return { conclusion: "success", title: `${words}${only}` };
 }
 
 /**
  * The proof input the Check takes, from the proof record read the way the merge card and the door read it (`mergeProofStateOf`: the same standing, so GitHub, the card and the door never disagree). `undefined` proof: it could not be read
- * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`). `hostHold`: the code host's own rules hold the pull request (`mergeHostHoldOf`).
+ * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`). `hostHold`: the code host's own rules hold the pull request (`mergeHostHoldOf`). `notReady`: the pull request is not ready to merge as the card reads it now (`pullRequestReadyOf`, the live reading, never the "was once marked ready" stamp).
  */
-export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; noRecord?: boolean | undefined; hostHold?: boolean | undefined } = {}): Standing {
+export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; noRecord?: boolean | undefined; hostHold?: boolean | undefined; notReady?: boolean | undefined } = {}): Standing {
   const read = mergeProofStateOf(proof, { noCi: options.noCi });
   const { counts } = read;
   // The code host's own merge rules hold the pull request: the card says "GitHub is holding this" (never "Ready to merge") and the door offers no Merge, so the Check is not green either (`mergeAskOf`: a test review still pending, or a failed requirement, keeps its own state).
   const state = options.hostHold === true && read.state !== "checking" && read.state !== "failed" ? "host_blocked" as const : read.state;
-  if (counts === undefined) return { kind: "standing", state, ...(options.noRecord === true ? { noRecord: true as const } : {}) };
-  return { kind: "standing", state, counts: { total: counts.total, proven: counts.proven, couldNotCheck: counts.couldNotCheck, failed: counts.failed, failedChecks: counts.failedChecks, noResultChecks: counts.noResultChecks, ...((counts.detailsNotProven ?? 0) > 0 ? { detailsNotProven: counts.detailsNotProven! } : {}) } };
+  const notReady = options.notReady === true ? { notReady: true as const } : {};
+  if (counts === undefined) return { kind: "standing", state, ...(options.noRecord === true ? { noRecord: true as const } : {}), ...notReady };
+  return { kind: "standing", state, ...notReady, counts: { total: counts.total, proven: counts.proven, couldNotCheck: counts.couldNotCheck, failed: counts.failed, failedChecks: counts.failedChecks, noResultChecks: counts.noResultChecks, ...((counts.detailsNotProven ?? 0) > 0 ? { detailsNotProven: counts.detailsNotProven! } : {}) } };
 }
 /** The proof input of a head whose proof could not be read at all (no source, or a read that failed): never green. */
 export const ROVARA_PROOF_UNREAD: Standing = Object.freeze({ kind: "standing" as const, state: "could_not_check" as const });
