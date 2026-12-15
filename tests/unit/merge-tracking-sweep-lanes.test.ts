@@ -9,7 +9,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, forgetRateThrottle, RATE_THROTTLE_SHARE, SWEEP_MAX_REQUESTS, SWEEP_ROW_LANES, sweepMaxRows, sweepRequestCap } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, forgetRateThrottle, RATE_THROTTLE_SHARE, TIER_DEFER_KEEP_MAX, TIER_PASS_MAX_MS, SWEEP_MAX_REQUESTS, SWEEP_ROW_LANES, sweepMaxRows, sweepRequestCap } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -228,6 +228,42 @@ describe("what keeps the lanes safe", () => {
     expect(probe.seen.max).toBe(1);
   });
 
+  it("a row after the first starts only while the store allowance has room for it AND every row still reading (room for one row is not room for three at once)", async () => {
+    const w = await world({ rowLanes: 3 });
+    await w.addTasks(8);
+    const probe = concurrencyProbe(20);
+    hooks.current.reconcile = probe.reconcile;
+    const asked: number[] = [];
+    // Room for one whole row at a time, never for two.
+    const hasRoom = (rows = 1): boolean => { asked.push(rows); return rows <= 1; };
+    const { attempted } = await w.tracking.sweep({ budgetMs: 5_000, hasRoom });
+    expect(probe.seen.max).toBe(1);
+    expect(attempted).toBeGreaterThan(1);
+    expect(asked.some((rows) => rows > 1)).toBe(true);
+  });
+
+  it("the rows reading at once never hold more requests than the cap: a lane's row never runs the pass's cap out under another lane's read", async () => {
+    const w = await world({ rowLanes: 3, rowMinMs: 8_500 });
+    const [slowRow] = await w.addTasks(1, 50) as [string];
+    await w.addTasks(4);
+    // A row that must read alone holds a lane's share (128), more than a planned row's (64): six such shares add up to more than the cap.
+    await w.set(slowRow, { attempts: 1, lastFailure: "timeout", lastAttemptAt: 5, nextAttemptAt: 0, lastHintAt: 100 });
+    const errors: string[] = [];
+    const spent: number[] = [];
+    hooks.current.reconcile = async (_taskId, budget) => {
+      let n = 0;
+      try { for (; n < 1_000; n += 1) budget.beforeRequest(); } catch (error) { errors.push((error as Error).name); }
+      spent.push(n);
+      await sleep(30);
+      return { kind: "OBSERVED" };
+    };
+    await w.tracking.sweep({ budgetMs: 20_000 });
+    expect(spent.length).toBeGreaterThan(1);
+    expect(spent.reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(sweepRequestCap(3));
+    // Every row stopped at its own share, never at the pass's cap (which aborts every lane's read).
+    expect(errors.every((name) => name === "TrackingRequestCapError")).toBe(true);
+  });
+
   it("a row whose read throws is a failed pass of that row, the other lanes go on, and no lane is still reading when the sweep returns", async () => {
     const w = await world({ rowLanes: 3 });
     await w.addTasks(8);
@@ -276,6 +312,30 @@ describe("the tier pass keeps a task that made progress at the front (E2E-1215b:
     hooks.current.tier = async (taskId) => { ran.push(taskId); return "checked"; };
     expect(await w.tracking.tierChecks()).toBe(3);
     expect(ran).toEqual(dueOrder);
+  });
+
+  it("a task that defers pass after pass keeps the front only TIER_DEFER_KEEP_MAX passes in a row, then goes to the back (it never takes every pass from the tasks behind it)", async () => {
+    const w = await world();
+    const dueOrder = await dueTasks(w);
+    const [first, second, third] = dueOrder as [string, string, string];
+    const firsts: string[] = [];
+    for (let pass = 0; pass < TIER_DEFER_KEEP_MAX + 2; pass += 1) {
+      // Each pass has time for one task only (the task takes the whole pass): the task due first defers every time.
+      hooks.current.tier = async (taskId) => { firsts.push(taskId); w.clock.ms += TIER_PASS_MAX_MS + 1; return taskId === first ? "deferred" : "unavailable"; };
+      await w.tracking.tierChecks();
+    }
+    // Kept at the front twice, then behind the tasks it held back.
+    expect(firsts).toEqual([...Array.from({ length: TIER_DEFER_KEEP_MAX + 1 }, () => first), second]);
+    expect(third).toBeDefined();
+  });
+
+  it("a task whose checks are recorded wakes its tracking row, so the Rovara Check follows the card at once", async () => {
+    const w = await world();
+    const [task] = await dueTasks(w) as [string];
+    await w.set(task, { nextAttemptAt: w.clock.ms + 5 * 60_000, attempts: 0 });
+    hooks.current.tier = async (taskId) => (taskId === task ? "checked" : "unavailable");
+    await w.tracking.tierChecks();
+    expect((await w.h.store.get(recoveryRowKey(task)))!["nextAttemptAt"]).toBe(w.clock.ms);
   });
 
   it("a task whose second review had no time (deferred) is first in the next pass, ahead of tasks that could not run", async () => {

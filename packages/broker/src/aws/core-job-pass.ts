@@ -10,7 +10,7 @@ export const CORE_PASS_MAX_BYTES = 4 * 1024 * 1024;
 const ROOM_OPERATIONS = 48, ROOM_ITEMS = 120, ROOM_BYTES = 512 * 1024, ROOM_MS = 1_000;
 
 /** Cooperative bound: join every awaited call; never race storage against a timeout and leave a late writer behind. */
-export function boundedCorePass(store: DocumentStore, now: () => number, work: (store: DocumentStore, deadlineMs: number, hasRoom: () => boolean) => Promise<Record<string, unknown>>): CoreService {
+export function boundedCorePass(store: DocumentStore, now: () => number, work: (store: DocumentStore, deadlineMs: number, hasRoom: (units?: number) => boolean) => Promise<Record<string, unknown>>): CoreService {
   return {
     async pass({ budgetMs }) {
       if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { complete: false, reason: "budget" };
@@ -38,7 +38,8 @@ export function boundedCorePass(store: DocumentStore, now: () => number, work: (
         },
       });
       try {
-        const hasRoom = () => !expired && deadline - now() >= ROOM_MS && operations + ROOM_OPERATIONS <= CORE_PASS_MAX_OPERATIONS && items + ROOM_ITEMS <= CORE_PASS_MAX_ITEMS && bytes + ROOM_BYTES <= CORE_PASS_MAX_BYTES;
+        // `units`: how many sessions (or rows) the room is asked for at once: a sweep that reads several at the same time asks for all of them (one when not said).
+        const hasRoom = (units = 1) => { const n = Math.max(1, Math.floor(units)); return !expired && deadline - now() >= ROOM_MS && operations + n * ROOM_OPERATIONS <= CORE_PASS_MAX_OPERATIONS && items + n * ROOM_ITEMS <= CORE_PASS_MAX_ITEMS && bytes + n * ROOM_BYTES <= CORE_PASS_MAX_BYTES; };
         const result = await work(limited, deadline, hasRoom);
         check();
         return result;

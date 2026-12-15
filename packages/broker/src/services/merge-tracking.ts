@@ -98,7 +98,7 @@ export const SWEEP_MAX_MS = 20_000;
  * own limits (`RATE_THROTTLE_SHARE`, `RATE_RESERVE_SHARE`) are what bound it. A host that does not pass `rowLanes` reads one row at a time, as before.
  */
 export const SWEEP_ROW_LANES = 3;
-/** What every lane past the first adds to the sweep's request cap: a lane's rows keep the share they had (about 128 requests for two rows). */
+/** What every lane past the first adds to the sweep's request cap. Three lanes of two planned rows share 384: 64 a planned row (one lane's two rows had 128 each), the same as a row past the planned ones (`EXTRA_ROW_REQUESTS`). */
 export const SWEEP_LANE_REQUESTS = 64;
 /** The sweep's request cap for this many lanes (a cap, not a use: a warm row is about 17 requests and most of them answer 304, which GitHub does not count against its limit). */
 export const sweepRequestCap = (lanes: number): number => SWEEP_MAX_REQUESTS + Math.max(0, lanes - 1) * SWEEP_LANE_REQUESTS;
@@ -155,6 +155,11 @@ export const TIER_CHECKS_MAX_MS = 4 * 60_000;
 export const TIER_PASS_MAX_MS = 10 * 60_000;
 /** How long a task may wait for a tier pass before the install says loudly that none runs. */
 export const TIER_STALL_MS = 30 * 60_000;
+/**
+ * How many passes in a row a tier task that was `deferred` (one review answered and kept, no time for the next) keeps its place at the front. A deferral is progress only while the kept review is reused: one that is not (its keep
+ * failed, or the reviewer never fits a pass) would otherwise stand first for ever and take every pass's time from the tasks behind it. Past this it goes to the back once, as a task that could not run does.
+ */
+export const TIER_DEFER_KEEP_MAX = 2;
 /** What the task says when its pull request ended at a head Rovara did not check. */
 export const MERGED_OUTSIDE = "The pull request was merged with commits Rovara did not check, so this is not a merge of the code Rovara checked. Look at what was merged, then close this task.";
 export const CLOSED_OUTSIDE = "The pull request was closed on the code host with commits Rovara did not check. Look at it there, then close this task.";
@@ -321,6 +326,7 @@ function sweepBatchSize(first: DueRow, left: number, rowMinMs: number): number {
 /** A row whose last pass ran out of time or requests (or of the pass's allowance twice) is read with the whole window: alone in a one-lane sweep, in a lane of its own with the window to itself in a sweep of several. */
 const readsAlone = (row: DueRow): boolean => row.lastFailure === "timeout" || row.lastFailure === "budget_exhausted" || (row.lastFailure === "pass_allowance" && row.attempts >= 2);
 
+type RowShare = { owedFirst: boolean; requests: number; rowRequests: number };
 /** One row's bounded share of the sweep's requests, and whether it is the first row owing its changed files (it has the allowance of its own on top of its share; the others' shares are taken from what is left of the sweep's). */
 function rowShareOf(batch: readonly DueRow[], row: DueRow, cap: number = SWEEP_MAX_REQUESTS, sharedBy: number = batch.length): { owedFirst: boolean; requests: number; rowRequests: number } {
   const owedFirst = batch[0]?.verifyOwed === true && row === batch[0];
@@ -486,8 +492,8 @@ export interface MergeTrackingService {
   /** The dependencies of one tracking pass (the same a test may call `trackPullRequest` with). */
   readonly deps: TrackingReconcileDependencies;
   /** One sweep: the due tracking rows, at most `SWEEP_MAX_ROWS`, each reconciled once. Never throws; one sweep at a time. */
-  /** `hasRoom`: whether the pass's store allowance (operations, items, bytes) still has room for a whole row; a row past the planned ones starts only while it has (`EXTRA_ROW_REQUESTS`). */
-  sweep(options?: { budgetMs: number; hasRoom?: () => boolean }): Promise<{ attempted: number }>;
+  /** `hasRoom(rows)`: whether the pass's store allowance (operations, items, bytes) still has room for that many whole rows (one when not said); a row past the planned ones starts only while it has (`EXTRA_ROW_REQUESTS`), and with several lanes a row after the first only while it has room for it and every row still reading. */
+  sweep(options?: { budgetMs: number; hasRoom?: (rows?: number) => boolean }): Promise<{ attempted: number }>;
   /** Makes a task's tracking row due now (a push of Rovara's, the owner's Retry). Does nothing for a task with no row. */
   wake(taskId: string): Promise<void>;
   /** When every row is paused until, if the code host asked Rovara to slow down (milliseconds since the epoch). */
@@ -910,12 +916,24 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       } finally {
         stop();
       }
-      if (outcome === "checked" || outcome === "not_owed") await store.delete({ key: tierDueKey(taskId) }).catch(() => undefined);
-      // A task whose first review answered and was kept, and whose second one the pass had no time to start, MADE PROGRESS: it keeps its place at the front, so the next pass finishes it. Moved to the back (as a task that could not
-      // run is), it waited behind every task due before it, a full round at one task a pass (beta 2026-12-15 E2E-1215b: two cards held 14 and 40+ minutes at "running the standard checks" after the sweep had them ready in six).
-      else if (outcome !== "deferred") await store.update({ key: tierDueKey(taskId), ops: [change.set("lastRunAt", now())], condition: when.present() }).catch(() => undefined);
+      await afterTierRun(row, taskId, outcome);
     }
     return ran;
+  };
+  /** Where a tier task stands after its run: gone once checked (or owing nothing), else back in the round robin. */
+  const afterTierRun = async (row: Record<string, unknown>, taskId: string, outcome: Awaited<ReturnType<typeof runTierChecks>> | undefined): Promise<void> => {
+    if (outcome === "checked" || outcome === "not_owed") {
+      await store.delete({ key: tierDueKey(taskId) }).catch(() => undefined);
+      // What the reviews recorded changes what the task's pull requests are (a grown change that owed them is ready now): its tracking row is read again soon, so the "Rovara" Check follows the card, not the next quiet poll.
+      if (outcome === "checked") await wakeMergeTracking(store, taskId, now(), { pollMs });
+      return;
+    }
+    // A task whose first review answered and was kept, and whose second one the pass had no time to start, MADE PROGRESS: it keeps its place at the front, so the next pass finishes it. Moved to the back (as a task that could not
+    // run is), it waited behind every task due before it, a full round at one task a pass (beta 2026-12-15 E2E-1215b: two cards held 14 and 40+ minutes at "running the standard checks" after the sweep had them ready in six).
+    // At most `TIER_DEFER_KEEP_MAX` passes in a row: a task that defers again and again never takes every pass from the tasks behind it.
+    const deferrals = Number(row["deferrals"] ?? 0) || 0;
+    const keepPlace = outcome === "deferred" && deferrals < TIER_DEFER_KEEP_MAX;
+    await store.update({ key: tierDueKey(taskId), ops: keepPlace ? [change.set("deferrals", deferrals + 1)] : [change.set("lastRunAt", now()), change.set("deferrals", 0)], condition: when.present() }).catch(() => undefined);
   };
 
   // Unread verification is a failed pass, even if reconciliation wrote. Preserve pauses and terminal results.
@@ -1024,15 +1042,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
 
   /** One row that takes a slot: claimed, read on its share of the requests and the time left, settled. True when the sweep must stop here (the pass's allowance is spent, the code host said "slow down", or the rate reserve was used). */
-  const readRow = async (row: DueRow, pass: { batch: readonly DueRow[]; slots: number; attempted: number; readsEnd: number; budget: ReadBudget; extra: boolean; lanes: number; requestCap: number }): Promise<boolean> => {
+  const readRow = async (row: DueRow, pass: { slots: number; attempted: number; readsEnd: number; budget: ReadBudget; lanes: number; share: RowShare }): Promise<boolean> => {
     await claimRow(row, now());
     const versionBefore = await trackingVersions(row.taskId);
-    // A row owns a bounded share of the requests and an equal share of the time left (a row that stalls cannot take the time of the rows after it).
-    // The first row of the pass, when it owes its changed files, has the allowance of its own on top of its share (the others' shares are taken from what is left of the sweep's).
-    // A row past the planned ones (`EXTRA_ROW_REQUESTS`) reads alone on what is left of the window, on a bounded share of the requests.
-    // Several lanes: a row that must read alone has the lane (and the window) to itself, on the share of the requests a lane has.
+    const { owedFirst, requests, rowRequests } = pass.share;
+    // A row owns an equal share of the time left (a row that stalls cannot take the time of the rows after it). Several lanes: a row that must read alone has the lane (and the window) to itself.
     const alone = pass.lanes > 1 && readsAlone(row);
-    const { owedFirst, requests, rowRequests } = pass.extra ? { owedFirst: false, requests: EXTRA_ROW_REQUESTS, rowRequests: EXTRA_ROW_REQUESTS } : rowShareOf(pass.batch, row, pass.requestCap, alone ? pass.lanes : pass.batch.length);
     const startedAt = now();
     const rowEnd = alone ? pass.readsEnd : startedAt + Math.floor((pass.readsEnd - startedAt) / Math.max(1, pass.slots - pass.attempted + 1));
     const outcome = await attemptRow(row, rowBudget(pass.budget, rowRequests), requests, rowEnd, owedFirst);
@@ -1064,7 +1079,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    */
   const tooLateForAnotherRow = (attempted: number, readsEnd: number): boolean => attempted > 0 && readsEnd - now() < rowMinMs;
 
-  const runSweep = async (budgetMs: number, hasRoom?: () => boolean): Promise<{ attempted: number }> => {
+  const runSweep = async (budgetMs: number, hasRoom?: (rows?: number) => boolean): Promise<{ attempted: number }> => {
     if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0 };
     const total = Math.min(budgetMs, SWEEP_MAX_MS);
     const deadline = now() + total;
@@ -1112,28 +1127,58 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     let halted = false;
     // Picking the next row is one step at a time (a row's task is read, and the counts move, before another lane picks): the planned rows are never more than planned.
     let picking: Promise<unknown> = Promise.resolve();
-    type Pick = { kind: "stop" } | { kind: "finished"; row: DueRow } | { kind: "read"; row: DueRow; extra: boolean; laneAttempted: number };
+    // Several lanes: the rows being read right now, and the requests their shares hold that they have not made yet (`held`). A row past the first starts only while the store allowance has room for every row in flight AND it
+    // (`hasRoom(rows)`: room for one row was not room for three reading at once), and its share is never more than the requests no other row holds, so one lane's row never runs the pass's cap out under another lane's read
+    // (the cap aborts the pass's signal, and with it every lane's read: a row that must read alone has a lane's share, more than a planned row's, so the shares alone could add up to more than the cap).
+    let inFlight = 0;
+    let held = 0;
+    const free = (): number => requestCap - used - held;
+    /** The row's share of the requests: what `rowShareOf` gives (a row past the planned ones `EXTRA_ROW_REQUESTS`), with several lanes never more than is free. Held until the row ends (`holding`). */
+    const shareOf = (row: DueRow, extra: boolean): RowShare => {
+      const alone = lanes > 1 && readsAlone(row);
+      const share = extra ? { owedFirst: false, requests: EXTRA_ROW_REQUESTS, rowRequests: EXTRA_ROW_REQUESTS } : rowShareOf(batch, row, requestCap, alone ? lanes : batch.length);
+      if (lanes === 1) return share;
+      const rowRequests = Math.max(0, Math.min(share.rowRequests, free()));
+      return { owedFirst: share.owedFirst, requests: Math.min(share.requests, rowRequests), rowRequests };
+    };
+    /** A row's requests counted against what it holds: each request it makes is no longer held, and what it did not make is freed when it ends. */
+    const holding = (granted: number): { budget: ReadBudget; release: () => void } => {
+      held += granted;
+      let made = 0;
+      const own = rowBudget(budget, granted);
+      return {
+        budget: { signal: own.signal, beforeRequest: () => { own.beforeRequest(); made += 1; held -= 1; } },
+        release: () => { held -= granted - made; made = granted; },
+      };
+    };
+    type Pick = { kind: "stop" } | { kind: "finished"; row: DueRow; hold: ReturnType<typeof holding> } | { kind: "read"; row: DueRow; laneAttempted: number; share: RowShare; hold: ReturnType<typeof holding> };
+    /** Whether this lane may take another row now. */
+    const mayPick = (lane: number): boolean => {
+      // The rate limit ran low while the lanes were reading: every lane but the first reads no further row.
+      if (lane > 0 && (rateThrottledUntil.get(companyId) ?? 0) > now()) return false;
+      // A row whose task is over (closed, merged: it costs the code host next to nothing) is settled at once and takes no slot, so it never waits behind the rows that can be read.
+      // Past the planned rows, one more only while a whole row's minimum time and its requests are left (`EXTRA_ROW_REQUESTS`): the time and requests a pass's quick rows did not use go to the rows that wait.
+      if (halted || next >= rows.length || passIsFull({ attempted, slots, finished, readsEnd, used, requestCap, hasRoom })) return false;
+      // A code host that said "slow down" in this sweep pauses the rest of it.
+      if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd || tooLateForAnotherRow(attempted, readsEnd)) return false;
+      // Several rows at once spend the pass's store allowance (and its requests) several times as fast: a row after the first starts only while there is room for it and every row still reading.
+      return !(lanes > 1 && attempted > 0 && (hasRoom?.(inFlight + 1) === false || free() < EXTRA_ROW_REQUESTS));
+    };
     const pickNext = (lane: number, laneAttempted: number): Promise<Pick> => {
       const work = async (): Promise<Pick> => {
         for (;;) {
-          // The rate limit ran low while the lanes were reading: every lane but the first reads no further row.
-          if (lane > 0 && (rateThrottledUntil.get(companyId) ?? 0) > now()) return { kind: "stop" };
-          // A row whose task is over (closed, merged: it costs the code host next to nothing) is settled at once and takes no slot, so it never waits behind the rows that can be read.
-          // Past the planned rows, one more only while a whole row's minimum time and its requests are left (`EXTRA_ROW_REQUESTS`): the time and requests a pass's quick rows did not use go to the rows that wait.
-          if (halted || next >= rows.length || passIsFull({ attempted, slots, finished, readsEnd, used, requestCap, hasRoom })) return { kind: "stop" };
-          // A code host that said "slow down" in this sweep pauses the rest of it.
-          if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd || tooLateForAnotherRow(attempted, readsEnd)) return { kind: "stop" };
-          // Several rows at once spend the pass's store allowance several times as fast: a row after the first starts only while the allowance has room for a whole row.
-          if (lanes > 1 && attempted > 0 && hasRoom?.() === false) return { kind: "stop" };
+          if (!mayPick(lane)) return { kind: "stop" };
           const row = rows[next]!;
           next += 1;
           // A row whose task is gone, or is not this company's, takes no slot: the next row in the order takes it (it never stands in front of the rows that can be read).
           const task = await loadTask(row.taskId);
           if (task === undefined) { reached += 1; continue; }
-          if (taskIsOver(task)) { reached += 1; finished += 1; return { kind: "finished", row }; }
+          if (taskIsOver(task)) { reached += 1; finished += 1; inFlight += 1; return { kind: "finished", row, hold: holding(lanes === 1 ? FINISHED_ROW_REQUESTS : Math.max(0, Math.min(FINISHED_ROW_REQUESTS, free()))) }; }
           reached += 1;
           attempted += 1;
-          return { kind: "read", row, extra: attempted > slots, laneAttempted: laneAttempted + 1 };
+          inFlight += 1;
+          const share = shareOf(row, attempted > slots);
+          return { kind: "read", row, laneAttempted: laneAttempted + 1, share, hold: holding(share.rowRequests) };
         }
       };
       const run = picking.then(work, work);
@@ -1145,13 +1190,16 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       for (;;) {
         const picked = await pickNext(lane, laneAttempted);
         if (picked.kind === "stop") return;
-        if (picked.kind === "finished") {
-          if (await settleFinished(picked.row, budget)) { halted = true; return; }
-          continue;
-        }
-        laneAttempted = picked.laneAttempted;
-        // The lane's own count of its rows is what its time is shared by (with one lane it is the pass's).
-        if (await readRow(picked.row, { batch, slots: lanes === 1 ? slots : perLane, attempted: lanes === 1 ? attempted : laneAttempted, readsEnd, budget, extra: picked.extra, lanes, requestCap })) { halted = true; return; }
+        let stopped: boolean;
+        try {
+          if (picked.kind === "finished") stopped = await settleFinished(picked.row, picked.hold.budget);
+          else {
+            laneAttempted = picked.laneAttempted;
+            // The lane's own count of its rows is what its time is shared by (with one lane it is the pass's).
+            stopped = await readRow(picked.row, { slots: lanes === 1 ? slots : perLane, attempted: lanes === 1 ? attempted : laneAttempted, readsEnd, budget: picked.hold.budget, lanes, share: picked.share });
+          }
+        } finally { inFlight -= 1; picked.hold.release(); }
+        if (stopped) { halted = true; return; }
       }
     };
     try {
