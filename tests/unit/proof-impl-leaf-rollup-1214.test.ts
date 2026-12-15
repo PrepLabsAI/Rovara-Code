@@ -400,6 +400,34 @@ describe("False Proven stays 0: behaviour with placement, style or order words s
     expect(notesOf(rows(claims, ["1.2"]), "1.2")).not.toContain(NOTE);
   });
 
+  // Q2 review 1214: a leaf that states a value or quantity says what the code does, even when the plan check's structure reader takes it.
+  // Kills: the value guard dropped from `isImplementationDetail`, or any one of its wordings (set to, value of, defaults to, a number, a number word, a bound).
+  it.each([
+    "The constant is set to 30 in the same style as TIMEOUT.",
+    "MAX_RETRIES is 5.",
+    "The TIMEOUT constant defaults to 30 s.",
+    "The `retry` helper uses `RETRY_DELAY` with a value of 2000.",
+    "The `fetchAll` helper uses `PAGE_SIZE` of 100 rows.",
+    "The `poll` helper uses `INTERVAL` and waits 2.5 seconds.",
+    "The `send` helper uses `MAX_ATTEMPTS` for three attempts.",
+    "The `retry` helper uses `BACKOFF` and retries twice.",
+    "The `queue` helper uses `CAPACITY` for at most fifty items.",
+    "The `upload` helper uses `MAX_SIZE` up to 10 MB.",
+    "The `cache` helper uses `TTL` equal to a day.",
+  ])("%s: states a value, never a detail, and keeps its parent from Proven", (text) => {
+    expect(isImplementationDetail({ id: "x", text }, false)).toBe(false);
+    const claims: PlanClaim[] = [{ id: "1", text: "The service answers its callers.", children: [{ id: "1.1", text: "Totals include tax." }, { id: "1.2", text }] }];
+    expect(rows(claims, ["1.2"])[0]!.result).not.toBe("proven");
+    expect(notesOf(rows(claims, ["1.2"]), "1.2")).not.toContain(NOTE);
+  });
+  // The same structure wordings with no value stay details.
+  it.each([
+    "The `retry` helper uses `RETRY_DELAY`.",
+    "The `fetchAll` helper uses `PAGE_SIZE`.",
+  ])("%s: no value, still a detail", (text) => {
+    expect(isImplementationDetail({ id: "x", text }, false)).toBe(true);
+  });
+
   // The whole-sentence product-code wordings still take pure placement and style.
   it.each([
     "The function is written like the existing parseDate.",

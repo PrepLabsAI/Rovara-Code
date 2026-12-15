@@ -607,8 +607,18 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
 export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
   return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text)
     && (namesCodeStructure(claim.text) || describesPlacementOrStyle(claim.text)) && !OBSERVABLE_BEHAVIOUR.test(claim.text)
-    && !ACCESS_OR_SAFETY.test(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text);
+    && !ACCESS_OR_SAFETY.test(claim.text) && !statesValue(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text);
 }
+
+/**
+ * Q2 review 1214: a leaf that states a value or a quantity ("The constant is set to 30 in the same style as TIMEOUT", "MAX_RETRIES is 5", "the TIMEOUT constant defaults to 30 s", "waits 2 seconds", "at most three retries") says
+ * what the code does, even when `namesCodeStructure` takes it for structure: never a detail. A sentence about a test is left out ("Tests use seeded orders 1001 (2999 cents, two items)": the test's own data), as its other guards hold.
+ */
+function statesValue(text: string): boolean {
+  return !hasTestSubject(text.trim()) && STATES_VALUE.test(text);
+}
+/** A value or quantity: "set to", "value of", "defaults to", "equals", any number (30, 2.5, 60 s, 5%), a number word or "once"/"twice", and bounds ("at most", "up to", "maximum", "minimum"). */
+const STATES_VALUE = /\b(?:set\s+to|value\s+of|defaults?\s+to|equals?|equal\s+to|at\s+(?:most|least)|up\s+to|no\s+more\s+than|maximum|minimum|max|min|once|twice|thrice|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|hundred|thousand|million|one\s+(?:second|minute|hour|day|week|item|row|entry|record|attempt|retry|request|time|file|email))\b|(?<![\w.])\d+(?:[.,]\d+)?/iu;
 
 /**
  * Placement, style and test-tidiness wordings (complete retest 1214, N1b) that `namesCodeStructure` misses because they name no file and no code word: "The method is added to the Strings class after reverse", "Tests are added
