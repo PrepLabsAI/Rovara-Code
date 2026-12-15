@@ -1,7 +1,7 @@
 // The one way a list reads its rows a few at a time (the task list, the inbox, the decision cards): a small group of rows is read at once and the outcomes are applied in index order, so the answer, its order
 // and where a page ends are exactly what reading the rows one after another gives. Nothing here decides who may see a row: every row still goes through its own checks, and a row whose read failed reaches the caller as
 // a failure, never as "nothing".
-import { isCompanyReadLimit } from "../aws/company-check.js";
+import { isCompanyReadLimit } from "./company-read-limit.js";
 import { isMembershipReadFailure, membershipReadFailureCause } from "./membership-read.js";
 
 /** How many rows one request examines at the same time. Their reads still draw on the request's one read budget. */

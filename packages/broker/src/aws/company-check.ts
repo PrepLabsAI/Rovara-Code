@@ -1,11 +1,12 @@
 // R4: membership is an internal, replaceable person -> company read. T3 writes the
 // sign-in-table membership. A token's company is never membership.
 import { withRequestMemo } from "./request-read-memo-client.js";
+import { CompanyReadItemLimit, isCompanyReadLimit } from "../core/company-read-limit.js";
 import { membershipReadFailed, isMembershipReadFailure, readingMembership } from "../core/membership-read.js";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { DeveloperTaskActions } from "./developer-task-actions.js";
-import { AgentXError, agentXError, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, OrgIdSchema, OrgRoleSchema, type DocumentStore, type OrgRole } from "@agentx/contracts";
+import { agentXError, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, OrgIdSchema, OrgRoleSchema, type AgentXError, type DocumentStore, type OrgRole } from "@agentx/contracts";
 
 export interface CompanyMembershipReader {
   companyOf(personId: string): Promise<string | undefined>;
@@ -138,13 +139,8 @@ export function ownPartitionRow(row: Record<string, unknown>, companyId: string)
 
 export const COMPANY_READ_LIMITS = { commands: 512, items: 2_000, bytes: 8_000_000, files: 64, milliseconds: 10_000 } as const;
 
-/** Internal pagination signal; other read routes retain the fixed refusal. */
-export class CompanyReadItemLimit extends AgentXError {
-  constructor() { super("CONFIG_INVALID", "company read limit exceeded", 400); }
-}
-
-/** Whether an error is the company read budget running out (the item signal, or the command / byte / time bounds): a list page ends there with a cursor; it never means "no". */
-export const isCompanyReadLimit = (error: unknown): boolean => error instanceof CompanyReadItemLimit || (error instanceof AgentXError && error.code === "CONFIG_INVALID" && error.message.includes("company read limit exceeded"));
+// The item-limit signal and its check live in core (no AWS SDK); re-exported here for the AWS readers.
+export { CompanyReadItemLimit, isCompanyReadLimit };
 
 /** One budget for checked SDK reads and task-action results. The host owns the I/O
  * timeout; elapsed time is checked before/after awaits, with no detached timeout race. */
