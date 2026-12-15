@@ -57,7 +57,7 @@ describe("fix 2: the plan check sends back an implementation leaf linked to a te
     const found = flagged(planWith(texts, { unit: ["1", "2", "3", "nc1"] }));
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ claimIds: ["2", "3"], revisable: true });
-    expect(found[0]!.plannerLine).toMatch(/^implementation-claim-test-linked: 2, 3 names code structure/u);
+    expect(found[0]!.plannerLine).toMatch(/^implementation-claim-test-linked: 2, 3 states how the code is written/u);
     expect(found[0]!.ownerSentence).toMatch(/says how the code is written, not what it does/u);
     expect(flagged(planWith(texts, { unit: ["1"], doc: ["2", "3"] }))).toEqual([]);
   });
@@ -65,7 +65,7 @@ describe("fix 2: the plan check sends back an implementation leaf linked to a te
   // Kills: the planner never told.
   it("the planner is told in its checks instructions", () => {
     expect(planChecksInstructions(["repo/app"])).toContain(IMPLEMENTATION_CLAIM_GUIDANCE);
-    expect(IMPLEMENTATION_CLAIM_GUIDANCE).toMatch(/Only behaviour a test can observe goes in a test check's proves/u);
+    expect(IMPLEMENTATION_CLAIM_GUIDANCE).toMatch(/Requirements state behaviour only.*Only behaviour a test can observe goes in a test check's proves/u);
   });
 });
 
