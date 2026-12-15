@@ -81,8 +81,8 @@ export const DISAGREEMENTS: readonly Disagreement[] = [
   },
   {
     id: "task-prepare-corepack-step", between: "install paths: task prepare vs Get ready vs clean round",
-    what: "Task prepare puts a corepack step in front of any pnpm or yarn install line; Get ready's own line and the clean round's recipe have none.",
-    tableChose: "`install.enablesPackageManager` is true for pnpm, yarn1 and yarn-berry.", proof: "ran the real code",
+    what: "Task prepare puts a corepack step in front of any pnpm or yarn install line; Get ready's own line has none. (Closed for the clean round, 14 Dec: its pnpm recipe runs pnpm through corepack itself, because the worker image has no `pnpm` command; yarn1 uses the image's own yarn.)",
+    tableChose: "`install.enablesPackageManager` is true for pnpm, yarn1 and yarn-berry (task prepare's step); the clean round's pnpm lines carry their own corepack call (`PNPM_PREFETCH_LINE`, `PNPM_INSTALL_LINE`).", proof: "ran the real code",
   },
   {
     id: "python-interpreter", between: "table 2 vs table 1",
