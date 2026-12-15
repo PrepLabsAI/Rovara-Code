@@ -284,7 +284,7 @@ export function mergeDecidingCounts(proof: ProofSummary): ProofShownCounts & { d
   const shown = proofShownCounts(proof);
   const details = consistentProof(proof).requirements.filter(detailNotDeciding);
   const notProven = details.filter((requirement) => requirementShownState(requirement) === "not_proven").length;
-  const couldNotCheck = details.length - notProven;
+  const couldNotCheck = details.filter((requirement) => requirementShownState(requirement) === "could_not_check").length;
   return { total: shown.total - details.length, proven: shown.proven, notProven: shown.notProven - notProven, couldNotCheck: shown.couldNotCheck - couldNotCheck, failed: shown.failed, detailsNotProven: details.length };
 }
 

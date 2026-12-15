@@ -167,6 +167,9 @@ describe("everything else still blocks, and then counts the detail as it always 
     expect(mergeAskOf(proof).state).toBe("failed");
     expect(mergeProofStandingOf(proof).failed).toBe(1);
     expect(mergeProofInputsOf(mergeProofStandingOf(proof)).map((field) => field.id)).toContain("failed_reason");
+    // The row itself is never left out: the deciding counts keep it, failed.
+    expect(detailNotDeciding(DETAIL("1.2", { state: "failed" }))).toBe(false);
+    expect(mergeDecidingCounts(proof)).toEqual({ total: 3, proven: 2, notProven: 0, couldNotCheck: 0, failed: 1, detailsNotProven: 0 });
   });
 
   // Kills: the exemption read before the failed checks (a failed check beside only details would read Ready).
