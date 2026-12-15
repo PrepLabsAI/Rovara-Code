@@ -265,6 +265,14 @@ describe("the flag comes only from the table's own detail rows (#2195's classifi
     "The charmap in src/charmap.js maps `ü` to `ue` in the slug.",
     "UNITS in app/durations.py maps h to 3600, m to 60 and s to 1",
     "parse_duration in app/durations.py returns 3600 for '1h'.",
+    // Merge-gate review 1214: passive behaviour, access and safety words naming a file are never details.
+    "A member is refused when deleting a project in src/routes/projects.ts",
+    "An error message is shown when the email is invalid (src/forms/signup.tsx)",
+    "Requests without a token are denied by src/middleware/auth.ts",
+    "Members cannot delete projects via src/routes/projects.ts",
+    "Passwords are hashed with bcrypt in src/auth/hash.ts",
+    "The total is returned rounded in src/price.js",
+    "Uses `rateLimit` to block more than 10 requests per minute",
   ])("adversarial behaviour leaf \"%s\": failing its review keeps the task from Ready", (text) => {
     const claims: PlanClaim[] = [{ id: "1", text: "The service answers its callers.", children: [{ id: "1.1", text: "Totals include tax." }, { id: "1.2", text }] }];
     const proof = recordOf(claims, ["1.2"]);
