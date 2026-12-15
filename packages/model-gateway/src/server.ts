@@ -1,4 +1,4 @@
-import { CUSTOMER_SOURCE_STOP_MESSAGE, type SourceStopRefusal } from "./source-stop.js";
+import { CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
 import { customerSourceOverage, sourceStopTolerance } from "./charge-settlement.js";
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_PAUSED, type RovaraAllowanceReader } from "./rovara-ai-stop.js";
@@ -947,7 +947,10 @@ function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route
 /** The meter's class of a route (GATEWAY-LIMIT-1215): product, the side-call purposes, else agent. */
 const routeClassOf = (route: GatewayRoute): "product" | "agent" | "answers" | "learning" => route.product ? "product" : route.purpose ?? "agent";
 /** GATEWAY-LIMIT-1215: the line a refusal by a source stop writes: the call's issuer, company and project, and the stop that refused (its row, id, time and figures). Ids and amounts only. */
-function logSourceStopRefused(log: (event: GatewayLogEvent) => void, route: GatewayRoute, scope: MeterScope, source: "bedrock_byo" | "openrouter" | undefined, stop: SourceStopRefusal | undefined): void {
+function logSourceStopRefused(log: (event: GatewayLogEvent) => void, route: GatewayRoute, scope: MeterScope, reserved: ReserveResult): void {
+  if (reserved.ok || reserved.reason === "busy" || reserved.item !== "customer_source") return;
+  const stop = reserved.stop;
+  const source = route.payer === "bedrock_byo" ? "bedrock_byo" : route.provider === "openrouter" ? "openrouter" : stop?.source;
   if (source === undefined) return;
   log({ event: "source_stop_refused", iss: scope.iss, cid: scope.cid, pid: scope.pid, source, routeClass: routeClassOf(route), stopClass: stop?.routeClass ?? "legacy", ...(stop?.pid === undefined ? {} : { stopPid: stop.pid }),
     ...(stop?.stopId === undefined ? {} : { stopId: stop.stopId }), ...(stop?.stoppedAt === undefined ? {} : { stoppedAt: stop.stoppedAt }), ...(stop?.costMicros === undefined ? {} : { costMicros: stop.costMicros }), ...(stop?.heldMicros === undefined ? {} : { heldMicros: stop.heldMicros }),
@@ -1367,7 +1370,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         // (refused because every one of the company's own source's CUSTOMER_SOURCE_SLOTS slots is held by a call in flight) has no cause.
         log({ event: "overrun_busy", company: claims.cid, ...(!overrunCapable ? {} : { cause: price.estimated ? "price_estimated" : !guarded.inputBounded ? "input_unbounded" : "prompt_cache" }) });
       }
-      if (reserved.reason !== "busy" && reserved.item === "customer_source") logSourceStopRefused(log, route, scope, route.payer === "bedrock_byo" ? "bedrock_byo" : route.provider === "openrouter" ? "openrouter" : reserved.stop?.source, reserved.stop);
+      logSourceStopRefused(log, route, scope, reserved);
       if (answer.reason !== undefined) refusedReason = answer.reason;
       refusedCap = answer.cap;
       await respond(answer.status, answer.code, answer.message, answer.headers, answer.limit, answer.after, answer.figures);

@@ -227,3 +227,41 @@ describe("the agent route: the stop's own words and log lines", () => {
     expect((await call(g.deps, body, mint({ mdl: [alias], tid: "task_2" }))).status).toBe(200);
   });
 });
+
+describe("a live stop never hides a spending limit", () => {
+  for (const durable of [false, true]) {
+    it(`a call that also fails on spend is refused by the limit, not the stop; a limit full only of other calls' holds still reads as the stop (${durable ? "Dynamo" : "memory"})`, async () => {
+      const w = world(durable);
+      // Another call's hold, open while the stop latches.
+      const open = await w.meter.reserve({ scope: { ...scope, tid: `task_${randomUUID()}` }, caps, estimateMicros: 40_000, customerSource: "bedrock_byo", routeClass: "agent" });
+      expect(open.ok).toBe(true);
+      await w.spend("agent", HELD, HELD + 50_000);
+      const spent = HELD + 50_000;
+      const at = (companyMonth: number, estimateMicros: number) => w.meter.reserve({ scope: { ...scope, tid: `task_${randomUUID()}` }, caps: { ...caps, companyMonth }, estimateMicros, customerSource: "bedrock_byo", routeClass: "agent" });
+      // The company's month has no room on settled spend alone: its limit is named (the stop's words say no limit was reached).
+      expect(await at(spent + 1_000, 5_000)).toMatchObject({ ok: false, reason: "cap", item: "company", held: false });
+      // Room on settled spend, full only of the open hold: a temporary answer never wins over the stop.
+      expect(await at(spent + 45_000, 10_000)).toMatchObject({ ok: false, reason: "overrun", item: "customer_source" });
+    });
+  }
+});
+
+describe("a dormant stop's hold is fenced on its stop id", () => {
+  it("a new stop latched between the read and the hold's write refuses the hold, and takes no slot (Dynamo)", async () => {
+    const tables = { meter: "meter", ledger: "ledger", markers: "markers" };
+    const wire = new WireDynamo(Object.values(tables));
+    let race: (() => Promise<void>) | undefined;
+    const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "TEST", secretAccessKey: "not-real" }), transport: async (request) => {
+      if (race !== undefined && request.headers["x-amz-target"] === "DynamoDB_20120810.TransactWriteItems") { const run = race; race = undefined; await run(); }
+      return wire.transport(request);
+    } });
+    const meter = new DynamoMeter({ db, tables, now: () => now });
+    const row = { pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#bedrock_byo#agent#${scope.pid}`, source: "bedrock_byo", routeClass: "agent", pid: scope.pid, stopped: true, stopId: BETA_STOP_ID, callId: BETA_STOP_ID.slice(0, -2), stoppedAt: now - 60_000, costMicros: BILLED, heldMicros: HELD, slots: 0 };
+    await db.put(tables.meter, row);
+    const NEW_STOP = `${randomUUID()}:1`;
+    race = async () => { await db.put(tables.meter, { ...row, stopId: NEW_STOP, callId: NEW_STOP.slice(0, -2), stoppedAt: now, costMicros: HELD + 50_000 }); };
+    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "bedrock_byo", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: NEW_STOP } });
+    expect(race).toBeUndefined();
+    expect(await meter.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", scope.pid)).toMatchObject({ stopped: true, stopId: NEW_STOP, slots: 0 });
+  });
+});

@@ -10,7 +10,7 @@ import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
 import { binding, check, latchableCap, latchCap, latches, type CapFailure } from "./limits.js";
-import { ALLOWANCE_ROW_PARTS, checkRunReceipt, correctionCapOf, fitMicrosFor, RUN_CALLS_MAX, runKeyPrefix, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
+import { ALLOWANCE_ROW_PARTS, checkRunReceipt, correctionCapOf, fitMicrosFor, isSourceStopRefusal, RUN_CALLS_MAX, runKeyPrefix, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, stopOrLimit, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
 import type { BillLine, Fit, SplitItem, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -319,6 +319,13 @@ export class DynamoMeter implements Meter {
     if (releaseOld || legacyLatch) actions.push({ kind: "Update", table: this.#sourceTable, key: { pk, sk: sourceStopKey(customerSource) },
       ...(releaseOld ? { condition: (e: Expr) => `${e.name("inFlight")} = ${e.value(owner)}` } : {}), update: fields(releaseOld, legacyLatch ? stop : undefined) });
   }
+  /** The source gate of a reserve: a refusal now (`refused`), a live stop set aside until the cap rows are read (`stopped`), or the dormant stop id the hold is fenced on. */
+  async #sourceGate(scope: MeterScope, source: CustomerSource | undefined, input: ReserveInput): Promise<{ refused?: ReserveResult; stopped?: ReserveResult; dormant?: string }> {
+    if (source === undefined) return {};
+    const gate = await this.#stopGate(scope, source, input);
+    if (gate === undefined || !("ok" in gate)) return { ...(gate?.dormant === undefined ? {} : { dormant: gate.dormant }) };
+    return isSourceStopRefusal(gate) ? { stopped: gate } : { refused: gate };
+  }
   /** Why a project's call on a customer's own source is refused before any hold: a stop, a call in flight, or an unreadable record (fail closed). Reads the project's row and the company-wide rows of the versions before. */
   async #stopGate(scope: MeterScope, source: CustomerSource, input: ReserveInput): Promise<ReserveResult | { dormant?: string } | undefined> {
     let legacy, legacyClass, mine, agent: Array<SourceStop | undefined>;
@@ -387,8 +394,9 @@ export class DynamoMeter implements Meter {
     for (let attempt = 0; attempt < 3; attempt++) {
       let stored: Array<Item | undefined>;
       try { stored = await this.#rows(pk, items); } catch { return { ok: false, reason: "busy" }; }
-      let dormant: string | undefined;
-      if (customerSource !== undefined) { const gate = await this.#stopGate(scope, customerSource, input); if (gate !== undefined && "ok" in gate) return gate; dormant = gate?.dormant; }
+      const gate = await this.#sourceGate(scope, customerSource, input);
+      if (gate.refused !== undefined) return gate.refused;
+      const dormant = gate.dormant;
       const failures: CapFailure[] = [];
       for (const [i, target] of items.entries()) {
         let row: MeterRow;
@@ -401,7 +409,8 @@ export class DynamoMeter implements Meter {
         if (failed !== undefined) failures.push(failed);
       }
       // The tightest spend failure is named (W-STOP: not the last one); a row held only by other calls' holds never wins over one (limits.ts `binding`).
-      const blocked = binding(failures);
+      // A live source stop refuses, but a spending limit the call ALSO fails on is named first (`stopOrLimit`): the stop's words say no spending limit was reached, so they never hide one.
+      const blocked = stopOrLimit(gate.stopped, binding(failures));
       if (blocked !== undefined) return blocked;
       if (expiresSeconds !== undefined) { const refused = await this.#markerGate(pk, scope.pid, clock); if (refused !== undefined) return refused; }
       const actions: TransactAction[] = items.map((target, i): TransactAction => {

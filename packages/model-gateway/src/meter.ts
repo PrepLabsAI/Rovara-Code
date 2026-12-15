@@ -49,6 +49,15 @@ export interface Reservation { readonly id: string; readonly appliedMaxOutputTok
 /** Which row stopped a call and by how much: the row, and its cap minus what it would hold with this call (negative when it fails). */
 export interface CapLimit { item: MeterItem; headroomMicros: number; /** The row's settled spend and its cap: what a spend-first refusal says it went over by. */ spentMicros: number; capMicros: number }
 export type ReserveResult = { ok: true; reservation: Reservation } | { ok: false; reason: "cap" | "overrun"; item: MeterItem; held: boolean; /** W-STOP: the row with the least headroom (a cap refusal). */ limit?: CapLimit; /** `customer_source` only: the stop that refused (its log line and words). */ stop?: SourceStopRefusal } | { ok: false; reason: "busy"; overrunInFlight?: true };
+/** A refusal by a live stop on the company's own provider account (GATEWAY-LIMIT-1215). */
+export const isSourceStopRefusal = (result: ReserveResult | undefined): boolean => result?.ok === false && result.reason === "overrun" && result.item === "customer_source";
+/**
+ * Which refusal a call gets when a live source stop (`stopped`, set aside before the cap rows are read) and the tightest cap failure (`blocked`) meet: a spend failure is a real
+ * limit and is named, since the stop's words say no spending limit was reached; a row full only of other calls' holds (temporary) never hides the stop.
+ */
+/** A refusal to answer at once: any but a live source stop's, which waits for the cap rows (`stopOrLimit`). */
+const refusesNow = (result: ReserveResult | undefined): result is ReserveResult => result !== undefined && !isSourceStopRefusal(result);
+export const stopOrLimit = (stopped: ReserveResult | undefined, blocked: Extract<ReserveResult, { reason: "cap" | "overrun" }> | undefined): ReserveResult | undefined => blocked !== undefined && (stopped === undefined || !blocked.held) ? blocked : stopped;
 
 export interface ReserveInput {
   /** Up to CUSTOMER_SOURCE_SLOTS calls in flight per company/source/route class/project, with a human-cleared stop per route class. */
@@ -340,7 +349,8 @@ export class InMemoryMeter implements Meter {
       const sourceKey = customerSource === undefined ? undefined : this.#sourceKey(scope.iss, scope.cid, customerSource, input.routeClass, scope.pid);
       const sourceStop = sourceKey === undefined ? undefined : this.#stops.get(sourceKey);
       const refused = customerSource === undefined ? undefined : this.#stopRefusal(scope, customerSource, input.routeClass, sourceStop);
-      if (refused !== undefined) return refused;
+      // A live source stop refuses, but a spending limit the call ALSO fails on is named first (`stopOrLimit`): the stop's words say no spending limit was reached, so they never hide one.
+      if (refusesNow(refused)) return refused;
       const failures: CapFailure[] = [];
       for (const target of items) {
         const row = this.#row(target, scope);
@@ -351,7 +361,7 @@ export class InMemoryMeter implements Meter {
         if (failed !== undefined) failures.push(failed);
       }
       // A permanent (spend) refusal takes precedence over a temporary hold on another item, and the tightest of them is named.
-      const blocked = binding(failures);
+      const blocked = stopOrLimit(refused, binding(failures));
       if (blocked !== undefined) return blocked;
       const marker = this.#inFlight.get(companyKey);
       // Expiry frees ONLY the concurrency marker. Open reservations and their rows stay.
