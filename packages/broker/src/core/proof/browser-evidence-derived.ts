@@ -27,14 +27,36 @@ function claimTexts(claims: readonly PlanClaim[], out: string[] = []): string[] 
   return out;
 }
 
-/** The pages the texts name, in the order they are named, each once: only a path a recipe may hold (`isBrowserEvidenceRoute`), never an API path or a folder a plan names files by, and at most the recipe's own cap. */
+// Issue 4 (owner 12-14): a path a requirement names as an HTTP call is not a page to take pictures of ("GET /health answers 200", "POST /orders returns 201", "/orders/1001 returns JSON"). Real HTTP-level checks are a later feature.
+/** An HTTP method right before the path ("GET /health"), or "a GET request to /health". */
+const METHOD_BEFORE = /(?:\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+|\b(?:GET|POST|PUT|PATCH|DELETE|get|post|put|patch|delete)\s+requests?\s+(?:to|on|for)\s+)$/u;
+/** A requirement about an HTTP answer: an endpoint, an API, JSON, a status code. */
+const API_WORDS = /\b(?:APIs?|JSON|REST|HTTP)\b|\bstatus(?:\s+code)?\s+[1-5]\d\d\b|\b(?:returns?|answers?|responds?|replies?)(?:\s+with)?(?:\s+(?:an?|the|status|HTTP|code))*\s+[1-5]\d\d\b/u;
+const API_WORDS_ANY_CASE = /\bend-?points?\b/iu;
+/** Words that make the path a page a person opens: "visit /settings", "open /settings", "the /settings page". They win over the claim's API words ("the /settings page shows the API key"). */
+const PAGE_BEFORE = /\b(?:visits?|visiting|opens?|opening|navigat(?:e|es|ing)\s+to|go(?:es)?\s+to|page|screen)\s+(?:the\s+)?$/iu;
+const PAGE_AFTER = /^\s+(?:page|screen|view|tab)\b/iu;
+
+/** Whether one named path is an HTTP call, not a page: a method before it, or (with no page word beside it) a clause of the requirement that talks about an endpoint, an API, JSON or a status code. */
+function namesAnApiCall(text: string, at: number, path: string): boolean {
+  const before = text.slice(Math.max(0, at - 60), at);
+  if (METHOD_BEFORE.test(before)) return true;
+  if (PAGE_BEFORE.test(before) || PAGE_AFTER.test(text.slice(at + path.length, at + path.length + 20))) return false;
+  // Only the clause the path is in: "the API at /api/export stays as it is" beside "the home page links to /pricing" never makes /pricing an API call.
+  const start = Math.max(...[";", ". ", "!", "?"].map((mark) => text.lastIndexOf(mark, at)));
+  const ends = [";", ". ", "!", "?"].map((mark) => text.indexOf(mark, at + path.length)).filter((index) => index >= 0);
+  const clause = text.slice(start < 0 ? 0 : start + 1, ends.length === 0 ? text.length : Math.min(...ends));
+  return API_WORDS.test(clause) || API_WORDS_ANY_CASE.test(clause);
+}
+
+/** The pages the texts name, in the order they are named, each once: only a path a recipe may hold (`isBrowserEvidenceRoute`), never an API path or a folder a plan names files by, never a path named as an HTTP call (`namesAnApiCall`), and at most the recipe's own cap. */
 export function pagePathsIn(texts: Iterable<string>): string[] {
   const seen = new Set<string>();
   for (const text of texts) {
     for (const match of text.matchAll(PATH_IN_TEXT)) {
       const path = match[0];
       const first = path.split("/")[1] ?? "";
-      if (!isBrowserEvidenceRoute(path) || NOT_A_PAGE.has(first.toLowerCase())) continue;
+      if (!isBrowserEvidenceRoute(path) || NOT_A_PAGE.has(first.toLowerCase()) || namesAnApiCall(text, match.index, path)) continue;
       seen.add(path);
       if (seen.size >= BROWSER_EVIDENCE_RECIPE_ROUTES_MAX) return [...seen];
     }

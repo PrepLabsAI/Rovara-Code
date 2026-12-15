@@ -32,7 +32,8 @@ import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRis
 import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
 import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRecords, recordsOfReport, type ProofReportSource, type TestRecord } from "./test-proof-reports.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
-import { decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
+import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
+import { controlBuiltNothingMatched, decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
 export const TEST_PROOF_CAP_MS = 10 * 60_000;
@@ -255,10 +256,10 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     const base = { checkId: `readiness:${index}`, label: labelOf(entryOf(index), commands[index]!) };
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await viewOf(views, index, ran, entry);
-    pending.push({ index, base, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it.
-  await addControl(pending, onOriginal, options.signal);
+  await addControl(pending, onOriginal, options.signal, (index) => runnerIdOf(commands[index]!, options.rootPath));
   await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor });
   const { perCheck, perTest } = readingsOf(runIndexes, pending, settledItems, options.signal.aborted);
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -360,7 +361,7 @@ interface ViewContext {
   headReports: ReadonlyMap<string, Extract<CommandRunReport, { state: "read" }>>;
 }
 interface TestsView { newTests: string[]; tests: SideTests }
-interface PendingCheck { index: number; base: { checkId: string; label: string }; facts: CheckFacts }
+interface PendingCheck { index: number; base: { checkId: string; label: string }; facts: CheckFacts; /** B's own output (the old code with the change's tests laid over it), for the control's "nothing matched" guard. */ baseOutput?: string }
 
 /** What one run on the original code says per test: from the runners' structured reports (the clean round), else from the report the command itself writes; undefined when neither names the change's tests. */
 async function viewOf(context: ViewContext, index: number, run: OriginalRun, entry: CheckEntry): Promise<TestsView | undefined> {
@@ -436,16 +437,50 @@ async function legacyView(report: ReportFile | undefined, old: ReadResult | unde
 const unlessUnsafe = (error: unknown): undefined => { if (isWorkspaceUnsafe(error)) throw error; return undefined; };
 
 /** C: the original code as it was, for the checks whose answer needs it. A run that could not be made leaves C unknown (the reading is then today's). */
-async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, signal: AbortSignal): Promise<void> {
+async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, signal: AbortSignal, runnerOf: (index: number) => Promise<RunnerId | undefined>): Promise<void> {
   const wanted = pending.filter((one) => needsControl(one.facts));
   if (wanted.length === 0 || signal.aborted) return;
   const run = await onOriginal(wanted.map((one) => one.index), () => []).catch(unlessUnsafe);
   if (run === undefined) return;
-  wanted.forEach((one, position) => {
+  for (const [position, one] of wanted.entries()) {
     const entry = run.entries[position];
+    if (entry === undefined) continue;
     const report = run.structured.get(one.index);
-    if (entry !== undefined) one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0 };
-  });
+    const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
+    const builtNothingMatched = await controlBuiltNothing(one, entry, ran > 0, runnerOf);
+    one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}) };
+  }
+}
+
+/** Whether the control (C) built on the old code with nothing matching the check's filter, and B did not say the same of itself (see addControl). */
+async function controlBuiltNothing(one: PendingCheck, entry: CheckEntry, controlRan: boolean, runnerOf: (index: number) => Promise<RunnerId | undefined>): Promise<boolean> {
+  // Issue 3 (owner option A): a filtered check whose filter named no test on the old code, in its runner's exact words and with no build or load error, built there (the new test was not there yet).
+  // Review 1214: never when B ITSELF (the old code WITH the change's tests laid over it) says the same "nothing matched": B then did not fail to load the new test, it never had it (a test file the overlay did not
+  // carry), so its failure says nothing about the change and must not read "needs the change to load".
+  const runner = entry.after === "failed" ? await runnerOf(one.index) : undefined;
+  const baseRan = one.facts.base.tests.kind === "read" && one.facts.base.tests.statuses.size > 0;
+  const baseNothingMatched = one.baseOutput !== undefined && controlBuiltNothingMatched(runner, { after: one.facts.base.after, exitCode: one.facts.base.exitCode, output: one.baseOutput }, baseRan);
+  return entry.after === "failed" && !baseNothingMatched && controlBuiltNothingMatched(runner, { after: entry.after, exitCode: entry.exitCode, output: entry.output }, controlRan);
+}
+
+const ALL_RUNNERS: readonly RunnerRow[] = [...new Map(STACK_ROWS.flatMap((row) => row.tests.runners).map((runner) => [runner.id, runner])).values()];
+
+/** The stack table's runner row a check's command runs (its own program, or a package script that is the runner), or undefined. A fault reading the folder's package.json is no runner (the control then stays unknown). */
+export async function runnerIdOf(command: ProjectCommand, rootPath: string): Promise<RunnerId | undefined> {
+  const side: SideFiles = {
+    async read(path) {
+      try {
+        const real = await realpath(resolve(rootPath, command.cwd, path));
+        const root = await realpath(rootPath);
+        if (real !== root && !real.startsWith(`${root}${sep}`)) return undefined;
+        const info = await stat(real);
+        return info.isFile() && info.size <= 1_048_576 ? await readFile(real, "utf8") : undefined;
+      } catch { return undefined; }
+    },
+  };
+  const like = { executable: command.executable, args: command.args, ...(command.env === undefined ? {} : { env: command.env }) };
+  for (const runner of ALL_RUNNERS) if (await runner.matches(like, side).catch(() => false)) return runner.id;
+  return undefined;
 }
 
 /** BH: the original source with the change's test and build files, for the checks whose answer is a load failure while a build file changed. A run that could not be made never credits. */

@@ -10,6 +10,8 @@
 //                          old code builds and its own tests pass, and only the change's non-test files make the new test load.
 //   old_code_does_not_build  as above but C's own report shows the old code's tests failing here, so B's failure says nothing about the change (couldn't check). A C that failed WITHOUT running a test (a command that names
 //                          the change's new test file, which the old code does not have; a suite with no test yet; a build that does not start) says nothing either way: the reading is then the older one, never a credit.
+//                          ISSUE 3 (owner option A, 12-14): the one exception is a C whose FILTERED command built and then found no test matching the filter, in the runner's exact words (`controlBuiltNothingMatched`): that is the old code
+//                          building with the new test not there yet, read as a C that passed. A compile or load error beside the sentence, a cut output, another exit code, a runner with no such words, or a B that says the same "nothing matched" (B never had the new test: no load failure) stays unknown.
 //   passed_on_old          the test ran in B and passed.
 // BUILD-FILE GUARD: when the change edited a build or dependency file (`isBuildFile`: the stack table's manifests, lockfiles and steering files, version pins, and the test runners' and compilers' own settings), a load failure in B could
 // be the test library the change added, not the feature. Then one more side, BH (base source + the change's test AND build files), decides: it fails to load too -> needs_change_to_load; it passes -> passed_on_old; the test runs and
@@ -20,7 +22,7 @@
 // disagrees with its exit code, that is the very bytes head wrote, or that is cut short is no report (the caller's `SideTests`); a failing test OUTSIDE the change's test files in B (a flake, or a stop at the first failure before the new
 // test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
 // files (no code file changed: B when no build file changed either, BH when one did) never credits, since its failure can only be a flake or the environment (`sourceChanged`).
-import { STACK_ROWS } from "@agentx/stacks";
+import { NO_TEST_MATCHED, STACK_ROWS, type RunnerId } from "@agentx/stacks";
 import type { CheckOutcome, TestProofReason, TestProofVerdict, TestResultStatus } from "@agentx/contracts";
 
 export interface Reading { verdict: TestProofVerdict; reason: TestProofReason }
@@ -57,8 +59,11 @@ export interface CheckFacts {
    * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
    */
   sourceChanged: boolean;
-  /** C, when it ran; `ranAndFailed`: its own report shows a test of the old code failing or erroring (C's failure is then the old suite's, not "nothing to run"). */
-  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean }) | undefined;
+  /**
+   * C, when it ran; `ranAndFailed`: its own report shows a test of the old code failing or erroring (C's failure is then the old suite's, not "nothing to run"). `builtNothingMatched` (issue 3, owner option A): C failed only because the
+   * check's filter named no test the old code has, in the runner's exact words and with no build or load error (`controlBuiltNothingMatched`): the old code built, and the new test did not exist there yet. It reads as a control that passed.
+   */
+  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean; builtNothingMatched?: boolean }) | undefined;
   /** BH, when it ran. */
   headBuild?: SideRun | undefined;
 }
@@ -104,7 +109,30 @@ export function needsControl(facts: CheckFacts): boolean {
 }
 
 type ControlState = "passed" | "failed" | "unknown";
-const controlOf = (facts: CheckFacts): ControlState => (facts.control === undefined ? "unknown" : facts.control.after === "passed" ? "passed" : failedWithExit(facts.control) && facts.control.ranAndFailed === true ? "failed" : "unknown");
+function controlOf(facts: CheckFacts): ControlState {
+  const control = facts.control;
+  if (control === undefined) return "unknown";
+  if (control.after === "passed") return "passed";
+  if (!failedWithExit(control)) return "unknown";
+  // A test of the old code that ran and failed always wins: the old suite is broken here, whatever else the output says.
+  if (control.ranAndFailed === true) return "failed";
+  return control.builtNothingMatched === true ? "passed" : "unknown";
+}
+
+/** A control output this long may have been cut at the front (only the tail of a check's output is kept): a build error before the runner's sentence could be gone, so it never reads as built. */
+export const NOTHING_MATCHED_OUTPUT_MAX = 60_000;
+
+/**
+ * Issue 3 (owner option A, 12-14): whether C, the unchanged code running the check's own FILTERED command, failed only because no test matched the filter: the runner is one with exact words for it (`NO_TEST_MATCHED`, the stack
+ * table), its exit code is exactly that case's, one of its sentences is in the output, none of its "did not build" words is, the output was not cut, and no report shows a test that ran. Anything else stays unknown, as before: a
+ * module that failed to compile never credits a new test.
+ */
+export function controlBuiltNothingMatched(runner: RunnerId | undefined, run: { after: CheckOutcome; exitCode: number | null | undefined; output: string }, testsRan: boolean): boolean {
+  const words = runner === undefined ? undefined : NO_TEST_MATCHED[runner];
+  if (words === undefined || testsRan || run.after !== "failed" || run.exitCode !== words.exitCode) return false;
+  if (Buffer.byteLength(run.output, "utf8") >= NOTHING_MATCHED_OUTPUT_MAX) return false;
+  return words.sentences.some((sentence) => sentence.test(run.output)) && !words.notBuilt.some((pattern) => pattern.test(run.output));
+}
 
 /** A reading from a side that holds exactly head's files (no change to the code; BH, or B when no build file changed either): its failure is not the change's, so a credit there is only "could not tell". */
 const sameAsHead = (value: Reading): Reading => (value.verdict === "proves_change" ? UNRECOGNIZED_ON_OLD : value);

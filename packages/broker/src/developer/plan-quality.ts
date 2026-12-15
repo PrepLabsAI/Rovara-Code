@@ -749,6 +749,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...sizeFindings(plan),
     ...provesTestsFindings(plan),
     ...implementationClaimFindings(plan),
+    ...structureClaimFindings(plan),
   ];
 }
 
@@ -778,6 +779,35 @@ function implementationClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
     for (const claimId of claimIds) if (notChangingReference(claimId) === undefined && namesCodeStructure(textOf(claimId))) flagged.add(claimId);
   }
   return flagged.size === 0 ? [] : [planQualityFinding({ code: "implementation-claim-test-linked", claimIds: [...flagged].slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/** Words that ask for a heading level, an exact order or a position in the markup: what a page check cannot assert and a test of the page cannot show the visual rule. */
+const HEADING_LEVEL = /\blevel[- ]?[1-6]\s+heading\b|\bheading\s+level\b|\bh[1-6]\s+(?:heading|element|tag)\b/iu;
+/** A position or an order on the page (spatial words only: "directly after sign-up" is time, never read here). */
+const MARKUP_POSITION = /\b(?:directly|immediately|right|just)\s+(?:above|below|under)\b|\bplaced\s+(?:between|before|after|above|below|under)\b|\bbetween\s+the\b|\bin\s+(?:this|that|exact|the\s+same|the\s+following)\s+order\b|\bexact\s+order\b/iu;
+/** A thing in the markup the position is about. */
+const MARKUP_NOUN = /\b(?:headings?|titles?|tables?|lists?|rows?|columns?|buttons?|links?|sections?|headers?|footers?|menus?|items?|labels?|fields?|forms?|cards?|panels?|images?|icons?|elements?|markup|html)\b/iu;
+
+/** Whether a requirement asks for a heading level, or an exact order or position of things in the markup (issue 8b(i)). */
+export function asksForMarkupStructure(text: string): boolean {
+  return HEADING_LEVEL.test(text) || (MARKUP_POSITION.test(text) && MARKUP_NOUN.test(text));
+}
+
+/**
+ * `structure-claim-test-linked` (issue 8b(i), owner 12-14): a claim that asks for a heading level, an exact order or a position (`asksForMarkupStructure`) is proved only by checks that run tests: no built-in file check proves it and no
+ * page check of its own does (a page check proves the visible part; 8a lets it stand in for the visual naming rule). The planner proves it with a file check that reads the markup instead. Not changing entries, and claims
+ * `implementation-claim-test-linked` already names (a file path), are left out.
+ */
+function structureClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const { textOf } = claimTextsOf(plan);
+  const checks = [...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])];
+  const testChecks = new Set(checks.filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args])).map((check) => check.id));
+  const fileChecks = new Set(checks.filter((check) => builtinFileCheckOf(check.command) !== undefined).map((check) => check.id));
+  const provedBy = (claimId: string, ids: ReadonlySet<string>): boolean => Object.entries(plan.checks?.proves ?? {}).some(([checkId, claimIds]) => ids.has(checkId) && claimIds.includes(claimId));
+  const pageProved = new Set((plan.pageChecks ?? []).flatMap((check) => check.proves));
+  const flagged = [...new Set(Object.values(plan.checks?.proves ?? {}).flat())].filter((claimId) => notChangingReference(claimId) === undefined && provedBy(claimId, testChecks) && !provedBy(claimId, fileChecks)
+    && !pageProved.has(claimId) && asksForMarkupStructure(textOf(claimId)) && !namesCodeStructure(textOf(claimId)));
+  return flagged.length === 0 ? [] : [planQualityFinding({ code: "structure-claim-test-linked", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /**

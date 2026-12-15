@@ -106,6 +106,12 @@ export interface TestRequirementClaim {
   predictionWrong?: boolean | undefined;
   /** The plan says no check can prove the requirement and a person judges it from before and after pictures (`noCheck` kind `appearance`), or only a page check of its own can prove it, and no check or test of the plan names it directly (`judgedOnlyFromPictures`, proof-table.ts). With no pictures, a visual test that does not name it reads "couldn't check: no pictures", not a fault of the test. */
   judgedFromPictures?: boolean | undefined;
+  /**
+   * Issue 8a (12-14): a page check the plan links to THIS requirement (its own `proves`, never a parent's or a child's) read Proven on Rovara's own run: a positive assertion that names the requirement failed on the unchanged code and
+   * passes now (`pageCheckProofOf` verdict `proven` / `failed_before_passes_now`). The page check looked at the screen for it, so the visual naming rule (T4, T5: "the test does not name it / is not about the change / only says what is
+   * absent") gives way for this requirement only. Nothing else does: the linked test must still fail before and pass now (T1 to T3), show no weakening, and pass its own review (T6).
+   */
+  pageProven?: boolean | undefined;
 }
 
 /**
@@ -449,8 +455,49 @@ export function testMatchesLink(testId: string, link: string): boolean {
   const at = id.indexOf("::");
   const file = at < 0 ? "" : id.slice(0, at);
   const name = at < 0 ? id : id.slice(at + 2);
-  if (wanted.includes("::")) return id === wanted || id.endsWith(`/${wanted}`);
+  if (wanted.includes("::")) return id === wanted || id.endsWith(`/${wanted}`) || sourceLinkMatches(file, name, wanted);
   return name === wanted || file === wanted || file.endsWith(`/${wanted}`);
+}
+
+/** The source files of the languages whose test ids name a class or package, not a file (JUnit's `demo/CalcTest`, Go's import path): a plan link may still name the file. */
+const CLASS_SOURCE = /\.(?:java|kt|groovy|scala)$/u;
+const GO_TEST_SOURCE = /(?:^|\/)[^/]+_test\.go$/u;
+const RUST_SOURCE = /\.rs$/u;
+/** The folder a JVM build keeps one language's sources in (`src/test/java`, `src/integrationTest/kotlin`): the package path starts right after it. */
+const CLASS_SOURCE_ROOT = /(?:^|\/)(?:java|kotlin|groovy|scala)$/u;
+
+/**
+ * Issue 2 (12-14): a `file::name` link that names the test's SOURCE file, for a test id that names its class or package instead. The names must be equal, and the link's file (without its extension) must END in the id's whole class
+ * path (`src/test/java/demo/CalcTest.java` and `demo/CalcTest`): a class of the same name in another package never matches. A one-word class path (no package) is matched only when the link names no folder either, so a link to
+ * `src/demo/CalcTest.java` never picks a default-package `CalcTest`. Go: the link's folder must end the id's import path (`pkg/calc_test.go` and `example.com/mod/pkg`); a link with no folder (the module's root package) never
+ * matches, since the module path is not known here. A match only lets a requirement see its own test's measurement: it still needs `proves_change` and a passed review.
+ */
+function sourceLinkMatches(idFile: string, idName: string, link: string): boolean {
+  const at = link.indexOf("::");
+  const linkFile = link.slice(0, at);
+  const linkName = link.slice(at + 2);
+  if (idFile === "" || linkName !== idName || idFile.includes("::")) return false;
+  if (GO_TEST_SOURCE.test(linkFile)) return goSourceMatches(idFile, linkFile);
+  if (CLASS_SOURCE.test(linkFile) || RUST_SOURCE.test(linkFile)) return classSourceMatches(idFile, linkFile);
+  return false;
+}
+
+/** Go: the link's folder must end the id's import path; a link with no folder never matches (see sourceLinkMatches). */
+function goSourceMatches(idFile: string, linkFile: string): boolean {
+  const folder = linkFile.includes("/") ? linkFile.slice(0, linkFile.lastIndexOf("/")) : "";
+  return folder !== "" && (idFile === folder || idFile.endsWith(`/${folder}`));
+}
+
+/** JVM and Rust: the id's class path ends the link's path, after nothing but a source root (see sourceLinkMatches). */
+function classSourceMatches(idFile: string, linkFile: string): boolean {
+  const bare = linkFile.replace(CLASS_SOURCE, "").replace(RUST_SOURCE, "");
+  // The id's class path ends the link's path (a package path: one word only when the link names no folder either), or the link's file names the class and the id ends in it (as a class-relative link does).
+  // Review 1214: what is left of the link's path before the class path must be a source root (`src/test/java`, `app/src/test/kotlin`), never more package folders: `src/test/java/com/acme/demo/CalcTest.java` is the class
+  // `com.acme.demo.CalcTest` and never matches `demo/CalcTest`, another package. A layout with another root does not match (Not proven, never a wrong test).
+  if (bare === idFile || (!bare.includes("/") && idFile.endsWith(`/${bare}`))) return true;
+  if (!idFile.includes("/") || !bare.endsWith(`/${idFile}`)) return false;
+  const root = bare.slice(0, bare.length - idFile.length - 1);
+  return RUST_SOURCE.test(linkFile) || CLASS_SOURCE_ROOT.test(root);
 }
 
 /**
@@ -541,6 +588,8 @@ function kindVerdict(claim: TestRequirementInput["claims"][number], input: TestR
   if (input.reviewPending === true) return undefined;
   if (claim.refusal === true) return refusalVerdict(input);
   if (!claim.visual) return undefined;
+  // Issue 8a: a proven page check of this very requirement already showed the screen change; only the visual naming rule gives way (the measurement above and the review below still decide).
+  if (claim.pageProven === true) return undefined;
   const visual = visualVerdict(claim, input);
   // A requirement a person judges from pictures, with no picture taken: a visual test that does not name it is not the finding, the missing pictures are. A test that passes the visual rule is read as before.
   return claim.judgedFromPictures === true && input.noPictures === true && visual?.result === "checked_not_proven" ? verdictOf("could_not_check", "no_pictures_to_judge") : visual;
