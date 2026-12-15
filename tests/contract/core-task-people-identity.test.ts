@@ -6,6 +6,7 @@ import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { agentXError, SLACK_OIDC_ISSUER, type DeveloperSignInMethod } from "@agentx/contracts";
+import { SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { createCoreTaskRuleRoutes } from "../../packages/broker/src/aws/core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "../../packages/broker/src/aws/developer-tasks.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
@@ -367,6 +368,87 @@ describe("People on a task made by real core start", () => {
     const proof = await checkTaskPersonIdentity(w.identity, w.task, w.developerId);
     expect(proof.identity.slackUserId).toBe("U0OWNER01");
     expect(proof.eligible).toBe(false);
+  });
+
+  // PROD SMOKE 12-14 D3: a Slack-linked sign-in that starts a web task on a project with no Slack channel link. The identity dependencies are the
+  // web-only ones (`identityDependenciesOrWebOnly`: no workspace to build the Slack parts from), so a `slack` identity's check throws the build's error.
+  const noSlackWorkspace = (w: Awaited<ReturnType<typeof world>>) => {
+    // What the route builds from: `workspaceForProject` throws SlackWorkspaceRefused (a plain Error, not an AgentXError) for a project with no Slack link.
+    const cause = new SlackWorkspaceRefused();
+    const refused = async (): Promise<never> => { throw cause; };
+    Object.assign(w.identity, { slackUnavailable: cause, slackNotLinked: true, slackTeamId: "", taskPersonProof: refused, projectChannelIds: refused, targetProjectAccess: refused });
+  };
+
+  it.each(["oidc", "github"] as const)("a Slack-linked %s owner of an unshared web task on a project with no Slack link is proved on the web proof, not refused", async method => {
+    const w = await world(method, true);
+    expect(w.task.slackUserId).toBe("U0OWNER01");
+    expect(w.task.share).toBeUndefined();
+    noSlackWorkspace(w);
+    const proof = await checkTaskPersonIdentity(w.identity, w.task, w.developerId);
+    expect(proof).toMatchObject({ eligible: true, channelMember: true, identity: { developerId: w.developerId, method } });
+    expect(proof.identity.slackUserId).toBeUndefined();
+    const view = await getTaskPeople(w.people, w.webCaller, w.task.taskId);
+    expect(view).toMatchObject({ canManage: true, people: [{ name: "Owner", role: "owner", effectiveRole: "owner", you: true, method }] });
+    expect(w.db.get(w.task.pk, "PEOPLE")).toMatchObject({ revision: 1, people: [{ developerId: w.developerId, role: "owner" }] });
+    // The same read through the route Cloud forwards to (GET /v1/dev/tasks/{id}/people).
+    const path = `/v1/dev/tasks/${w.task.taskId}/people`;
+    const routes = createCoreTaskRuleRoutes(() => w.people as unknown as DeveloperTaskRouteDependencies);
+    const answer = await routes.route({ request: { method: "GET", path, headers: {} }, path, person: { developerId: w.developerId, name: "Owner" }, companyId: w.h.deps.companyId, task: w.task as unknown as Record<string, unknown>, store: w.h.store, authorize: async () => { throw new Error("unused"); } });
+    expect(answer.statusCode).toBe(200);
+  });
+
+  it("the same owner still gets the web proof's own refusals: no grant, or no membership, is TASK_ACCESS_DENIED", async () => {
+    for (const lose of ["projectGrant", "companyMembership"] as const) {
+      const w = await world("oidc", true);
+      noSlackWorkspace(w);
+      w.identity[lose] = (lose === "projectGrant" ? async () => false : async () => undefined) as never;
+      await expect(getTaskPeople(w.people, w.webCaller, w.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+    }
+  });
+
+  it("with no Slack workspace the web proof still refuses a revoked sign-in, another company's member, and anyone who is not the creator", async () => {
+    const revoked = await world("oidc", true);
+    noSlackWorkspace(revoked);
+    revoked.record.revoked = true;
+    expect(await checkTaskPersonIdentity(revoked.identity, revoked.task, revoked.developerId)).toMatchObject({ eligible: false, channelMember: false });
+    await expect(getTaskPeople(revoked.people, revoked.webCaller, revoked.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+    const elsewhere = await world("oidc", true);
+    noSlackWorkspace(elsewhere);
+    elsewhere.identity.companyMembership = async () => ({ companyId: `${elsewhere.h.deps.companyId}-other` });
+    expect(await checkTaskPersonIdentity(elsewhere.identity, elsewhere.task, elsewhere.developerId)).toMatchObject({ eligible: false, channelMember: false });
+    await expect(getTaskPeople(elsewhere.people, elsewhere.webCaller, elsewhere.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+    const stranger = await world("oidc", true);
+    noSlackWorkspace(stranger);
+    const strangerId = ownerKeyForSubject("https://signin.example.test", "someone-else");
+    await expect(checkTaskPersonIdentity(stranger.identity, stranger.task, strangerId)).rejects.toMatchObject({ code: "PROJECT_ACCESS_DENIED" });
+    await expect(getTaskPeople(stranger.people, { ...stranger.webCaller, developerId: strangerId }, stranger.task.taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
+  });
+
+  it("an outage is not \"not linked\": with Slack unavailable for any other reason the Slack-linked owner stays `slack` and refuses, and nothing is registered", async () => {
+    const w = await world("oidc", true);
+    noSlackWorkspace(w);
+    delete w.identity.slackNotLinked;
+    await expect(checkTaskPersonIdentity(w.identity, w.task, w.developerId)).rejects.toMatchObject({ name: "SlackWorkspaceRefused" });
+    await expect(getTaskPeople(w.people, w.webCaller, w.task.taskId)).rejects.toBeDefined();
+    expect(w.db.find(row => row.pk === w.task.pk && /^(PEOPLE|PERSON#|PERSON_SUBJECT#)/u.test(String(row.sk)))).toEqual([]);
+  });
+
+  it("only a hosted task falls back: a Slack-linked creator of a non-hosted task keeps the Slack proof even when the project is not linked", async () => {
+    const w = await world("oidc", true);
+    noSlackWorkspace(w);
+    Object.assign(w.task, { provider: "oidc" });
+    w.db.set(w.task as unknown as Record<string, unknown>);
+    await expect(checkTaskPersonIdentity(w.identity, w.task, w.developerId)).rejects.toMatchObject({ name: "SlackWorkspaceRefused" });
+  });
+
+  it("a Slack-linked owner keeps the Slack proof when Slack is available, and on a task shared into a channel even when it is not", async () => {
+    const available = await world("oidc", true);
+    expect((await checkTaskPersonIdentity(available.identity, available.task, available.developerId)).identity.slackUserId).toBe("U0OWNER01");
+    const shared = await world("oidc", true);
+    noSlackWorkspace(shared);
+    Object.assign(shared.task, { share: { teamId: "T0TEAM001", channelId: "C0CHANNEL1", threadTs: "1700000000.000100" } });
+    shared.db.set(shared.task as unknown as Record<string, unknown>);
+    await expect(checkTaskPersonIdentity(shared.identity, shared.task, shared.developerId)).rejects.toMatchObject({ name: "SlackWorkspaceRefused" });
   });
 });
 

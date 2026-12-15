@@ -8,6 +8,13 @@ export class SlackWorkspaceRefused extends Error {
   constructor() { super("This Slack workspace is not available."); this.name = "SlackWorkspaceRefused"; }
 }
 
+/**
+ * A refusal that is a definite answer, never an outage: the task's company read cleanly and none of its Slack links names the project. Every
+ * caller that treats it as a SlackWorkspaceRefused still does (same class, name and message); only the task person proof tells it apart, to
+ * prove a Slack-linked creator on the web proof instead (PR #2198). Never thrown for a failed or partial read.
+ */
+export class SlackProjectNotLinked extends SlackWorkspaceRefused {}
+
 /** Team ids only: Enterprise Grid org tokens are not workspace credentials. */
 export function slackWorkspaceTeam(value: unknown): value is string {
   return typeof value === "string" && value.length <= 32 && value.startsWith("T") && SlackTeamIdSchema.safeParse(value).success;
