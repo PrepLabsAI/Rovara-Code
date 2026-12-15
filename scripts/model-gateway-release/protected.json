@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "Protected resources for Code's model gateway change-set gate (#1578). A change set that removes or replaces (True or Conditional) any listed resource or stateful type fails. Data-rewriting in-place property changes fail. Image-only gateway changes may touch only the five imageRows. The controlPlane part (State, Slack and turn-record tables, developer sign-in table and keys, secrets, buckets) is checked by the control plane release (scripts/release-protected-gate.ts) on the control plane, runtime and Slack orchestrator stacks; the stateful types apply to every part.",
+  "about": "Protected resources for Code's model gateway change-set gate (#1578). A change set that removes or replaces (True or Conditional) any listed resource or stateful type fails. Data-rewriting in-place property changes fail. Image-only gateway changes may touch only the five imageRows (the service only with Replacement False), plus the service's autoscaling target and policies as imageReevaluationRows: accepted only when every detail is a Dynamic re-evaluation of the listed property caused by a resource in the same change set that is not replaced (the service: an image row with Replacement False; the target: itself accepted the same way). A Static detail, another property or cause, or a replaced cause fails. The controlPlane part (State, Slack and turn-record tables, developer sign-in table and keys, secrets, buckets) is checked by the control plane release (scripts/release-protected-gate.ts) on the control plane, runtime and Slack orchestrator stacks; the stateful types apply to every part.",
   "parts": {
     "gateway": {
       "MeterFF56B2C9": "AWS::DynamoDB::GlobalTable",
@@ -72,9 +72,13 @@
   "imageRows": [
     { "resourceType": "AWS::ECS::TaskDefinition", "logicalIdPattern": "^ServeTask[0-9A-F]{8}$" },
     { "resourceType": "AWS::ECS::TaskDefinition", "logicalIdPattern": "^PriceFetchTask[0-9A-F]{8}$" },
-    { "resourceType": "AWS::ECS::Service", "logicalIdPattern": "^Service[0-9A-F]{8}$" },
+    { "resourceType": "AWS::ECS::Service", "logicalIdPattern": "^Service[0-9A-F]{8}$", "replacement": "False" },
     { "resourceType": "AWS::Events::Rule", "logicalIdPattern": "^PriceFetchSchedule[0-9A-F]{8}$" },
     { "resourceType": "AWS::IAM::Policy", "logicalIdPattern": "^PriceFetchTaskEventsRoleDefaultPolicy[0-9A-F]{8}$" }
+  ],
+  "imageReevaluationRows": [
+    { "resourceType": "AWS::ApplicationAutoScaling::ScalableTarget", "logicalIdPattern": "^ServiceTaskCountTarget[0-9A-F]{8}$", "properties": ["ResourceId"], "changeSource": "ResourceAttribute", "causePattern": "^(Service[0-9A-F]{8})\\.Name$" },
+    { "resourceType": "AWS::ApplicationAutoScaling::ScalingPolicy", "logicalIdPattern": "^ServiceTaskCountTarget(Cpu|Requests)[0-9A-F]{8}$", "properties": ["ScalingTargetId"], "changeSource": "ResourceReference", "causePattern": "^(ServiceTaskCountTarget[0-9A-F]{8})$" }
   ],
   "imageOnlyCodePaths": [
     "infra/lib/model-gateway*",
