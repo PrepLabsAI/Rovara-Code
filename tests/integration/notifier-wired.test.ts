@@ -86,7 +86,8 @@ describe("one change of a task: the thread and the Linear session each hear it o
     await notifier.notify(TASK);
     await w.move(NEEDS_PLAN);
     await notifier.notify(TASK);
-    const [ack, edit, loud] = w.chat.calls;
+    // The loud reply is sent first and the status line that points at it follows (a pointer never stands alone).
+    const [ack, loud, edit] = w.chat.calls;
     expect(ack!.id).not.toBe(edit!.id);
     const keyOf = (event: ChannelEvent): unknown => (event.data as { key?: string }).key;
     expect(keyOf(ack!)).toBe(keyOf(edit!));

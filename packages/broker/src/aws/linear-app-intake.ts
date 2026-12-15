@@ -168,7 +168,7 @@ function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick:
 
 /** What the doorbell's one ring came to (the log's words; a Linear session is told them). `sessionId` is the ticket's running task's session, when it has one. */
 type Skipped = { reason: string; why?: string | undefined };
-type Ring = { kind: "skipped"; reason: string; why?: string | undefined } | { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none"; why: NoneWhy };
+type Ring = { kind: "skipped"; reason: string; why?: string | undefined } | { kind: "started"; sessionId?: string | undefined; queued?: true } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none"; why: NoneWhy };
 /** Why a ring came to nothing: said to the session in its own words, never the generic "could not start" (ONE-PLAN 1210: "Could not start" always carries a reason and a next step). */
 type NoneWhy = "not_wired" | "refused" | "caused_by_rovara" | "invalid" | "waiting_full" | "unknown_outcome";
 const none = (why: NoneWhy): Ring => ({ kind: "none", why });
@@ -235,6 +235,7 @@ async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionI
 }
 
 export const AGENT_LOOKING = "Rovara is looking at this.";
+export const AGENT_QUEUED = "Rovara made a task for this issue. It waits in line for a place and starts by itself; its progress is told in the Rovara task thread on this issue.";
 export const AGENT_STARTED = "Rovara started a task for this issue. Follow it, and answer its questions, in the Rovara task thread on this issue.";
 export const AGENT_ALREADY = "Rovara already has a task for this issue. Follow it in the Rovara task thread on this issue.";
 export const AGENT_COULD_NOT = "Rovara could not start work from this request.";
@@ -295,11 +296,14 @@ export function skippedWords(reason: string, why: string | undefined): string {
   }
 }
 
+/** A started ticket's words: a task that waits in line says so, never "started". */
+const startedWords = (result: { queued?: true }): string => (result.queued === true ? AGENT_QUEUED : AGENT_STARTED);
+
 /** What to tell the session once the ring is over: a response ends the turn, an elicitation says the ticket is waiting for a person. */
 function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "response" | "elicitation"; body: string } {
   if (result.kind === "skipped") return { type: "response", body: skippedWords(result.reason, result.why) };
   const task = (sessionId: string | undefined): string | undefined => (sessionId === undefined ? undefined : links?.task(sessionId));
-  if (result.kind === "started") return { type: "response", body: withLink(AGENT_STARTED, AGENT_OPEN_TASK, task(result.sessionId)) };
+  if (result.kind === "started") return { type: "response", body: withLink(startedWords(result), AGENT_OPEN_TASK, task(result.sessionId)) };
   if (result.kind === "waiting") return { type: "elicitation", body: withLink(AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason], AGENT_LINK_ACCOUNT, result.reason === "unlinked" ? links?.account : undefined) };
   if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: withLink(AGENT_ALREADY, AGENT_OPEN_TASK, result.linked ? task(result.sessionId) : undefined) };
   return { type: "response", body: AGENT_NONE_WORDS[result.why] };
@@ -629,9 +633,12 @@ function actorOf(item: ProvenItem): IntakeActor {
   return actor === undefined ? { kind: "unknown" } : actor.account === undefined ? { kind: actor.kind } : { kind: actor.kind, account: actor.account };
 }
 
+/** A started ticket's ring: its session, and that its task waits in line when it does. */
+const startedRing = (outcome: { sessionId?: string | undefined; queued?: true }): Ring => ({ kind: "started", ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }), ...(outcome.queued === true ? { queued: true as const } : {}) });
+
 /** What the engine's answer comes to, for the log's and the session's words; a ticket whose task runs is given that task's session, so the session can be told where it is. */
 async function ringOf(ports: IntakePorts, item: ProvenItem, outcome: Awaited<ReturnType<typeof ingestIntake>>, orgId: OrgId, linked: boolean): Promise<Ring> {
-  if (outcome.outcome === "started") return { kind: "started", ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }) };
+  if (outcome.outcome === "started") return startedRing(outcome);
   if (outcome.outcome === "waiting") return { kind: "waiting", reason: outcome.reason };
   if (outcome.outcome === "skipped") return none(outcome.reason === "waiting_full" ? "waiting_full" : outcome.reason === "invalid" ? "invalid" : "caused_by_rovara");
   if (outcome.outcome !== "duplicate") return none("unknown_outcome");

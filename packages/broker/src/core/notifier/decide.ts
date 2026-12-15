@@ -39,7 +39,7 @@ export interface Seen {
 }
 
 export type Notice =
-  | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage }
+  | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage; /** On the status line that points at the loud reply below it: the whole message, said instead when that reply is refused for good (a pointer is never left to point at nothing). */ whole?: RenderedMessage }
   | { target: "linear"; mode: "activity"; why: "ack" | "change" | "heartbeat"; key: string; activity: LinearActivity }
   | { target: "web"; mode: "feed"; why: "loud" | "note"; key: string; line: ReturnType<typeof renderWebLine>; /** A note (not the task's status): what it is and the name it carries. */ note?: Pick<WebNote, "kind" | "by"> }
   /** A notice that is not about a task's view (`tellPeople`): the words are the drain's own, fixed by the kind. */
@@ -94,7 +94,7 @@ function slackNotices(input: DecideInput): Notice[] {
   if (!changed(prev, next)) return [];
   // BETA FIX 1: a change into Needs you, Done or Stopped edits the status message AND posts the reply that notifies. The same buttons and the same mention on both was one change said twice: the status line is edited without them, the reply carries them.
   const loud = entersLoud(prev, next);
-  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, loud ? { ...ctx, actionsBelow: true, mention: undefined } : ctx) };
+  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, loud ? { ...ctx, actionsBelow: true, mention: undefined } : ctx), ...(loud ? { whole: renderMessage(next, ctx) } : {}) };
   return loud ? [edit, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [edit];
 }
 

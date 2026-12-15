@@ -15,6 +15,14 @@ export function withStartFence<T>(items: StartFence, run: () => Promise<T>): Pro
   return startFences.run(items, run);
 }
 
+/**
+ * Runs `run` outside any caller's fence. A fence is the checks of ONE start, made for that call's own task: a start the call sets off for ANOTHER task (a queued task started from the line when this call's
+ * start frees or finds a place) must not carry it, or that task's transaction writes the caller's thread's guard row naming the wrong task, and the caller's own start then finds its thread taken.
+ */
+export function withoutStartFence<T>(run: () => Promise<T>): Promise<T> {
+  return startFences.exit(run);
+}
+
 /** The fence of the current call; empty outside `withStartFence`. A fence given as a function is asked with this start's own ids. */
 export function startFenceItems(input: StartExtrasInput): readonly TransactItem[] {
   const fence = startFences.getStore();
