@@ -2,6 +2,7 @@
 // key. Same token (TC-1, task purpose), same price resolver, same money core as the agent route, but its own meter, its own
 // caps (the project's product caps, clamped by the company ceiling) and settled to the project: the token's person and
 // payer never pay for product calls.
+import { CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
 import { validCaps, type Caps, type CapsScope, type CapsSource } from "./caps.js";
 import type { ModelLimitsSource } from "./guard.js";
 import type { Meter, MeterItem } from "./meter.js";
@@ -178,7 +179,7 @@ export function productLimitKind(body: Uint8Array | undefined): "overloaded" | "
   return "rate_limit";
 }
 /** Eval stage calls' prefix: every item reads as the stage's own held budget being used up. */
-const STAGE_PREFIX: Readonly<Record<MeterItem, string>> = { task: EVAL_STAGE_SPENT, person: EVAL_STAGE_SPENT, project: EVAL_STAGE_SPENT, company: EVAL_STAGE_SPENT, upkeep: EVAL_STAGE_SPENT, allowance: EVAL_STAGE_SPENT };
+const STAGE_PREFIX: Readonly<Record<MeterItem, string>> = { task: EVAL_STAGE_SPENT, person: EVAL_STAGE_SPENT, project: EVAL_STAGE_SPENT, company: EVAL_STAGE_SPENT, upkeep: EVAL_STAGE_SPENT, allowance: EVAL_STAGE_SPENT, customer_source: CUSTOMER_SOURCE_STOP_MESSAGE };
 /** A stage call reserves nothing on the real meter; these caps only satisfy the core's shape check. */
 const STAGE_CAPS: Caps = Object.freeze({ task: 0, projectMonth: 0 });
 export const PRODUCT_PREFIX: Readonly<Record<MeterItem, string>> = {
@@ -186,6 +187,8 @@ export const PRODUCT_PREFIX: Readonly<Record<MeterItem, string>> = {
   project: "Product AI budget has been exceeded! Project=project", company: "Product AI budget has been exceeded! Team=company", upkeep: "Product AI budget has been exceeded! Upkeep=project",
   // A product call is never billed as Rovara AI (no bill line), so it never carries the allowance row; the words are here only because every row has some.
   allowance: "Product AI budget has been exceeded! Allowance=company",
+  // GATEWAY-LIMIT-1215: a stop on the project's own provider account, not a budget.
+  customer_source: CUSTOMER_SOURCE_STOP_MESSAGE,
 };
 const unavailable: RouteRefusal = { ok: false, status: 503, code: "unavailable", message: "model access unavailable" };
 const unavailableGuard = { ok: false as const, status: 503, code: "unavailable", message: "model access unavailable" };

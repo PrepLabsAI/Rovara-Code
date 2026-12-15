@@ -568,3 +568,40 @@ describe("answers on a source it cannot serve", () => {
     await nothingSent(g);
   });
 });
+
+// GATEWAY-LIMIT-1215: a Slack answer on the company's own Bedrock is its own class of call. Its hold slots on, and its stop latches, the project's `answers` row,
+// never the `agent` row every task of the project reads; a stop of its own pauses answers in their own words, not as the company's monthly limit.
+describe("GATEWAY-LIMIT-1215: answers on own Bedrock are their own source-stop class", () => {
+  const overage = async (g: World, routeClass: "answers" | "agent") => {
+    const h = await g.meter.reserve({ scope, caps: { ...caps, combinedCompanyMonth: caps.companyMonth }, estimateMicros: 2019, customerSource: "bedrock_byo", routeClass });
+    if (!h.ok) throw new Error("hold refused");
+    const at = new Date(now).toISOString();
+    const receipt = { ...g.receipts[0]!, taskId: scope.tid, callId: h.reservation.id, originalReservationMicros: { state: "available" as const, value: 2019 }, amountMicros: { state: "available" as const, value: 60_000 }, providerCostMicros: { state: "available" as const, value: 60_000 }, status: "final" as const, reason: "reported_cost" as const, revision: 1, occurredAt: at, recordedAt: at };
+    await g.meter.settleV2({ reservationId: h.reservation.id, receipt });
+  };
+  it("an answers call holds as class answers: its slot is on the answers row and the agent row is never written", async () => {
+    const g = await world();
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    expect(await g.agentMeter.sourceStop(claims.iss, cid, "bedrock_byo", "answers", claims.pid)).toMatchObject({ routeClass: "answers", stopped: false, slots: 0 });
+    expect(await g.agentMeter.sourceStop(claims.iss, cid, "bedrock_byo", "agent", claims.pid)).toBeUndefined();
+  });
+  it("an answers stop pauses answers in their own words (source_stopped), and the project's agent tasks still run", async () => {
+    const g = await world();
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    await overage(g, "answers");
+    const paused = await g.send({}, ANSWERS_PATHS[0], false);
+    expectPaused(paused, "source_stopped");
+    expect(paused.status).toBe(422);
+    expect(ANSWERS_PAUSE_MESSAGES.source_stopped).not.toMatch(/monthly|limit is used up/iu);
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "source_stop_refused", iss: claims.iss, cid, pid: claims.pid, routeClass: "answers", stopClass: "answers", overageMicros: 60_000 - 2019 }));
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "refused", code: "answers_paused", cap: "customer_source", route: "answers" }));
+    // The agent route of the same project on the same own Bedrock is not stopped by it.
+    expect((await call(g.deps, requestBody, mint())).status).toBe(200);
+  });
+  it("a live agent stop of the project still pauses its answers (as strict as before)", async () => {
+    const g = await world();
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    await overage(g, "agent");
+    expectPaused(await g.send({}, ANSWERS_PATHS[0], false), "source_stopped");
+  });
+});

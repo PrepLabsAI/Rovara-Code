@@ -1,4 +1,4 @@
-import { openRouterRowParts, sourceSlotsFull, sourceSlotsUsed, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
+import { firstLiveStop, openRouterRowParts, sideRouteClass, sourceSlotsFull, sourceSlotsUsed, stopRefusalOf, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop, type SourceStopRefusal } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -25,7 +25,11 @@ export interface MeterScope { iss: string; cid: string; pid: string; tid: string
  * `allowance` (AI-ALLOWANCE 1214): the company's ONE-TIME Rovara AI allowance row (`Caps.rovaraAllowance`): no month in its key, never reset. An ADDITIONAL row of a call billed to the company by Rovara of a company with an
  * allowance, so it can only tighten. It is always the agent meter's row, also for a combined meter's hold (learning, answers), so every Rovara AI call of the company draws down one row.
  */
-export type MeterItem = "task" | "person" | "project" | "company" | "upkeep" | "allowance";
+/**
+ * `customer_source` (GATEWAY-LIMIT-1215): never a row. It names a refusal by a project's stop on the company's OWN provider account (source-stop.ts): a bill went
+ * over its hold, so the gateway paused that source for the project's class of route. It is not a spending limit and is never worded as the company's month.
+ */
+export type MeterItem = "task" | "person" | "project" | "company" | "upkeep" | "allowance" | "customer_source";
 /** The allowance row's key parts after the company (no month: a one-time total). */
 export const ALLOWANCE_ROW_PARTS = ["allowance", "rovara_ai"] as const;
 /** The two counter rows of a call that names its step (`ReserveInput.step`): the company's month by AI source and by step. They carry no cap, are not rows of `read`, and never refuse a call. */
@@ -44,7 +48,7 @@ export interface MeterRow { item: MeterItem | SplitItem; company: string; spentM
 export interface Reservation { readonly id: string; readonly appliedMaxOutputTokens?: number }
 /** Which row stopped a call and by how much: the row, and its cap minus what it would hold with this call (negative when it fails). */
 export interface CapLimit { item: MeterItem; headroomMicros: number; /** The row's settled spend and its cap: what a spend-first refusal says it went over by. */ spentMicros: number; capMicros: number }
-export type ReserveResult = { ok: true; reservation: Reservation } | { ok: false; reason: "cap" | "overrun"; item: MeterItem; held: boolean; /** W-STOP: the row with the least headroom (a cap refusal). */ limit?: CapLimit } | { ok: false; reason: "busy"; overrunInFlight?: true };
+export type ReserveResult = { ok: true; reservation: Reservation } | { ok: false; reason: "cap" | "overrun"; item: MeterItem; held: boolean; /** W-STOP: the row with the least headroom (a cap refusal). */ limit?: CapLimit; /** `customer_source` only: the stop that refused (its log line and words). */ stop?: SourceStopRefusal } | { ok: false; reason: "busy"; overrunInFlight?: true };
 
 export interface ReserveInput {
   /** Up to CUSTOMER_SOURCE_SLOTS calls in flight per company/source/route class/project, with a human-cleared stop per route class. */
@@ -265,7 +269,7 @@ export class InMemoryMeter implements Meter {
     const mine = this.#stops.get(this.#sourceKey(input.iss, input.cid, input.source, input.routeClass, input.pid)), key = this.#sourceKey(input.iss, input.cid, input.source, input.routeClass);
     if (mine?.stopped !== true || mine.stopId !== input.expectedStopId || this.#stops.get(key)?.stopped === true) return false;
     // The stop itself, not the project's slot or its clear history.
-    const copy: SourceStop = { source: mine.source, ...(mine.routeClass === undefined ? {} : { routeClass: mine.routeClass }), stopped: true, ...(mine.stopId === undefined ? {} : { stopId: mine.stopId }), ...(mine.stoppedAt === undefined ? {} : { stoppedAt: mine.stoppedAt }), ...(mine.callId === undefined ? {} : { callId: mine.callId }), ...(mine.costMicros === undefined ? {} : { costMicros: mine.costMicros }), ...(mine.heldMicros === undefined ? {} : { heldMicros: mine.heldMicros }), promotedFrom: input.pid };
+    const copy: SourceStop = { source: mine.source, ...(mine.routeClass === undefined ? {} : { routeClass: mine.routeClass }), stopped: true, ...(mine.stopId === undefined ? {} : { stopId: mine.stopId }), ...(mine.stoppedAt === undefined ? {} : { stoppedAt: mine.stoppedAt }), ...(mine.callId === undefined ? {} : { callId: mine.callId }), ...(mine.costMicros === undefined ? {} : { costMicros: mine.costMicros }), ...(mine.heldMicros === undefined ? {} : { heldMicros: mine.heldMicros }), ...(mine.cause === undefined ? {} : { cause: mine.cause }), promotedFrom: input.pid };
     this.#stops.set(key, { ...this.#stops.get(key), ...copy }); return true;
   }
   #latch(receipt: ChargeReceiptV1 | undefined, routeClass?: RouteClass, noWriteRoute = false, owner?: string): void { const pid = routeClass === undefined ? undefined : owner; const stop = stoppedBy(receipt, this.now(), routeClass, noWriteRoute, pid); if (stop !== undefined) { const key = this.#sourceKey(receipt!.issuer, receipt!.companyId, stop.source, routeClass, pid); this.#stops.set(key, { ...this.#stops.get(key), ...stop }); } }
@@ -300,7 +304,10 @@ export class InMemoryMeter implements Meter {
   /** The project's own row (`mine`), then the company-wide rows of the versions before (read-only: a stop there still stops every project, a slot there is still taken). */
   #stopRefusal(scope: MeterScope, source: CustomerSource, routeClass: RouteClass | undefined, mine: SourceStop | undefined): ReserveResult | undefined {
     const legacy = this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source)), legacyClass = this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source, routeClass));
-    if (legacy?.stopped === true || legacyClass?.stopped === true || mine?.stopped === true) return { ok: false, reason: "overrun", item: "company", held: false };
+    // A side call (answers, learning) is also refused by the project's agent stop and the old company-wide agent row (GATEWAY-LIMIT-1215: never looser than before, when it was class `agent`).
+    const agent = sideRouteClass(routeClass) ? [this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source, "agent", scope.pid)), this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source, "agent"))] : [];
+    const stop = firstLiveStop([mine, ...agent, legacyClass, legacy], this.now());
+    if (stop !== undefined) return { ok: false, reason: "overrun", item: "customer_source", held: false, stop: stopRefusalOf(stop) };
     return sourceSlotsFull(legacy) || sourceSlotsFull(mine) ? { ok: false, reason: "busy", overrunInFlight: true } : undefined;
   }
   async reserve(input: ReserveInput): Promise<ReserveResult> {

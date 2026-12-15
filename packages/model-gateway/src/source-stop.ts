@@ -1,13 +1,19 @@
 import type { ChargeReceiptV1 } from "./charge-receipt.js";
 import { chargeValue } from "./charge-receipt.js";
-import { customerSourceOverage } from "./charge-settlement.js";
+import { customerSourceOverage, overageBeyondTolerance } from "./charge-settlement.js";
 import { COMPANY, PROJECT, record, whole } from "./model-gateway-token.js";
 export type CustomerSource = "bedrock_byo" | "openrouter";
 export const validCustomerSource = (source: unknown): source is CustomerSource => source === "bedrock_byo" || source === "openrouter";
-export type RouteClass = "product" | "agent";
+/**
+ * The class of route a call came in on. GATEWAY-LIMIT-1215: the company-key side calls (`answers`, `learning`) have their own class, so an overage on one of
+ * them stops only that class of the project, never its agent tasks (they were class `agent` before, and one Slack answer stopped every task of the project).
+ */
+export type RouteClass = "product" | "agent" | "answers" | "learning";
 /** `legacy` explicitly selects the pre-migration, class-less stop for operator clear only. */
 export type ClearRouteClass = RouteClass | "legacy";
-export const validRouteClass = (value: unknown): value is RouteClass => value === "product" || value === "agent";
+export const validRouteClass = (value: unknown): value is RouteClass => value === "product" || value === "agent" || value === "answers" || value === "learning";
+/** The side-call classes. They are also refused by a live stop of the project's agent class (and the old company-wide agent row): stricter, never looser. */
+export const sideRouteClass = (value: RouteClass | undefined): value is "answers" | "learning" => value === "answers" || value === "learning";
 /**
  * The tuple of the sticky-overrun sentinel row an OpenRouter hold adds (a reserved key of the spend-row kind "task"). Both classes carry the project
  * (AI-STORES V3-1): one project's sticky stop never stops another's. A PRODUCT-class source is the project's own (PRODUCT-AI S4: every project's source
@@ -16,7 +22,7 @@ export const validRouteClass = (value: unknown): value is RouteClass => value ==
  * gateways wrote is only READ (`legacyAgentRowParts`), never written.
  */
 export const openRouterRowParts = (routeClass: RouteClass | undefined, pid: string, sourceId: string): string[] =>
-  routeClass === "product" ? ["task", "", "openrouter", sourceId, pid] : routeClass === "agent" ? ["task", "", "openrouter", sourceId, pid, "agent"] : ["task", "", "openrouter", sourceId];
+  routeClass === "product" ? ["task", "", "openrouter", sourceId, pid] : routeClass !== undefined ? ["task", "", "openrouter", sourceId, pid, routeClass] : ["task", "", "openrouter", sourceId];
 /** The company-wide agent sentinel row of the versions before per-project stops: honoured (fails closed) until an operator clears it. */
 export const legacyAgentRowParts = (sourceId: string): string[] => ["task", "", "openrouter", sourceId];
 /**
@@ -35,10 +41,43 @@ export const sourceSlotsUsed = (row: SourceStop | undefined): boolean => row !==
  * the versions before: they are read (a stop there still stops every project) and cleared or written by the operator CLI only, never by a gateway call.
  */
 export const sourceStopKey = (source: CustomerSource, routeClass?: RouteClass, pid?: string): string => `SOURCESTOP#${source}${routeClass === undefined ? "" : `#${routeClass}`}${pid === undefined ? "" : `#${pid}`}`;
+/** Why a stop latched (GATEWAY-LIMIT-1215; rows written before have none): a bill over its hold beyond the tolerance, or OpenRouter cache writes on a route admitted with no write price. */
+export type SourceStopCause = "overage" | "unexpected_write";
 export interface SourceStop {
   routeClass?: RouteClass; pid?: string; source: CustomerSource; stopped: boolean; stopId?: string; stoppedAt?: number; callId?: string; costMicros?: number; heldMicros?: number; inFlight?: string; slots?: number; promotedFrom?: string;
-  clearedBy?: string; clearedAt?: number; clearReason?: string;
+  cause?: SourceStopCause; clearedBy?: string; clearedAt?: number; clearReason?: string;
 }
+/**
+ * GATEWAY-LIMIT-1215 (recovery without the operator CLI): a stop lasts this long after it latched, then the source is used again. If the holds are still wrong,
+ * the next call over its hold beyond the tolerance latches a new stop at once, so at most the project's in-flight calls (CUSTOMER_SOURCE_SLOTS per class) can run
+ * over in each window. An operator can still clear it sooner (`runOperatorClear`). There is no owner or admin action in the web app yet.
+ */
+export const SOURCE_STOP_EXPIRES_MS = 24 * 60 * 60 * 1000;
+/**
+ * GATEWAY-LIMIT-1215: the words of a refusal by a source stop (`error.limit` "customer_source"). Never the company's monthly limit: no spending limit was reached, the company's own
+ * provider account billed more than Rovara reserved for one call.
+ */
+export const CUSTOMER_SOURCE_STOP_MESSAGE = "Your company's own AI account billed more than Rovara reserved for a call, so Rovara paused this project's use of that account for up to 24 hours. No spending limit was reached.";
+/**
+ * Why a row that reads `stopped` no longer refuses (nothing is written; the row keeps what it says until a new stop or a clear replaces it):
+ * - `tolerated`: an own-Bedrock row whose own figures show a bill within the tolerance of its hold (a stop the versions before latched on any overage, like
+ *   beta's 95-micro row). Own Bedrock latches for nothing but an overage. OpenRouter has no tolerance (charge-settlement.ts), so its rows are never read this way.
+ * - `expired`: `SOURCE_STOP_EXPIRES_MS` have passed since it latched.
+ * A row with no figures or no time stays live: unknown is never read as clear.
+ */
+export function dormantStop(row: SourceStop | undefined, now: number): "tolerated" | "expired" | undefined {
+  if (row?.stopped !== true) return undefined;
+  if (row.source === "bedrock_byo" && row.cause !== "unexpected_write" && whole(row.costMicros) && whole(row.heldMicros) && !overageBeyondTolerance(row.costMicros, row.heldMicros)) return "tolerated";
+  if (whole(row.stoppedAt) && now - row.stoppedAt >= SOURCE_STOP_EXPIRES_MS) return "expired";
+  return undefined;
+}
+/** True while a row refuses calls: stopped, and neither tolerated nor expired (`dormantStop`). */
+export const liveStop = (row: SourceStop | undefined, now: number): boolean => row?.stopped === true && dormantStop(row, now) === undefined;
+/** What a refusal by a stop carries for the refusal's log line and words (no secret: ids and amounts only). */
+export interface SourceStopRefusal { source: CustomerSource; routeClass?: RouteClass; pid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number }
+export const stopRefusalOf = (row: SourceStop): SourceStopRefusal => ({ source: row.source, ...(row.routeClass === undefined ? {} : { routeClass: row.routeClass }), ...(row.pid === undefined ? {} : { pid: row.pid }), ...(row.stopId === undefined ? {} : { stopId: row.stopId }), ...(row.stoppedAt === undefined ? {} : { stoppedAt: row.stoppedAt }), ...(row.costMicros === undefined ? {} : { costMicros: row.costMicros }), ...(row.heldMicros === undefined ? {} : { heldMicros: row.heldMicros }) });
+/** The first live stop of the rows a call reads (its own project row first), or undefined. */
+export const firstLiveStop = (rows: ReadonlyArray<SourceStop | undefined>, now: number): SourceStop | undefined => rows.find(row => liveStop(row, now));
 /** `pid` names a project row; without it the old company-wide row of the class (or `legacy`) is cleared. */
 export interface ClearSourceStop { iss: string; cid: string; source: CustomerSource; routeClass: ClearRouteClass; pid?: string; expectedStopId: string; actor: string; reason: string }
 export function validClear(input: ClearSourceStop): boolean {
@@ -58,13 +97,14 @@ export function stoppedBy(r: ChargeReceiptV1 | undefined, now: number, routeClas
   // below the hold. Reuse the durable overrun stop, so the route is refused afterwards. A priced-write route (no basis) keeps latching only on an overrun.
   const u = r === undefined ? undefined : chargeValue(r.usage);
   const unexpectedWrite = source === "openrouter" && r !== undefined && r.status !== "final" && noWriteRoute && u !== undefined && u.cacheWrite5m + u.cacheWrite1h + u.cacheWriteUnknown > 0;
-  if (source === undefined || (!customerSourceOverage(r) && !unexpectedWrite)) return undefined;
-  return { ...(routeClass === undefined ? {} : { routeClass }), ...(pid === undefined ? {} : { pid }), source, stopped: true, stopId: `${r!.callId}:${r!.revision}`, stoppedAt: now, callId: r!.callId, costMicros: chargeValue(r!.amountMicros)!, heldMicros: chargeValue(r!.originalReservationMicros)! };
+  const overage = customerSourceOverage(r);
+  if (source === undefined || (!overage && !unexpectedWrite)) return undefined;
+  return { ...(routeClass === undefined ? {} : { routeClass }), ...(pid === undefined ? {} : { pid }), source, stopped: true, stopId: `${r!.callId}:${r!.revision}`, stoppedAt: now, callId: r!.callId, costMicros: chargeValue(r!.amountMicros)!, heldMicros: chargeValue(r!.originalReservationMicros)!, cause: overage ? "overage" : "unexpected_write" };
 }
 /** A malformed source row fails closed; no month or TTL belongs on this record. */
 export function readSourceStop(value: unknown, source: CustomerSource, routeClass?: RouteClass, pid?: string): SourceStop | undefined {
   if (value === undefined) return undefined;
   const v = record(value);
-  if (v === undefined || v.source !== source || v.routeClass !== routeClass || v.pid !== pid || typeof v.stopped !== "boolean" || (v.inFlight !== undefined && typeof v.inFlight !== "string") || (v.slots !== undefined && !whole(v.slots)) || (v.promotedFrom !== undefined && typeof v.promotedFrom !== "string") || (v.stopped && (typeof v.stopId !== "string" || !whole(v.stoppedAt)))) throw new Error("source stop unavailable");
+  if (v === undefined || v.source !== source || v.routeClass !== routeClass || v.pid !== pid || typeof v.stopped !== "boolean" || (v.inFlight !== undefined && typeof v.inFlight !== "string") || (v.slots !== undefined && !whole(v.slots)) || (v.promotedFrom !== undefined && typeof v.promotedFrom !== "string") || (v.cause !== undefined && v.cause !== "overage" && v.cause !== "unexpected_write") || (v.stopped && (typeof v.stopId !== "string" || !whole(v.stoppedAt)))) throw new Error("source stop unavailable");
   return v as unknown as SourceStop;
 }

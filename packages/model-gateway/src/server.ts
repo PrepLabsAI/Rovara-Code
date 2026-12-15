@@ -1,3 +1,5 @@
+import { CUSTOMER_SOURCE_STOP_MESSAGE, type SourceStopRefusal } from "./source-stop.js";
+import { customerSourceOverage, sourceStopTolerance } from "./charge-settlement.js";
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_PAUSED, type RovaraAllowanceReader } from "./rovara-ai-stop.js";
 import { taskFiguresOf } from "./limits.js";
@@ -75,7 +77,8 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { /** `..._within_tolerance` (GATEWAY-LIMIT-1215): an own-Bedrock bill over its hold by no more than the tolerance; it latches no stop and is not counted by the settle-failure alarm. */ event: "customer_source_over_reservation" | "customer_source_over_reservation_within_tolerance"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number; /** GATEWAY-LIMIT-1215 */ iss?: string; pid?: string; routeClass?: "product" | "agent" | "answers" | "learning"; stopId?: string; toleranceMicros?: number; latched?: boolean }
+  | { event: "source_stop_refused"; iss: string; cid: string; pid: string; source: "bedrock_byo" | "openrouter"; routeClass: "product" | "agent" | "answers" | "learning"; stopClass: "product" | "agent" | "answers" | "learning" | "legacy"; stopPid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number; overageMicros?: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -318,7 +321,7 @@ export const OVERRUN_BUSY_RETRY_SECONDS = 2;
 export const OVERRUN_BUSY_HEADER = "x-rovara-overrun-busy";
 export const ENDED_TASK_POLL_MS = 1000;
 const JSON_HEADERS = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
-const PREFIX: Record<MeterItem, string> = { task: "Budget has been exceeded! Key=task", person: "ExceededBudget: User=person", project: "Budget has been exceeded! Project=project", company: "Budget has been exceeded! Team=company", upkeep: "Budget has been exceeded! Upkeep=project", allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE };
+const PREFIX: Record<MeterItem, string> = { task: "Budget has been exceeded! Key=task", person: "ExceededBudget: User=person", project: "Budget has been exceeded! Project=project", company: "Budget has been exceeded! Team=company", upkeep: "Budget has been exceeded! Upkeep=project", allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE, customer_source: CUSTOMER_SOURCE_STOP_MESSAGE };
 export const PRODUCT_ROUTE_PREFIX = "/v1/product/";
 /** DEC 254zzz41: a review call whose own worst-case cost is above the grant's ceiling. Before any hold; fixed words. */
 export const REVIEWER_CEILING_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 422, code: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" });
@@ -935,7 +938,20 @@ function fitOf(route: GatewayRoute, paid: ChargeSource | undefined): Fit {
 /** A customer-paid call whose bill passed its own hold (own Bedrock, OpenRouter at a listed price): something unexpected, logged with the figures (and the source stop latches in the meter). */
 function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route: GatewayRoute, receipt: ChargeReceiptV1, company: string, observed: number, held: number): void {
   if (receipt.billing !== "external_provider" || (route.payer !== "bedrock_byo" && route.provider !== "openrouter") || observed <= held) return;
-  log({ event: "customer_source_over_reservation", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held });
+  // GATEWAY-LIMIT-1215: who and where (issuer, project, class), the stop id it would latch under, and whether it is beyond the tolerance (the meter latches exactly then, from the same receipt).
+  const stopHeld = chargeValue(receipt.originalReservationMicros) ?? held;
+  const latched = customerSourceOverage(receipt);
+  log({ event: latched ? "customer_source_over_reservation" : "customer_source_over_reservation_within_tolerance", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held,
+    iss: receipt.issuer, pid: receipt.project, routeClass: routeClassOf(route), stopId: `${receipt.callId}:${receipt.revision}`, ...(route.payer === "bedrock_byo" ? { toleranceMicros: sourceStopTolerance(stopHeld) } : {}), latched });
+}
+/** The meter's class of a route (GATEWAY-LIMIT-1215): product, the side-call purposes, else agent. */
+const routeClassOf = (route: GatewayRoute): "product" | "agent" | "answers" | "learning" => route.product ? "product" : route.purpose ?? "agent";
+/** GATEWAY-LIMIT-1215: the line a refusal by a source stop writes: the call's issuer, company and project, and the stop that refused (its row, id, time and figures). Ids and amounts only. */
+function logSourceStopRefused(log: (event: GatewayLogEvent) => void, route: GatewayRoute, scope: MeterScope, source: "bedrock_byo" | "openrouter" | undefined, stop: SourceStopRefusal | undefined): void {
+  if (source === undefined) return;
+  log({ event: "source_stop_refused", iss: scope.iss, cid: scope.cid, pid: scope.pid, source, routeClass: routeClassOf(route), stopClass: stop?.routeClass ?? "legacy", ...(stop?.pid === undefined ? {} : { stopPid: stop.pid }),
+    ...(stop?.stopId === undefined ? {} : { stopId: stop.stopId }), ...(stop?.stoppedAt === undefined ? {} : { stoppedAt: stop.stoppedAt }), ...(stop?.costMicros === undefined ? {} : { costMicros: stop.costMicros }), ...(stop?.heldMicros === undefined ? {} : { heldMicros: stop.heldMicros }),
+    ...(stop?.costMicros === undefined || stop.heldMicros === undefined ? {} : { overageMicros: stop.costMicros - stop.heldMicros }) });
 }
 /** LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key; the product routes (the app-test limit) do not. */
 /** An own-key agent call (not a product route, not a review) holds its input at the size-based count (`estimateInputTokens`). */
@@ -1334,7 +1350,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       ...(fit === "spend-first" ? { fit } : {}),
       // LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key (the app-test limit of the product routes stays checked after).
       ...taskHold(route),
-      routeClass: route.product ? "product" : "agent",
+      // GATEWAY-LIMIT-1215: answers and learning calls are their own class, so a stop one of them latches never stops the project's agent tasks.
+      routeClass: routeClassOf(route),
       ...stepOf(route, claims.stp),
       // GATEWAY-RUN-CHARGES-ROUTE: every hold of a task call is findable by its run, so the run's charges are read whole or not at all.
       run: { operationId: claims.op },
@@ -1350,6 +1367,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         // (refused because every one of the company's own source's CUSTOMER_SOURCE_SLOTS slots is held by a call in flight) has no cause.
         log({ event: "overrun_busy", company: claims.cid, ...(!overrunCapable ? {} : { cause: price.estimated ? "price_estimated" : !guarded.inputBounded ? "input_unbounded" : "prompt_cache" }) });
       }
+      if (reserved.reason !== "busy" && reserved.item === "customer_source") logSourceStopRefused(log, route, scope, route.payer === "bedrock_byo" ? "bedrock_byo" : route.provider === "openrouter" ? "openrouter" : reserved.stop?.source, reserved.stop);
       if (answer.reason !== undefined) refusedReason = answer.reason;
       refusedCap = answer.cap;
       await respond(answer.status, answer.code, answer.message, answer.headers, answer.limit, answer.after, answer.figures);

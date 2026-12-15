@@ -79,7 +79,7 @@ describe("a FAILED OpenRouter stream", () => {
     expect(held).toBeLessThan(1_000_000);
     expect(receipt).toMatchObject({ status: "estimated", reason: "derived_rate", billing: "external_provider", billableMicros: { state: "available", value: 0 }, amountMicros: { state: "available", value: 1_000_000 }, providerCostMicros: { value: 1_000_000 } });
     expect(w.logs).toContainEqual({ event: "openrouter_over_reservation", costMicros: 1_000_000, holdMicros: held, sourceId: "src_router", failed: true });
-    expect(w.logs).toContainEqual({ event: "customer_source_over_reservation", source: "openrouter", company: claims.cid, costMicros: 1_000_000, heldMicros: held, overageMicros: 1_000_000 - held });
+    expect(w.logs).toContainEqual(expect.objectContaining({ event: "customer_source_over_reservation", source: "openrouter", company: claims.cid, costMicros: 1_000_000, heldMicros: held, overageMicros: 1_000_000 - held, latched: true }));
   });
   // REVIEW-OPUS: a cost read before the answer ended is a partial figure: the broken stream keeps the hold, never that partial cost.
   const early = (cost: number) => data({ id: "c1", object: "chat.completion.chunk", choices: [], usage: wireUsage(cost) });
