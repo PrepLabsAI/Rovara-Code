@@ -169,24 +169,39 @@ const refusedLoud = (outcome: string, notice: Notice): boolean => outcome === "r
 /** A pointer's whole message, for a reply that is not in the thread; any other notice as it is. */
 const saidWhole = (notice: Notice): Notice => (notice.target === "slack" && notice.whole !== undefined ? { ...notice, message: notice.whole } : notice);
 
-/** Sends one place's notices in order. A refusal that will not pass is settled and the rest still go; a fault that may pass stops the run, counted, with the `Seen` left as it was. */
-async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notices: readonly Notice[]): Promise<{ sent: number; failed: boolean }> {
+/**
+ * Sends one place's notices in order. A refusal that will not pass is settled and the rest still go; a fault that may pass stops the run, counted, with the `Seen` left as it was.
+ * `held`: the loud reply was taken by another run, which sends it and then the pointer to it: this run sends neither, and writes nothing as told (a pointer sent here would stand in the thread with the reply not yet there, or never, when the
+ * other run's send fails: beta 2026-12-15, "Stopped: see the message below." seconds after the start and the real message minutes later).
+ */
+async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notices: readonly Notice[]): Promise<{ sent: number; failed: boolean; held?: true }> {
   let sent = 0;
   // Whether the loud reply a pointer points at is in the thread (sent now, or taken by another run that sends it). A reply refused for good is not: the status line then says the whole message itself.
   let replyInThread = true;
+  let held = false;
   for (const notice of pointerLast(notices)) {
-    // A loud post (the reply that notifies) is said once per task, place and state: a run that finds another already took it says nothing, and one whose send fails gives it back so the retry can send it.
-    const claimed = isLoudPost(notice) && ports.seen.claim !== undefined;
-    if (claimed && !(await takeLoud(ports, view, binding, notice))) continue;
+    const gate = await gateNotice(ports, view, binding, notice, held);
+    held = gate.held;
+    if (!gate.go) continue;
     const outcome = await sendOne(ports, view, binding, sink, replyInThread ? notice : saidWhole(notice));
     if (outcome === "failed") {
-      if (claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
+      if (gate.claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
       return { sent, failed: true };
     }
     replyInThread = replyInThread && !refusedLoud(outcome, notice);
     sent += outcome === "sent" ? 1 : 0;
   }
-  return { sent, failed: false };
+  return held ? { sent, failed: false, held: true } : { sent, failed: false };
+}
+
+/**
+ * Whether this run sends a notice. A loud post (the reply that notifies) is said once per task, place and state: a run that finds another already took it says nothing (`held`), and one whose send fails gives it back so the retry can
+ * send it (`claimed`). The pointer of a reply that is not this run's to send is the owner's to send, after that reply.
+ */
+async function gateNotice(ports: NotifierPorts, view: TaskView, binding: Binding, notice: Notice, held: boolean): Promise<{ go: boolean; held: boolean; claimed: boolean }> {
+  const claimed = isLoudPost(notice) && ports.seen.claim !== undefined;
+  if (claimed && !(await takeLoud(ports, view, binding, notice))) return { go: false, held: true, claimed };
+  return { go: !(held && isPointer(notice)), held, claimed };
 }
 
 /** Writes what a place was told: after a notice, and for a person on the web at every new version too (they are told only of a move INTO Needs you, Done or Stopped, so what they were last in is what the next move is judged against). */
@@ -197,13 +212,16 @@ async function keepSeen(ports: NotifierPorts, view: TaskView, binding: Binding, 
 }
 
 /** Sends the notices a place is owed for `view`, then writes what it was told. Fails (counted) at the first send that fails, with the `Seen` left as it was. */
-async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, sink: Sink, prev: Seen | undefined, said: Said): Promise<{ sent: number; failed: boolean; seen?: Seen }> {
+async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, sink: Sink, prev: Seen | undefined, said: Said): Promise<{ sent: number; failed: boolean; seen?: Seen; held?: true }> {
   const view = webViewOf(task, binding);
   const decided = await decideWithHost(ports, view, binding, prev, said);
   if (decided === undefined) return { sent: 0, failed: true };
   const { notices, ctx } = decided;
   const done = await sendNotices(ports, view, binding, sink, notices);
   if (done.failed) return done;
+  // The run that holds the reply writes what the place was told, once it has sent it; this one leaves the `Seen` as it was, so a reply that fails there is owed again and sent.
+  // It stays owed (`held`), so the notices pass comes back: a holder that died before its send leaves a claim that goes stale (NOTICE_CLAIM_STALE_MS), and the next run then takes it and sends the reply and the pointer.
+  if (done.held === true) return { sent: done.sent, failed: false, held: true };
   // A chat's Seen written before overrides were kept has none: it is rewritten once with the overrides that exist now, as told (see `overrideNotices`), even when nothing else is owed.
   const baseline = styleOf(binding) === "slack" && prev !== undefined && prev.overrides === undefined;
   const seen = await keepSeen(ports, view, binding, prev, ctx, notices.length > 0 || baseline);
@@ -215,12 +233,13 @@ async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, 
  * of the older `Seen` is refused). So after its sends a run reads the view again; when the task moved meanwhile it tells the place what changed since the view IT sent (not since the stored `Seen`, which the newer run may have written),
  * which puts the newest words back last. A notice repeated this way has the same stable id as the newer run's, so a sink that drops repeats drops it.
  */
-async function deliverBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<Pick<NotifyResult, "sent" | "failed">> {
+async function deliverBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<Pick<NotifyResult, "sent" | "failed"> & { held?: true }> {
   const sink = ports.sinks[styleOf(binding)];
   if (sink === undefined) return { sent: 0, failed: 0 };
   const first = await sendOwed(ports, view, binding, sink, await ports.seen.read(view.id, binding), said);
   let sent = first.sent;
   if (first.failed) return { sent, failed: 1 };
+  if (first.held === true) return { sent, failed: 0, held: true };
   let lastSeen = first.seen ?? seenOf(view, ports.now());
   // A ticket does not need it: its root is edited under a lease and compared by its words, so a late older edit cannot leave stale text. A person's notice is not an edit in place either.
   for (let round = 0; round < FOLLOW_UPS && sent > 0 && binding.kind !== "ticket" && binding.kind !== "web"; round += 1) {
@@ -229,6 +248,7 @@ async function deliverBinding(ports: NotifierPorts, view: TaskView, binding: Bin
     const next = await sendOwed(ports, latest, binding, sink, lastSeen, said);
     sent += next.sent;
     if (next.failed) return { sent, failed: 1 };
+    if (next.held === true) return { sent, failed: 0, held: true };
     if (next.sent === 0) break;
     lastSeen = next.seen ?? seenOf(latest, ports.now());
   }
@@ -246,7 +266,8 @@ async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Bind
   const done = await deliverBinding(ports, view, binding, said);
   if (done.failed === 0) {
     if (retry !== undefined) await ports.seen.writeRetry?.(view.id, binding, undefined);
-    return { ...done, owed: 0, dropped: 0 };
+    // A reply another run holds is still owed here (no failure, no backoff): the notices pass asks again until the holder has told the place, or its claim went stale and a later run sends it.
+    return { sent: done.sent, failed: 0, owed: done.held === true ? 1 : 0, dropped: 0 };
   }
   const attempts = (same ? retry.attempts : 0) + 1;
   if (ports.seen.writeRetry === undefined) return { ...done, owed: 1, dropped: 0 };

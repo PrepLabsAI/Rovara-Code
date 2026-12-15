@@ -8,7 +8,7 @@ import { ROVARA_PROOF_UNREAD, rovaraProofOf } from "@agentx/contracts";
 import { proofCountAwaitsFileList, proofSummaryOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
 import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import type { MergeTask } from "../core/merge/seams.js";
-import { mergeHostHoldOf, mergeNoCiOf, pullRequestReadyOf } from "../core/task-view/index.js";
+import { growthOwedFor, mergeHostHoldOf, mergeNoCiOf, pullRequestReadyOf } from "../core/task-view/index.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 
@@ -40,7 +40,9 @@ export function createProofStandingSource(flow: TaskFlowDeps): NonNullable<Summa
       const noCi = (await mergeNoCiOf(flow.store, flow.companyId, task)).noCi === true;
       const hostHold = (await mergeHostHoldOf(flow.store, flow.companyId, task)) !== undefined;
       // The card's own live reading of the pull requests (`readyToMerge`: open, not a draft, CI, reviews approved or not asked, no conflict, Rovara's head), never the "was once marked ready" stamp (`readyAt`): anything but a clear yes is not ready.
-      const notReady = (await pullRequestReadyOf(flow.store, flow.companyId, task)) !== true;
+      // A change that grew and still owes the higher level's reviews on this head (`growthOwedFor`: the card says "running the standard checks", Merge refuses) is not ready either: the Check is green only where the card says Ready
+      // (beta 2026-12-15 E2E-1215b: `readyAt` and the pull requests' own reading ignore those reviews, so a proven head could turn the Check green while the card still held it).
+      const notReady = (await pullRequestReadyOf(flow.store, flow.companyId, task)) !== true || (await growthOwedFor(flow.store, flow.companyId, task)) !== undefined;
       return rovaraProofOf(proof, { noCi, hostHold, notReady });
     } catch {
       return ROVARA_PROOF_UNREAD;

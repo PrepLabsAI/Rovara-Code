@@ -484,7 +484,7 @@
     "packages/broker/src/rovara-code/critique-lines.ts": 11,
     "packages/broker/src/services/callbacks.ts": 107,
     "packages/broker/src/services/candidate-export.ts": 4,
-    "packages/broker/src/services/merge-tracking.ts": 59,
+    "packages/broker/src/services/merge-tracking.ts": 44,
     "packages/broker/src/team-record/capture.ts": 20,
     "packages/broker/src/team-record/record.ts": 1,
     "packages/cli/src/admin/authorize.ts": 22,

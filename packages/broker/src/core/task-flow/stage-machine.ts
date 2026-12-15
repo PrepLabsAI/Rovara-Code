@@ -11,7 +11,7 @@ import { workspaceKeys, locateWorkspace } from "./workspace-location.js";
 import { createHash } from "node:crypto";
 import {
   AgentXError,
-  agentXError,
+  agentXError, limitStopOf,
   type Stop, type TypedStop,
   WORKFLOW_BLOCK_REASONS,
   WorkflowSnapshotSchema,
@@ -74,7 +74,7 @@ import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import type { PlanCritique } from "@agentx/contracts";
 import { planCriticBlock } from "../../rovara-code/critic.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
-import { GATEWAY_REFUSALS, planUnreadableStop, workflowStepStop } from "./step-stops.js";
+import { GATEWAY_REFUSALS, limitStopOfWords, planUnreadableStop, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
@@ -860,10 +860,10 @@ async function delegatePostPrepareEnd(deps: TaskFlowDeps, task: TaskRecord, oper
 }
 
 /**
- * The stop a failed planning or reading step pauses with: the task's own limit (the "Keep going?" card), or AI-ALLOWANCE 1214's used-up Rovara AI allowance, whose own words and stop are kept so every surface says the
- * allowance is used up and links to where the company's own key is connected. Any other end has none.
+ * The stop a failed planning or reading step pauses with: the task's own limit (the "Keep going?" card), or a spending limit of the company's (its month, the project's, a person's, the install's day, upkeep's; `limitStopOf`), or the used-up
+ * Rovara AI allowance (AI-ALLOWANCE 1214): each keeps its own words and stop, so every surface says which limit it was and what raises it (beta 2026-12-15: they read "Something failed on Rovara's side"). Any other end has none.
  */
-const pauseStopOf = (stop: Stop | undefined): Stop | undefined => keepGoingStopOf(stop) ?? (stop?.limit === "rovara_allowance" ? { limit: "rovara_allowance" } : undefined);
+const pauseStopOf = (stop: Stop | undefined): Stop | undefined => keepGoingStopOf(stop) ?? (limitStopOf(stop) === undefined ? undefined : stop);
 
 async function handleWorkflowStepFailure(
   deps: TaskFlowDeps,
@@ -878,7 +878,7 @@ async function handleWorkflowStepFailure(
   const reapproval = isReapprovalStop(ended.error);
   const detail = ended.error === undefined ? "" : `: ${customerErrorWords(ended.error)}`;
   // A run that hit the task's limit waits on the "Keep going?" card: its words name the card, and the stop is typed so the task view can tell.
-  const keepGoing = reapproval ? undefined : pauseStopOf(ended.stop);
+  const keepGoing = reapproval ? undefined : pauseStopOf(ended.stop ?? limitStopOfWords(ended.error));
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);

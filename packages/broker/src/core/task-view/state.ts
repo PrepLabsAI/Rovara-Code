@@ -27,6 +27,8 @@ export interface StandingFacts {
   failedPrepare: boolean;
   /** The failed preparation never got a machine in time (the dispatch gave up, or it waited its whole time in the machine line): the status says so and does not blame the repository. */
   noMachine?: boolean | undefined;
+  /** The spending limit that refused the failed preparation (the company's day cap refuses a machine start): the stop says that limit, never that the repository could not be prepared. */
+  prepareLimit?: string | undefined;
   /** A decision waits: a plan to approve, questions to answer, findings, a feedback card, a stopped step a person may retry. Read from the stored task (`needsPersonOf`). */
   needsPerson: boolean;
   /** Who the decision waits on when the reader is not that person. Absent: the task owner. */

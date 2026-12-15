@@ -40,13 +40,13 @@ import {
   type JsonValue,
   type Queue,
   type ReceivedMessage,
-  type StandingInstructionsPayload,
+  type StandingInstructionsPayload, type Stop,
   type WorkerInvocation,
   type WorkflowDependencyInvocation,
 } from "@agentx/contracts";
 import { serialWorkerCanResume } from "../work-breakdown/parallel-parts.js";
 import { CallbackCapabilities, type CallbackAction } from "../../callbacks.js";
-import { admit, releaseAdmission } from "./admission.js";
+import { admissionStopOf, admit, releaseAdmission } from "./admission.js";
 import { runWatchItem } from "./run-watch-rows.js";
 import { beforeMachine, savedEnvBuildFields } from "./saved-env-lease-step.js";
 import type { DispatchMessage } from "./accept.js";
@@ -292,8 +292,8 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   const retryOrRequeue = async (error: MachineError, started: string | undefined, workspace: WorkspaceRecord): Promise<Outcome> =>
     started === undefined && error.shortage !== undefined && deps.capacity !== undefined ? queueAfterShortage(deps, queue, message, operation, workspace, delivery, error.shortage) : retryLater();
   /** Ends the operation, and acks only if it is now ended: an operation left held with its message gone would hold the workspace for ever. */
-  const endAndAck = async (status: "FAILED" | "INTERRUPTED", error: string): Promise<Outcome> => {
-    if (!(await endOperation(deps, operation, status, error))) return retryLater();
+  const endAndAck = async (status: "FAILED" | "INTERRUPTED", error: string, stop?: Stop): Promise<Outcome> => {
+    if (!(await endOperation(deps, operation, status, error, stop))) return retryLater();
     // A slot this run was granted and never used goes back with it (the reconcile would find it later; this is the quick way).
     await releaseSlot(deps, operation.workspaceId, { onlyGranted: true, operationId: operation.id }).catch(() => false);
     await queue.ack(message.receiptHandle);
@@ -338,7 +338,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   // A machine that does not exist yet is new spend: ask admission once for it (each machine of the workspace has its own key), before it starts.
   if (workspace.machine === undefined) {
     const admitted = await admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
-    if ("refusal" in admitted) return endAndAck("FAILED", admitted.refusal.message.replace(`${admitted.refusal.code}: `, ""));
+    if ("refusal" in admitted) return endAndAck("FAILED", admitted.refusal.message.replace(`${admitted.refusal.code}: `, ""), admissionStopOf(admitted.refusal));
     reservationId = admitted.reservationId;
   }
 
@@ -352,7 +352,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
       const replacement = await admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
       if ("refusal" in replacement) {
         await deps.machines.terminate(handle.machineId);
-        return endAndAck("FAILED", replacement.refusal.message.replace(`${replacement.refusal.code}: `, ""));
+        return endAndAck("FAILED", replacement.refusal.message.replace(`${replacement.refusal.code}: `, ""), admissionStopOf(replacement.refusal));
       }
       reservationId = replacement.reservationId;
       // The machine it replaces is gone, and so is the allowance held for it.
@@ -875,9 +875,9 @@ async function claimDispatch(deps: TaskFlowDeps, operation: OperationRecord, mac
 }
 
 /** Ends an operation the worker will never answer, through the same path a worker's result takes. True when it is ended afterwards. */
-async function endOperation(deps: TaskFlowDeps, operation: OperationRecord, status: "FAILED" | "INTERRUPTED", error: string): Promise<boolean> {
+async function endOperation(deps: TaskFlowDeps, operation: OperationRecord, status: "FAILED" | "INTERRUPTED", error: string, stop?: Stop): Promise<boolean> {
   try {
-    await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status, error });
+    await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status, error, ...(stop === undefined ? {} : { stop }) });
   } catch (cause) {
     if (!(cause instanceof AgentXError)) throw cause;
     log(deps, { event: "task_flow.end_operation_refused", code: cause.code });

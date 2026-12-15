@@ -9,7 +9,7 @@
 import {
   CI_SETTLING_WORDS, PLAN_CARD_WORDS, PULL_REQUEST_CHECKING_WORDS, PULL_REQUEST_OPEN_LABEL, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
+  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_STATES, limitStopOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
 import { failedCheckNameOf, typedBlockStopOf } from "./blocked-why.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";
@@ -209,17 +209,31 @@ const causeOf = (status: TaskStatus, blockReason: string | undefined): string =>
 /** The planned gates a blocked step can be: the reviewers' findings, and a grown change's reviews that found problems. Everything else blocked is a stop. */
 const blockedIsGate = (facts: StandingFacts): boolean => facts.reviewBlock === "findings" || facts.growthOwed?.state === "needs_you" || atOwnLimit(facts);
 
-/** AI-ALLOWANCE 1214: a step paused at the company's used-up Rovara AI allowance is the company's AI setup to change (connect its own key): a link to where that is done, and the step's own Continue beside it (`retryBeside`). */
-const allowanceStopOf = (workflow: Parameters<typeof workflowStopOf>[0]): TypedStop | undefined => (workflowStopOf(workflow)?.limit === "rovara_allowance" ? stopWordsOf("AI_NOT_SET_UP", { reason: ROVARA_ALLOWANCE_REASON }) : undefined);
-/** The stop the engine typed where the block happened, or the allowance stop a paused step carries; none for a lost run or a project admin's ask (those have their own codes). */
+/**
+ * A step stopped at a spending limit (`workflow.stop`) is that limit's own stop, never a Rovara error (beta 2026-12-15: the company's limit read "Something failed on Rovara's side" with a Retry that fails again): the company's month, the project's,
+ * a person's, the install's day and upkeep's limit say which limit and how it is raised, with the link to Spending limits; a step paused at the company's used-up Rovara AI allowance (AI-ALLOWANCE 1214) is the company's AI setup to change (connect its
+ * own key). The step's own Continue sits beside the link (`retryBeside`).
+ */
+const limitStopFor = (workflow: Parameters<typeof workflowStopOf>[0]): TypedStop | undefined => limitStopOf(workflowStopOf(workflow));
+/** The stop the engine typed where the block happened, or the spending-limit stop a paused step carries; none for a lost run or a project admin's ask (those have their own codes). The limit comes first: it is read only while the block is that limit's own words, so it is exact. */
 const knownStopOf = (facts: StandingFacts, workflow: Parameters<typeof workflowStopOf>[0] & Parameters<typeof typedBlockStopOf>[0]): TypedStop | undefined =>
-  (facts.runLost === true || facts.askedRole === "project_admin" ? undefined : typedBlockStopOf(workflow) ?? allowanceStopOf(workflow));
-/** The label of the step's own retry kept beside an admin's fix link: a model stop only the company can fix (a rejected key, a model not offered, a used-up quota) says "Try again"; a used-up Rovara AI allowance says "Continue". */
-const retryBeside = (typed: TypedStop): string | undefined => (typed.code === "MODEL_UNAVAILABLE" ? "Try again" : typed.code === "AI_NOT_SET_UP" && typed.params["reason"] === ROVARA_ALLOWANCE_REASON ? "Continue" : undefined);
+  (facts.runLost === true || facts.askedRole === "project_admin" ? undefined : limitStopFor(workflow) ?? typedBlockStopOf(workflow));
+const isSpendLimitStop = (typed: TypedStop): boolean => typed.code === "COMPANY_LIMIT_REACHED" && SPEND_LIMIT_STATES.some((limit) => limit === typed.params["state"]);
+/** The label of the step's own retry kept beside an admin's fix link: a model stop only the company can fix (a rejected key, a model not offered, a used-up quota) says "Try again"; a used-up Rovara AI allowance or a spending limit says "Continue". */
+const retryBeside = (typed: TypedStop): string | undefined => {
+  if (typed.code === "MODEL_UNAVAILABLE") return "Try again";
+  return isSpendLimitStop(typed) || (typed.code === "AI_NOT_SET_UP" && typed.params["reason"] === ROVARA_ALLOWANCE_REASON) ? "Continue" : undefined;
+};
+
+/** The stop of a failed preparation: a spending limit that refused it (the company's day cap refuses a machine start) is that limit's stop, not a repository that could not be prepared. */
+function failedPrepareStopOf(facts: StandingFacts, state: TaskState): StopDraft {
+  const limit = facts.prepareLimit === undefined ? undefined : limitStopOf({ limit: facts.prepareLimit });
+  return limit === undefined ? { code: "INSTALL_FAILED", cause: causeOf(state.status, undefined), moves: "STOP_INSTALL" } : { code: limit.code, cause: clip(sentence(limit.cause), VIEW_STOP_CAUSE_MAX), moves: "STOP", typed: limit };
+}
 
 function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   if (state.pill === "merged" || state.pill === "closed" || facts.queued !== undefined) return undefined;
-  if (facts.failedPrepare) return { code: "INSTALL_FAILED", cause: causeOf(state.status, undefined), moves: "STOP_INSTALL" };
+  if (facts.failedPrepare) return failedPrepareStopOf(facts, state);
   if (state.status.state === "failed") return { code: "PLATFORM_ERROR", cause: causeOf(state.status, undefined), moves: "STOP" };
   const workflow = facts.workflow;
   if (state.pill !== "decision" || workflow?.state !== "BLOCKED" || blockedIsGate(facts)) return undefined;

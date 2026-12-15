@@ -1,4 +1,4 @@
-import { TASK_BUDGET_EXCEEDED_PREFIX, RateQuoteV1Schema, RunPriceSchema, agentXError, runPriceWithBaseBand, safeRefusalWords } from "@agentx/contracts";
+import { COMPANY_DAY_CAP_PREFIX, TASK_BUDGET_EXCEEDED_PREFIX, RateQuoteV1Schema, RunPriceSchema, agentXError, runPriceWithBaseBand, safeRefusalWords } from "@agentx/contracts";
 import { ModelBudgetExhaustedError, ModelNotAllowedError, type ModelBudgetScope, type TaskCallLimit } from "@agentx/model-runtime";
 import { X509Certificate } from "node:crypto";
 import type { ModelAccess } from "../model-access.js";
@@ -66,7 +66,7 @@ const BUDGET_CODE_SCOPES: ReadonlyMap<string, ModelBudgetScope> = new Map([
 ]);
 
 /**
- * A 402 from the control plane is a spent budget (ruling R37): ORG_BUDGET_EXCEEDED is the organisation's, PROJECT_BUDGET_EXCEEDED the project's,
+ * A 402 from the control plane is a spent budget (ruling R37): ORG_BUDGET_EXCEEDED is the organisation's month (its day, by its message: the company's day limit), PROJECT_BUDGET_EXCEEDED the project's,
  * AGENT_BUDGET_EXCEEDED the agent's, CHAIN_BUDGET_EXCEEDED the chain's and TEST_ALLOWANCE_USED the member's testing allowance; BUDGET_EXCEEDED is the task's own when its message says so
  * (ruling R35) and the member's otherwise. An agent with no budget (AGENT_BUDGET_REQUIRED, a 409) is the agent's too. Only the code and the first words of
  * the message are read; nothing of the body is kept.
@@ -76,6 +76,8 @@ function budgetScopeOf(status: number, body: RefusalBody | undefined): ModelBudg
   const { code, message } = body?.error ?? {};
   if (typeof code !== "string") return undefined;
   if (status === 409) return code === "AGENT_BUDGET_REQUIRED" ? "agent" : code === "CHAIN_BUDGET_REQUIRED" ? "chain" : undefined;
+  // The company's DAY limit comes back as ORG_BUDGET_EXCEEDED too (admission's `company_day_cap`): it has its own words (beta 2026-12-15: it was worded as the monthly limit).
+  if (code === "ORG_BUDGET_EXCEEDED" && typeof message === "string" && message.startsWith(COMPANY_DAY_CAP_PREFIX)) return "company_day";
   if (code !== "BUDGET_EXCEEDED") return BUDGET_CODE_SCOPES.get(code);
   return typeof message === "string" && message.startsWith(TASK_BUDGET_EXCEEDED_PREFIX) ? "task" : "member";
 }
