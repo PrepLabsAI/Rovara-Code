@@ -17,6 +17,8 @@ function world(over: { appFails?: boolean; probes?: number[]; shot?: Uint8Array;
   const runners: LookAtPageInput["runners"] = {
     kind: "sandbox",
     async runProjectCommand(command, signal) {
+      // The run reads the app's package.json first, for a seed step the repository declares (none here): a read, never the app.
+      if (command.executable === "cat") return { exitCode: 0, timedOut: false, stdout: "{}", stderr: "" };
       if (command.executable === "node") { const exit = over.probes?.[probeIndex] ?? 0; probeIndex += 1; log.push(`probe(${String(exit)})`); return { exitCode: exit, timedOut: false, stdout: "", stderr: "" }; }
       log.push(`app:${command.executable} ${command.args.join(" ")} PORT=${command.env?.["PORT"] ?? ""} cwd=${command.cwd}`);
       if (over.appFails === true) return { exitCode: 1, timedOut: false, stdout: "", stderr: "" };

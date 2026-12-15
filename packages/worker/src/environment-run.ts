@@ -102,6 +102,8 @@ export interface SessionRow {
   noAutomatedTests?: { looked: string[] };
   /** N3: the start the run saw answer 2xx on the clean copy (only on a verified row). */
   app?: AppStartFact;
+  /** Why the app was not started when the repository's declared seed step failed (only on a verified row). */
+  appFailure?: string;
   /** PR-5: the tool versions the run's commands used for the repository's top folder, by tool (`{ node: "24" }`); only tools the repository's files name. */
   toolchain?: Record<string, string>;
   /** GET READY LOCAL AWS: what the repository's test services did (only a repository whose test check ran against them, or whose start failed). */

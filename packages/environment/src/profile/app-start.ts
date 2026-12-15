@@ -6,6 +6,7 @@
 import { isE2EServiceEnvName } from "@agentx/contracts";
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
 import { readInOrder, type RepositoryReader } from "../reader.js";
+import { declaredSeedOf, type DeclaredSeed } from "./app-seed.js";
 import { gradleExecutable, mavenWrapperComplete } from "../scan/java.js";
 import { nodeManagerOf } from "../scan/node.js";
 
@@ -22,6 +23,8 @@ export type AppStartCandidate = {
   runnable: boolean;
   /** The file the candidate was read from (relative to the unit). */
   file: string;
+  /** The seed step the repository declares for this app (`declaredSeedOf`): run before the start, here and at task time. Absent: none declared. */
+  seed?: DeclaredSeed;
 };
 
 const SAFE_SCRIPT = /^[A-Za-z0-9:_-]{1,60}$/u;
@@ -95,9 +98,10 @@ export async function nodeAppStart(reader: RepositoryReader): Promise<AppStartCa
   const deps = depsOf(manifest);
   const known = NODE_FRAMEWORKS.find((entry) => deps.has(entry.dependency));
   const declared = declaredListenOf(manifest);
+  const seed = declaredSeedOf(manifest);
   const port = declared.port ?? portIn(body) ?? known?.port ?? 3000;
   const start = withDeclaredPortEnv(await runLine(reader, manifest, script), declared, port);
-  return [{ start, port, health: declared.health ?? known?.health ?? "/", framework: known?.framework ?? "node", confidence: known === undefined && declared.port === undefined ? "medium" : "high", runnable: true, file: "package.json" }];
+  return [{ start, port, health: declared.health ?? known?.health ?? "/", framework: known?.framework ?? "node", confidence: known === undefined && declared.port === undefined ? "medium" : "high", runnable: true, file: "package.json", ...(seed === undefined ? {} : { seed }) }];
 }
 
 // ---- Procfile
