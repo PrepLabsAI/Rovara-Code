@@ -400,6 +400,9 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   // Read once for every review of this pass, and only when one is owed.
   const context = await reviewContextOf(input.files.filter((file) => isTestPath(file.path) && file.status !== "removed"), input.readHeadFile);
   const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, context, testSources: testSourcesOf(input.files), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  // A stale row is cleared before the owed keys are noted (its answers, counts and owed keys judged another measurement and none of them is read): cleared after, in `keepReview`, it would drop the keys this pass just noted,
+  // and a pass that stopped part-way would leave a row that reads "settled" with a requirement never answered.
+  if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
   // Noted before the first ask: a pass that stops part-way leaves the rest owed on the row, and the sweep asks them (`hasUnsettled`).
   await noteOwed(paying, location.workspaceKey, digest, ask.testSources, [...owed.values()].flatMap((entry) => entry.requirements.map((requirement) => testReviewKeyForRequirement(entry.checkId, requirement.id))));
   for (const [key, owedReview] of owed) {
@@ -482,12 +485,21 @@ async function keepReview(deps: TaskFlowDeps, workspace: DocumentKey, digest: st
   });
 }
 
-/** Clears a row kept under older proof or review rules (its reviews and their counts), stamped with these rules; a row already at these rules (another asker cleared it and wrote) is left as it is. */
+/**
+ * Clears a row kept under older proof or review rules (its reviews, their counts and the keys noted as owed: a requirement owed under the older rules may have left the plan, and its key would keep the row "unsettled" for good),
+ * stamped with these rules; a row already at these rules (another asker cleared it and wrote) is left as it is.
+ */
 async function clearStaleRow(deps: TaskFlowDeps, workspace: DocumentKey, digest: string): Promise<void> {
   const key = testReviewsKey(workspace, digest);
-  const ops = [change.set("reviews", {}), change.set("attempts", {}), change.set("askedTexts", {}), change.set("proofRules", PROOF_RULES_VERSION), change.set("reviewRules", TEST_REVIEW_RULES_VERSION)];
+  const ops = [change.set("reviews", {}), change.set("attempts", {}), change.set("askedTexts", {}), change.set("owed", {}), change.set("proofRules", PROOF_RULES_VERSION), change.set("reviewRules", TEST_REVIEW_RULES_VERSION)];
   const older = when.or(when.lt("proofRules", PROOF_RULES_VERSION), when.notExists("proofRules"), when.lt("reviewRules", TEST_REVIEW_RULES_VERSION), when.notExists("reviewRules"));
   await deps.store.update({ key, ops, condition: when.and(when.present(), older) });
+}
+
+/** Clears the keys noted as owed on a row when one of them has no answer and the rule owes none (the requirement left the plan): it would keep the row "unsettled" for good. Never throws. */
+async function letGoOfUnowedKeys(store: TaskFlowDeps["store"], key: DocumentKey, kept: KeptRow): Promise<void> {
+  if (!(kept.owed ?? []).some((owedKey) => kept.rules.reviews[owedKey] === undefined)) return;
+  await store.update({ key, ops: [change.set("owed", {})], condition: when.present() }).catch(() => undefined);
 }
 
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<TestReviewRunOutcome> {
@@ -507,8 +519,11 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     if (asked.asked > 0) return "reviewed";
     // Another asker holds an owed one (it writes it, or its claim goes stale and a later pass asks), or the pass had no time to start one: a later pass asks.
     if (asked.lost > 0 || asked.deferred > 0) return "waiting";
-    // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): nothing to write here.
-    if (kept !== undefined) return "already";
+    // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): a key noted as owed for a requirement that left the plan is let go, so the row does not read "unsettled" for good.
+    if (kept !== undefined) {
+      await letGoOfUnowedKeys(input.paidStore ?? deps.store, testReviewsKey(location.workspaceKey, digest), kept);
+      return "already";
+    }
     // Nothing owed a review: the row still keeps the test text, so the rules that read it are judged.
     await ensureRow(deps, location.workspaceKey, digest, testSources);
     return "reviewed";

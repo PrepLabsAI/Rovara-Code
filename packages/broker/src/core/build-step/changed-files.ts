@@ -417,6 +417,11 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
 export const TEST_REVIEW_SWEEPS_MAX = 5;
+/**
+ * The most sweep passes in which a review that waits (`waiting`: another asker holds it, the pass was short, its allowance ran out) has its row read again in one poll, first. Past it the row keeps its normal place in the due order
+ * and its wait: a row that waits on every pass would otherwise take the first slot of every pass, ahead of every other row. A wait is still never a try (`TEST_REVIEW_SWEEPS_MAX`): the review stays owed and is asked when a pass has the time.
+ */
+export const TEST_REVIEW_PRIORITY_WAITS_MAX = 12;
 /** How long after the publication verified the code a sweep leaves the review to it: the publication asks right after it keeps the files, and a sweep in that time would ask (and pay) twice. */
 export const TEST_REVIEW_QUIET_MS = 2 * 120_000;
 
@@ -439,24 +444,37 @@ async function descriptionTargetsOf(deps: TaskFlowDeps, task: TaskRecord, pullRe
  */
 async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
   const { candidate, kept, location } = input;
-  const tries = typeof kept["testReviewSweeps"] === "number" ? kept["testReviewSweeps"] : 0;
-  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
-  if (Number.isNaN(verifiedAt) || (deps.now?.() ?? new Date()).getTime() - verifiedAt < TEST_REVIEW_QUIET_MS) return;
+  const tries = countOf(kept["testReviewSweeps"]);
+  const waits = countOf(kept["testReviewWaits"]);
+  if (!quietSinceVerified(deps, kept)) return;
   try {
     const state = await testReviewsState(deps, location.workspaceKey, candidate.digest);
     // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and would be read on every sweep.
     if (state === "settled" || tries >= TEST_REVIEW_SWEEPS_MAX) return;
-    const outcome = await askOwedTestReviews(deps, task, input);
+    // Past `TEST_REVIEW_PRIORITY_WAITS_MAX` waits the caller is no longer told: the row goes back to its normal place in the due order, so a row that waits on every pass cannot starve the others.
+    const prioritised = waits < TEST_REVIEW_PRIORITY_WAITS_MAX;
+    const outcome = await askOwedTestReviews(deps, task, prioritised ? input : { ...input, pass: { ...input.pass, onReviewWaiting: undefined } });
     log(deps, { event: "test_review.sweep", taskId: task.taskId, outcome });
-    // A review that waits for a later pass (another asker holds it, the pass was short) is not a try: an owed review is never given up because a pass was short. The caller was told, and reads the row again soon.
-    if (outcome === "waiting") return;
-    // Counted on the store the pass is built on: a count the spent pass refused never counted, and the sweep asked (and paid) on every pass (beta 1214).
-    if (outcome !== "reviewed") await (input.pass.paidStore ?? deps.store).update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("testReviewSweeps", tries + 1)], condition: when.present() }).catch(() => undefined);
+    // A review that waits for a later pass (another asker holds it, the pass was short) is not a try: an owed review is never given up because a pass was short. It is counted apart, only to end its row's priority.
+    if (outcome === "reviewed" || (outcome === "waiting" && !prioritised)) return;
+    await countOnVerifiedRow(deps, input, outcome === "waiting" ? ["testReviewWaits", waits + 1] : ["testReviewSweeps", tries + 1]);
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "test_review.sweep_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
 }
+
+/** Whether the publication verified this code at least `TEST_REVIEW_QUIET_MS` ago (the review is its to ask until then); a row with no time of its own never is. */
+function quietSinceVerified(deps: Pick<TaskFlowDeps, "now">, kept: Record<string, unknown>): boolean {
+  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
+  return !Number.isNaN(verifiedAt) && (deps.now?.() ?? new Date()).getTime() - verifiedAt >= TEST_REVIEW_QUIET_MS;
+}
+
+const countOf = (value: unknown): number => (typeof value === "number" ? value : 0);
+
+/** Writes one of the sweep's counts on the verified row, on the store the pass is built on: a count the spent pass refused never counted, and the sweep asked (and paid) on every pass (beta 1214). */
+const countOnVerifiedRow = (deps: TaskFlowDeps, input: SweepReviewInput, [field, value]: ["testReviewSweeps" | "testReviewWaits", number]): Promise<unknown> =>
+  (input.pass.paidStore ?? deps.store).update({ key: verifiedFilesKey(input.location.workspaceKey, input.candidate.digest), ops: [change.set(field, value)], condition: when.present() }).catch(() => undefined);
 
 /**
  * Fix 4 (1214): reads one file of a pull request's repository at the head commit Rovara checked, for the test review's context (the whole test files and the files they read). A repository with no pull request or no head is

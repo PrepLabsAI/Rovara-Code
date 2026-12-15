@@ -16,7 +16,7 @@ import { proofParts, type ProofContext } from "../../packages/broker/src/core/pr
 import { ruleCheckProves } from "../../packages/broker/src/core/proof/proof-table.js";
 import { readKeptTestRules, runTestReviews, TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
-import { publishedDiffKey, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { publishedDiffKey, TEST_REVIEW_PRIORITY_WAITS_MAX, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { ORG } from "../support/service-host.js";
@@ -512,5 +512,58 @@ describe("an ask that never finished is asked again (beta 1214, X1 and the old X
     await x1(w, workspace);
     await w.store.update({ key: testReviewsKey(workspace, CODE.digest), ops: [change.set("owed", { [testReviewKeyForRequirement("proposed-1", "2.1.1")]: true })] });
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+  });
+});
+
+describe("a review that waits on every pass, and owed keys of an older plan (beta 1214 follow-ups)", () => {
+  // Kills: a row whose review waits on every pass told to the caller for ever (it is read first in every pass and starves the other rows), or the waits counted as tries (the review is given up).
+  it("a review that waits has its row read first for at most TEST_REVIEW_PRIORITY_WAITS_MAX passes; it stays owed, no try is counted, and a pass with the time asks it", async () => {
+    const w = world();
+    const workspace = await published(w);
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    let waited = 0;
+    for (let index = 0; index < TEST_REVIEW_PRIORITY_WAITS_MAX + 3; index += 1) {
+      expect(await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 9_999, onReviewWaiting: () => { waited += 1; } })).toBe("already");
+    }
+    expect(waited).toBe(TEST_REVIEW_PRIORITY_WAITS_MAX);
+    const verified = await w.store.get(verifiedFilesKey(workspace, CODE.digest));
+    expect(verified?.["testReviewWaits"]).toBe(TEST_REVIEW_PRIORITY_WAITS_MAX);
+    expect(verified?.["testReviewSweeps"]).toBeUndefined();
+    expect(w.prompts).toHaveLength(0);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 10_000 });
+    expect(w.prompts).toHaveLength(1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+  });
+
+  // Kills: `clearStaleRow` keeping the owed keys of the older rules (a requirement that left the plan keeps the row "unsettled" for good), or clearing them after this pass noted its own (a pass that stops part-way reads "settled").
+  it("a stale row's owed keys are cleared with it: a requirement owed under the older rules that left the plan does not keep the row unsettled", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const gone = testReviewKeyForRequirement("proposed-1", "9.9.9");
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION - 1, candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: {}, attempts: {}, askedTexts: {}, owed: { [gone]: true }, testSources: testSourcesOf(patched) as never } });
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(1);
+    const owed = Object.keys((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["owed"] as object);
+    expect(owed).not.toContain(gone);
+    expect(owed.sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+  });
+
+  // Kills: an owed key of a requirement that left the plan (same rules) kept for good: the row reads "unsettled" and every sweep reads the proof again until its tries run out.
+  it("an owed key the rule no longer owes is let go when nothing is owed: the row reads settled again", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const answered = ALL;
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, askedTexts: askedTextsFor("proposed-1", PLAN), candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: reviewedFor("proposed-1", answered, REVIEWED) as never, attempts: Object.fromEntries(answered.map((id) => [testReviewKeyForRequirement("proposed-1", id), 1])), owed: { [testReviewKeyForRequirement("proposed-1", "9.9.9")]: true }, testSources: testSourcesOf(patched) as never } });
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(0);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
   });
 });
