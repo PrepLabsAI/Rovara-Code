@@ -18,7 +18,7 @@
 // fails -> failed_on_old. BH that could not run never credits.
 // TEXT ONLY AS A FALLBACK: a check with no report on either side keeps the output reading (`failureVerdict`): an assertion or a missing name the change added proves only when C passed too (an old suite that already failed is no proof),
 // a load failure becomes needs_change_to_load only with C, and a failure the text cannot tell stays unrecognized (a flaky old test in B must never read as proof). When C could not run, the reading is exactly today's.
-// Per test with C unknown (a check that runs the change's new test file by its path: C has no such file), a new test that did not run in B reads as B's text when that text is new_code_missing_on_old and no build file changed (E2E 1215b).
+// Per test with C unknown (a check that runs the change's new test file by its path: C has no such file), a new test that did not run in B reads as B's text when that text is new_code_missing_on_old and no build file changed, as the whole check does (E2E 1215b).
 // N5 (PROVEN-RATE-ANALYSIS-1214, S2): an exception the test raised inside a non-test file the change touched, at its innermost frame (`changed-code-exception.ts`: never the test's own setup, import or harness, never a library or an
 // unchanged file), reads failed_on_old, and only when C PASSED: with C unknown it stays unrecognized, with C failing it is old_code_does_not_build.
 // NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
@@ -160,7 +160,9 @@ function checkReading(facts: CheckFacts): Reading {
   if (base.kind === "unclear") return facts.base.text;
   const control = controlOf(facts);
   // C could not run (time, a fault): today's reading, never a better one. N5: today's reading of an exception is "unclear", so it needs a control that passed (an old suite that already fails here says nothing).
-  if (control === "unknown") return base.kind === "exception" ? UNRECOGNIZED_ON_OLD : facts.base.text;
+  // Review of #2216: missing new code with a changed build or dependency file needs BH, which runs only after a control that passed (a missing package segment the change's code imports, kotlinc "Unresolved reference 'gson'", reads as
+  // an added name): with no control it is a load failure, never a credit.
+  if (control === "unknown") return base.kind === "exception" ? UNRECOGNIZED_ON_OLD : base.kind === "new_code" && facts.buildChanged ? LOAD_FAILURE_ON_OLD : facts.base.text;
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
   if (base.kind === "assertion" || base.kind === "exception") return facts.base.text;
   if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;

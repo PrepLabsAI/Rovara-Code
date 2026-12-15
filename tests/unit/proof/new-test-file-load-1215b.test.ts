@@ -140,6 +140,32 @@ describe("E2E 1215b: per test, a control that ran nothing keeps B's reading of m
   });
 });
 
+// ADVERSARIAL (review of #2216): kotlinc names a missing PACKAGE segment as an unresolved reference. When the change adds a dependency (a build file) and its own code imports it, that segment is an added word the old code never
+// had, so the text reads as missing new code. With no control, BH never runs and nothing tells the build file from the code: neither the whole check nor a test may credit it.
+describe("review of #2216: a changed build file with no control never credits missing new code", () => {
+  const added = addedCodeOf(diff("src/main/kotlin/fx/Json.kt", ["import com.google.gson.Gson", "fun toJson(value: Any): String = Gson().toJson(value)"]));
+  const output = ["e: file:///w/repo/fx-kotlin/src/test/kotlin/fx/JsonTest.kt:3:12 Unresolved reference 'gson'.", "FAILURE: Build failed with an exception."].join("\n");
+  const reading = text(output, added);
+
+  it("the text alone reads the package segment as missing new code (why the guard is needed)", () => {
+    expect(reading).toEqual({ verdict: "proves_change", reason: "new_code_missing_on_old" });
+  });
+
+  it("the whole check, with C unknown or not run, reads a load failure", () => {
+    for (const control of [C_RAN_NOTHING, undefined]) {
+      const value = decideCheck(facts(failed({ kind: "none" }, reading), undefined, { control, buildChanged: true }));
+      expect(value).toEqual({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" });
+    }
+    // Without the build file change the same output is still read as before (the 1215b cells).
+    expect(decideCheck(facts(failed({ kind: "none" }, reading), undefined, { control: C_RAN_NOTHING })).reason).toBe("new_code_missing_on_old");
+  });
+
+  it("per test, with C unknown, reads missing on the old code", () => {
+    const value = decideTest(facts(failed({ kind: "not_written" }, reading), ["fx.JsonTest.toJsonWritesFields"], { control: C_RAN_NOTHING, buildChanged: true }), "fx.JsonTest.toJsonWritesFields");
+    expect(value).toEqual({ verdict: "could_not_run_on_old", reason: "test_missing_on_old" });
+  });
+});
+
 // ---- the rows the card reads (the rule from the proof table's input)
 
 const claim = (id: string, text: string) => ({ id, text });
