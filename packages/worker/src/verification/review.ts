@@ -3,6 +3,7 @@ import type { UsageCheckpointer } from "../usage.js";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { ModelBudgetExhaustedError, budgetExhaustedFromMarker } from "@agentx/model-runtime";
 import {
   WorkflowFeedbackBundleRefSchema,
   WorkflowFeedbackBundleSchema,
@@ -61,8 +62,33 @@ function installPauseFromReviewMessage(message: unknown, previous: AgentXError |
   return previous;
 }
 
-function reviewFatalError(error: unknown, paused?: AgentXError): Error | undefined {
+/**
+ * A spending limit a customer sets (the task's own, the company's month or day, the project's, a person's, upkeep's, the Rovara AI allowance...) that refused a reviewer's model call. The reviewer's session turns the refusal into an
+ * error message (Pi carries only text), which `budgetExhaustedFromMarker` reads back. A reviewer's own ceiling, a stage's or any limit this release does not know (`other`) is not one: that review alone has no answer, as before.
+ */
+const customerLimitStop = (error: unknown): ModelBudgetExhaustedError | undefined => (error instanceof ModelBudgetExhaustedError && error.stop.limit !== "other" ? error : undefined);
+
+/** The limit a reviewer's assistant message says refused its call (it stays once seen: every later call is refused too). */
+function limitStopFromReviewMessage(message: unknown, previous: ModelBudgetExhaustedError | undefined): ModelBudgetExhaustedError | undefined {
+  const record = message as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | undefined;
+  if (previous !== undefined || record?.role !== "assistant" || record.stopReason !== "error" || typeof record.errorMessage !== "string") return previous;
+  return customerLimitStop(budgetExhaustedFromMarker(record.errorMessage));
+}
+
+/** An end that is the run's, not one review's, other than a spending limit (that one is handled where the reviewer's own spend is reported). */
+function reviewRunEnd(error: unknown, paused?: AgentXError): Error | undefined {
   return paused ?? (error instanceof Error && (isRuleFilesUnverified(error) || isRovaraAiPauseError(error)) ? error : undefined);
+}
+
+/** The run ends with the limit that refused a reviewer that has no answer (`release` first: nothing is left running). A reviewer that answered anyway leaves the run as it was. */
+function throwWhenLimitStopped(limit: ModelBudgetExhaustedError | undefined, outcome: "SUCCEEDED" | "FAILED", release: () => void): void {
+  if (limit === undefined || outcome === "SUCCEEDED") return;
+  release();
+  throw limit;
+}
+
+function reviewFatalError(error: unknown, paused?: AgentXError): Error | undefined {
+  return reviewRunEnd(error, paused) ?? customerLimitStop(error);
 }
 
 const FEEDBACK_REVIEW_OUTPUT_MAX_BYTES = 2_000_000;
@@ -1055,6 +1081,8 @@ export async function runWorkflowReviews(input: {
     // The reviewer's last model call, when it failed: a fixed sentence from the model-call monitor's note (never the provider's text), cleared when a later call answers.
     let modelFailure: string | undefined;
     let installPause: AgentXError | undefined;
+    // A spending limit refused this reviewer's call: the whole run ends with that limit's typed stop (after this reviewer's spend is reported), never as a review with no answer.
+    let limitStop: ModelBudgetExhaustedError | undefined;
     try {
       if (statusOverride !== undefined) throw new ReviewFailure("INTERRUPTED");
       input.onProgress?.(`Rovara is running the ${role === "CRITIC" ? "code" : "security"} review on this candidate.`);
@@ -1110,6 +1138,7 @@ export async function runWorkflowReviews(input: {
         const record = event as { type?: unknown; payload?: { type?: unknown; message?: unknown }; message?: unknown };
         const message = record.message ?? record.payload?.message;
         installPause = installPauseFromReviewMessage(message, installPause);
+        limitStop = limitStopFromReviewMessage(message, limitStop);
         if ((record.type === "message_end" || record.payload?.type === "message_end") && (message as { role?: unknown } | undefined)?.role === "assistant") {
           finalAssistantSeen = true;
           finalAssistantStopReason = typeof (message as { stopReason?: unknown }).stopReason === "string" ? (message as { stopReason: string }).stopReason : undefined;
@@ -1207,8 +1236,10 @@ export async function runWorkflowReviews(input: {
       if (after.digest !== manifest.digest) throw new ReviewFailure("CANDIDATE_CHANGED");
       usageOutcome = "SUCCEEDED";
     } catch (error) {
+      // A spending limit that refused the call ends the run once this reviewer's spend is reported (below); every other fatal end leaves at once.
+      limitStop ??= customerLimitStop(error);
       // A base whose rule files cannot be verified ends the run; it is never reported as a review that could not start.
-      const fatal = reviewFatalError(error, installPause);
+      const fatal = reviewRunEnd(error, installPause);
       if (fatal !== undefined) { secondStop.abort(); input.signal?.removeEventListener("abort", linkStop); throw fatal; }
       // The reason was typed where the failure happened (`ReviewFailure`); an error from anywhere else is the session's. No message text is read.
       const failureReason: ReviewFailureReason = interrupted || (error instanceof ReviewFailure && error.reason === "INTERRUPTED") ? "INTERRUPTED" : error instanceof ReviewFailure ? error.reason : "SESSION_FAILED";
@@ -1229,6 +1260,8 @@ export async function runWorkflowReviews(input: {
       catch { usageLost = true; }
     } else if (input.onUsage !== undefined && session !== undefined) usageLost = true;
     parsed = withUsageNote(parsed, usageLost);
+    // A spending limit refused this reviewer: the run ends with that limit's own typed stop (the broker words it, and the owner raises the limit), after the spend above was reported and with no model call left running.
+    throwWhenLimitStopped(limitStop, usageOutcome, () => { secondStop.abort(); input.signal?.removeEventListener("abort", linkStop); });
     // A requirement not met (or not answered) is a finding of the code review, so the owner sees it and a send-back can name it; the review then stands as having findings, whatever else it said.
     if (specReview !== undefined && parsed.status !== "UNKNOWN") {
       const specFindings = specReviewFindings(specReview);
