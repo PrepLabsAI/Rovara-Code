@@ -477,21 +477,27 @@ function sourceLinkMatches(idFile: string, idName: string, link: string): boolea
   const linkFile = link.slice(0, at);
   const linkName = link.slice(at + 2);
   if (idFile === "" || linkName !== idName || idFile.includes("::")) return false;
-  if (GO_TEST_SOURCE.test(linkFile)) {
-    const folder = linkFile.includes("/") ? linkFile.slice(0, linkFile.lastIndexOf("/")) : "";
-    return folder !== "" && (idFile === folder || idFile.endsWith(`/${folder}`));
-  }
-  if (CLASS_SOURCE.test(linkFile) || RUST_SOURCE.test(linkFile)) {
-    const bare = linkFile.replace(CLASS_SOURCE, "").replace(RUST_SOURCE, "");
-    // The id's class path ends the link's path (a package path: one word only when the link names no folder either), or the link's file names the class and the id ends in it (as a class-relative link does).
-    // Review 1214: what is left of the link's path before the class path must be a source root (`src/test/java`, `app/src/test/kotlin`), never more package folders: `src/test/java/com/acme/demo/CalcTest.java` is the class
-    // `com.acme.demo.CalcTest` and never matches `demo/CalcTest`, another package. A layout with another root does not match (Not proven, never a wrong test).
-    if (bare === idFile || (!bare.includes("/") && idFile.endsWith(`/${bare}`))) return true;
-    if (!idFile.includes("/") || !bare.endsWith(`/${idFile}`)) return false;
-    const root = bare.slice(0, bare.length - idFile.length - 1);
-    return RUST_SOURCE.test(linkFile) || CLASS_SOURCE_ROOT.test(root);
-  }
+  if (GO_TEST_SOURCE.test(linkFile)) return goSourceMatches(idFile, linkFile);
+  if (CLASS_SOURCE.test(linkFile) || RUST_SOURCE.test(linkFile)) return classSourceMatches(idFile, linkFile);
   return false;
+}
+
+/** Go: the link's folder must end the id's import path; a link with no folder never matches (see sourceLinkMatches). */
+function goSourceMatches(idFile: string, linkFile: string): boolean {
+  const folder = linkFile.includes("/") ? linkFile.slice(0, linkFile.lastIndexOf("/")) : "";
+  return folder !== "" && (idFile === folder || idFile.endsWith(`/${folder}`));
+}
+
+/** JVM and Rust: the id's class path ends the link's path, after nothing but a source root (see sourceLinkMatches). */
+function classSourceMatches(idFile: string, linkFile: string): boolean {
+  const bare = linkFile.replace(CLASS_SOURCE, "").replace(RUST_SOURCE, "");
+  // The id's class path ends the link's path (a package path: one word only when the link names no folder either), or the link's file names the class and the id ends in it (as a class-relative link does).
+  // Review 1214: what is left of the link's path before the class path must be a source root (`src/test/java`, `app/src/test/kotlin`), never more package folders: `src/test/java/com/acme/demo/CalcTest.java` is the class
+  // `com.acme.demo.CalcTest` and never matches `demo/CalcTest`, another package. A layout with another root does not match (Not proven, never a wrong test).
+  if (bare === idFile || (!bare.includes("/") && idFile.endsWith(`/${bare}`))) return true;
+  if (!idFile.includes("/") || !bare.endsWith(`/${idFile}`)) return false;
+  const root = bare.slice(0, bare.length - idFile.length - 1);
+  return RUST_SOURCE.test(linkFile) || CLASS_SOURCE_ROOT.test(root);
 }
 
 /**
