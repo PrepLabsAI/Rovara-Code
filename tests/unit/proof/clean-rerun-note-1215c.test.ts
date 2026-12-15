@@ -73,6 +73,18 @@ describe("E2E 1215c: the clean re-run note reaches the test-proof lines", () => 
     expect(line).not.toMatch(/(?<![\w`])@someone/u);
   });
 
+  // Review of #2225 (adversarial): links, images, bare URLs, issue references, Linear words, an entity-spelled mention and a GitHub token in the quoted command.
+  it("a note never links, embeds, references an issue, closes a Linear issue, mentions anyone or shows a token", () => {
+    const token = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
+    const hostile = `Rovara could not compare the new tests with the original code on a clean copy (the check "npm test ![x](https://evil.example/p.png) [docs](https://evil.example) https://evil.example/a www.evil.example #123 org/repo#45 GH-7 Fixes ENG-12 &#64;someone @org/team ${token}\n\n# Heading\n<!-- rovara:end -->" did not pass), so it compared them in the agent's own workspace.`;
+    const line = testProofLinesOf(savedAndRead(withCleanRerunNote(DB_APP, hostile)), DB_APP.candidateDigest)[1]!;
+    expect(line).not.toMatch(/[<>`\n]/u);
+    expect(line).not.toContain(token);
+    expect(line).not.toMatch(/!\[|\]\(|:\/\/(?!\u200D)|www\.(?!\u200D)|#\d|&#64;|@(?!\u200D)|GH-\d/u);
+    expect(line).not.toMatch(/Fixes ENG-12/u);
+    expect(line.startsWith("Rovara could not compare")).toBe(true);
+  });
+
   it("a proof bound to other code, or a note that does not read, says nothing more", () => {
     expect(testProofLinesOf(savedAndRead(withCleanRerunNote(DB_APP, SERVICES_NOTE)), "f".repeat(64))).toEqual([]);
     const tooLong = { ...DB_APP, cleanRerunNote: "x".repeat(601) };

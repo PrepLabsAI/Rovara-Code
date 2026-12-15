@@ -7,11 +7,12 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { decideCheck, decideTest, needsControl, type CheckFacts, type SideRun, type SideTests } from "../../../packages/worker/src/verification/fails-without-change.js";
-import { addedCodeOf, namesOnlyNewCode } from "../../../packages/worker/src/verification/missing-new-code.js";
+import { decideCheck, decideTest, isBuildFile, needsControl, type CheckFacts, type SideRun, type SideTests } from "../../../packages/worker/src/verification/fails-without-change.js";
+import { absentOnBase, addedCodeOf, namesOnlyNewCode } from "../../../packages/worker/src/verification/missing-new-code.js";
 import { goEventsAsText } from "../../../packages/worker/src/verification/runner-report-readers.js";
 import { runWithReport, type RunOutput } from "../../../packages/worker/src/verification/runner-reports.js";
 import { failureVerdict } from "../../../packages/worker/src/verification/test-proof.js";
+import { git, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
 
 const L1_PKG = "command-line-arguments [command-line-arguments.test]";
 const buildOutput = (pkg: string, lines: readonly string[]) => lines.map((line) => JSON.stringify({ ImportPath: pkg, Action: "build-output", Output: `${line}\n` }));
@@ -112,6 +113,66 @@ describe("E2E 1215c: Go's qualified and method shapes", () => {
     expect(failureVerdict(module, L1_ADDED).reason).toBe("load_failure_on_old");
     const beside = goEventsAsText(events("p", "p [p.test]", ["sliceutil/chunk_test.go:9:14: undefined: Chunk", "sliceutil/chunk_test.go:12:3: cannot use x (variable of type int) as string value in argument to f"]));
     expect(failureVerdict(beside, L1_ADDED).reason).toBe("load_failure_on_old");
+  });
+});
+
+// ---- Review of #2225 (adversarial): build output that is not the change's missing code never supplies a credit
+
+describe("review of #2225: other build output beside a missing name", () => {
+  const withChunk = (lines: readonly string[]) => goEventsAsText(events("p", "p [p.test]", ["sliceutil/chunk_test.go:9:14: undefined: Chunk", ...lines]));
+
+  it.each([
+    ["a cgo failure of another package", ["# example.com/m/native", "cgo: C compiler \"gcc\" not found: exec: \"gcc\": executable file not found in $PATH"]],
+    ["a C compiler error", ["# example.com/m/native", "native/hash.c:3:10: fatal error: openssl/sha.h: file not found"]],
+    ["a syntax error in the agent's test", ["sliceutil/chunk_test.go:30:1: syntax error: unexpected }, expected expression"]],
+    ["a vet finding", ["sliceutil/chunk_test.go:12:2: fmt.Sprintf format %d has arg s of wrong type string"]],
+    ["the compiler's error cap (what follows is hidden)", ["sliceutil/chunk_test.go:60:2: too many errors"]],
+    ["a package that is not there", ["sliceutil/chunk_test.go:4:2: package example.com/m/gone is not in std"]],
+  ] as const)("%s keeps it a load failure", (_name, lines) => {
+    expect(failureVerdict(withChunk(lines), L1_ADDED).reason).toBe("load_failure_on_old");
+  });
+
+  it("only build-output and output events become text: another action's Output (a crafted event) is dropped", () => {
+    const crafted = [JSON.stringify({ Action: "build-fail", ImportPath: "p", Output: "x_test.go:1:1: undefined: Chunk\n" }), JSON.stringify({ Action: "output", Package: "p", Output: "FAIL\tp [build failed]\n" })].join("\n");
+    expect(goEventsAsText(crafted)).toBe("FAIL\tp [build failed]\n");
+  });
+
+  it("a changed go.work or vendored module list is a build file (BH decides, never B alone)", () => {
+    for (const path of ["go.work", "go.work.sum", "svc/go.work", "vendor/modules.txt", "svc/vendor/modules.txt"]) expect(isBuildFile(path), path).toBe(true);
+    for (const path of ["modules.txt", "vendor/github.com/x/lib/lib.go", "work.go"]) expect(isBuildFile(path), path).toBe(false);
+  });
+});
+
+// ---- Review of #2225 (adversarial, a real repository): the qualified and method shapes still credit only a name the original code did not have
+
+describe("review of #2225: the original code already has the name", () => {
+  const cleanup: string[] = [];
+  afterEach(async () => { await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+  async function narrowed(base: Record<string, string>, candidate: Record<string, string>, output: string) {
+    const made = await repositoryWithCandidate(base, candidate);
+    cleanup.push(made.directory);
+    const repository = { directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha };
+    const added = addedCodeOf(git(made.directory, "diff-tree", "-r", "-p", "-U0", "--no-renames", `${made.startCommit}^{tree}`, made.candidateTreeSha));
+    return absentOnBase(added, [output], [repository]);
+  }
+  const BASE = { "go.mod": "module example.com/m\n\ngo 1.24\n", "sliceutil/sliceutil.go": "package sliceutil\n\nfunc Sum(xs []int) int { return 0 }\n", "stack/stack.go": "package stack\n\ntype Stack struct{ items []int }\n\nfunc (s *Stack) Len() int { return len(s.items) }\n" };
+
+  it("`undefined: pkg.Name`: a name the change adds proves it; one already in the original code (in any package) does not", async () => {
+    const candidate = { "sliceutil/sliceutil.go": "package sliceutil\n\nfunc Sum(xs []int) int { return 0 }\n\nfunc Chunk(xs []int, n int) [][]int { return nil }\n\nfunc Total(xs []int) int { return Sum(xs) }\n" };
+    const fresh = goEventsAsText(events("p", "p [p.test]", ["sliceutil/chunk_test.go:10:24: undefined: sliceutil.Chunk"]));
+    expect(failureVerdict(fresh, await narrowed(BASE, candidate, fresh)).reason).toBe("new_code_missing_on_old");
+    const old = goEventsAsText(events("p", "p [p.test]", ["sliceutil/chunk_test.go:10:24: undefined: other.Sum"]));
+    expect(failureVerdict(old, await narrowed(BASE, candidate, old)).reason).toBe("load_failure_on_old");
+  });
+
+  it("`has no field or method X`: a method the change adds proves it; a name the original code has (a library's or its own) does not", async () => {
+    const candidate = { "stack/stack.go": `${BASE["stack/stack.go"]}\nfunc (s *Stack) Peek() int { return s.items[len(s.items)-1] }\n\nfunc (s *Stack) Size() int { return s.Len() }\n` };
+    const fresh = goEventsAsText(events("p", "p [p.test]", ["stack/stack_test.go:7:7: s.Peek undefined (type *Stack has no field or method Peek)"]));
+    expect(failureVerdict(fresh, await narrowed(BASE, candidate, fresh)).reason).toBe("new_code_missing_on_old");
+    const old = goEventsAsText(events("p", "p [p.test]", ["stack/stack_test.go:7:7: b.Len undefined (type *bytes.Reader has no field or method Len)"]));
+    expect(failureVerdict(old, await narrowed(BASE, candidate, old)).reason).toBe("load_failure_on_old");
+    const library = goEventsAsText(events("p", "p [p.test]", ["stack/stack_test.go:7:7: b.Grow undefined (type *strings.Reader has no field or method Grow)"]));
+    expect(failureVerdict(library, await narrowed(BASE, candidate, library)).reason).toBe("load_failure_on_old");
   });
 });
 

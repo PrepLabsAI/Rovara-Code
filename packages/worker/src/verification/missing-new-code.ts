@@ -119,8 +119,11 @@ export const MISSING_MODULE: readonly RegExp[] = [
   /No module named '([^']+)'/gu,
   /Failed to (?:resolve import|load url) "?([^"\s]+)/gu,
 ];
-/** A line that names no missing thing and says some other file does not parse or compile: a failure that is not about missing code. */
-const UNRELATED = /\bSyntaxError\b|\bIndentationError\b|error TS\d{3,5}:|error\[E\d{4}\]|\.go:\d+:\d+:|no such file or directory/iu;
+/**
+ * A line that names no missing thing and says some other file does not parse or compile: a failure that is not about missing code. Review of #2225: with Go's `build-output` kept, a cgo or C compiler failure of another package
+ * (`cgo: C compiler "gcc" not found`, `hash.c:3:10: fatal error: ...`) can sit beside a test package's `undefined:` lines; it is some other failure too.
+ */
+const UNRELATED = /\bSyntaxError\b|\bIndentationError\b|error TS\d{3,5}:|error\[E\d{4}\]|\.go:\d+:\d+:|no such file or directory|\bcgo: |\.(?:c|cc|cpp|cxx|h|hpp|m|s):\d+:\d+: (?:fatal )?error\b/iu;
 /** A line that says a VALUE is missing (`None.json`, `undefined()`), not code: never the change's missing code, whatever name it gives. */
 const MISSING_VALUE = /'NoneType' object has no attribute|\b(?:undefined|null) is not a (?:function|constructor)\b/u;
 
