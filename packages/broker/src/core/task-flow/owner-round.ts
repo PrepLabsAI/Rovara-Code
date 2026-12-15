@@ -13,8 +13,10 @@ import {
   agentXError,
   errorMessageOf,
   isRunLimitBlockReason,
+  readStop,
   redactText,
   spendUnreadableWords,
+  stopWords,
   type Principal,
   type TransactItem,
   type WorkflowOwnerAuthority,
@@ -28,6 +30,7 @@ import { KEEP_GOING_REFUSED_WORDS, pausedAtLimit, waitsForKeepGoing } from "./ke
 import { loadOwnedTask, readTask } from "./reads.js";
 import type { TaskRecord, WorkspaceRecord } from "./records.js";
 import { reopenFailedRePrepare } from "./re-prepare.js";
+import { blockTaskWorkflow } from "./stage-machine.js";
 import { newId } from "./support.js";
 
 /** The `Admission` action name of one more round of work on a task a person asked for. Cloud's adapter answers it; Code's default allows it. */
@@ -182,6 +185,23 @@ export async function admitRound(deps: TaskFlowDeps, options: TaskActionsOptions
  * A spend that cannot be read yet is NOT "over the run limit" (the web and Slack would say so by that reason): it is `unavailable`, the table's own words, and the read may have settled a run (it books), so `writes` is `maybe`.
  */
 const spendUnreadable = () => agentXError("BUDGET_EXCEEDED", SPEND_UNKNOWN, { reason: "unavailable", writes: "maybe" });
+
+/**
+ * A person's Retry of a BLOCKED step of a task that has spent its limit, where the block names no limit (an unreported run's spend was booked up to the limit AFTER the step ended, so nothing could name the limit then; beta 2026-12-15: a review
+ * that never reached a model read "The review step failed" at "$10.00 spent of $10.00", and Retry reviews was refused in words that told the owner to start a new task). The block is recorded as the task's own limit stop now, so the page,
+ * Slack and Linear say which limit it is and offer "Keep going?" in place of a Retry the limit would refuse again. Answers whether it was recorded; any other refusal, and a task not blocked, is left as it was.
+ */
+export async function pauseAtSpentLimit(deps: TaskFlowDeps, options: Pick<TaskActionsOptions, "roundCap">, task: TaskRecord, refusal: unknown): Promise<boolean> {
+  const workflow = task.workflow;
+  if (!(refusal instanceof AgentXError) || refusal.code !== "BUDGET_EXCEEDED" || workflow === undefined || workflow.state !== "BLOCKED" || pausedAtLimit(workflow) || waitingForSpend(workflow)) return false;
+  const cap = await options.roundCap?.(task).catch(() => undefined);
+  const spent = cap?.spentUsd === undefined ? undefined : Math.round(cap.spentUsd * 1_000_000), limit = cap === undefined ? undefined : Math.round(cap.limitUsd * 1_000_000);
+  if (spent === undefined || limit === undefined || !Number.isSafeInteger(spent) || !Number.isSafeInteger(limit) || spent < limit) return false;
+  const stop = readStop({ limit: "keep_going", spentMicros: spent, limitMicros: limit });
+  if (stop === undefined) return false;
+  await blockTaskWorkflow(deps, task.taskId, workflow.revision, stopWords(stop), stop);
+  return true;
+}
 
 /** The task's cap must have room: a task that has spent it (or whose spend cannot be told) is refused before a machine is woken. */
 export async function requireRoomUnderCap(options: Pick<TaskActionsOptions, "roundCap">, task: TaskRecord): Promise<void> {
