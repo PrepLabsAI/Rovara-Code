@@ -2,7 +2,7 @@
 // usage never comes is marked `usageUnflushed` and books nothing (its actual figure is settled from the gateway's record on the next spend read), a run past a cap is stopped with a fixed reason, and each model run is admitted before it is handed to a worker that
 // reports usage while it runs. Without `moneyStop` (the laptop) every one of these paths is as before.
 import { describe, expect, it } from "vitest";
-import { CANCEL_REASON_FEATURE, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, stopWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
+import { CANCEL_REASON_FEATURE, ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_ALLOWANCE_REASON, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, stopWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
 import * as services from "../../packages/broker/src/services/index.js";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { allowKeepGoing } from "../../packages/broker/src/core/task-flow/keep-going-more.js";
@@ -12,6 +12,9 @@ import { RUN_START_ACTION, SPEND_UNKNOWN_STOP_REASON, spendStopReason, USAGE_FLU
 import { RUN_LOST_GRACE_SECONDS, RUN_LOST_MESSAGE } from "../../packages/broker/src/core/task-flow/run-watch.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { createAllowAllAdmission } from "../../packages/broker/src/ports/policy-defaults.js";
+import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
+import { projectTaskViewCore, standingFactsOf, stateOf } from "../../packages/broker/src/core/task-view/index.js";
+import { COMPANY_DAY_CAP_REACHED } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { stoppedLine } from "../../packages/worker/src/run-task.js";
 import { createHarness, newRequestId, type Harness, type HarnessOptions } from "../support/task-flow-harness.js";
 
@@ -403,6 +406,59 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     const retried = (await h.flow.get(h.owner, run.taskId)).workflow!;
     expect(retried.state).toBe("RUNNING");
     expect(retried).not.toHaveProperty("stop");
+  });
+
+  it("beta 2026-12-15: a planning step the gateway refused at the company's limit is paused at that limit (its words and stop kept), never a Rovara error", async () => {
+    for (const limit of ["org", "company_day", "member", "project"] as const) {
+      const { h } = world();
+      const run = await runningPlan(h);
+      const words = budgetExhaustedWords(limit);
+      await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "FAILED", error: words, stop: { limit } });
+      const view = await h.flow.get(h.owner, run.taskId);
+      expect(view.workflow, limit).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit } });
+      expect(view.workflow, limit).not.toHaveProperty("blockStop");
+      const task = (await readTask(h.deps, run.taskId))!;
+      const facts = await standingFactsOf(h.deps, task);
+      const core = projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [], readerIsAdmin: true, readerIsOwner: true, incidentSeed: run.taskId, project: "payments" });
+      expect(core.stop, limit).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: limit } });
+      expect(core.stop!.incidentRef, limit).toBeUndefined();
+    }
+  });
+
+  it("beta 2026-12-15: a planning step that ended with the used-up Rovara AI allowance's words and no typed stop (the gateway's own sentence too) still pauses at the allowance, with the add-your-own-key prompt", async () => {
+    for (const error of [budgetExhaustedWords("rovara_allowance"), `MODEL_NOT_ALLOWED: ${ROVARA_AI_ALLOWANCE_USED_MESSAGE}`, ROVARA_AI_ALLOWANCE_USED_MESSAGE]) {
+      const { h } = world();
+      const run = await runningPlan(h);
+      await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "FAILED", error });
+      const task = (await readTask(h.deps, run.taskId))!;
+      expect(task.workflow, error).toMatchObject({ state: "BLOCKED", blockReason: budgetExhaustedWords("rovara_allowance"), stop: { limit: "rovara_allowance" } });
+      const facts = await standingFactsOf(h.deps, task);
+      const core = projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [], readerIsAdmin: true, readerIsOwner: true, incidentSeed: run.taskId, project: "payments" });
+      expect(core.stop, error).toMatchObject({ code: "AI_NOT_SET_UP", params: { reason: ROVARA_ALLOWANCE_REASON } });
+      expect(core.stop!.action, error).toMatchObject({ label: "Connect your own AI", href: "/app/admin/ai-spending" });
+      expect(core.headline, error).toMatch(/own AI key/u);
+      expect(core.stop!.incidentRef, error).toBeUndefined();
+    }
+  });
+
+  it("beta 2026-12-15: a run the install refused at the company's DAY cap before it started ends with the day's stop, and the step says today's limit", async () => {
+    const dayCap: Admission = { ...createAllowAllAdmission(), admit: async (request) => (request.action === "machine.start" ? { allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED } : { allowed: true }) };
+    const { h } = world({ admission: dayCap });
+    await h.registerProject();
+    const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Rename the flag", workflow: true, workflowPath: "FULL" });
+    for (let round = 0; round < 12; round += 1) {
+      if ((await h.flow.dispatchOnce({ maxMessages: 10 })).received === 0) break;
+      h.clock.advance(70);
+    }
+    const task = (await readTask(h.deps, started.task.taskId))!;
+    const operations = await workspaceOperations(h.deps, task.workspaceId);
+    expect(operations.find((operation) => operation.status === "FAILED")).toMatchObject({ stopLimit: "company_day", error: COMPANY_DAY_CAP_REACHED });
+    const facts = await standingFactsOf(h.deps, task);
+    // The task reads as stopped at today's limit, never as "the repository could not be prepared".
+    const core = projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [], readerIsAdmin: true, readerIsOwner: true, incidentSeed: task.taskId, project: "payments" });
+    expect(core.stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: "company_day" } });
+    expect(core.headline).toMatch(/today's AI spending limit/u);
+    expect(core.headline).not.toMatch(/repository could not be prepared/u);
   });
 
   it("the cancel of a spend stop carries the limit's words to a worker that lists the feature, and to no other; a person's Stop carries none", async () => {

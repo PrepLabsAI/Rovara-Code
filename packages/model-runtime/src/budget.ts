@@ -4,12 +4,12 @@ import { GATEWAY_STOPS, GATEWAY_STOP_CODES, ROVARA_AI_PAUSED_MESSAGE, STOP_OVER_
 import { RUN_PRICE_REFUSED_MESSAGE } from "./provider-failure.js";
 
 /**
- * Whose budget ran out: the organisation's (`org`), the member's (`member`), the task's own key (`task`), the project's (`project`), nightly upkeep's (`upkeep`) or a reviewer grant's ceiling (`reviewer`), as the gateway names
+ * Whose budget ran out: the organisation's month (`org`), its day (`company_day`, the install's day limit), the member's (`member`), the task's own key (`task`), the project's (`project`), nightly upkeep's (`upkeep`) or a reviewer grant's ceiling (`reviewer`), as the gateway names
  * it in `error.limit` (W-STOP), or by its refusal's words for a gateway that sends none; an eval stage's own held budget (`stage`); the control plane's refusal to mint a key also names the agent's, a chain's (Plan 4) and a
  * member's testing allowance (the budget levels of Plan 3). `other` is a limit this release does not know: the generic stop.
  */
-export type ModelBudgetScope = "org" | "member" | "task" | "project_task" | "project" | "upkeep" | "rovara_allowance" | "reviewer" | "stage" | "agent" | "chain" | "test" | "other";
-const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "member", "task", "project_task", "project", "upkeep", "rovara_allowance", "reviewer", "stage", "agent", "chain", "test", "other"];
+export type ModelBudgetScope = "org" | "company_day" | "member" | "task" | "project_task" | "project" | "upkeep" | "rovara_allowance" | "reviewer" | "stage" | "agent" | "chain" | "test" | "other";
+const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "company_day", "member", "task", "project_task", "project", "upkeep", "rovara_allowance", "reviewer", "stage", "agent", "chain", "test", "other"];
 
 /** The model's budget ran out; a task that hits it ends with the words of the limit it reached (the generic words when the scope is not one a customer sets), and the owner can raise the budget and continue. */
 export class ModelBudgetExhaustedError extends Error {

@@ -27,7 +27,7 @@ import { BROKER_UNKNOWN_MODEL_RATES } from "@preplabsai/rovara-gateway-client/pr
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, IMPLICIT_COMPANY_ID, TASK_CEILING_BOOTSTRAP_USD, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
+  COMPANY_DAY_CAP_PREFIX, CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, IMPLICIT_COMPANY_ID, TASK_CEILING_BOOTSTRAP_USD, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
@@ -98,7 +98,7 @@ export function readHostedAdmissionSettings(env: NodeJS.ProcessEnv): { settings:
 export const COMPANY_NOT_ALLOWED = "This company cannot start work on this install.";
 /** The words of a refusal while the staff emergency stop is on (code `company_day_cap`, the existing money refusal of the company's day). */
 export const EMERGENCY_STOP_WORDS = "Rovara has paused new AI work for maintenance. Try again later.";
-export const COMPANY_DAY_CAP_REACHED = "This company has reached today's spending limit on this install. Try again tomorrow (UTC).";
+export const COMPANY_DAY_CAP_REACHED = `${COMPANY_DAY_CAP_PREFIX} on this install. Try again tomorrow (UTC).`;
 export const TASK_CAP_REACHED = "This task has reached its spending limit on this install.";
 /** L2-5 (b): the task cap that bound was its project's own per-task limit: who can raise it. */
 export const PROJECT_TASK_CAP_REACHED = PROJECT_TASK_CAP_WORDS;

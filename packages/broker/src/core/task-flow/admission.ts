@@ -3,11 +3,13 @@
 // defaults allow everything and write nothing; Cloud fills the seams with budgets and its ledger.
 import {
   agentXError,
+  COMPANY_DAY_CAP_PREFIX,
   type AdmissionDecision,
   type AdmissionRequest,
   type AgentXError,
   type AgentXErrorCode,
   type AuditEvent,
+  type Stop,
   type TransactItem,
 } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
@@ -44,6 +46,13 @@ export function admissionRefusal(decision: Refused): AgentXError {
   if (money !== undefined) return agentXError(money.code, decision.message, { reason: money.reason });
   return agentXError(REFUSAL_CODES[key] ?? "FORBIDDEN", decision.message);
 }
+
+/**
+ * The spending-limit stop a refused admission stands for, when it is one that has its own words: the company's DAY cap (`company_day_cap`, answered as ORG_BUDGET_EXCEEDED like the company's month, and told from it by its words),
+ * so a step ended by it says "today's limit" and never the month's or a Rovara error. Any other refusal has none.
+ */
+export const admissionStopOf = (refusal: Pick<AgentXError, "code" | "message">): Stop | undefined =>
+  refusal.code === "ORG_BUDGET_EXCEEDED" && refusal.message.replace(`${refusal.code}: `, "").startsWith(COMPANY_DAY_CAP_PREFIX) ? { limit: "company_day" } : undefined;
 
 export interface StagedAdmission {
   items: readonly TransactItem[];
