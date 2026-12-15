@@ -10,6 +10,10 @@
 //   (ii)  `no_call`: zero ONLY when the run never reached a worker machine (`!reportsUsage`): then no model was ever called for it. Nothing else proves "no call": an event log does not (a SETUP_AGENT, FEEDBACK_REVIEW, REVIEW or
 //         WIKI_BUILD run calls models yet logs only plain notes, usage and result, and a refused usage batch stays at the front of the worker's queue so nothing after it is stored while the row count still matches).
 //         A proven $0 marker.
+//   (ii-b) `no_key` (NO-KEY-RUN-SETTLE): zero when the broker NEVER issued the run a model key (`core/model-gateway/key-issues.ts`): on an install with a model gateway (`keysRecorded`) every chargeable call needs such a key, so no
+//         call was charged. Only for a run created well after this company's keys began to be recorded (`modelKeysRecordedFor`); an older run proves nothing by a missing mark. When the gateway can be asked, it is
+//         asked too: a run it has a record of is settled by that record (`gateway_actual`), and an answer that fails falls to the actual-figure path below. A proven $0 marker, and the task's hold is given back.
+//         The live case (beta, a REVIEW run): the key was refused before any model call (the run price could not be had) and the hold's whole room ($9.21) was booked as an estimate, putting the task at its limit.
 //   (iii) `estimate` (LOST-RUN-ACTUAL-SPEND: first `lost-run-actual.ts` asks the gateway for the ACTUAL figure and books it (`gateway_actual`), or waits for it; this is the fallback past the wait, or with no gateway to ask):
 //         neither is knowable. ONLY the task's hold room is booked as a MARKED estimate (`keepHoldAsEstimate`: entry `usage:<run>:settled`, the one id every settlement of a run uses, in the task's total, drawn from the hold; the hold then
 //         closed) (arch ruling: count what was actually spent, and what admission judged enough for the run; NOT topped up to a fixed estimate, so an estimate alone never reaches the cap). Marked, so
@@ -23,6 +27,7 @@ import { costPartition } from "../core/cost/ledger.js";
 import { reportsUsage, type MoneyStop, type UnreportedSettlement } from "../core/task-flow/money-stop.js";
 import type { OperationRecord, TaskRecord } from "../core/task-flow/records.js";
 import { readRunLedger } from "./company-task-spend.js";
+import { modelKeyWasIssued, modelKeysRecordedFor } from "../core/model-gateway/key-issues.js";
 import { settleActualFigure, type ActualFigureDeps } from "./lost-run-actual.js";
 
 /** How long after its end a run with no usage report waits before it is settled: a worker that retries its flush may still report. */
@@ -39,6 +44,8 @@ export interface UnreportedRunSettlerDeps {
   /** LOST-RUN-ACTUAL-SPEND: where the actual figure comes from (`lost-run-actual.ts`); both absent: an estimate at once, as before. */
   gatewayCharges?: ActualFigureDeps["gatewayCharges"];
   deferEstimate?: ActualFigureDeps["deferEstimate"];
+  /** NO-KEY-RUN-SETTLE: this install's runs reach a chargeable model only with a key the broker minted and recorded (it has a model gateway). Absent or false: a missing key mark proves nothing. */
+  keysRecorded?: boolean;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -47,20 +54,26 @@ async function hasGatewayRecord(store: DocumentStore, companyId: OrgId, taskId: 
   return (await store.query({ pk: costPartition(companyId, taskId), sk: { op: "beginsWith", prefix: `ENTRY#usage-charge:${runId}:` }, limit: 1 })).items.length > 0;
 }
 
-/** What the rule decides for one ended run that owes a usage report: the two known $0 cases, or the estimate (which `settleActualFigure` may turn into the gateway's actual, or a wait). Reads only. */
-export async function classifyUnreportedRun(store: DocumentStore, companyId: OrgId, taskId: string, run: OperationRecord): Promise<UnreportedSettlement | "estimate"> {
+/** Whether the broker provably never issued the run a model key: the install records every key (`keysRecorded`), the run was created recording them, and no mark is there. A read that fails throws. */
+async function provablyNoKey(store: DocumentStore, companyId: OrgId, taskId: string, run: OperationRecord, keysRecorded: boolean): Promise<boolean> {
+  return keysRecorded && await modelKeysRecordedFor(store, companyId, run) && !await modelKeyWasIssued(store, { companyId, taskId, operationId: run.id });
+}
+
+/** What the rule decides for one ended run that owes a usage report: the known $0 cases, or the estimate (which `settleActualFigure` may turn into the gateway's actual, or a wait). Reads only. */
+export async function classifyUnreportedRun(store: DocumentStore, companyId: OrgId, taskId: string, run: OperationRecord, options: { keysRecorded?: boolean | undefined } = {}): Promise<UnreportedSettlement | "estimate"> {
   if (!reportsUsage(run)) return "no_call";
   if (await hasGatewayRecord(store, companyId, taskId, run.id)) return "gateway_record";
+  if (await provablyNoKey(store, companyId, taskId, run, options.keysRecorded === true)) return "no_key";
   return "estimate";
 }
 
 /** The READ-ONLY count of the tasks the sweep would settle (item 4): per task, whether it is still running, unreadable, or owes reports, and which case each owed run would get. Writes nothing. */
 export interface UnreportedCount {
   tasks: number; running: number; unreadable: number; clean: number; stuck: number;
-  runs: { gateway_record: number; no_call: number; estimate: number };
+  runs: { gateway_record: number; no_call: number; no_key: number; estimate: number };
 }
-export async function countUnreportedRuns(store: DocumentStore, companyId: OrgId, taskIds: Iterable<string>): Promise<UnreportedCount> {
-  const count: UnreportedCount = { tasks: 0, running: 0, unreadable: 0, clean: 0, stuck: 0, runs: { gateway_record: 0, no_call: 0, estimate: 0 } };
+export async function countUnreportedRuns(store: DocumentStore, companyId: OrgId, taskIds: Iterable<string>, options: { keysRecorded?: boolean } = {}): Promise<UnreportedCount> {
+  const count: UnreportedCount = { tasks: 0, running: 0, unreadable: 0, clean: 0, stuck: 0, runs: { gateway_record: 0, no_call: 0, no_key: 0, estimate: 0 } };
   for (const taskId of taskIds) {
     count.tasks += 1;
     const ledger = await readRunLedger(store, companyId, taskId).catch(() => undefined);
@@ -68,7 +81,7 @@ export async function countUnreportedRuns(store: DocumentStore, companyId: OrgId
     if (ledger.running) { count.running += 1; continue; }
     if (ledger.owing.length === 0) { count.clean += 1; continue; }
     count.stuck += 1;
-    for (const run of ledger.owing) count.runs[await classifyUnreportedRun(store, companyId, taskId, run)] += 1;
+    for (const run of ledger.owing) count.runs[await classifyUnreportedRun(store, companyId, taskId, run, options)] += 1;
   }
   return count;
 }
@@ -79,11 +92,21 @@ function pastGrace(run: OperationRecord, now: () => Date, graceMs: number): bool
   return Number.isFinite(endedAt) && now().getTime() - endedAt >= graceMs;
 }
 
+/**
+ * A second word on a run with no key: the gateway, when this install can ask it, has no record of the run ("not_served": 404/501). A record it has (even of zero calls) is the actual-figure path's to book, and a read that
+ * fails is that path's too (it waits, then estimates): $0 is booked here only when nothing contradicts it.
+ */
+async function gatewayKnowsNothing(deps: UnreportedRunSettlerDeps, taskId: string, runId: string): Promise<boolean> {
+  if (deps.gatewayCharges === undefined) return true;
+  return (await deps.gatewayCharges(deps.companyId, taskId, runId).catch(() => undefined)) === "not_served";
+}
+
 /** Settles one ended run that owes a usage report, by the case `classifyUnreportedRun` decides. Answers the case settled, or undefined when this money stop cannot settle it (the next call tries again). */
 async function settleOneRun(deps: UnreportedRunSettlerDeps, task: TaskRecord, run: OperationRecord): Promise<UnreportedRunCase | undefined> {
   const taskId = task.taskId;
   const mark = { operationId: run.id, taskId };
-  const decided = await classifyUnreportedRun(deps.store, deps.companyId, taskId, run);
+  const classified = await classifyUnreportedRun(deps.store, deps.companyId, taskId, run, { keysRecorded: deps.keysRecorded });
+  const decided = classified === "no_key" && !await gatewayKnowsNothing(deps, taskId, run.id) ? "estimate" : classified;
   if (decided === "estimate") {
     // The gateway's actual figure when it can be had (a lost run and an unreported run alike), else a wait, else (iii): the hold's room, and only that, booked as a marked estimate.
     const figure = await settleActualFigure({ companyId: deps.companyId, moneyStop: deps.moneyStop, now: deps.now, gatewayCharges: deps.gatewayCharges, deferEstimate: deps.deferEstimate }, task, run);
@@ -91,9 +114,9 @@ async function settleOneRun(deps: UnreportedRunSettlerDeps, task: TaskRecord, ru
     if (figure === "estimate") await deps.moneyStop.keepHoldAsEstimate!(task.admissionReservationId, mark);
     return figure === "settled" ? "gateway_actual" : "estimate";
   }
-  // (i) the gateway's record is in the total already, or (ii) it is provable no call was made: a $0 marker, no hold touched.
+  // (i) the gateway's record is in the total already, or (ii) it is provable no call was made: a $0 marker, no hold touched; (ii-b) no key was ever issued: a $0 marker and the hold given back.
   if (deps.moneyStop.settleUnreported === undefined) return undefined;
-  await deps.moneyStop.settleUnreported(mark, decided);
+  await deps.moneyStop.settleUnreported(mark, decided, decided === "no_key" ? task.admissionReservationId : undefined);
   return decided;
 }
 
