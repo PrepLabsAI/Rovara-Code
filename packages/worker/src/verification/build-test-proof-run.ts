@@ -41,6 +41,11 @@ export interface NewTestsComparisonDependencies {
     /** Called after each clean attempt: with the words of why it did not give the comparison (the reason and the round's notes, redacted and bounded), or undefined when it did. The proof pack keeps the last one (`round.cleanRerunNote`). */
     onFallback?: (note: string | undefined) => void;
   };
+  /**
+   * Why no clean round is made at all for this run (set where `clean` is absent on purpose, for example when the project's checks use test services): said on the timeline and kept in the proof pack's `round.cleanRerunNote` once a comparison
+   * is made without it. Nothing reads it for a verdict.
+   */
+  cleanNotMade?: { note: string; onNote?: (message: string) => void; onFallback?: (note: string | undefined) => void };
   /** Tests supply a fake. */
   runProof?: typeof runTestProof;
 }
@@ -54,7 +59,11 @@ export const CLEAN_RERUN_NOTE_MAX = 600;
  */
 async function cleanComparison(dependencies: NewTestsComparisonDependencies, input: NewTestsComparisonInput, facts: { repositories: readonly TestProofRepository[]; candidateDigest: string; candidate: readonly CandidateRepositoryIdentity[] }): Promise<NewTestsComparison | "none" | undefined> {
   const { clean } = dependencies;
-  if (clean === undefined) return undefined;
+  if (clean === undefined) {
+    const { cleanNotMade } = dependencies;
+    if (cleanNotMade !== undefined) { cleanNotMade.onNote?.(cleanNotMade.note); cleanNotMade.onFallback?.(cleanNotMade.note.slice(0, CLEAN_RERUN_NOTE_MAX)); }
+    return undefined;
+  }
   const outcome = await cleanBuildProof({ makeRound: clean.makeRound, plan: input.plan, entries: input.entries, ...facts, rootPath: dependencies.rootPath,
     signal: input.signal, budgetMs: input.budgetMs, capMs: clean.capMs, minBudgetMs: clean.minBudgetMs, ...(dependencies.runProof === undefined ? {} : { runProof: dependencies.runProof }) });
   if (outcome.kind === "proof") {
@@ -62,6 +71,11 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
     clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
     clean.onFallback?.(undefined);
     return { kind: "compared", proof: outcome.proof };
+  }
+  if (outcome.kind === "not_attempted") {
+    clean.onNote?.(outcome.note);
+    clean.onFallback?.(outcome.note.slice(0, CLEAN_RERUN_NOTE_MAX));
+    return undefined;
   }
   if (outcome.kind === "no_comparison") {
     const said = `A test check that passed in the agent's own workspace failed on a clean copy of the code, and Rovara could not finish comparing the new tests with the original code there (${outcome.reason}), so it did not compare them.`;

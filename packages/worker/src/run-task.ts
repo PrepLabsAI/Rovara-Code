@@ -142,6 +142,8 @@ import type { FixtureSetCallback } from "./fixture-delivery.js";
 
 /** Fail before, pass after: the extra turn is only given with at least this many tool calls left (the turn is a normal one: a read, an edit, a test run, and the checks after it). */
 const NEW_TESTS_TURN_TOOL_CALL_RESERVE = 20;
+/** Said when the project's checks use test services: the clean proof round does not start them yet. */
+const CLEAN_NOT_MADE_TEST_SERVICES_NOTE = "No clean re-run: this project's checks use test services (such as a database), which the clean round does not run yet; Rovara compared in its own workspace.";
 
 export interface TaskInvocationResult {
   /** The broker-issued conversation ID, which stays the same for every turn of one conversation. */
@@ -797,6 +799,8 @@ async function runTask(
       onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
       onProof: (proof) => { buildTestProof = proof; },
       onCleanFallback: (note) => { cleanRerunNote = note; },
+      // A project whose checks use test services gets no clean round yet: the timeline and the proof pack say so instead of staying silent.
+      cleanNotMade: cleanNotMadeOf(testServices !== undefined, dependencies.testProofOriginalCode !== undefined),
       // CLEAN BUILD PROOF: only where the coding run's reports are asked for at all (one check root in the agent's sandbox), and never with a test seam that injects the original code; the round is refused for the same reasons a CHECKS stage's is.
       cleanRound: workspaceReports === undefined || dependencies.testProofOriginalCode !== undefined ? undefined
         : cleanRoundMakerOf({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
@@ -2773,6 +2777,9 @@ function cleanAssistantMessage(message: unknown): unknown {
   return rest.stopReason === "error" || rest.stopReason === "aborted" ? { ...rest, content: [] } : rest;
 }
 
+/** Why no clean proof round is made for this run, when it is on purpose and worth saying: the project's checks use test services (a test seam that injects the original code says nothing). */
+const cleanNotMadeOf = (usesTestServices: boolean, injectedOriginalCode: boolean): string | undefined => (usesTestServices && !injectedOriginalCode ? CLEAN_NOT_MADE_TEST_SERVICES_NOTE : undefined);
+
 /**
  * Fail before, pass after in the build step (verification/build-test-proof.ts): the extension's `newTests` option, for an IMPLEMENT run only. The extra turn counts against the run's own limits:
  * the tool-call backstop is asked here, and the dollar stop ends the run itself as it does for any turn.
@@ -2787,6 +2794,8 @@ function newTestsOption(
     onCleanFallback?: ((note: string | undefined) => void) | undefined;
     /** CLEAN BUILD PROOF: makes the proof round the comparison runs the passing test checks in, or says why not (verification/clean-build-proof.ts). Absent: the agent's sandbox only. */
     cleanRound?: CleanRoundMaker | undefined;
+    /** Why there is no clean round for this run (said on the timeline and kept for the proof pack's `round.cleanRerunNote`); nothing reads it for a verdict. */
+    cleanNotMade?: string | undefined;
   },
 ): Pick<VerificationOptions, "newTests"> {
   // Only a build run, and only when the broker said it reads `newTests` (its check report is strict: a broker that does not know the field refuses the report).
@@ -2812,6 +2821,7 @@ function newTestsOption(
         originalCode: markedOriginalCode(workspaceReports, beforeOriginalRuns(stage.testProofOriginalCode ?? checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, root, candidateInputs(manifest, root, base)).catch(() => undefined); })),
         ...headReportsOf(workspaceReports),
         ...(stage.cleanRound === undefined ? {} : { clean: { makeRound: stage.cleanRound, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
+        ...(stage.cleanNotMade === undefined ? {} : { cleanNotMade: { note: stage.cleanNotMade, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
       }),
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,
