@@ -77,8 +77,9 @@ export interface MoneyStop {
    * SPEND-UNREPORTED-RUN: books the settled figure of an ended run that sent no usage report, when that figure is KNOWN to add nothing to the task's total (`gateway_record`: the gateway's own record of the
    * run's calls is already in the total; `no_call`: it is provable that the run made no model call). Books a marker entry at $0 under the run (once: telling it again counts nothing more) and touches no hold.
    * The third case, nothing knowable, is `endUnflushed`'s (the hold's amount kept as an estimate).
+   * NO-KEY-RUN-SETTLE: `no_key`: the broker never issued the run a model key, so the gateway served it no call; the marker is a proven $0 and the task's hold (`reservationId`) is given back, as an actual figure's is.
    */
-  settleUnreported?(mark: { operationId: string; taskId: string }, how: UnreportedSettlement): Promise<void>;
+  settleUnreported?(mark: { operationId: string; taskId: string }, how: UnreportedSettlement, reservationId?: string): Promise<void>;
   /**
    * SPEND-UNREPORTED-RUN, case (iii) (arch ruling): nothing about the run's spend is knowable, so the task's hold ROOM, and only that, is booked on the task as an ESTIMATE marked as such (entry
    * `usage:<run>:unflushed`, drawn from the hold so the day counts it once), and the hold is then closed. NOT topped up to a fixed estimate: what admission judged enough for the run is what is counted, so the
@@ -93,8 +94,8 @@ export interface MoneyStop {
   settleFromGateway?(reservationId: string | undefined, mark: { operationId: string; taskId: string }, charge: { actualMicros: number; final: boolean }): Promise<void>;
 }
 
-/** How an ended run with no usage report was settled at $0 (the third case, an estimate, is `endUnflushed`). */
-export type UnreportedSettlement = "gateway_record" | "no_call";
+/** How an ended run with no usage report was settled at $0 (the third case, an estimate, is `endUnflushed`). `no_key`: no model key was ever issued for the run (NO-KEY-RUN-SETTLE). */
+export type UnreportedSettlement = "gateway_record" | "no_call" | "no_key";
 
 export interface UnflushedPlan { schemaVersion: 1; at: string; restMicros: number; covered: boolean }
 

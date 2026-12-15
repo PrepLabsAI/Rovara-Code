@@ -24,6 +24,7 @@ import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
+import { modelKeyIssueRecorder } from "../core/model-gateway/key-issues.js";
 import { log } from "../core/task-flow/support.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { readWorkspace } from "../core/task-flow/stage-machine.js";
@@ -241,7 +242,8 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
         ...(scope.origin === undefined ? {} : { origin: scope.origin }), models: [alias], reviewer: { kind: TIER_REVIEW_KIND, slot, ceilingUsd: Math.min(priced.worst, 1_000_000) }, ...taskLimit }),
       reviewerMinted: async () => undefined,
     };
-    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);
+    // NO-KEY-RUN-SETTLE: the key is bound to the task's latest run, so it is recorded on that run like any key of it (key-issues.ts).
+    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price, recordKeyIssued: modelKeyIssueRecorder(flow.store, options.now) }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);
     const timeout = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const guard = AbortSignal.any([signal, timeout]);
     // `estimate`: the amount is the call's worst case, not a figure the gateway gave (a send that was cut off, or a failure after the model may have been called).

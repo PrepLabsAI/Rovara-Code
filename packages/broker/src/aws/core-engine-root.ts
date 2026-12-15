@@ -21,6 +21,7 @@ import { createHostedDesignReview } from "../core-host/hosted-design-review.js";
 import { DESIGN_REVIEW_PACKET_PATH, storedBindingOf } from "../core/design-review/packet-route.js";
 import { readTaskTokenRecords } from "../core/model-gateway/records.js";
 import { withinTaskTokenDeadline } from "../core/model-gateway/deadline.js";
+import { modelKeyIssueRecorder } from "../core/model-gateway/key-issues.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
 import { previewRateReaderFromEnvironment, readStateOf } from "../core-host/start-estimates-rate-read.js";
 import { nextCallReaderFromEnvironment, type NextCallReader } from "../core-host/next-call-bound.js";
@@ -1197,7 +1198,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-TSU: what a task has cost, for automatic fixing's per-task dollar cap: the settled figure in THIS company's cost ledger, read fresh each time; anything not known to be complete throws (an ask, never "nothing spent").
       taskSpendUsd: createCompanyTaskSpend({ store: registry.require("storage"), companyId, refused: (reason) => log({ event: "core_engine.task_spend_refused", companyId, reason }),
         // SPEND-UNREPORTED-RUN: an ended run that sent no usage report is settled on this read (the gateway's record, a provable no-call, or an estimate), so the spend is never unreadable for good.
-        settle: async (taskId) => { await createUnreportedRunSettler({ store: registry.require("storage"), companyId, moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }), now, log, ...(runCharges === undefined ? {} : { gatewayCharges: runCharges }) })(taskId); } }),
+        settle: async (taskId) => { await createUnreportedRunSettler({ store: registry.require("storage"), companyId, moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }), now, log, keysRecorded: modelGateway() !== undefined, ...(runCharges === undefined ? {} : { gatewayCharges: runCharges }) })(taskId); } }),
       // L4-TA6: and the cap it is held to: the task's LIVE cap, the value Admission and the run stop enforce (the install's cap lowered to the project's own limit), never autofix's larger default; unknown throws and asks.
       autofixDayBudgetHasRoom: hostedAutofixDayBudgetHasRoom({ store: registry.require("storage"), companyId, settings: admissionSettings, now }),
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
@@ -1889,7 +1890,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const grants = new RepositoryGrantService(inputs.repositoryGrantKey, inputs.repositoryCredential);
         return createCallbackService({
           ...(saved === undefined || !saved.session.config.enabled ? {} : { savedEnv: { deps: saved, inspectGrant: (grant: string) => grants.inspect(grant), registryAuthSchema: HostedSavedEnvRegistryAuthSchema } }),
-          ...(gateway === undefined ? {} : { modelGateway: { ...gateway, runPrice: async (model: string) => {
+          // NO-KEY-RUN-SETTLE: every key minted for a run is recorded on its task first, so a run that never got one is settled at $0 (unreported-run-settle.ts).
+          ...(gateway === undefined ? {} : { modelGateway: { ...gateway, recordKeyIssued: modelKeyIssueRecorder(registry.require("storage"), now), runPrice: async (model: string) => {
             const tokens = taskTokens?.();
             return tokens === undefined ? undefined : runPriceReader({ gatewayUrl: gateway.gatewayUrl, ...tokens, now: () => now().getTime() })(companyId, model);
           }, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }) } }),

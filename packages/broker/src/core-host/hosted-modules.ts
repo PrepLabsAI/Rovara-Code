@@ -501,6 +501,8 @@ export const unflushedEntryId = (operationId: string): string => `usage:${operat
 export const UNREPORTED_SETTLE_PROVIDER = "rovara-unreported-settle";
 /** The model id of a settlement booked at the gateway's actual figure (`settleFromGateway`): a run with such an entry is closed to later worker reports. */
 export const GATEWAY_ACTUAL_MODEL_ID = "gateway-actual";
+/** NO-KEY-RUN-SETTLE: the model id of the $0 settlement of a run the broker never issued a model key for (`core/model-gateway/key-issues.ts`). */
+export const NO_KEY_MODEL_ID = "no-key";
 /**
  * The ONE entry id a run is settled under, whichever way (a $0 marker, the gateway's actual, or the hold's room as an estimate): the company's once-guard is then the mutual exclusion between the settlers, so a run is never
  * counted twice by two of them (never an estimate AND an actual). The run then counts as booked (`ENTRY#usage:<run>:`). `unflushedEntryId` is the id earlier releases booked an estimate under, still read.
@@ -548,13 +550,15 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
   });
   return {
     ...timing,
-    async settleUnreported(mark, how) {
-      // The marker is the run's booked end; no hold is touched. `no_call` is a proven $0. `gateway_record` follows the receipts rule: the gateway's own calls are in the total, but nothing proves its record COMPLETE, so the
-      // marker is `awaiting_usage` (no dollar figure): the spend reads again when the gateway finalizes (the reader refuses it as unpriced until then).
+    async settleUnreported(mark, how, reservationId) {
+      // The marker is the run's booked end. `no_call` is a proven $0. `gateway_record` follows the receipts rule: the gateway's own calls are in the total, but nothing proves its record COMPLETE, so the
+      // marker is `awaiting_usage` (no dollar figure): the spend reads again when the gateway finalizes (the reader refuses it as unpriced until then). Neither touches a hold.
+      // NO-KEY-RUN-SETTLE: `no_key` is a proven $0 (no key was ever issued, so the gateway served no call): the marker, under the one settlement id (so it excludes an estimate or an actual), then the hold is given back.
       const base = { companyId: deps.companyId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), taskId: mark.taskId };
       const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       if (how === "gateway_record") await estimates.recordUsage({ ...base, usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: "gateway-record", tokens } }, { status: "awaiting_usage" });
-      else await estimates.recordUsage({ ...base, usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: "no-call", tokens }, reportedCost: { micros: 0, currency: "USD" } });
+      else await estimates.recordUsage({ ...base, usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: how === "no_key" ? NO_KEY_MODEL_ID : "no-call", tokens }, reportedCost: { micros: 0, currency: "USD" } });
+      if (how === "no_key" && companyOfReservation(reservationId) === deps.companyId) await closeHold(deps.store, reservationId, { kind: "release" }, deps.now);
     },
     async planUnflushed(reservationId, mark) {
       const covered = (await deps.store.query({ pk: costPartition(deps.companyId, mark.taskId), sk: { op: "beginsWith", prefix: `ENTRY#usage-charge:${mark.operationId}:` }, limit: 1 })).items.length > 0;
