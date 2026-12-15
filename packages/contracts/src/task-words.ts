@@ -595,8 +595,22 @@ export const STATUS_LABEL: Readonly<Record<TaskViewStatus, string>> = {
 export const OUTCOME_LABEL: Readonly<Record<TaskViewOutcome, string>> = { merged: "Merged", answered: "Answered", closed: "Closed" };
 
 /** The status word a reader sees: "Done · Merged" for a task that ended, else the plain word. The same on every surface. */
-export function statusWordOf(view: Pick<TaskView, "status" | "outcome">): string {
+export function statusWordOf(view: Pick<TaskView, "status" | "outcome"> & Partial<Pick<TaskView, "pullRequestOpen">>): string {
+  if (view.status === "working" && view.pullRequestOpen !== undefined) return CHECKING_WORD;
   return view.status === "done" && view.outcome !== undefined ? `${STATUS_LABEL.done} · ${OUTCOME_LABEL[view.outcome]}` : STATUS_LABEL[view.status];
+}
+
+/** Owner decision (2026-12-14, issue 9): while a task works with its pull request open (the wait that settles whether this repository has CI, and the checks after it), the status word is "Checking", not "Working". */
+export const CHECKING_WORD = "Checking";
+/** The step's words once the pull request exists: "Opening a pull request" is only true before it does. A draft is what Rovara opens first. */
+export const PULL_REQUEST_OPEN_LABEL: Readonly<Record<NonNullable<TaskView["pullRequestOpen"]>, string>> = { draft: "Draft pull request open", open: "Pull request open" };
+/** What the first minutes after the push are for, after the step's words and a middle dot: "Draft pull request open · checking whether this repository has CI to wait for". */
+export const CI_SETTLING_WORDS = "checking whether this repository has CI to wait for";
+/** The same, once the first minutes are over and the pull request still waits for its checks or review. */
+export const PULL_REQUEST_CHECKING_WORDS = "checking whether it is ready to merge";
+/** The present-tense name of the step a task is at, for the view as given: the stage's own word (`STAGE_ACTION_LABEL`), except at the pull request step once the pull request exists. */
+export function stageActionOf(view: Pick<TaskView, "stage"> & Partial<Pick<TaskView, "pullRequestOpen">>): string {
+  return view.stage === "pull_request" && view.pullRequestOpen !== undefined ? PULL_REQUEST_OPEN_LABEL[view.pullRequestOpen] : STAGE_ACTION_LABEL[view.stage];
 }
 
 /** The four steps a task moves through before it is done, in order, and the one name of each. */

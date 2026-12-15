@@ -362,3 +362,134 @@ describe("the wiring (guards on the source, beside the behaviour above)", () => 
     expect(source).toContain("!(await flowDeps.access.canAct(deployed.principal, task))");
   });
 });
+
+describe("the hosted Slack adapter: a keyed message is edited in place, not posted again", () => {
+  /** Slack's web API as a fake that numbers every post and records every edit; `editError` makes edits fail with that Slack error. */
+  function keyedSlack(editError?: { current?: string }) {
+    const posts: Array<{ text: string; thread_ts?: string }> = [];
+    const edits: Array<{ ts: string; text: string }> = [];
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const method = String(url).replace("https://slack.com/api/", "");
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, string>;
+      if (method === "auth.test") return new Response(JSON.stringify({ ok: true, team_id: TEAM_A, user_id: "U0BOT000000" }), { status: 200 });
+      if (method === "chat.postMessage") {
+        posts.push({ text: body["text"]!, ...(body["thread_ts"] === undefined ? {} : { thread_ts: body["thread_ts"] }) });
+        return new Response(JSON.stringify({ ok: true, ts: `1700000100.${String(posts.length).padStart(6, "0")}` }), { status: 200 });
+      }
+      if (method === "chat.update") {
+        if (editError?.current !== undefined) return new Response(JSON.stringify({ ok: false, error: editError.current }), { status: 200 });
+        edits.push({ ts: body["ts"]!, text: body["text"]! });
+        return new Response(JSON.stringify({ ok: true, ts: body["ts"] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: false, error: "unsupported" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    return { posts, edits, fetchImpl };
+  }
+  const messageOf = (text: string, key?: string, extra: Record<string, unknown> = {}): ChannelEvent => ({ ...eventOf(CONVERSATION), id: `evt_${Math.random().toString(36).slice(2).padEnd(20, "q")}`, type: "message", data: { text, ...(key === undefined ? {} : { key }), ...extra } } as unknown as ChannelEvent);
+  const setup = (slack: ReturnType<typeof keyedSlack>, store: DocumentStore | undefined, extra: { now?: () => number; log?: (entry: Record<string, unknown>) => void } = {}) =>
+    hostedSlackThreads({ workspaces: workspaces({ [TEAM_A]: { company: COMPANY, token: TOKEN_A } }), fetch: slack.fetchImpl, ...(store === undefined ? {} : { messageKeys: store }), ...extra }).adapterFor(COMPANY, SLACK_CHANNEL)!;
+
+  it("one status post, edited for every later status; the loud reply posts once; a repeat of the loud reply does not post it twice", async () => {
+    const slack = keyedSlack();
+    const adapter = setup(slack, new MemoryDocumentStore({ ttlAttribute: "expiresAt" }));
+    const status = "status:task_1";
+    const loud = "reply:task_1:needs_you::7";
+    expect(await adapter.deliver(messageOf("On it", status))).toEqual({ messageId: "1700000100.000001" });
+    for (const text of ["Working: Planning", "Working: Building", "Working: Testing"]) expect(await adapter.deliver(messageOf(text, status))).toEqual({ messageId: "1700000100.000001" });
+    expect(await adapter.deliver(messageOf("Needs you: see the message below.", status))).toEqual({ messageId: "1700000100.000001" });
+    expect(await adapter.deliver(messageOf("@you needs a decision", loud))).toEqual({ messageId: "1700000100.000002" });
+    expect(slack.posts.map((post) => post.text)).toEqual(["On it", "@you needs a decision"]);
+    expect(slack.posts.every((post) => post.thread_ts === TS)).toBe(true);
+    expect(slack.edits).toEqual([
+      { ts: "1700000100.000001", text: "Working: Planning" }, { ts: "1700000100.000001", text: "Working: Building" },
+      { ts: "1700000100.000001", text: "Working: Testing" }, { ts: "1700000100.000001", text: "Needs you: see the message below." },
+    ]);
+    // The same loud reply told again (a retry) edits the one post: no second notice.
+    await adapter.deliver(messageOf("@you needs a decision", loud));
+    expect(slack.posts).toHaveLength(2);
+    // The next Needs-you change has its own key (the task's version is in it): a new post, and the status is edited again.
+    await adapter.deliver(messageOf("Needs you: see the message below.", status));
+    await adapter.deliver(messageOf("@you needs another decision", "reply:task_1:needs_you::9"));
+    expect(slack.posts.map((post) => post.text)).toEqual(["On it", "@you needs a decision", "@you needs another decision"]);
+  });
+
+  it("two tasks (or two threads) never share a key: each has its own status post", async () => {
+    const slack = keyedSlack();
+    const adapter = setup(slack, new MemoryDocumentStore({ ttlAttribute: "expiresAt" }));
+    await adapter.deliver(messageOf("one", "status:task_1"));
+    await adapter.deliver(messageOf("two", "status:task_2"));
+    await adapter.deliver({ ...messageOf("other thread", "status:task_1"), conversation: { ...CONVERSATION, thread: "1700000009.000900" } } as ChannelEvent);
+    expect(slack.posts.map((post) => post.text)).toEqual(["one", "two", "other thread"]);
+    expect(slack.edits).toEqual([]);
+  });
+
+  it("a lost key (never saved, expired, or no longer in Slack) posts a fresh message and edits that one from then on: no duplicate, no failure", async () => {
+    // Expired row: the key was saved, but past its 14 days.
+    let nowMs = Date.parse("2026-12-14T12:00:00Z");
+    const slack = keyedSlack();
+    const adapter = setup(slack, new MemoryDocumentStore({ ttlAttribute: "expiresAt" }), { now: () => nowMs });
+    await adapter.deliver(messageOf("first", "status:task_1"));
+    nowMs += 15 * 24 * 60 * 60 * 1_000;
+    await adapter.deliver(messageOf("after expiry", "status:task_1"));
+    await adapter.deliver(messageOf("edited", "status:task_1"));
+    expect(slack.posts.map((post) => post.text)).toEqual(["first", "after expiry"]);
+    expect(slack.edits).toEqual([{ ts: "1700000100.000002", text: "edited" }]);
+    // The saved message was deleted in Slack: the edit is refused with message_not_found, so the text posts anew and the new time is kept.
+    for (const gone of ["message_not_found", "cant_update_message", "edit_window_closed"]) {
+      const lost = keyedSlack({ current: gone });
+      const log = vi.fn();
+      const adapterLost = setup(lost, new MemoryDocumentStore({ ttlAttribute: "expiresAt" }), { log });
+      await adapterLost.deliver(messageOf("a", "status:task_1"));
+      expect(await adapterLost.deliver(messageOf("b", "status:task_1"))).toEqual({ messageId: "1700000100.000002" });
+      expect(lost.posts.map((post) => post.text)).toEqual(["a", "b"]);
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: "slack_thread.keyed_message_gone", slackError: gone }));
+    }
+  });
+
+  it("an edit Slack refuses for any other reason throws (the event is tried again) and posts nothing", async () => {
+    const slack = keyedSlack({ current: "ratelimited" });
+    const adapter = setup(slack, new MemoryDocumentStore({ ttlAttribute: "expiresAt" }));
+    await adapter.deliver(messageOf("a", "status:task_1"));
+    await expect(adapter.deliver(messageOf("b", "status:task_1"))).rejects.toThrow(/ratelimited/u);
+    expect(slack.posts.map((post) => post.text)).toEqual(["a"]);
+  });
+
+  it("a key row that cannot be read throws before anything is posted; one that cannot be saved still counts as posted (never posted twice) and the next message posts anew", async () => {
+    const real = new MemoryDocumentStore({ ttlAttribute: "expiresAt" });
+    const slack = keyedSlack();
+    const down = setup(slack, { ...real, get: async () => { throw new Error("store down"); }, put: real.put.bind(real) } as unknown as DocumentStore);
+    await expect(down.deliver(messageOf("a", "status:task_1"))).rejects.toThrow("store down");
+    expect(slack.posts).toEqual([]);
+    const log = vi.fn();
+    const noWrite = setup(slack, { get: real.get.bind(real), put: async () => { throw new Error("no write"); } } as unknown as DocumentStore, { log });
+    expect(await noWrite.deliver(messageOf("a", "status:task_1"))).toEqual({ messageId: "1700000100.000001" });
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: "slack_thread.key_not_saved" }));
+    await noWrite.deliver(messageOf("b", "status:task_1"));
+    expect(slack.posts.map((post) => post.text)).toEqual(["a", "b"]);
+  });
+
+  it("an unkeyed message, an ephemeral one, and an adapter with no key store always post; the saved row has the company in its key and carries the expiry attribute", async () => {
+    const store = new MemoryDocumentStore({ ttlAttribute: "expiresAt" });
+    const slack = keyedSlack();
+    const adapter = setup(slack, store, { now: () => Date.parse("2026-12-14T12:00:00Z") });
+    await adapter.deliver(messageOf("plain"));
+    await adapter.deliver(messageOf("plain"));
+    await adapter.deliver(messageOf("only you", "status:task_1", { audience: { kind: "ephemeral", actor: ACTOR } }));
+    await adapter.deliver(messageOf("only you", "status:task_1", { audience: { kind: "ephemeral", actor: ACTOR } }));
+    expect(slack.posts).toHaveLength(4);
+    await adapter.deliver(messageOf("keyed", "status:task_1"));
+    const row = await store.get({ pk: `MESSAGE_KEY#hosted#${COMPANY}#${TEAM_A}#${CHANNEL}#${TS}#status:task_1`, sk: "META" });
+    const expires = Math.floor(Date.parse("2026-12-14T12:00:00Z") / 1_000) + 14 * 24 * 60 * 60;
+    expect(row).toMatchObject({ ts: "1700000100.000005", expiresAt: expires });
+    const unwired = keyedSlack();
+    const plain = setup(unwired, undefined);
+    await plain.deliver(messageOf("one", "status:task_1"));
+    await plain.deliver(messageOf("two", "status:task_1"));
+    expect(unwired.posts.map((post) => post.text)).toEqual(["one", "two"]);
+    expect(unwired.edits).toEqual([]);
+  });
+
+  it("the broker hands the company's store to the hosted adapter as its key store", () => {
+    expect(readFileSync(new URL("../../packages/broker/src/aws/broker.ts", import.meta.url), "utf8")).toContain("links: slackCompany.workspaces.store, messageKeys: slackCompany.workspaces.store,");
+  });
+});

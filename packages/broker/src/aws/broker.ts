@@ -7508,7 +7508,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     ...(linear === undefined ? {} : { linearIntake: { connections: linear.connections } }),
     ...(sources === undefined ? {} : { ticketChannels: sources.ticketChannels, ticketAccountResolvers: sources.ticketAccountResolvers, ticketTrackersFor: sources.ticketTrackersFor }),
     // L4-U5b: where Slack runs in company mode, a core task started from a Slack thread is told its milestones there, through its own company's workspace token only.
-    ...(slackCompany === undefined ? {} : { chatThreads: hostedSlackThreads({ workspaces: slackCompany.workspaces, links: slackCompany.workspaces.store, log: brokerLogLine, ...(slackCompany.companies === undefined ? {} : { person: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }) }) }),
+    ...(slackCompany === undefined ? {} : { chatThreads: hostedSlackThreads({ workspaces: slackCompany.workspaces, links: slackCompany.workspaces.store, messageKeys: slackCompany.workspaces.store, log: brokerLogLine, ...(slackCompany.companies === undefined ? {} : { person: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }) }) }),
   });
   builtCoreRoot = coreRoot;
   // Lane L12: where a core is wired, the core's /v1/app/* routes too (coreApp); without one, neither is set and the developer configuration is as before.

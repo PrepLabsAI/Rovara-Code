@@ -10,7 +10,7 @@ import { inertTicketLine } from "../ticket-updates/text.js";
 import { approveOnPageWords } from "./plan-note-words.js";
 import type { TicketFacts } from "./ticket-facts.js";
 import type { WebNote } from "./web-people.js";
-import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
+import { STAGE_LABEL, STAGE_ORDER, actionWords, stageActionOf, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -302,7 +302,7 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
   const act = view.action;
   const doIt = doItWords(view, ctx, page);
   switch (view.status) {
-    case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
+    case "working": return { type: "action", action: stageActionOf(view), parameter: fit(view.headline, counter, 300) };
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${hostHeldLines(view).map((line) => `\n${line}`).join("")}${doIt}` };
     case "done": return { type: "response", body: doneBody(view, counter) };
     // The stop's action as every chat says it (`actionWords`): a link to the page for a move a person takes, "Waiting on <who>." for one nobody here can take.

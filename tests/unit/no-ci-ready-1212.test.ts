@@ -1,9 +1,10 @@
 // Owner 2026-12-12: a repository with no CI counts as ready, in every mode, once Rovara has confirmed it has none (`ci: "none"`, settled). The view then says "No CI in this repo · Rovara's checks only" in place of "Waiting on CI",
 // and the merge rules (review, branch, proof) still apply. Failing, pending, required-but-missing and unreadable CI never become ready.
 import { describe, expect, it } from "vitest";
-import { WorkflowSnapshotSchema, mergeTrackingDecisionDigest, mergeTrackingKey, type ActionOffer, type MergeTrackingItem } from "@agentx/contracts";
+import { STAGE_ACTION_LABEL, WorkflowSnapshotSchema, mergeTrackingDecisionDigest, mergeTrackingKey, stageActionOf, statusWordOf, type ActionOffer, type MergeTrackingItem } from "@agentx/contracts";
 import { readyToMerge } from "../../packages/broker/src/core/merge/merge-tracking.js";
-import { projectTaskViewCore, standingFactsOf, stateOf, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
+import { renderAck, renderLinearActivity, renderMessage } from "../../packages/broker/src/core/notifier/index.js";
+import { assembleTaskView, projectTaskViewCore, standingFactsOf, stateOf, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
 import { NOW, TASK_ID, blockedReview, code, report, seed, taskOf } from "../support/task-actions-world.js";
 
 const NO_CI_WORDS = "No CI in this repo · Rovara's checks only";
@@ -136,7 +137,9 @@ describe("while Rovara still looks for CI that has not reported, the page never 
     const view = viewOf(facts);
     expect(view.wait?.code).not.toBe("CI_RUNNING");
     expect(view.move).not.toEqual({ who: "role", role: "CI" });
-    expect(view.headline).toContain("Rovara is checking whether this repository has CI to wait for");
+    // Owner 2026-12-14 (issue 9): the draft is open, so the words say that, never "Opening a pull request".
+    expect(view.headline).toBe("Draft pull request open · checking whether this repository has CI to wait for.");
+    expect(view).toMatchObject({ status: "working", stage: "pull_request", pullRequestOpen: "draft" });
   });
   it("a base that requires checks, or a pull request that had checks, has CI: it stays 'Waiting on CI'", async () => {
     for (const overrides of [{ ci: "pending", checksEverSeen: false, ciBasis: "required" }, { ci: "pending", checksEverSeen: true }, { ci: "pending", checksEverSeen: false, ciMissingChecks: ["build"] }]) {
@@ -175,5 +178,71 @@ describe("the view of a task with a pull request that is not read", () => {
     const workflow = { stage: "WAIT_FOR_MERGE", state: "WAITING", path: "QUICK", definitionVersion: "1.1.0", revision: 5 } as StandingWorkflow;
     const facts: StandingFacts = { closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow };
     expect(viewOf(facts).headline).not.toContain(NO_CI_WORDS);
+  });
+});
+
+describe("issue 9: a pull request that is open never reads 'Opening a pull request', on any surface", () => {
+  const pushedAt = new Date(Date.parse(NOW) - 60_000).toISOString();
+  const world = async (overrides: Record<string, unknown> | undefined, nowMs = Date.parse(NOW)) => {
+    const seeded = await seed({ workflow: waitingForMerge() });
+    seeded.h.deps.now = () => new Date(nowMs);
+    if (overrides !== undefined) await seeded.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(seeded.h.deps.companyId, { lastRovaraPushAt: pushedAt, ...overrides }) })) as never });
+    const task = await taskOf(seeded.h);
+    const facts = await standingFactsOf(seeded.h.deps, task);
+    return { task, facts, core: viewOf(facts) };
+  };
+
+  it("inside the wait with no CI reported: the header word is Checking and the card says 'Draft pull request open · checking whether this repository has CI'; Slack and Linear say the same", async () => {
+    const { task, core } = await world({ ci: "pending", checksEverSeen: false, review: "not_requested" });
+    expect(statusWordOf(core)).toBe("Checking");
+    expect(stageActionOf(core)).toBe("Draft pull request open");
+    expect(core.headline).toBe("Draft pull request open · checking whether this repository has CI to wait for.");
+    const view = assembleTaskView(task, core);
+    for (const text of [renderMessage(view), renderAck(view)].map((message) => JSON.stringify(message))) {
+      expect(text, text).toContain("Checking");
+      expect(text, text).toContain("Draft pull request open · checking whether this repository has CI");
+      expect(text, text).not.toContain("Opening a pull request");
+      expect(text, text).not.toContain("Working");
+    }
+    const linear = renderLinearActivity(view);
+    expect(linear).toMatchObject({ type: "action", action: stageActionOf(view) });
+    expect(JSON.stringify(linear)).not.toContain("Opening a pull request");
+  });
+  it("before the pull request exists the step is still 'Opening a pull request' and the word is Working", () => {
+    const workflow = { stage: "PULL_REQUEST", state: "RUNNING", path: "QUICK", definitionVersion: "1.1.0", revision: 5 } as StandingWorkflow;
+    const facts: StandingFacts = { closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow };
+    const core = viewOf(facts);
+    expect(core).toMatchObject({ status: "working", stage: "pull_request" });
+    expect(core.pullRequestOpen).toBeUndefined();
+    expect(statusWordOf(core)).toBe("Working");
+    expect(stageActionOf(core)).toBe(STAGE_ACTION_LABEL.pull_request);
+    expect(stageActionOf(core)).toBe("Opening a pull request");
+    expect(core.headline).toContain("Opening a pull request");
+    // The record names the pull request already (still at the opening step): the words follow it.
+    const named = viewOf({ ...facts, workflow: { ...workflow, pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN" }] } as StandingWorkflow });
+    expect(named.pullRequestOpen).toBe("open");
+    expect(stageActionOf(named)).toBe("Pull request open");
+  });
+  it("a grown change's higher reviews on the open pull request keep their own reason: the step words lead, the reason is not lost", () => {
+    const workflow = { stage: "WAIT_FOR_MERGE", state: "WAITING", path: "QUICK", definitionVersion: "1.1.0", revision: 5 } as StandingWorkflow;
+    const owed = { level: "standard", state: "reviewing", words: "w", reason: "This change grew, so Rovara is running the standard checks", next: "n" } as never;
+    const core = viewOf({ closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, workflow, pullRequestReady: true, growthOwed: owed });
+    expect(core).toMatchObject({ status: "working", pullRequestOpen: "open" });
+    expect(core.headline).toBe("Pull request open. This change grew, so Rovara is running the standard checks.");
+    expect(core.headline).not.toContain("Opening a pull request");
+  });
+  it("after the wait with no CI: ready to merge, as before (the status is not Checking and no open-pull-request words)", async () => {
+    const { core } = await world({ ci: "none", checksEverSeen: false, review: "not_requested", observedAt: new Date(Date.parse(NOW) + 9 * 60_000).toISOString() }, Date.parse(NOW) + 10 * 60_000);
+    expect(core.wait?.code).toBe("READY_TO_MERGE");
+    expect(core.pullRequestOpen).toBeUndefined();
+    expect(statusWordOf(core)).not.toBe("Checking");
+  });
+  it("a pull request still waiting on its own checks says 'Pull request open', not draft; every other status keeps its own word", async () => {
+    const { core } = await world({ ci: "pending", checksEverSeen: true });
+    expect(core.status).toBe("waiting");
+    expect(core.pullRequestOpen).toBeUndefined();
+    expect(statusWordOf(core)).toBe("Waiting on someone");
+    expect(statusWordOf({ status: "needs_you", pullRequestOpen: "open" })).toBe("Needs you");
+    expect(statusWordOf({ status: "done", outcome: "merged" })).toBe("Done · Merged");
   });
 });
