@@ -45,6 +45,22 @@ describe("follow-up 1215: 'unchanged' describing output is not a requirement to 
     expect(isKeepBehaviourRequirement(text), text).toBe(true);
   });
 
+  // ADVERSARIAL (combined review 1215, false Proven): an output shape that names TODAY's output kept for callers is a keep. Released, a test that failed on the unchanged code (the payload changed) would read as new behaviour shown.
+  it.each([
+    "The API returns the existing payload unchanged.",
+    "GET /orders returns the current response body unchanged.",
+    "Other requests pass through unchanged.",
+    "Without the flag, the response comes back unchanged.",
+    "Otherwise the text is returned unchanged.",
+    "Callers get their data back: the function returns it unchanged as today.",
+    "Responses for old clients are returned unchanged.",
+  ])("keep context holds the keep: %s", (text) => {
+    expect(isKeepBehaviourRequirement(text), text).toBe(true);
+  });
+  it("keepReadingOf: a keep with an output shape measured failing on the old code stays a keep (never read as new and proven)", () => {
+    expect(keepReadingOf(plan("The API returns the existing payload unchanged."), { "proposed-1": ["1"] }, "1", new Set(), new Set(["proposed-1"])).keeps).toBe(true);
+  });
+
   it("an 'unchanged' requirement that also asks for something new is not a keep, as before", () => {
     expect(isKeepBehaviourRequirement("The API is unchanged but adds a total field.")).toBe(false);
   });
@@ -134,6 +150,12 @@ describe("follow-up 1215: which test commands run the whole suite", () => {
     expect(wholeOf("cargo", ["test", "--", "--nocapture", "truncate"])).toEqual([]);
     expect(wholeOf("cargo", ["test", "--test", "integration"])).toEqual([]);
     expect(wholeOf("sh", ["-c", "cargo test --lib -- tests::truncate_"])).toEqual([]);
+    // Combined review 1215: the name before any `--` is the same libtest filter; node's other selecting options too.
+    expect(wholeOf("cargo", ["test", "truncate_"])).toEqual([]);
+    expect(wholeOf("cargo", ["test", "-p", "core", "truncate_"])).toEqual([]);
+    expect(wholeOf("node", ["--test", "--test-only"])).toEqual([]);
+    expect(wholeOf("node", ["--test", "--test-skip-pattern=slow"])).toEqual([]);
+    expect(wholeOf("node", ["--test", "--test-shard=1/2"])).toEqual([]);
   });
   // Kills: node's plain `--test` (the test runner) read as a filter, and cargo flags after `--` read as names.
   it("node's plain --test and cargo with no name are the whole suite", () => {
@@ -142,6 +164,8 @@ describe("follow-up 1215: which test commands run the whole suite", () => {
     expect(wholeOf("cargo", ["test", "--lib"])).toEqual(["required-1"]);
     expect(wholeOf("cargo", ["test", "--", "--nocapture"])).toEqual(["required-1"]);
     expect(wholeOf("cargo", ["test", "--", "--test-threads", "1"])).toEqual(["required-1"]);
+    expect(wholeOf("cargo", ["test", "-p", "core"])).toEqual(["required-1"]);
+    expect(wholeOf("cargo", ["test", "--features", "full", "--workspace"])).toEqual(["required-1"]);
     expect(wholeOf("npm", ["run", "test"])).toEqual(["required-1"]);
   });
   it("the older filters still run part of the suite", () => {
@@ -172,5 +196,7 @@ describe("follow-up 1215: a check of new behaviour must fail on today's code", (
     expect(CHECK_READING_RULES).toMatch(/report such a check as blocking/u);
     // It must not itself recommend the filter.
     expect(CHECK_READING_RULES).not.toMatch(/target the test by name/iu);
+    // Combined review 1215: a name filter of tests that exist today, for a keep predicted to pass, is never reported (else the critic and keep-claim-expects-fail could send the planner back and forth).
+    expect(CHECK_READING_RULES).toMatch(/already exist today, for a requirement that behaviour stays the same and predicted to pass, is correct: never report that one/u);
   });
 });

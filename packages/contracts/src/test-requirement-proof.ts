@@ -137,7 +137,13 @@ export const asksForNewBehaviour = (text: string): boolean => ASKS_FOR_NEW_TEXT.
  * still read as keep. Only these narrow shapes are released, so a requirement to keep never reads as new by this.
  */
 const OUTPUT_UNCHANGED_TEXT = /\b(?:comes?\s+back|(?:is|are)\s+(?:returned|given\s+back|passed\s+back)|returns?|returned|gives?\s+back|pass(?:es)?\s+through)\b[^.\n;,]{0,40}?\bunchanged\b|\bunchanged\s+(?:inputs?|texts?|strings?|values?|data)\b|\bcover\w*\s+(?:the\s+)?unchanged\b[^.\n]{0,80}?\bcases?\b/giu;
-export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(text.replace(OUTPUT_UNCHANGED_TEXT, " ")) && !asksForNewBehaviour(text);
+/**
+ * Combined review 1215 (FALSE PROVEN): words that say the "unchanged" output is TODAY's output, kept for callers ("the API returns the existing payload unchanged", "other requests still pass through unchanged", "otherwise the
+ * response comes back unchanged"). With any of them the output shapes above are not released: the requirement keeps its keep reading, so a test that failed on the unchanged code reads "not shown unchanged", never Proven.
+ */
+const KEEP_CONTEXT_TEXT = /\b(?:existing|still|current(?:ly)?|today'?s?|previous(?:ly)?|prior|old|legacy|other|others|otherwise|unless|without|callers?|clients?|consumers?|backwards?[\s-]compat\w*|regress\w*)\b/iu;
+const keepWordsText = (text: string): string => (KEEP_CONTEXT_TEXT.test(text) ? text : text.replace(OUTPUT_UNCHANGED_TEXT, " "));
+export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(keepWordsText(text)) && !asksForNewBehaviour(text);
 
 /** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
 const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;
