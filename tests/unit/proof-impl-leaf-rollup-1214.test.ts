@@ -313,6 +313,11 @@ describe("False Proven stays 0: behaviour with placement, style or order words s
     "The controller logs the request after the answer goes out.",
     "The module is loaded after startup.",
     "The CSV export keeps the same column order as the old export.",
+    // Integration review 1214c (with #2206 N4): a requirement to keep behaviour that names a file or a code name is behaviour, never a detail.
+    "The parseDuration function in src/duration.ts keeps working as before.",
+    "Existing behaviour of src/app.js is unchanged.",
+    "The `slugify` helper is unchanged in src/slug.ts.",
+    "src/utils.ts still uses the same `UNITS` table as before.",
     "Sessions expire after inactivity.",
     "The test page is added to the menu after Settings.",
     "A new EchoController returns the text and its length, written like the existing greeting controller.", // X7 1.2: "returns"

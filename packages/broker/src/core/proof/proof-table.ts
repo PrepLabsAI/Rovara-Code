@@ -607,7 +607,10 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
 export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
   return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text)
     && (namesCodeStructure(claim.text) || describesPlacementOrStyle(claim.text)) && !OBSERVABLE_BEHAVIOUR.test(claim.text)
-    && !ACCESS_OR_SAFETY.test(claim.text) && !statesValue(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text);
+    && !ACCESS_OR_SAFETY.test(claim.text) && !statesValue(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text)
+    // Integration review 1214c: a requirement to KEEP behaviour ("src/app.js behaves as before", "The parseDuration function in src/duration.ts keeps working as before") is behaviour, whatever file or code name it carries. With
+    // N4 its test failing on the unchanged code reads "not shown unchanged" (the behaviour changed): never left out of its parent's decision.
+    && !isKeepBehaviourRequirement(claim.text);
 }
 
 /**

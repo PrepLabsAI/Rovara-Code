@@ -252,6 +252,9 @@ describe("the flag comes only from the table's own detail rows (#2195's classifi
     expect(flagOf(row({}))).toBe(true);
     const weakened = { result: "checked_not_proven", reason: "test_weakened_existing", kind: "test", provenBy: [], words: "Not proven: the change weakened an existing test", simulatedSignIn: false } as unknown as NonNullable<ProofRow["ruleVerdict"]>;
     expect(flagOf(row({ ruleVerdict: weakened }))).toBeUndefined();
+    // Integration review 1214c (with #2206 N4): a requirement to keep behaviour whose test did not pass on the unchanged code (the behaviour changed) is never exempt either.
+    const keepNotShown = { result: "checked_not_proven", reason: "test_keep_not_shown", kind: "test", provenBy: [], words: "Not proven: the behaviour should stay the same, but the test did not pass on the unchanged code, so it does not show it unchanged", simulatedSignIn: false } as unknown as NonNullable<ProofRow["ruleVerdict"]>;
+    expect(flagOf(row({ ruleVerdict: keepNotShown }))).toBeUndefined();
     expect(flagOf(row({ result: "failed", evidence: [{ kind: "check", label: "unit", state: "failed" }] }))).toBeUndefined();
     const unflagged: ProofRow = { ...row({}) };
     delete unflagged.implementationDetail;
