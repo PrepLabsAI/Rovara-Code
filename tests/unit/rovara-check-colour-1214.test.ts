@@ -72,3 +72,23 @@ describe("the Check, the card and the door read one merge standing", () => {
     expect(checkOf(proven, { ci: "none" }).conclusion).toBe("success");
   });
 });
+
+describe("the code host's own rules", () => {
+  const proven = proofOf([requirement("1", "proven")]);
+  it("a proven head the host holds is grey, exactly as the card says 'GitHub is holding this'", () => {
+    for (const hostHold of ["needs_review", "checks_pending", "blocked", "unknown"] as const) {
+      const card = mergeAskOf(proven, { hostHold }).state;
+      expect(card).toBe("host_blocked");
+      const standing = rovaraProofOf(proven, { hostHold: true });
+      expect(standing.state).toBe(card);
+      expect(checkOf(standing)).toMatchObject({ conclusion: "neutral", title: "Review needed: the code host is holding this pull request" });
+    }
+    expect(checkOf(rovaraProofOf(proven, { hostHold: false })).conclusion).toBe("success");
+  });
+  it("a pending test review or a failed requirement keeps its own state, as the card does", () => {
+    for (const proof of [proofOf([requirement("1", "proven"), requirement("2", "not_proven", { reviewPending: true })]), proofOf([requirement("1", "failed")])]) {
+      expect(rovaraProofOf(proof, { hostHold: true }).state).toBe(mergeAskOf(proof, { hostHold: "needs_review" }).state);
+      expect(checkOf(rovaraProofOf(proof, { hostHold: true })).conclusion).toBe("neutral");
+    }
+  });
+});

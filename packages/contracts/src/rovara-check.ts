@@ -8,7 +8,7 @@
 //   5. the full suite could not run                                    -> neutral
 //   6. the merge standing of the proof (owner 2026-12-14; the SAME standing the merge card and the door read, `mergeProofStateOf`):
 //        every behaviour proven (a task whose only unproven rows are implementation details counts), no failing rerun, and no CI problem -> success ("Proven 6 of 6 by Rovara's checks", plus "; no CI on this repository" with no CI)
-//        anything else (unproven, couldn't check, a requirement or check failed, a test review pending, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
+//        the code host's own merge rules hold the pull request (the card says "GitHub is holding this"), or anything else (unproven, couldn't check, a requirement or check failed, a test review pending, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
 //   7. nothing judged yet (Rovara is still working on the head)        -> in_progress
 // Green is Ready to merge and nothing else: the repository's CI passing never makes an unproven head green, and a repository with no CI never keeps a proven one grey. Red is only a failed full suite.
 // An in-progress Check older than `ROVARA_CHECK_STALE_MS`, or one whose task Rovara stopped following, is neutral ("Rovara could not finish"): a required check must not hang.
@@ -167,10 +167,13 @@ function standingResult(proof: Standing, input: { ci: (typeof CI_STATES)[number]
 
 /**
  * The proof input the Check takes, from the proof record read the way the merge card and the door read it (`mergeProofStateOf`: the same standing, so GitHub, the card and the door never disagree). `undefined` proof: it could not be read
- * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`).
+ * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`). `hostHold`: the code host's own rules hold the pull request (`mergeHostHoldOf`).
  */
-export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; noRecord?: boolean | undefined } = {}): Standing {
-  const { state, counts } = mergeProofStateOf(proof, { noCi: options.noCi });
+export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; noRecord?: boolean | undefined; hostHold?: boolean | undefined } = {}): Standing {
+  const read = mergeProofStateOf(proof, { noCi: options.noCi });
+  const { counts } = read;
+  // The code host's own merge rules hold the pull request: the card says "GitHub is holding this" (never "Ready to merge") and the door offers no Merge, so the Check is not green either (`mergeAskOf`: a test review still pending, or a failed requirement, keeps its own state).
+  const state = options.hostHold === true && read.state !== "checking" && read.state !== "failed" ? "host_blocked" as const : read.state;
   if (counts === undefined) return { kind: "standing", state, ...(options.noRecord === true ? { noRecord: true as const } : {}) };
   return { kind: "standing", state, counts: { total: counts.total, proven: counts.proven, couldNotCheck: counts.couldNotCheck, failed: counts.failed, failedChecks: counts.failedChecks, noResultChecks: counts.noResultChecks, ...((counts.detailsNotProven ?? 0) > 0 ? { detailsNotProven: counts.detailsNotProven! } : {}) } };
 }
@@ -212,7 +215,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   ];
   const checkedVerdict = VerdictSchema.safeParse(input.verdict);
   const verdict = input.verdict === undefined || !checkedVerdict.success ? undefined : checkedVerdict.data;
-  // The verdict is said in the text whatever the conclusion; it is the title only of a Ready Check whose result did not fail (the gate's own sentence is the title everywhere else).
+  // The verdict is said in the text whatever the conclusion; the title is always the gate's own sentence.
   const verdictLines = verdict === undefined ? undefined : [`**${verdict.heading}**`, ...verdict.body];
   const done = (conclusion: RovaraCheckConclusion, title: string): RovaraCheckPayload =>
     finish({ status: "completed", conclusion, title, lines: [title], sections, ...(verdictLines === undefined ? {} : { verdictLines }) });
