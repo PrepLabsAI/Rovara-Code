@@ -103,7 +103,7 @@ import { checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutco
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { headReportsOf, markedOriginalCode, runnersWith, workspaceReportsFor, type WorkspaceReports } from "./verification/workspace-reports.js";
-import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
+import { runTestProof, serializeTestProof, withCleanRerunNote, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
 import { hostedFakesLauncherFor } from "./general-fakes-hosted.js";
 import { checkRoundBudgetMs } from "./verification/selection.js";
@@ -1150,7 +1150,7 @@ async function runTask(
       if (finalReport.newTests !== undefined && buildTestProof !== undefined) {
         const replies = modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot }) === undefined ? undefined : "unknown" as const;
         const fakes = codingFakesPlan === undefined ? undefined : { unknown: true, checks: [] };
-        try { await artifactSink({ name: TEST_PROOF_ARTIFACT, mediaType: "application/json", content: serializeTestProof(withGeneralFakeFacts(withScriptedReplyFacts(buildTestProof, "project", replies), fakes)) }); }
+        try { await artifactSink({ name: TEST_PROOF_ARTIFACT, mediaType: "application/json", content: serializeTestProof(withCleanRerunNote(withGeneralFakeFacts(withScriptedReplyFacts(buildTestProof, "project", replies), fakes), cleanRerunNote)) }); }
         catch { await events.append("progress", { message: "Rovara could not save its check of the new tests against the original code." }).catch(() => undefined); }
       }
       // TE-C6: what the broker may excuse as flaky, only when the report that stands came from the round that reran (an extra turn clears it: `firstRoundChecks` is then the report).

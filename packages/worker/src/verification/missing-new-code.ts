@@ -108,7 +108,10 @@ export const MISSING_NAME: readonly RegExp[] = [
   /cannot import name '([^']+)'/gu,
   /has no attribute '([^']+)'/gu,
   /name '([^']+)' is not defined/gu,
-  /\bundefined: ([A-Za-z_]\w*)/gu,
+  // Go: `undefined: Chunk`, and from an external test package (`package sliceutil_test`) `undefined: sliceutil.Chunk`, where the name is the one after the package (the package is never what is missing there).
+  /\bundefined: (?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)/gu,
+  // Go, a method or field: `s.Peek undefined (type *Stack has no field or method Peek)`.
+  /\bundefined \(type [^)\n]{1,200} has no field or method ([A-Za-z_]\w*)/gu,
   ...COMPILED_MISSING_NAME,
 ];
 export const MISSING_MODULE: readonly RegExp[] = [

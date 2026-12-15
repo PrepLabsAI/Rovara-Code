@@ -21,7 +21,7 @@
 // and falls back to the sandbox (clean-build-proof.ts).
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
@@ -596,6 +596,15 @@ export function withScriptedReplyFacts(proof: TestProof, source: CheckPlan["sour
   const written = { ...proof, scriptedReplies };
   if (!TestProofWriteSchema.safeParse(written).success) throw new Error("unsupported scripted reply facts");
   return written;
+}
+
+/**
+ * #2208, E2E 1215c: why the build's comparison was not made on a clean copy of the code (the note the timeline and the proof pack's `round.cleanRerunNote` already carry), kept in the proof so the pull request and the task page say it
+ * beside the test proof. Redacted again and bounded here; an empty or absent note leaves the proof's bytes as they were.
+ */
+export function withCleanRerunNote(proof: TestProof, note: string | undefined): TestProof {
+  const said = note === undefined ? "" : redactText(note).replace(/\s+/gu, " ").trim().slice(0, TEST_PROOF_CLEAN_NOTE_MAX).trim();
+  return said === "" ? proof : { ...proof, cleanRerunNote: said };
 }
 
 /**
