@@ -156,7 +156,17 @@ interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; reche
  * did not fail on its own: the rows before it in the same pass spent the pass (beta 2026-12-13: 56 of 94 rows held that mark, among them every new pull request, and sorted behind 38 old quiet rows, so a new pull request was read
  * once and then not again for 30 to 75 minutes). Such a row keeps its count for its wait and for "read alone" (`sweepBatchSize`), but is ordered as a healthy row.
  */
-const penaltyOf = (row: DueRow): number => (row.lastFailure === "pass_allowance" ? 0 : row.attempts);
+const penaltyOf = (row: DueRow): number => (row.lastFailure === "pass_allowance" || spentRetry(row) ? 0 : row.attempts);
+/** The failures that only say the row's own share of a pass (its time, or its requests) was used up: the same classes `ROW_SPENT` names in the merge core. */
+const SPENT_FAILURES: ReadonlySet<string> = new Set(["budget_exhausted", "timeout"]);
+/**
+ * How many failed passes in a row a row whose share was spent is still owed a prompt retry for. A row that fails this way is not at fault, so it is read again at the pass after its failure wait, first and alone (`isFresh`,
+ * `sweepBatchSize`), not after every row due before it (beta 2026-12-15: three new pull requests whose first read ran out of time sat at "checking" for 25 to 47 minutes behind 60 rows that were due, three passes' reads a minute
+ * for all of them). A row that keeps running out of time (its own size) is past this and goes back to the fairness order, so it cannot take a pass every wait.
+ */
+export const SPENT_RETRIES_MAX = 3;
+/** Whether the row's last pass failed only because its share was spent, for the first `SPENT_RETRIES_MAX` times. */
+const spentRetry = (row: DueRow): boolean => row.lastFailure !== undefined && SPENT_FAILURES.has(row.lastFailure) && row.attempts >= 1 && row.attempts <= SPENT_RETRIES_MAX;
 /**
  * Fairness: the fewest failed attempts first (`penaltyOf`), then the rows that changed on their last read (`quiet` 0: a new pull request settling "is there CI here", a draft being taken out of draft) before the rows that have been quiet for
  * passes (a pull request that waits for a person to merge), then the longest since the last attempt (round robin), then the earliest due. Without the `quiet` step a row that had just changed went to the back of the round robin after
@@ -183,7 +193,7 @@ export const AGED_YIELD_EVERY = 2;
  * the overdue one (prod 2026-12-10).
  */
 const recheckDue = (row: DueRow, at: number): boolean => row.recheckAt !== undefined && row.recheckAt > row.lastAttemptAt && row.recheckAt <= at;
-const isFresh = (row: DueRow, at: number): boolean => penaltyOf(row) === 0 && (row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheckDue(row, at));
+const isFresh = (row: DueRow, at: number): boolean => penaltyOf(row) === 0 && (row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheckDue(row, at) || spentRetry(row));
 /** The time a reconcile named for its answer to change by itself, as a row outcome's field. */
 const namedRecheck = (reconciled: MergeRecoveryResult): { recheckAt?: number } => (reconciled.kind === "OBSERVED" && reconciled.nextAt !== undefined ? { recheckAt: reconciled.nextAt } : {});
 /**
@@ -205,7 +215,8 @@ const recheckOf = (named: number | undefined, at: number, pollMs: number): numbe
  * pull requests woken by CI events), and with one fresh row read a pass under load it waited until no row was fresh at all: 22 to 25 minutes on beta.
  */
 const freshSince = (row: DueRow, at: number): number => {
-  if (row.lastAttemptAt === 0) return row.nextAttemptAt;
+  // A row whose share was spent has been owed its retry since its failure wait ended.
+  if (row.lastAttemptAt === 0 || spentRetry(row)) return row.nextAttemptAt;
   const woken = row.lastHintAt > row.lastAttemptAt ? row.lastHintAt : at;
   return recheckDue(row, at) ? Math.min(woken, row.recheckAt!) : woken;
 };
@@ -280,11 +291,11 @@ export function mergeTaskOf(record: TaskRecord, companyId: OrgId): (MergeTask & 
 
 /** The number a recovery row holds in `name`, or `fallback`. */
 /**
- * How many due rows a sweep reads: one alone when the first (best) of them failed its last pass by running out of time, or ran out of the pass's allowance twice in a row (once can be the rows before it in the same pass; twice
+ * How many due rows a sweep reads: one alone when the first (best) of them failed its last pass by running out of time or of its share of the requests, or ran out of the pass's allowance twice in a row (once can be the rows before it in the same pass; twice
  * is its own size), else as many as the reads window gives `rowMinMs` to (at least one).
  */
 function sweepBatchSize(first: DueRow, left: number, rowMinMs: number): number {
-  return first.lastFailure === "timeout" || (first.lastFailure === "pass_allowance" && first.attempts >= 2) ? 1 : Math.max(1, Math.floor(left / rowMinMs));
+  return first.lastFailure === "timeout" || first.lastFailure === "budget_exhausted" || (first.lastFailure === "pass_allowance" && first.attempts >= 2) ? 1 : Math.max(1, Math.floor(left / rowMinMs));
 }
 
 /** One row's bounded share of the sweep's requests, and whether it is the first row owing its changed files (it has the allowance of its own on top of its share; the others' shares are taken from what is left of the sweep's). */
@@ -1011,6 +1022,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const extraRowFits = (readsEnd: number, used: number, hasRoom: (() => boolean) | undefined): boolean =>
     options.extraRows !== false && readsEnd - now() >= Math.max(rowMinMs, 1) && SWEEP_MAX_REQUESTS - used >= EXTRA_ROW_REQUESTS && hasRoom?.() !== false;
 
+  /**
+   * A row after the first starts only while a whole row's minimum time is left: a row that began on what an overrun left (beta 2026-12-15: 1.3 s after the row before it took 15 s of its 8 s slice) could only time out, and then
+   * counted as a failed attempt. It stays due, unclaimed, and is read first in the next pass.
+   */
+  const tooLateForAnotherRow = (attempted: number, readsEnd: number): boolean => attempted > 0 && readsEnd - now() < rowMinMs;
+
   const runSweep = async (budgetMs: number, hasRoom?: () => boolean): Promise<{ attempted: number }> => {
     if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0 };
     const total = Math.min(budgetMs, SWEEP_MAX_MS);
@@ -1055,7 +1072,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         // Past the planned rows, one more only while a whole row's minimum time and its requests are left (`EXTRA_ROW_REQUESTS`): the time and requests a pass's quick rows did not use go to the rows that wait.
         if (passIsFull({ attempted, slots, finished, readsEnd, used, hasRoom })) break;
         // A code host that said "slow down" in this sweep pauses the rest of it.
-        if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd) break;
+        if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd || tooLateForAnotherRow(attempted, readsEnd)) break;
         // A row whose task is gone, or is not this company's, takes no slot: the next row in the order takes it (it never stands in front of the rows that can be read).
         const task = await loadTask(row.taskId);
         if (task === undefined) { reached += 1; continue; }

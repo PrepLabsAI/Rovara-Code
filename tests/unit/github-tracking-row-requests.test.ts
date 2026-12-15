@@ -8,6 +8,7 @@ import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/c
 import { withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
 import { statusOf } from "../../packages/broker/src/plugins/code-host/github/mapping.js";
 import { NO_CI_GRACE_MS, readCi } from "../../packages/broker/src/core/merge/merge-tracking.js";
+import { failureClassOf } from "../../packages/broker/src/core/merge/failure-class.js";
 
 const REPO = "https://github.com/acme/svc";
 const SCOPE = { orgId: IMPLICIT_COMPANY_ID };
@@ -136,6 +137,18 @@ describe("a tracking row's requests (beta 2026-12-14: about 30 a row)", () => {
     // The pull request, the reviews, the rollup, the compare: nothing else (the observation used the row's pull request and the kept tree).
     expect(requests.map((r) => r.path.replace(/\/[0-9a-f]{40}$/u, ""))).toEqual(["/repos/acme/svc/pulls/1", "/repos/acme/svc/pulls/1/reviews", "/graphql", "/repos/acme/svc/compare/main...1111111111111111111111111111111111111111"]);
     expect(requests.filter((r) => r.status === 304)).toHaveLength(3);
+  });
+
+  it("a read on a budget that has ended throws the budget's own error (GithubBudgetExhaustedError), not RUNTIME_UNAVAILABLE: the pass names it a spent share, and no fetch is made (beta 2026-12-15: three rows ordered as failing)", async () => {
+    const g = github({ checks: [{ name: "build", status: "completed", conclusion: "success" }] });
+    const ended = new AbortController();
+    ended.abort();
+    const spent = { signal: ended.signal, beforeRequest: () => undefined };
+    const error = await withGithubRequestContext({ signal: new AbortController().signal, rowReads: new Map() }, () => g.provider.getPullRequestStatus(REPO, 1, SCOPE, spent)).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).name).toBe("GithubBudgetExhaustedError");
+    expect(failureClassOf(error)).toBe("budget_exhausted");
+    expect(g.asked).toEqual([]);
   });
 
   it("a status read (no feedback, no observation) of a head that has checks does not ask for the workflow files, and one with none asks once for the commit", async () => {

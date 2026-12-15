@@ -7,11 +7,12 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, FINISHED_ROWS_PER_PASS, idleWaitMs, AGED_YIELD_EVERY, DUE_SCAN_MAX, EXTRA_ROW_REQUESTS, FRESH_FIRST_MAX, OVERDUE_FIRST_MAX, OVERDUE_FIRST_MS, SWEEP_MAX_REQUESTS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, FINISHED_ROWS_PER_PASS, idleWaitMs, AGED_YIELD_EVERY, DUE_SCAN_MAX, EXTRA_ROW_REQUESTS, FRESH_FIRST_MAX, OVERDUE_FIRST_MAX, OVERDUE_FIRST_MS, SPENT_RETRIES_MAX, SWEEP_MAX_REQUESTS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
 import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/sweep.js";
+import { hostReadCancelled } from "../../packages/broker/src/host-read-cancelled.js";
 import { instrumentGithubFetch, githubRequestContext, withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
 
 type Hooks = {
@@ -975,12 +976,108 @@ describe("150 open pull requests, two rows read a pass", () => {
       // A failing overdue row is never made to wait for a burst: at a yielding poll it is still second.
       w.clock.ms += 60_000;
       const failing = old[60]!;
-      await set(w, failing, { attempts: 1, lastFailure: "timeout", nextAttemptAt: w.clock.ms - 6 * 3_600_000 });
+      await set(w, failing, { attempts: 1, lastFailure: "github_unavailable", nextAttemptAt: w.clock.ms - 6 * 3_600_000 });
       await keepDue(w, old.filter((id) => id !== failing));
       for (const id of [await open(w, 700), await open(w, 701)]) void id;
       read.length = 0;
       await tracking.sweep({ budgetMs: 20_000 });
       expect(read[1]).toBe(failing);
+    });
+  });
+
+  // Beta 2026-12-15 (E2E): X2, W9's second version and LIN each had ONE read that ran out of its own share (the verify phase took the row's 8 s, or the row was an extra one on 1.3 s), failed once (`attempts` 1,
+  // `budget_exhausted` / `timeout`) and went behind every healthy row with no failure: 68 of 79 rows were due, three rows a pass were read, and each of them sat at "checking" for 25 to 47 minutes.
+  describe("a row whose own share was spent is read again at the next pass (beta 2026-12-15)", () => {
+    for (const failure of ["budget_exhausted", "timeout"] as const) {
+      it(`${failure}: read first and alone in the pass after its failure wait, ahead of 150 due rows, and its card settles`, async () => {
+        const w = await world();
+        const tracking = prodLike(w);
+        const old = await crowd(w);
+        const [spent] = await w.addTasks(1, 500) as [string];
+        await set(w, spent, { attempts: 1, lastFailure: failure, readState: "feedback_incomplete", quiet: 0, lastAttemptAt: w.clock.ms - 61_000, nextAttemptAt: w.clock.ms - 1_000, lastHintAt: w.clock.ms - 900_000 });
+        const read: string[] = [];
+        hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+        await tracking.sweep({ budgetMs: 20_000 });
+        expect(read[0]).toBe(spent);
+        // Alone with the whole window: the row had run out of its share, so it is not given half of one again.
+        expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: 1 });
+        const done = await w.row(spent);
+        expect(done).toMatchObject({ attempts: 0 });
+        expect(done["readState"]).toBeUndefined();
+        expect(done["lastFailure"]).toBeUndefined();
+        await keepDue(w, old);
+      });
+    }
+
+    it("the read that failed in its pass because the row's phase budget ended is named budget_exhausted, not runtime_unavailable, and the row is owed the prompt retry", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      await crowd(w);
+      const [cut] = await w.addTasks(1, 500) as [string];
+      hooks.current.reconcile = async (taskId) => { if (taskId === cut) throw hostReadCancelled(); return { kind: "OBSERVED" }; };
+      await set(w, cut, { nextAttemptAt: w.clock.ms - 1_000 });
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(await w.row(cut)).toMatchObject({ attempts: 1, lastFailure: "budget_exhausted" });
+      expect(w.entries.find((entry) => entry["event"] === "sweep.pass_failed" && entry["taskId"] === cut)).toMatchObject({ reason: "budget_exhausted" });
+      // One minute later (its failure wait): first again, though 150 rows are due.
+      w.clock.ms += 61_000;
+      const read: string[] = [];
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read[0]).toBe(cut);
+      expect(await w.row(cut)).toMatchObject({ attempts: 0 });
+    });
+
+    it("a row is not started on what the row before it left of the pass (beta 2026-12-15: LIN began on 1.3 s and timed out): it stays due, unclaimed, and is read first in the next pass", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const [second] = await w.addTasks(1, 500) as [string];
+      const read: string[] = [];
+      // The first row's verify overran its slice (a model call is not ended by the phase): 14 s of the 17 s window.
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); if (read.length === 1) w.clock.ms += 14_000; return { kind: "OBSERVED" }; };
+      const before = await w.row(second);
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read).toHaveLength(1);
+      expect(read).not.toContain(second);
+      const untouched = await w.row(second);
+      expect(untouched["attempts"] ?? 0).toBe(before["attempts"] ?? 0);
+      expect(untouched["lastFailure"]).toBeUndefined();
+      expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ attempted: 1, deferred: 1 });
+      w.clock.ms += 61_000;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read).toContain(second);
+    });
+
+    it("a row that keeps running out of its share goes back to the fairness order after SPENT_RETRIES_MAX tries, so it cannot take the first place of every pass", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      await crowd(w);
+      const [big] = await w.addTasks(1, 500) as [string];
+      await set(w, big, { attempts: SPENT_RETRIES_MAX + 1, lastFailure: "budget_exhausted", quiet: 0, lastAttemptAt: w.clock.ms - 120_000, nextAttemptAt: w.clock.ms - 1_000, lastHintAt: w.clock.ms - 900_000 });
+      const read: string[] = [];
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read).not.toContain(big);
+    });
+
+    it("rows owed this retry go first at most FRESH_FIRST_MAX a pass, so a burst of them cannot hold the pass: every one is read within six passes, and so is a new pull request", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const old = await crowd(w);
+      const spent = await w.addTasks(5, 500);
+      for (const [index, id] of spent.entries()) await set(w, id, { attempts: 1, lastFailure: "budget_exhausted", quiet: 0, lastAttemptAt: w.clock.ms - 61_000 - index, nextAttemptAt: w.clock.ms - 1_000 - index, lastHintAt: w.clock.ms - 900_000 });
+      const [opened] = await w.addTasks(1, 600) as [string];
+      await set(w, opened, { nextAttemptAt: w.clock.ms });
+      const read: string[] = [];
+      hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(read.filter((id) => spent.includes(id)).length).toBeLessThanOrEqual(FRESH_FIRST_MAX);
+      for (let pass = 0; pass < 6; pass += 1) {
+        await keepDue(w, old);
+        w.clock.ms += 60_000;
+        await tracking.sweep({ budgetMs: 20_000 });
+      }
+      expect([...spent, opened].filter((id) => !read.includes(id))).toEqual([]);
     });
   });
 });

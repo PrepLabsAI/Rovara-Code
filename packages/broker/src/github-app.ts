@@ -1,4 +1,5 @@
 import type { ReadableStreamReadResult } from "node:stream/web";
+import { hostReadCancelled } from "./host-read-cancelled.js";
 import { createHash, createSign } from "node:crypto";
 import { z } from "zod";
 import { PULL_REQUEST_BODY_MAX_CHARS, WORKING_BRANCH_PATTERN, agentXError, createCandidateManifest, isSafeE2ESourcePath, type AgentXError, type ClientRepositoriesResponse, type E2ESourceSnapshot } from "@agentx/contracts";
@@ -369,9 +370,9 @@ export class GitHubAppCredentialProvider {
     budget: GithubMergeReadBudget,
   ): Promise<GitHubPullRequestDetails & { headTreeSha: string }> {
     const boundedFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-      if (budget.signal.aborted) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub merge observation was cancelled");
+      if (budget.signal.aborted) throw hostReadCancelled();
       budget.beforeRequest();
-      if (budget.signal.aborted) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub merge observation was cancelled");
+      if (budget.signal.aborted) throw hostReadCancelled();
       const signals = [budget.signal, init?.signal, AbortSignal.timeout(5_000)]
         .filter((signal): signal is AbortSignal => signal instanceof AbortSignal);
       const response = await this.fetchImplementation(input, { ...init, signal: AbortSignal.any(signals) });
