@@ -8,11 +8,29 @@ import { isMutationCodePath } from "./mutation-auto.js";
 const TEXT_REQUIREMENT_WORDS = /\b(?:comments?|doc-?strings?|constants?|(?:doc|documentation)\s+lines?|settings?|config(?:uration)?\s+(?:values?|keys?|entry|entries)|values?\s+of)\b/iu;
 /** A constant or setting named the way code names it (PAGE_SIZE, MAX_RETRIES): a claim about its value in a file is about the file's text. */
 const CONSTANT_NAME = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/u;
+/** Where a claim about a comment turns to what the comment SAYS: the words after it describe the comment's text, not what the code does. */
+const COMMENT_SAYS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?)\b[\s\S]{0,80}?\b(?:says?|saying|states?|stating|explains?|mentions?|notes?|describes?|warns?|tells?)\b/iu;
 /**
- * Where a claim about a comment, or about a document part (a README, a section, a note, a bullet, a line, a paragraph, a heading), turns to what the text SAYS: the words after it describe the text, not what the code does
- * ("a note saying the tests were run", "a section explaining the tests that are known to fail", "the section says the two tests fail on purpose"). `that are known|documented|expected...` after such a noun cuts the same way.
+ * Proven-rate fix N2: the same turn after a document part (a README, a section, a note, a bullet, a line, a paragraph, a heading): "a note saying the tests were run", "a section explaining the tests that are known to fail", "the
+ * section says the two tests fail on purpose". `that are known|documented|expected...` after such a noun cuts the same way.
  */
-const COMMENT_SAYS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?|readmes?|sections?|notes?|bullets?|lines?|paragraphs?|headings?)\b[\s\S]{0,80}?\b(?:says?|saying|states?|stating|explains?|explaining|mentions?|mentioning|notes?|describes?|describing|warns?|tells?|that\s+are\s+(?:known|documented|expected|currently|intentionally|listed|skipped|marked|supported|deprecated))\b/iu;
+const DOCUMENT_PART_SAYS = /\b(?:readmes?|sections?|notes?|bullets?|lines?|paragraphs?|headings?)\b[\s\S]{0,80}?\b(?:says?|saying|states?|stating|explains?|explaining|mentions?|mentioning|notes?|describes?|describing|warns?|tells?|that\s+are\s+(?:known|documented|expected|currently|intentionally|listed|skipped|marked|supported|deprecated))\b/iu;
+/** Words that name a document (not a part of a page): only beside one is a section, a note or a heading surely a part of a document's text. */
+const NAMES_DOCUMENT = /\b(?:readme|contributing|changelog|docs|documentation|guide|markdown|wiki)\b|\.(?:md|mdx|rst|txt|adoc)\b/iu;
+/**
+ * Review 1214 (N2): a page has sections, headings, notes and lines too ("the page heading says Upload failed when the upload fails", "the summary line states how many files failed after each run"). With no document named, the cut
+ * at a document part holds only when the words after it carry no condition and no actor: a condition or a person there says what the code does, so the whole sentence is read.
+ */
+const CONDITION_OR_ACTOR = /\b(?:when|whenever|if|unless|after|before|once|while|until|users?|customers?|visitors?|people|person)\b/iu;
+/** The words a requirement's subject ends with: up to the end of a comment's or a document part's "says", else all of them. */
+function subjectOf(outsideQuotes: string): string {
+  const says = COMMENT_SAYS.exec(outsideQuotes);
+  if (says !== null) return outsideQuotes.slice(0, says.index + says[0].length);
+  const part = DOCUMENT_PART_SAYS.exec(outsideQuotes);
+  if (part === null) return outsideQuotes;
+  const cut = part.index + part[0].length;
+  return NAMES_DOCUMENT.test(outsideQuotes) || !CONDITION_OR_ACTOR.test(outsideQuotes.slice(cut)) ? outsideQuotes.slice(0, cut) : outsideQuotes;
+}
 /** Files whose text is markup or a template with logic in it: reading them shows no more of what they do than reading a script. */
 const TEMPLATE_FILE = /\.(?:vue|svelte|html?|astro|erb|ejs|hbs|php)$/iu;
 /** A path that is a code file (or a template) a check might read. */
@@ -35,10 +53,12 @@ const POSITION_PHRASE = new RegExp(`\\b(?:after|before|below|above|under)\\s+(?:
  * Proven-rate fix N2 (D1, "bullets for new users"): beside words about a document, "for new users" says who the text is written for, never that a user does something. "users can sign in" and "shows a banner for users" still read
  * as behaviour (their other behaviour words stay).
  */
+// Review 1214: only beside a named document (README, docs, a .md file): "the section for signed-in users lists their orders" is a page, and its users stay behaviour.
 const AUDIENCE_PHRASE = new RegExp(`\\b(?:for|aimed\\s+at)\\s+(?:(?!(?:${BEHAVIOUR_WORD_LIST})\\b)[\\p{L}-]+\\s+){0,2}?(?:users?|customers?|visitors?|readers?)\\b`, "giu");
 /** Whether words (read outside quoted text) say what code or a person DOES: a behaviour word that is not one of the phrases above. */
 const saysBehaviour = (words: string): boolean => {
-  const plain = (DOCUMENT_WORDS.test(words) ? words.replace(PULL_REQUEST_PHRASE, " ").replace(AUDIENCE_PHRASE, " ") : words).replace(POSITION_PHRASE, " ");
+  const documentWords = DOCUMENT_WORDS.test(words) ? words.replace(PULL_REQUEST_PHRASE, " ") : words;
+  const plain = (NAMES_DOCUMENT.test(words) ? documentWords.replace(AUDIENCE_PHRASE, " ") : documentWords).replace(POSITION_PHRASE, " ");
   return BEHAVIOUR_WORDS.test(plain);
 };
 /** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
@@ -53,8 +73,7 @@ export function textRequirementFiles(text: string, ancestors: readonly string[] 
   // The words outside any quoted text decide: a requirement that also says what the code DOES (a user, a return value, a request, a "when") is behaviour, whatever file it names, and needs a run.
   const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
   // A claim about what a comment says is about the comment: what the comment talks about ("skips auth", "the endpoint") is its text, not a behaviour the claim asks for.
-  const says = COMMENT_SAYS.exec(outsideQuotes);
-  const subject = says === null ? outsideQuotes : outsideQuotes.slice(0, says.index + says[0].length);
+  const subject = subjectOf(outsideQuotes);
   if (saysBehaviour(subject)) return [];
   if (TEXT_REQUIREMENT_WORDS.test(outsideQuotes) || CONSTANT_NAME.test(outsideQuotes)) {
     const named = [...new Set([...text.matchAll(NAMED_FILE)].map((match) => match[1]!.replace(/^\.\//u, "")).filter((file) => !/^\d/u.test(file)))];
@@ -74,8 +93,7 @@ export function textRequirementFiles(text: string, ancestors: readonly string[] 
  */
 export function requirementIsAboutFileText(text: string): boolean {
   const outsideQuotes = text.replace(/(['"`])[^'"`]*\1/gu, " ");
-  const says = COMMENT_SAYS.exec(outsideQuotes);
-  const subject = says === null ? outsideQuotes : outsideQuotes.slice(0, says.index + says[0].length);
+  const subject = subjectOf(outsideQuotes);
   return !saysBehaviour(subject);
 }
 

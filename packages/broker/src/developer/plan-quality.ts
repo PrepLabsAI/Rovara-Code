@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -609,7 +609,9 @@ function provedByReadingItsText(plan: PlanDocument, id: string, text: string | u
  * `implementation-claim-test-linked`.
  */
 function markupProvedByFileCheck(check: Pick<WorkflowCheck, "command">, text: string): boolean {
-  return builtinFileCheckOf(check.command) !== undefined && asksForMarkupStructure(text) && !namesCodeStructure(text);
+  // Review 1214: and only a claim that says nothing of behaviour ("the error appears directly below the upload button when the upload fails" names a position, but a file read never proves the "when"): the same reading the proof
+  // summary applies before it shows "Proven: file contents read", so a plan the checks let through here can be proven as planned.
+  return builtinFileCheckOf(check.command) !== undefined && asksForMarkupStructure(text) && !namesCodeStructure(text) && requirementIsAboutFileText(text);
 }
 
 /** The checks that cover claims: the plan's proposed checks, and the project's own checks the plan lists as proving a claim (they run on every task, so they count like the proposed ones). */
@@ -814,7 +816,7 @@ export function asksForMarkupStructure(text: string): boolean {
 function structureClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
   const { textOf } = claimTextsOf(plan);
   const checks = [...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])];
-  const testChecks = new Set(checks.filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args])).map((check) => check.id));
+  const testChecks = new Set(checks.filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args], PLAN_LINKED)).map((check) => check.id));
   const fileChecks = new Set(checks.filter((check) => builtinFileCheckOf(check.command) !== undefined).map((check) => check.id));
   const provedBy = (claimId: string, ids: ReadonlySet<string>): boolean => Object.entries(plan.checks?.proves ?? {}).some(([checkId, claimIds]) => ids.has(checkId) && claimIds.includes(claimId));
   const pageProved = new Set((plan.pageChecks ?? []).flatMap((check) => check.proves));

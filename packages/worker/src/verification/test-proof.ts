@@ -634,7 +634,9 @@ function looksLikeTestCheck(command: ProjectCommand, entry: CheckEntry, changedT
   // A shell line (`FOO=1 pytest`, stored as `bash -c`) is read as the line it runs.
   const line = shellLineOf(command);
   const words = line === undefined ? [command.executable, ...command.args] : line.split(/\s+/u);
-  if (isTestRunnerCommand(words, { testScripts: true })) return true;
+  // Proven-rate fix N3b: a Gradle task or Maven goal that is not a build step (`gradle check-names` running `NamesTest.main`) is compared too. This runs only in a change that edits a test file (both callers return before it
+  // otherwise), and only a check the approved plan links to a requirement is credited (`backedChecksOf` reads the plan's `proves`), so an unlinked task measured here credits no requirement; a linked one is credited only by a failure on the original code, the control run and the review.
+  if (isTestRunnerCommand(words, { testScripts: true, planLinked: true })) return true;
   // An interpreter run on a changed test file (`python3 tests/test_mathx.py -v`, `node test/index.test.js`, `python3 -m coverage run -m tests.test_mathx`) is a test run (beta 1212: such a check was never compared with the original code, so its requirements could not be proven).
   if (INTERPRETERS.test(command.executable) && command.args.some((arg) => !arg.startsWith("-") && namesChangedTest(arg, changedTestPaths))) return true;
   // The full relative path: a bare file name in a linter's output proves nothing.
