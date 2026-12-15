@@ -21,6 +21,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { ORG } from "../support/service-host.js";
 import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/sweep.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, reviewerCallsPk } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 
 const taskId = "e2830309-e73e-4a5a-a09b-7a372e195e37";
 const now = "2026-12-12T08:00:00.000Z";
@@ -364,6 +365,7 @@ const boundedOver = (store: MemoryDocumentStore, spent: { value: boolean }): Mem
     return async (...args: unknown[]) => { if (spent.value) throw new PassBudgetExhausted(); return await Reflect.apply(value, target, args) as unknown; };
   },
 });
+const headCountAfter = async (w: ReturnType<typeof world>) => (await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"] as number;
 /** The world's deps on a bounded store whose pass is spent by the reviewer's call (W4: 12 requirements, about 15 seconds of a 20-second pass). */
 function spentByTheCall(w: ReturnType<typeof world>) {
   const spent = { value: false };
@@ -390,6 +392,44 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
     spent.value = false;
     await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store });
     expect(w.prompts).toHaveLength(1);
+  });
+
+  // N7 (beta 1214, W4): eight sweep passes each spent by the reviewer's call counted a call and kept nothing, so the head's cap of 16 was used up (`call_limit` at 01:56:43Z) and the review could never land.
+  // Kills: the call counted on one store and the answer kept on another (or the answer kept only after the pass's allowance is checked): every aborted pass then spends a call of the cap.
+  it("eight sweep passes, each spent by the reviewer's call: one call is counted and its answer kept, the head's cap is never reached, and the rows are Proven", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const { deps, spent } = spentByTheCall(w);
+    const headCount = async () => (await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"];
+    for (let pass = 0; pass < 8; pass += 1) {
+      // The passes come a sweep apart, each past the claim's life (a claim left by an aborted pass would be taken over).
+      w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+      spent.value = false;
+      await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store });
+    }
+    expect(w.prompts).toHaveLength(1);
+    expect(await headCount()).toBe(1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    const kept = await readKeptTestRules(w.deps, workspace, CODE.digest);
+    expect(Object.values(kept!.reviews).some((outcome) => outcome?.ran !== true)).toBe(false);
+    expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
+  });
+
+  // The same eight passes as they ran on beta (no store of the pass's own): each aborted pass counts a call and keeps nothing, so the count climbs one a pass toward the cap.
+  it("without the store the pass is built on, each of the eight aborted passes counts a call and keeps nothing (the W4 sequence)", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const { deps, spent } = spentByTheCall(w);
+    for (let pass = 0; pass < 8; pass += 1) {
+      w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+      spent.value = false;
+      await verifyPublishedChanges(deps, taskOf(w));
+    }
+    expect(w.prompts).toHaveLength(8);
+    expect((await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"]).toBe(8);
+    // W4's 12 requirements took two calls a pass (ten requirements a call), so its eight aborted passes reached the head's cap exactly.
+    expect(await headCountAfter(w)).toBeLessThan(REVIEWER_CALLS_PER_HEAD_MAX);
+    expect(await readKeptTestRules(w.deps, workspace, CODE.digest).then((rules) => Object.keys(rules?.reviews ?? {}))).toEqual([]);
   });
 
   // The fault as it was: the same pass with no store of its own to write to throws the paid answer away and leaves the claim, and the review is owed again.
