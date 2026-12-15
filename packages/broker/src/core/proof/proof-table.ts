@@ -95,6 +95,11 @@ export interface ProofRow {
    * not start, a prompt check with no key. Shown on every surface (the PR table, the record's `notes`, the one-line proof). Absent: none.
    */
   notes?: string[];
+  /**
+   * The structural twin of the note "implementation detail: does not decide the parent" (owner 2026-12-14): set ONLY where that note is set (`markDetails`: a leaf `isImplementationDetail` classifies, left out of its parent's decision by
+   * `decidingParts`, not proven and not failed). The merge gate reads this flag, never the note's words (`mergeDecidingCounts`, proof-words.ts). Absent: the row decides as any other.
+   */
+  implementationDetail?: true;
 }
 
 /** The rule's verdict on a requirement, as the row keeps it: the result, the fixed reason and its words, the kinds that proved it, the independent review it rests on (kept on the proof record) and whether the test simulates the sign-in. */
@@ -1190,7 +1195,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     for (const { child } of parts) {
       const index = rows.findIndex((row) => row.claimId === child.id);
       const row = rows[index];
-      if (row !== undefined) rows[index] = { ...row, notes: [...new Set([...(row.notes ?? []), proofNote("implementation_detail")])].slice(0, PROOF_NOTES_MAX) };
+      if (row === undefined) continue;
+      const notes = [...new Set([...(row.notes ?? []), proofNote("implementation_detail")])].slice(0, PROOF_NOTES_MAX);
+      // The flag only where the row says so: a note cut for room leaves the row deciding (never a silent exemption).
+      rows[index] = { ...row, notes, ...(notes.includes(proofNote("implementation_detail")) ? { implementationDetail: true as const } : {}) };
     }
   };
 

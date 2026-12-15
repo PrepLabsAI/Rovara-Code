@@ -3,7 +3,7 @@
 // Pure, browser-safe, no model text: every sentence is fixed words and numbers. Free text (a requirement's own words) is only ever returned as data (`unprovenRequirements`), for the caller to make inert.
 import { standInProvenByNote } from "./sign-in-mark.js";
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
-import type { MergeProofStanding } from "./merge-proof-rules.js";
+import { uncheckedCount, type MergeProofStanding } from "./merge-proof-rules.js";
 import { redactText } from "./redaction.js";
 import { TEST_REQUIREMENT_WORDS } from "./test-requirement-proof.js";
 import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofCheck, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
@@ -267,6 +267,27 @@ export function proofShownCounts(proof: ProofSummary): ProofShownCounts {
   return { total: requirements.length, proven: count("proven"), notProven: count("not_proven"), couldNotCheck: count("could_not_check"), failed: count("failed") };
 }
 
+/**
+ * Whether a requirement row does not decide the merge (owner 2026-12-14): an implementation detail its parent's decision left out (the record's structural `implementationDetail`, never the note's words), that reads Not proven or
+ * Couldn't check. A row that failed, is proven, or waits on a test review (its own refusal) always decides; so does any row without the flag.
+ */
+export const detailNotDeciding = (requirement: Pick<ProofRequirement, "status" | "state" | "implementationDetail" | "reviewPending">): boolean => {
+  const shown = requirementShownState(requirement);
+  return requirement.implementationDetail === true && requirement.status !== "proven" && requirement.reviewPending !== true && (shown === "not_proven" || shown === "could_not_check");
+};
+
+/**
+ * The counts that decide the merge: `proofShownCounts` without the implementation-detail rows that do not decide it (`detailNotDeciding`), and how many those are (`detailsNotProven`). The ONE reading both the merge ask (the card) and
+ * the merge standing (the door, the tick, the merge core) take, so they cannot disagree. Every row still reads its own state on the page; only what Merge asks changes.
+ */
+export function mergeDecidingCounts(proof: ProofSummary): ProofShownCounts & { detailsNotProven: number } {
+  const shown = proofShownCounts(proof);
+  const details = consistentProof(proof).requirements.filter(detailNotDeciding);
+  const notProven = details.filter((requirement) => requirementShownState(requirement) === "not_proven").length;
+  const couldNotCheck = details.length - notProven;
+  return { total: shown.total - details.length, proven: shown.proven, notProven: shown.notProven - notProven, couldNotCheck: shown.couldNotCheck - couldNotCheck, failed: shown.failed, detailsNotProven: details.length };
+}
+
 /** The words that say why a check gave no verdict on the change because it failed the same way before it. */
 export const ALREADY_FAILING_WORDS = "already failing before this change";
 
@@ -282,7 +303,18 @@ const noVerdictCheckWords = (check: ProofCheck): string => {
  * The one function the task view, the action door and the merge core's own read all use, so none counts differently.
  */
 export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: boolean | undefined } = {}): MergeProofStanding {
-  const counts = proofShownCounts(proof);
+  // The implementation-detail rule (owner 2026-12-14): read with the detail rows left out (`mergeDecidingCounts`), a proof whose standing then asks NOTHING (no tick, no reason, no pending review) is ready, and says how many details are not proven.
+  // Anything else is read exactly as before, every row counted: a detail beside a couldn't-check behaviour, a check with no result or a failure asks what it always asked, details included in the count.
+  const deciding = mergeDecidingCounts(proof);
+  if (deciding.detailsNotProven > 0 && deciding.total > 0) {
+    const ready = standingOfCounts(proof, deciding, options);
+    if (uncheckedCount(ready) === 0 && ready.failed === 0 && (ready.reviewPending ?? 0) === 0) return { ...ready, detailsNotProven: deciding.detailsNotProven };
+  }
+  return standingOfCounts(proof, proofShownCounts(proof), options);
+}
+
+/** The standing for these requirement counts (`mergeProofStandingOf`): the checks, the no-CI lines, the pending reviews and the gaps are read from the record. */
+function standingOfCounts(proof: ProofSummary, counts: ProofShownCounts, options: { noCi?: boolean | undefined }): MergeProofStanding {
   const checks = checkCounts(proof).fail;
   const unchecked = options.noCi === true ? proof.checks.filter((check) => check.coversNoRequirement === true && (check.result === "could_not_run" || check.result === "failing_before")).map(noVerdictCheckWords) : [];
   // The merge gate (owner 2026-12-13): the merge ask table says "Review needed" in three more cases, and each asks the same tick: the plan names no requirement; every requirement is proven but a check gave no result (the no-CI ones already ride as
@@ -337,7 +369,17 @@ export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine
   if (counts.total === 0) return { tone: "check", sentence: "Look before you merge: the plan names no requirement, so nothing was proven." };
   // A check that gave no verdict (it couldn't run, or was already failing) is no pass: never "Safe to merge" beside it, whatever a repo with CI does about it at Merge.
   if (counts.proven === counts.total) return allProvenSentence(proof, counts.total);
+  const onlyDetails = onlyDetailsSentence(proof);
+  if (onlyDetails !== undefined) return onlyDetails;
   return { tone: "check", sentence: `Look before you merge: ${String(counts.proven)} of ${lines(counts.total)} proven; ${unprovenParts(counts)}.` };
+}
+
+/** Only implementation details are not proven and every check gave a verdict (owner 2026-12-14): the box says what the merge card says. Undefined otherwise. */
+function onlyDetailsSentence(proof: ProofSummary): { tone: ProofSummaryLine["tone"]; sentence: string } | undefined {
+  const deciding = mergeDecidingCounts(proof);
+  if (deciding.detailsNotProven === 0 || deciding.total === 0 || deciding.proven !== deciding.total || noResultCheckCount(proof) > 0) return undefined;
+  const details = deciding.detailsNotProven;
+  return { tone: "safe", sentence: `Safe to merge as far as Rovara can check: all ${String(deciding.total)} ${deciding.total === 1 ? "behaviour" : "behaviours"} proven and no check failed (${String(details)} implementation ${details === 1 ? "detail" : "details"} not proven).` };
 }
 
 /** Every requirement is proven and no check failed: safe, unless a check gave no verdict (it couldn't run, or was already failing), which asks a look. */

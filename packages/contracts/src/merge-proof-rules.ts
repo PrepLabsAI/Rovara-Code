@@ -36,6 +36,11 @@ export type MergeProofStanding = {
   noResultChecks?: number | undefined;
   /** The task has no proof record (not a 1.1.0 task, or no candidate yet). The same tick accepts it: nothing is known of the change's proof. */
   noProofRecord?: true | undefined;
+  /**
+   * Implementation-detail requirements that are not proven and that do not decide the merge (owner 2026-12-14, `mergeDecidingCounts`): said beside "Ready to merge", never ticked. NOT part of `uncheckedCount`: the tick neither asks for
+   * them nor counts them. Absent: none.
+   */
+  detailsNotProven?: number | undefined;
 };
 
 /** The standing of a task that has no proof record: nothing to count, and the merge asks the person's tick for that. */
