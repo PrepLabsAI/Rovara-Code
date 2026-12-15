@@ -68,7 +68,7 @@ const wf = (extra: Record<string, unknown>): WorkflowSnapshot => WorkflowSnapsho
 const PASSING = [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])];
 const merging = (): WorkflowSnapshot => WorkflowSnapshotSchema.parse({ ...blockedReview({}, PASSING), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined, pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN", candidateDigest: code.digest, headSha: "b".repeat(40) }] });
 const unreadable = () => blockedReview({}, [report("CRITIC", "FAILED", []), report("SECURITY", "PASS", [])]);
-const CORE_KEYS = ["id", "version", "stage", "status", "outcome", "headline", "move", "action", "secondary", "stop", "wait", "firstStepStarted"] as const;
+const CORE_KEYS = ["id", "version", "stage", "status", "outcome", "headline", "move", "action", "secondary", "stop", "wait", "firstStepStarted", "pullRequestOpen"] as const;
 const coreOf = (view: Record<string, unknown>) => Object.fromEntries(CORE_KEYS.filter((key) => view[key] !== undefined).map((key) => [key, view[key]]));
 
 describe("GET /v1/dev/tasks/{taskId}/view", () => {

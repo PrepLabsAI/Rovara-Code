@@ -28,6 +28,7 @@ export interface TaskSourceRef { kind: TaskSourceKind; connector?: string | unde
 export const TASK_MOVE_WHO = ["you", "person", "role", "rovara", "nobody"] as const;
 export type TaskMoveWho = (typeof TASK_MOVE_WHO)[number];
 export const TASK_PR_STATES = ["draft", "open", "merged", "closed"] as const;
+export const PULL_REQUEST_OPEN_KINDS = ["draft", "open"] as const;
 export const TASK_PR_CHECKS = ["pass", "fail", "pending", "none"] as const;
 
 // 200 (12-13 beta: the task page's own title was cut with "…" at 80 while the page is wide enough to show the whole line; a surface that needs fewer characters cuts for itself).
@@ -145,6 +146,11 @@ export type TaskView = {
   queue?: TaskViewQueue | undefined;
   /** True while the task is Working but no step has started yet ("Starting"): it counts under Running, and the page says it is starting. Absent: not starting, or this Code does not say. */
   starting?: boolean | undefined;
+  /**
+   * While the task is Working at its pull request step and the pull request already exists: `draft` during the first minutes after the push, while Rovara looks for CI that has not reported (Rovara opens it as a draft), `open` after. Every surface reads
+   * it through `statusWordOf` ("Checking") and `stageActionOf` ("Draft pull request open"), so the words are one table. Absent: no pull request yet, another status, or this Code does not say.
+   */
+  pullRequestOpen?: (typeof PULL_REQUEST_OPEN_KINDS)[number] | undefined;
   /** What the merge asks of this reader before it goes: the inputs (a tick for requirements that couldn't be checked, a reason for a failed one) and the counts they answer. Present only while Merge is the move. */
   mergeApproval?: TaskViewMergeApproval | undefined;
   /** Why this task needs this reader and the main move, for Home's "needs you" list. Present only on the full view, only while the status is Needs you. */
@@ -261,6 +267,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   deciders: maybe(shortText(300)),
   queue: maybe(QueueSchema),
   starting: maybe(z.boolean()),
+  pullRequestOpen: maybe(z.enum(PULL_REQUEST_OPEN_KINDS)),
   mergeApproval: maybe(TaskViewMergeApprovalSchema),
   needs: maybe(TaskViewNeedsSchema),
   adminWait: maybe(TaskAdminWaitSchema),
