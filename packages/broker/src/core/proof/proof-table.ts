@@ -605,9 +605,47 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
  * about the text of a file (a comment, a docstring, a documentation line: reading the file is its proof), one that asks for a process, or any in a change with no runtime behaviour (there every requirement names a file).
  */
 export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
-  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text) && namesCodeStructure(claim.text) && !OBSERVABLE_BEHAVIOUR.test(claim.text)
+  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text)
+    && (namesCodeStructure(claim.text) || describesPlacementOrStyle(claim.text)) && !OBSERVABLE_BEHAVIOUR.test(claim.text)
     && !ACCESS_OR_SAFETY.test(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text);
 }
+
+/**
+ * Placement, style and test-tidiness wordings (complete retest 1214, N1b) that `namesCodeStructure` misses because they name no file and no code word: "The method is added to the Strings class after reverse", "Tests are added
+ * to the existing test class", "A new EchoControllerTest uses MockMvc in the same style as GreetingControllerTest", "The test clears the module cache and re-requires the module". Each needs a CODE thing as the sentence's subject
+ * (a method, class, test, module ... or a CamelCase name), and none counts when the sentence names something a person sees (a page, a list, a field, a colour ...): "the list is shown in date order", "errors appear after the
+ * field" and "the export page uses the same style as the import page" stay behaviour. `isImplementationDetail` still applies every behaviour guard on top (`OBSERVABLE_BEHAVIOUR`, `ACCESS_OR_SAFETY`, the permission and refusal readers), so this can only add details, never take a guarded row.
+ */
+export function describesPlacementOrStyle(text: string): boolean {
+  const plain = text.trim();
+  if (VISIBLE_THING.test(plain) || !hasCodeSubject(plain)) return false;
+  return [PLACED_IN_CODE, PLACED_NEXT_TO_NAME, SAME_STYLE_AS, LIKE_CODE_NAME, TEST_TIDINESS, NAMED_TESTS_ADDED].some((pattern) => pattern.test(plain));
+}
+const CODE_NOUN = /^(?:methods?|functions?|class(?:es)?|tests?|modules?|helpers?|handlers?|controllers?|constants?|imports?)$/iu;
+/** A name in code in CamelCase (`EchoControllerTest`, GreetingController): case-sensitive on purpose, so a plain capitalised word ("Users") is not one. */
+const CAMEL_NAME = /^`?[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+`?$/u;
+const DETERMINER = /^(?:a|an|the|new|each|every|all|its|existing|extra|added)$/iu;
+/** The subject is code: after determiners ("a", "the", "new" ...), the first or second word is a code noun or a CamelCase name ("The method", "The `isPalindrome` method", "A new EchoControllerTest", "Tests"). "Users are added to the class" has none. */
+function hasCodeSubject(text: string): boolean {
+  const words = text.split(/\s+/u).map((word) => word.replace(/[.,;:]+$/u, ""));
+  const head = words.slice(words.findIndex((word) => !DETERMINER.test(word))).slice(0, 2);
+  return head.some((word) => CODE_NOUN.test(word) || CAMEL_NAME.test(word));
+}
+/** Words of something a person sees or uses on a screen or in output: any of them keeps the sentence behaviour. Matched inside words too ("SettingsPage", "preview"), which errs toward behaviour. */
+const VISIBLE_THING = /page|screen|button|view|menu|layout|\blooks?\b|colou?r|font|theme|\bcss\b|appearance|design|\blists?\b|\btables?\b|\bforms?\b|\bfields?\b|\blinks?\b|\bsections?\b|header|banner|\bcards?\b|dialog|message|\btabs?\b|\bicons?\b|\btext\b|\bdates?\b/iu;
+const PLACED = String.raw`(?:is|are)\s+(?:added|placed|put|defined|declared|inserted|kept|moved|written)`;
+/** "is added to the Strings class", "are added to the existing test class", "is defined in the same module". */
+const PLACED_IN_CODE = new RegExp(String.raw`\b${PLACED}\s+(?:to|in|into|inside|within)\s+(?:the\s+)?(?:existing\s+|same\s+|new\s+)?(?:\S+\s+)?(?:class(?:es)?|files?|modules?|packages?|suites?)\b`, "iu");
+/** "is added to the Strings class after reverse", "sits next to greet": placed beside ONE bare name that ends the sentence or clause. */
+const PLACED_NEXT_TO_NAME = new RegExp(String.raw`(?:\b${PLACED}\b[^.;]*?\s|\bsits?\s+)(?:after|before|next\s+to|beside|below|above)\s+\x60?[A-Za-z_]\w*(?:\(\))?\x60?\s*(?:[.,;]|$)`, "iu");
+/** "in the same style as GreetingControllerTest", "written like the existing greeting controller", "in the existing request style". */
+const SAME_STYLE_AS = /\b(?:(?:in|with|following|matching)\s+the\s+same\s+(?:style|pattern|structure|way)\s+as|same\s+style\s+as|written\s+like|like\s+the\s+existing|in\s+the\s+existing\s+\S+\s+style|follows?\s+the\s+(?:existing\s+)?(?:style|pattern|conventions?)\s+of|mirrors?\s+the\s+existing)\b/iu;
+/** "uses standalone MockMvc like GreetingControllerTest": like a CamelCase name in code (case-sensitive). */
+const LIKE_CODE_NAME = /\b(?:like|mirrors?|Like|Mirrors?)\s+\x60?[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/u;
+/** "The test clears the module cache and re-requires the module", "the tests reset the mocks": test housekeeping, never behaviour. */
+const TEST_TIDINESS = /^(?:(?:a|an|the|new|each|every|all|its)\s+)*tests?\s+(?:\S+\s+)?(?:clears?|resets?|re-?requires?|re-?imports?|re-?loads?|restores?|cleans?\s+up|tears?\s+down)\s+(?:the\s+)?(?:\S+\s+)?(?:module|cache|mocks?|stubs?|spies|state|env|environment|globals?|fixtures?|registry)\b/iu;
+/** "Test methods testHoursOnly and testMinutesOnly are added": the names of new tests, not what they check. */
+const NAMED_TESTS_ADDED = /^(?:(?:a|an|the|new)\s+)*test\s+(?:methods?|cases?)\s+\S.*\b(?:are|is)\s+added\s*(?:[.;]|$)/iu;
 /**
  * Words of something a person or caller sees (a return value, output, a response, a status code, a route, a mapping of inputs to outputs). `namesCodeStructure` matches any file path or "uses"/"maps" beside a code name, so
  * "src/app.js serves GET /health" or "the charmap maps `u` to `ue`" would read as details: a leaf with these words always decides its parent (it errs toward the old roll-up, never toward Proven).
