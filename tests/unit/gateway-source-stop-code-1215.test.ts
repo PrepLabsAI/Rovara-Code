@@ -2,15 +2,16 @@
 // `customer_source` (answers: pause reason `source_stopped`), never the company's month. The runtime reads it as its own scope, the stop reads the gateway's words with Continue and no "Open spending limits" link (nobody
 // raises anything: the pause ends by itself within 24 hours), and the answers and Slack chat say their own words for it.
 import { describe, expect, it } from "vitest";
+import { stopSentence as stopSentenceOf } from "@agentx/contracts";
 import {
-  ANSWER_WORDS, CUSTOMER_SOURCE_SHORT, CUSTOMER_SOURCE_STATE, CUSTOMER_SOURCE_STOP_CAUSE, CUSTOMER_SOURCE_STOP_WORDS, OPEN_SPENDING_LIMITS_LABEL, SLACK_MODEL_WORDS, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords,
+  ANSWER_WORDS, CUSTOMER_SOURCE_HELD_CAUSE, CUSTOMER_SOURCE_HELD_STATE, CUSTOMER_SOURCE_HELD_WORDS, CUSTOMER_SOURCE_SHORT, CUSTOMER_SOURCE_STATE, CUSTOMER_SOURCE_STOP_CAUSE, CUSTOMER_SOURCE_STOP_WORDS, OPEN_SPENDING_LIMITS_LABEL, SLACK_MODEL_WORDS, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords,
   createWorkflowSnapshot, limitStopOf, modelRefusalFor, stopFixLinkOf, stopWords, workflowStopOf, type ActionOffer, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
 import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
 import { limitStopOfWords } from "../../packages/broker/src/core/task-flow/step-stops.js";
-import { CUSTOMER_SOURCE_STOP_MESSAGE } from "../../packages/model-gateway/src/source-stop.js";
+import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE } from "../../packages/model-gateway/src/source-stop.js";
 
 const NOW = "2026-12-15T12:00:00.000Z";
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -89,4 +90,39 @@ describe("answers and the Slack chat have their own words for source_stopped", (
 it("the stop's cause is its words' own sentence (as every limit's is)", async () => {
   const { stopSentence } = await import("@agentx/contracts");
   expect(stopSentence(CUSTOMER_SOURCE_STOP_WORDS)).toBe(CUSTOMER_SOURCE_STOP_CAUSE);
+});
+
+describe("a stop only Rovara's team clears (OpenRouter, an unexpected write): honest words, never 24 hours", () => {
+  const BODY = JSON.stringify({ type: "error", error: { type: "budget_exceeded", message: CUSTOMER_SOURCE_HELD_MESSAGE, limit: "customer_source_held" } });
+  it("the runtime reads limit customer_source_held as its own scope, and the run ends with its own words", () => {
+    expect(budgetScopeOfProxyBody(422, BODY)).toBe("customer_source_held");
+    const error = new ModelBudgetExhaustedError("customer_source_held");
+    expect(error.stop).toEqual({ limit: "customer_source_held" });
+    expect(error.message).toBe(CUSTOMER_SOURCE_HELD_WORDS);
+    expect(CUSTOMER_SOURCE_HELD_CAUSE.startsWith(CUSTOMER_SOURCE_HELD_MESSAGE)).toBe(true);
+    expect(stopSentenceOf(CUSTOMER_SOURCE_HELD_WORDS)).toBe(CUSTOMER_SOURCE_HELD_CAUSE);
+    expect(limitStopOfWords(CUSTOMER_SOURCE_HELD_WORDS)).toEqual({ limit: "customer_source_held" });
+    for (const words of [CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_HELD_CAUSE, CUSTOMER_SOURCE_HELD_WORDS, SLACK_MODEL_WORDS.sourceHeld, ANSWER_WORDS.sourceHeld]) {
+      expect(words).not.toMatch(/24 hours|monthly|raise it|Spending limits/u);
+      expect(words).toMatch(/until Rovara's team clears it/u);
+      expect(words).toMatch(/No spending limit was reached/u);
+    }
+    // The own-Bedrock overage stop keeps its promise.
+    for (const words of [CUSTOMER_SOURCE_STOP_MESSAGE, CUSTOMER_SOURCE_STOP_CAUSE, SLACK_MODEL_WORDS.sourceStopped, ANSWER_WORDS.sourceStopped]) expect(words).toMatch(/24 hours/u);
+  });
+  it("its stop is COMPANY_LIMIT_REACHED with its own state and cause, Continue, no fix page, and the same short words", () => {
+    const stop = limitStopOf({ limit: "customer_source_held" })!;
+    expect(stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: CUSTOMER_SOURCE_HELD_STATE }, cause: CUSTOMER_SOURCE_HELD_CAUSE, fixer: "requester", action: { id: "step.retry", label: "Continue", allowed: true } });
+    expect(stopFixLinkOf("COMPANY_LIMIT_REACHED", { project: "payments" }, { state: CUSTOMER_SOURCE_HELD_STATE })).toBeUndefined();
+    const running = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId: TASK, ownerId: "a".repeat(64), now: NOW, definitionVersion: "1.1.0" }), stage: "PLAN", state: "RUNNING" });
+    const error = new ModelBudgetExhaustedError("customer_source_held");
+    const core = coreOf(blockWorkflow(running, error.message, NOW, { stop: error.stop }), { admin: true, owner: true });
+    expect(core.stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: CUSTOMER_SOURCE_HELD_STATE }, cause: CUSTOMER_SOURCE_HELD_CAUSE, short: CUSTOMER_SOURCE_SHORT, action: { id: "step.retry", label: "Continue" } });
+    expect(core.stop!.action.href).toBeUndefined();
+    expect(core.secondary.some((offer) => offer.label === OPEN_SPENDING_LIMITS_LABEL)).toBe(false);
+  });
+  it("the Slack chat and answers read source_held as its own words", () => {
+    expect(modelRefusalFor("source_held")).toBe("sourceHeld");
+    expect(ANSWER_WORDS.sourceHeld).not.toBe(ANSWER_WORDS.sourceStopped);
+  });
 });

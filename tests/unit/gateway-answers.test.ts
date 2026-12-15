@@ -233,6 +233,7 @@ describe("what the gateway says", () => {
     expect(await run(refusal(422, "answers_paused", "allowance_used"))).toBe("allowance_used");
     // GATEWAY-LIMIT-1215: the gateway paused the project's use of the company's own AI account: its own reason, never the monthly pause.
     expect(await run(refusal(422, "answers_paused", "source_stopped"))).toBe("source_stopped");
+    expect(await run(refusal(422, "answers_paused", "source_held"))).toBe("source_held");
     expect(await run(refusal(403, "answers_paused", "no_provider"))).toBe("not_set_up");
     for (const reason of ["monthly_limit", "no_budget", "cost_too_high", "a_reason_nobody_knows"]) expect(await run(refusal(422, "answers_paused", reason))).toBe("paused");
   });

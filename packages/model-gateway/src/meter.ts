@@ -1,4 +1,4 @@
-import { firstLiveStop, openRouterRowParts, sideRouteClass, sourceSlotsFull, sourceSlotsUsed, stopRefusalOf, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop, type SourceStopRefusal } from "./source-stop.js";
+import { firstLiveStop, stopItemOf, openRouterRowParts, sideRouteClass, sourceSlotsFull, sourceSlotsUsed, stopRefusalOf, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop, type SourceStopRefusal } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -28,8 +28,9 @@ export interface MeterScope { iss: string; cid: string; pid: string; tid: string
 /**
  * `customer_source` (GATEWAY-LIMIT-1215): never a row. It names a refusal by a project's stop on the company's OWN provider account (source-stop.ts): a bill went
  * over its hold, so the gateway paused that source for the project's class of route. It is not a spending limit and is never worded as the company's month.
+ * `customer_source_held`: the same, for a stop that does not end by itself (OpenRouter, or an unexpected write): only the operator clears it, so its words name no time.
  */
-export type MeterItem = "task" | "person" | "project" | "company" | "upkeep" | "allowance" | "customer_source";
+export type MeterItem = "task" | "person" | "project" | "company" | "upkeep" | "allowance" | "customer_source" | "customer_source_held";
 /** The allowance row's key parts after the company (no month: a one-time total). */
 export const ALLOWANCE_ROW_PARTS = ["allowance", "rovara_ai"] as const;
 /** The two counter rows of a call that names its step (`ReserveInput.step`): the company's month by AI source and by step. They carry no cap, are not rows of `read`, and never refuse a call. */
@@ -50,7 +51,7 @@ export interface Reservation { readonly id: string; readonly appliedMaxOutputTok
 export interface CapLimit { item: MeterItem; headroomMicros: number; /** The row's settled spend and its cap: what a spend-first refusal says it went over by. */ spentMicros: number; capMicros: number }
 export type ReserveResult = { ok: true; reservation: Reservation } | { ok: false; reason: "cap" | "overrun"; item: MeterItem; held: boolean; /** W-STOP: the row with the least headroom (a cap refusal). */ limit?: CapLimit; /** `customer_source` only: the stop that refused (its log line and words). */ stop?: SourceStopRefusal } | { ok: false; reason: "busy"; overrunInFlight?: true };
 /** A refusal by a live stop on the company's own provider account (GATEWAY-LIMIT-1215). */
-export const isSourceStopRefusal = (result: ReserveResult | undefined): boolean => result?.ok === false && result.reason === "overrun" && result.item === "customer_source";
+export const isSourceStopRefusal = (result: ReserveResult | undefined): boolean => result?.ok === false && result.reason === "overrun" && (result.item === "customer_source" || result.item === "customer_source_held");
 /**
  * Which refusal a call gets when a live source stop (`stopped`, set aside before the cap rows are read) and the tightest cap failure (`blocked`) meet: a spend failure is a real
  * limit and is named, since the stop's words say no spending limit was reached; a row full only of other calls' holds (temporary) never hides the stop.
@@ -316,7 +317,7 @@ export class InMemoryMeter implements Meter {
     // A side call (answers, learning) is also refused by the project's agent stop and the old company-wide agent row (GATEWAY-LIMIT-1215: never looser than before, when it was class `agent`).
     const agent = sideRouteClass(routeClass) ? [this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source, "agent", scope.pid)), this.#stops.get(this.#sourceKey(scope.iss, scope.cid, source, "agent"))] : [];
     const stop = firstLiveStop([mine, ...agent, legacyClass, legacy], this.now());
-    if (stop !== undefined) return { ok: false, reason: "overrun", item: "customer_source", held: false, stop: stopRefusalOf(stop) };
+    if (stop !== undefined) return { ok: false, reason: "overrun", item: stopItemOf(stop), held: false, stop: stopRefusalOf(stop) };
     return sourceSlotsFull(legacy) || sourceSlotsFull(mine) ? { ok: false, reason: "busy", overrunInFlight: true } : undefined;
   }
   async reserve(input: ReserveInput): Promise<ReserveResult> {

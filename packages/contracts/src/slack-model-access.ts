@@ -19,7 +19,7 @@ export const GATEWAY_PAUSE_HEADER = "x-rovara-answers-pause";
 /** The reasons the gateway gives for pausing a company's calls. Anything else reads as `paused`. */
 export const GATEWAY_PAUSE_REASONS = ["no_provider", "monthly_limit", "no_budget", "cost_too_high"] as const;
 /** The reasons the gateway gives when the company's AI source cannot serve answers and an admin has something to fix (each has its own words below). Not a limit: never read as `paused`. */
-export const GATEWAY_SOURCE_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused", "allowance_used", "source_stopped"] as const;
+export const GATEWAY_SOURCE_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused", "allowance_used", "source_stopped", "source_held"] as const;
 
 const ModelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
 
@@ -53,6 +53,8 @@ export const SLACK_MODEL_WORDS = {
   allowanceUsed: "Your company has used its Rovara AI allowance. A company admin can connect your own AI key in Rovara, Admin, Models and spending.",
   /** GATEWAY-LIMIT-1215: the gateway paused the project's use of the company's own AI account (a call billed more than Rovara reserved for it). Not a limit: nothing to raise, it ends by itself. */
   sourceStopped: "Your company's own AI account billed more than Rovara reserved for a call, so Rovara paused this project's use of it for up to 24 hours. No spending limit was reached; I can answer again after that.",
+  /** The same pause when only Rovara's team can end it (the company's OpenRouter account, or an unexpected write): no time is promised. */
+  sourceHeld: "A call on your company's own AI account was billed in a way Rovara did not reserve for, so Rovara paused this project's use of it until Rovara's team clears it. No spending limit was reached.",
   /** The company's monthly room for this is used up. */
   paused: "Your company's AI limit for this month is used up, so I can't answer here until it is raised or next month starts.",
   /** Anything else (a gateway fault, a timeout). */
@@ -70,5 +72,6 @@ export function modelRefusalFor(reason: string | undefined): ModelRefusal {
   if (reason === "byo_refused") return "byoRefused";
   if (reason === "allowance_used") return "allowanceUsed";
   if (reason === "source_stopped") return "sourceStopped";
+  if (reason === "source_held") return "sourceHeld";
   return reason !== undefined && (GATEWAY_PAUSE_REASONS as readonly string[]).includes(reason) ? "paused" : "unavailable";
 }

@@ -13,7 +13,7 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { customerSourceOverage, sourceStopTolerance } from "../../packages/model-gateway/src/charge-settlement.js";
-import { CUSTOMER_SOURCE_STOP_MESSAGE, SOURCE_STOP_EXPIRES_MS, dormantStop, stoppedBy, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
+import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE, SOURCE_STOP_EXPIRES_MS, dormantStop, stoppedBy, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
 import { runOperatorClear } from "../../packages/model-gateway/src/source-stop-cli.js";
 import { budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
 import type { ChargeReceiptV1 } from "../../packages/model-gateway/src/charge-receipt.js";
@@ -114,7 +114,7 @@ describe("an existing stop row latched by a tiny overage stops blocking once dep
     const w = world(true);
     await w.db.put(w.tables.meter, { ...betaRow("agent"), sk: `SOURCESTOP#openrouter#agent#${scope.pid}`, source: "openrouter" });
     expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid), now)).toBeUndefined();
-    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source" });
+    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held" });
   });
   it("an old company-wide agent row latched by a tiny overage is tolerated too", async () => {
     const w = world(true);
@@ -215,6 +215,22 @@ describe("the agent route: the stop's own words and log lines", () => {
     // Code's runtime today reads an unknown limit as the generic stop ("other"), never the organisation's month; its follow-up maps customer_source to its own scope.
     expect(budgetScopeOfProxyBody(422, refused.text())).not.toBe("org");
   });
+  it("a stop that waits for the operator (OpenRouter, an unexpected write) refuses with limit customer_source_held and words that promise no time", async () => {
+    const g = gateway(2);
+    const stop = { source: "openrouter" as const, routeClass: "agent" as const, pid: scope.pid, stopId: BETA_STOP_ID, stoppedAt: now, costMicros: HELD + 1, heldMicros: HELD, cause: "overage" as const };
+    vi.spyOn(g.deps.meter, "reserve").mockResolvedValueOnce({ ok: false, reason: "overrun", item: "customer_source_held", held: false, stop });
+    const refused = await call(g.deps, body, mint({ mdl: [alias] }));
+    expect(refused.status).toBe(422);
+    const error = (JSON.parse(refused.text()) as { error: { type: string; message: string; limit: string } }).error;
+    expect(error).toMatchObject({ type: "budget_exceeded", limit: "customer_source_held", message: CUSTOMER_SOURCE_HELD_MESSAGE });
+    expect(error.message).not.toMatch(/24 hours|monthly|Team=company/iu);
+    expect(error.message).toMatch(/until Rovara's team clears it\. No spending limit was reached\.$/u);
+    expect(budgetScopeOfProxyBody(422, refused.text())).toBe("customer_source_held");
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "source_stop_refused", stopId: BETA_STOP_ID }));
+    expect(g.sent).not.toHaveBeenCalled();
+    // The own-Bedrock overage stop keeps its 24-hour words.
+    expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/for up to 24 hours/u);
+  });
   it("a bill just over its hold (within the tolerance) logs the within-tolerance line, latches nothing, and the next call runs", async () => {
     const probe = gateway(2);
     expect((await call(probe.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
@@ -273,14 +289,14 @@ describe("only an own-Bedrock overage stop expires: OpenRouter and unexpected-wr
     const w = world(true, { at: later });
     await w.db.put(w.tables.meter, live("openrouter", { cause: "overage" }));
     expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid), later)).toBeUndefined();
-    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: BETA_STOP_ID } });
+    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held", stop: { stopId: BETA_STOP_ID } });
   });
   it("an unexpected-write stop still refuses long after 24 hours, whatever its source", async () => {
     for (const source of ["openrouter", "bedrock_byo"] as const) {
       const w = world(true, { at: later });
       await w.db.put(w.tables.meter, live(source, { cause: "unexpected_write", costMicros: HELD }));
       expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, source, "agent", scope.pid), later)).toBeUndefined();
-      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source" });
+      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held" });
     }
   });
   it("an old company-wide row expires only when it is an own-Bedrock overage row", async () => {
@@ -288,7 +304,7 @@ describe("only an own-Bedrock overage stop expires: OpenRouter and unexpected-wr
     const byo = world(true, { at: later }); await byo.db.put(byo.tables.meter, companyWide("bedrock_byo"));
     expect((await byo.reserve("agent")).ok).toBe(true);
     const or = world(true, { at: later }); await or.db.put(or.tables.meter, companyWide("openrouter"));
-    expect(await or.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source" });
+    expect(await or.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source_held" });
   });
   it("an OpenRouter stop latched by a real call refuses after 24 hours (memory)", async () => {
     const clock = { at: now };
@@ -297,6 +313,6 @@ describe("only an own-Bedrock overage stop expires: OpenRouter and unexpected-wr
     if (!h.ok) throw new Error("hold refused");
     await meter.settleV2({ reservationId: h.reservation.id, receipt: receiptFor(h.reservation.id, HELD, HELD + 1, "openrouter") });
     clock.at = later;
-    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source" });
+    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source_held" });
   });
 });

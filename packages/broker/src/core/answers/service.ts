@@ -519,7 +519,7 @@ export type AnswerService = ReturnType<typeof createAnswerService>;
 
 /** A first-call install refusal did no model work, so it returns the person's place just like the other gateway pauses. */
 /** Whether a model refusal reads as "not set up": no key or gateway purpose, or an AI choice the company's admin can fix. */
-const NOT_SET_UP_WORDS: Readonly<Partial<Record<AnswerModelRefused["reason"], string>>> = { not_set_up: ANSWER_WORDS.notSetUp, source_unsupported: ANSWER_WORDS.sourceUnsupported, byo_model: ANSWER_WORDS.byoModel, byo_refused: ANSWER_WORDS.byoRefused, allowance_used: ANSWER_WORDS.allowanceUsed, source_stopped: ANSWER_WORDS.sourceStopped };
+const NOT_SET_UP_WORDS: Readonly<Partial<Record<AnswerModelRefused["reason"], string>>> = { not_set_up: ANSWER_WORDS.notSetUp, source_unsupported: ANSWER_WORDS.sourceUnsupported, byo_model: ANSWER_WORDS.byoModel, byo_refused: ANSWER_WORDS.byoRefused, allowance_used: ANSWER_WORDS.allowanceUsed, source_stopped: ANSWER_WORDS.sourceStopped, source_held: ANSWER_WORDS.sourceHeld };
 const isNotSetUp = (reason: AnswerModelRefused["reason"]): boolean => NOT_SET_UP_WORDS[reason] !== undefined;
 /** The fixed words of a not-set-up refusal: the plain ones, or the fix the admin can make. */
 const notSetUpWords = (reason: AnswerModelRefused["reason"]): string => NOT_SET_UP_WORDS[reason] ?? ANSWER_WORDS.notSetUp;

@@ -1,4 +1,4 @@
-import { CUSTOMER_SOURCE_SLOTS, dormantStop, firstLiveStop, legacyAgentRowParts, sideRouteClass, stopRefusalOf, openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, sourceSlotsFull, sourceSlotsUsed, stoppedBy, readSourceStop, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
+import { CUSTOMER_SOURCE_SLOTS, dormantStop, firstLiveStop, stopItemOf, legacyAgentRowParts, sideRouteClass, stopRefusalOf, openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, sourceSlotsFull, sourceSlotsUsed, stoppedBy, readSourceStop, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -335,7 +335,7 @@ export class DynamoMeter implements Meter {
     try { [legacy, legacyClass, mine, ...agent] = await Promise.all([this.sourceStop(scope.iss, scope.cid, source), this.sourceStop(scope.iss, scope.cid, source, input.routeClass), this.sourceStop(scope.iss, scope.cid, source, input.routeClass, scope.pid), ...(side ? [this.sourceStop(scope.iss, scope.cid, source, "agent", scope.pid), this.sourceStop(scope.iss, scope.cid, source, "agent")] : [])]); } catch { return { ok: false, reason: "busy" }; }
     // A row latched by an overage within the tolerance, or one past its expiry, no longer refuses (source-stop.ts `dormantStop`); nothing is written to it here.
     const stop = firstLiveStop([mine, ...agent, legacyClass, legacy], this.#now());
-    if (stop !== undefined) return { ok: false, reason: "overrun", item: "customer_source", held: false, stop: stopRefusalOf(stop) };
+    if (stop !== undefined) return { ok: false, reason: "overrun", item: stopItemOf(stop), held: false, stop: stopRefusalOf(stop) };
     // The project's row has CUSTOMER_SOURCE_SLOTS slots; an old company-wide row's one slot (and an older gateway's `inFlight` on the project row) still blocks.
     if (sourceSlotsFull(legacy) || sourceSlotsFull(mine)) return { ok: false, reason: "busy", overrunInFlight: true };
     // The project's own row still reads `stopped` but no longer refuses: the hold's slot update is fenced on that stop id (a new stop since this read changes it).

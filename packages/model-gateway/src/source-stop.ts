@@ -59,6 +59,15 @@ export const SOURCE_STOP_EXPIRES_MS = 24 * 60 * 60 * 1000;
  */
 export const CUSTOMER_SOURCE_STOP_MESSAGE = "Your company's own AI account billed more than Rovara reserved for a call, so Rovara paused this project's use of that account for up to 24 hours. No spending limit was reached.";
 /**
+ * The words of a refusal by a stop that does NOT end by itself (`error.limit` "customer_source_held"): an OpenRouter stop, or an unexpected-write stop. Only the operator clears it,
+ * so the words never promise a time. "billed in a way Rovara did not reserve for" is true of both causes (an overage, or cache writes on a route held with no write price).
+ */
+export const CUSTOMER_SOURCE_HELD_MESSAGE = "A call on your company's own AI account was billed in a way Rovara did not reserve for, so Rovara paused this project's use of that account until Rovara's team clears it. No spending limit was reached.";
+/** Whether a stop ends by itself after SOURCE_STOP_EXPIRES_MS: an own-Bedrock overage stop only (GATEWAY-LIMIT-1215). Any other stop waits for the operator. */
+export const stopExpires = (row: { source: CustomerSource; cause?: SourceStopCause }): boolean => row.source === "bedrock_byo" && row.cause !== "unexpected_write";
+/** The refusal item of a live stop: `customer_source` (ends within 24 hours) or `customer_source_held` (until the operator clears it), so every route words it honestly. */
+export const stopItemOf = (row: { source: CustomerSource; cause?: SourceStopCause }): "customer_source" | "customer_source_held" => stopExpires(row) ? "customer_source" : "customer_source_held";
+/**
  * Why a row that reads `stopped` no longer refuses (nothing is written; the row keeps what it says until a new stop or a clear replaces it):
  * - `tolerated`: an own-Bedrock row whose own figures show a bill within the tolerance of its hold (a stop the versions before latched on any overage, like
  *   beta's 95-micro row). Own Bedrock latches for nothing but an overage. OpenRouter has no tolerance (charge-settlement.ts), so its rows are never read this way.
@@ -67,7 +76,7 @@ export const CUSTOMER_SOURCE_STOP_MESSAGE = "Your company's own AI account bille
  */
 export function dormantStop(row: SourceStop | undefined, now: number): "tolerated" | "expired" | undefined {
   // Only an own-Bedrock overage stop can go dormant. An OpenRouter stop and an unexpected-write stop stay until the operator clears them (no tolerance, no expiry).
-  if (row?.stopped !== true || row.source !== "bedrock_byo" || row.cause === "unexpected_write") return undefined;
+  if (row?.stopped !== true || !stopExpires(row)) return undefined;
   if (whole(row.costMicros) && whole(row.heldMicros) && !overageBeyondTolerance(row.costMicros, row.heldMicros)) return "tolerated";
   if (whole(row.stoppedAt) && now - row.stoppedAt >= SOURCE_STOP_EXPIRES_MS) return "expired";
   return undefined;
@@ -75,8 +84,8 @@ export function dormantStop(row: SourceStop | undefined, now: number): "tolerate
 /** True while a row refuses calls: stopped, and neither tolerated nor expired (`dormantStop`). */
 export const liveStop = (row: SourceStop | undefined, now: number): boolean => row?.stopped === true && dormantStop(row, now) === undefined;
 /** What a refusal by a stop carries for the refusal's log line and words (no secret: ids and amounts only). */
-export interface SourceStopRefusal { source: CustomerSource; routeClass?: RouteClass; pid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number }
-export const stopRefusalOf = (row: SourceStop): SourceStopRefusal => ({ source: row.source, ...(row.routeClass === undefined ? {} : { routeClass: row.routeClass }), ...(row.pid === undefined ? {} : { pid: row.pid }), ...(row.stopId === undefined ? {} : { stopId: row.stopId }), ...(row.stoppedAt === undefined ? {} : { stoppedAt: row.stoppedAt }), ...(row.costMicros === undefined ? {} : { costMicros: row.costMicros }), ...(row.heldMicros === undefined ? {} : { heldMicros: row.heldMicros }) });
+export interface SourceStopRefusal { source: CustomerSource; routeClass?: RouteClass; pid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number; cause?: SourceStopCause }
+export const stopRefusalOf = (row: SourceStop): SourceStopRefusal => ({ source: row.source, ...(row.routeClass === undefined ? {} : { routeClass: row.routeClass }), ...(row.pid === undefined ? {} : { pid: row.pid }), ...(row.stopId === undefined ? {} : { stopId: row.stopId }), ...(row.stoppedAt === undefined ? {} : { stoppedAt: row.stoppedAt }), ...(row.costMicros === undefined ? {} : { costMicros: row.costMicros }), ...(row.heldMicros === undefined ? {} : { heldMicros: row.heldMicros }), ...(row.cause === undefined ? {} : { cause: row.cause }) });
 /** The first live stop of the rows a call reads (its own project row first), or undefined. */
 export const firstLiveStop = (rows: ReadonlyArray<SourceStop | undefined>, now: number): SourceStop | undefined => rows.find(row => liveStop(row, now));
 /** `pid` names a project row; without it the old company-wide row of the class (or `legacy`) is cleared. */

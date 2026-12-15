@@ -1,4 +1,4 @@
-import { CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
+import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
 import type { CatalogEndpointModel } from "./endpoint-source.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE } from "./rovara-ai-stop.js";
 // The learning call class (DEC 226): lessons' learning calls (the reflector, the curator's judge, the outcome judge) on the
@@ -77,7 +77,7 @@ const STATUS: Readonly<Record<LearningPauseReason, number>> = { lessons_off: 403
  * Pause reasons only the answers purpose has (it can run on the company's own Bedrock, and says what to fix): `source_unsupported` (the company's first "Use AI from" source is one answers cannot serve),
  * `byo_model` (its own Bedrock connection does not carry the answers model, or AWS has not enabled it) and `byo_refused` (AWS refused Rovara's use of its role). The learning purpose reads each as `no_provider`.
  */
-export const ANSWERS_ONLY_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused", "source_stopped"] as const;
+export const ANSWERS_ONLY_PAUSE_REASONS = ["source_unsupported", "byo_model", "byo_refused", "source_stopped", "source_held"] as const;
 export type RoutePauseReason = LearningPauseReason | typeof ANSWERS_ONLY_PAUSE_REASONS[number];
 const NO_CAP = Number.MAX_SAFE_INTEGER;
 const UNAVAILABLE_CAPS = Object.freeze({}) as unknown as Caps;
@@ -103,7 +103,7 @@ export interface CompanyKeyFlavor {
   readonly clientBasePath?: boolean;
 }
 /** The default refusal words per meter row (unused in practice: `capRefusal` answers every permanent cap refusal). */
-const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text, allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE, customer_source: CUSTOMER_SOURCE_STOP_MESSAGE });
+const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text, allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE, customer_source: CUSTOMER_SOURCE_STOP_MESSAGE, customer_source_held: CUSTOMER_SOURCE_HELD_MESSAGE });
 export const LEARNING_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "learning", pathPrefix: LEARNING_PATH_PREFIX, paused: (reason: RoutePauseReason) => learningPaused((ANSWERS_ONLY_PAUSE_REASONS as readonly string[]).includes(reason) ? "no_provider" : reason as LearningPauseReason) });
 
 /** The company's lessons switch. `true` only when it is on; a read that fails throws (the call answers 503). */
@@ -337,7 +337,9 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           // AI-ALLOWANCE 1214: the one-time Rovara AI allowance row refused it: its own words, never "monthly limit".
           if (refused.item === "allowance") return paused("allowance_used");
           // GATEWAY-LIMIT-1215: a stop on the company's own provider account (a bill over its hold), never a monthly limit. Learning has no own-account stop (it never runs on own Bedrock); it reads as `no_provider`.
+          // `source_held`: a stop that waits for the operator (OpenRouter, an unexpected write): its words promise no time.
           if (refused.item === "customer_source") return paused("source_stopped");
+          if (refused.item === "customer_source_held") return paused("source_held");
           const month = caps.companyMonth ?? 0;
           // A learning cap of zero (the company switched learning spend off in its budgets) has no room for any call: not "too big".
           if (month === 0) return paused("no_budget");

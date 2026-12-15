@@ -4,7 +4,7 @@
 // A model the connection did not pick, a refused role, an unconnected Bedrock and a source answers cannot serve each pause with their own fixed reason.
 import { denyNetwork } from "./model-gateway-no-network.js";
 beforeAll(denyNetwork);
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentAiSource, AgentAiSourceReader, ByoBedrock, RovaraAi } from "../../packages/model-gateway/src/agent-ai.js";
 import { ANSWERS_PAUSE_HEADER, ANSWERS_PAUSE_MESSAGES, ANSWERS_STEP, createAnswersRoutes } from "../../packages/model-gateway/src/answers-route.js";
 import type { AwsCredentials, CredentialSource } from "../../packages/model-gateway/src/aws.js";
@@ -597,6 +597,18 @@ describe("GATEWAY-LIMIT-1215: answers on own Bedrock are their own source-stop c
     expect(g.logs).toContainEqual(expect.objectContaining({ event: "refused", code: "answers_paused", cap: "customer_source", route: "answers" }));
     // The agent route of the same project on the same own Bedrock is not stopped by it.
     expect((await call(g.deps, requestBody, mint())).status).toBe(200);
+  });
+  it("a stop that waits for the operator (OpenRouter, an unexpected write) pauses answers as source_held: no time is promised", async () => {
+    const g = await world();
+    expect((await g.send({}, ANSWERS_PATHS[0], false)).status).toBe(200);
+    const held = { ok: false as const, reason: "overrun" as const, item: "customer_source_held" as const, held: false, stop: { source: "bedrock_byo" as const, routeClass: "answers" as const, pid: claims.pid, stopId: "s:1", stoppedAt: now, cause: "unexpected_write" as const } };
+    vi.spyOn(g.meter, "reserve").mockResolvedValueOnce(held);
+    vi.spyOn(g.agentMeter, "reserve").mockResolvedValueOnce(held);
+    const paused = await g.send({}, ANSWERS_PATHS[0], false);
+    expectPaused(paused, "source_held");
+    expect(ANSWERS_PAUSE_MESSAGES.source_held).not.toMatch(/24 hours|monthly/iu);
+    expect(ANSWERS_PAUSE_MESSAGES.source_held).toMatch(/until Rovara's team clears it/u);
+    expect(ANSWERS_PAUSE_MESSAGES.source_stopped).toMatch(/up to 24 hours/u);
   });
   it("a live agent stop of the project still pauses its answers (as strict as before)", async () => {
     const g = await world();

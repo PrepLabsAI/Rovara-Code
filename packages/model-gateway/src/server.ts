@@ -1,4 +1,4 @@
-import { CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
+import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
 import { customerSourceOverage, sourceStopTolerance } from "./charge-settlement.js";
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_PAUSED, type RovaraAllowanceReader } from "./rovara-ai-stop.js";
@@ -30,7 +30,7 @@ import { estimateCall, estimateInputTokens, TOOL_INPUT_ALLOWANCE_TOKENS, type Me
 import type { MediaRates } from "./media-price.js";
 import type { InlineImageBound } from "./inline-image.js";
 import { guardRequest, MAX_BODY_BYTES, tooLarge, type GuardFailure, type ModelLimitsSource } from "./guard.js";
-import { fitMicrosFor, type BillLine, type Fit, type Meter, type MeterItem, type MeterScope, type Reservation, type ReserveResult } from "./meter.js";
+import { fitMicrosFor, isSourceStopRefusal, type BillLine, type Fit, type Meter, type MeterItem, type MeterScope, type Reservation, type ReserveResult } from "./meter.js";
 import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type LearningRouteFactory } from "./learning-route.js";
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
@@ -321,7 +321,7 @@ export const OVERRUN_BUSY_RETRY_SECONDS = 2;
 export const OVERRUN_BUSY_HEADER = "x-rovara-overrun-busy";
 export const ENDED_TASK_POLL_MS = 1000;
 const JSON_HEADERS = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
-const PREFIX: Record<MeterItem, string> = { task: "Budget has been exceeded! Key=task", person: "ExceededBudget: User=person", project: "Budget has been exceeded! Project=project", company: "Budget has been exceeded! Team=company", upkeep: "Budget has been exceeded! Upkeep=project", allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE, customer_source: CUSTOMER_SOURCE_STOP_MESSAGE };
+const PREFIX: Record<MeterItem, string> = { task: "Budget has been exceeded! Key=task", person: "ExceededBudget: User=person", project: "Budget has been exceeded! Project=project", company: "Budget has been exceeded! Team=company", upkeep: "Budget has been exceeded! Upkeep=project", allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE, customer_source: CUSTOMER_SOURCE_STOP_MESSAGE, customer_source_held: CUSTOMER_SOURCE_HELD_MESSAGE };
 export const PRODUCT_ROUTE_PREFIX = "/v1/product/";
 /** DEC 254zzz41: a review call whose own worst-case cost is above the grant's ceiling. Before any hold; fixed words. */
 export const REVIEWER_CEILING_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 422, code: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" });
@@ -948,7 +948,7 @@ function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route
 const routeClassOf = (route: GatewayRoute): "product" | "agent" | "answers" | "learning" => route.product ? "product" : route.purpose ?? "agent";
 /** GATEWAY-LIMIT-1215: the line a refusal by a source stop writes: the call's issuer, company and project, and the stop that refused (its row, id, time and figures). Ids and amounts only. */
 function logSourceStopRefused(log: (event: GatewayLogEvent) => void, route: GatewayRoute, scope: MeterScope, reserved: ReserveResult): void {
-  if (reserved.ok || reserved.reason === "busy" || reserved.item !== "customer_source") return;
+  if (!isSourceStopRefusal(reserved) || reserved.ok || reserved.reason === "busy") return;
   const stop = reserved.stop;
   const source = route.payer === "bedrock_byo" ? "bedrock_byo" : route.provider === "openrouter" ? "openrouter" : stop?.source;
   if (source === undefined) return;
