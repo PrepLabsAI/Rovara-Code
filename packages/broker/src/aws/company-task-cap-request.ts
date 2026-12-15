@@ -9,7 +9,8 @@ import { OrgIdSchema, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { z } from "zod";
 import { askModelAccessHelper, logUnknown, type ModelAccessClient } from "./model-access-ask.js";
 import { COMPANY_TASK_CAP_SOURCE } from "./model-check-refresh.js";
-import { COMPANY_TASK_CAP_READ_FAILED, type CompanyTaskCapReader, type CompanyTaskFigures } from "../core-host/company-task-cap-read.js";
+import { COMPANY_TASK_CAP_READ_FAILED, LAST_GOOD_FOR_MS, type CompanyTaskCapReader, type CompanyTaskFigures } from "../core-host/company-task-cap-read.js";
+import { GatewayReadFailedError, isUnusableAnswer, lastGoodMemo } from "../core-host/gateway-read-retry.js";
 import { readGatewayUrl } from "../core-host/gateway-model-access.js";
 import { readTask } from "../core/task-flow/reads.js";
 
@@ -18,8 +19,11 @@ const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 const Event = z.object({ source: z.literal(COMPANY_TASK_CAP_SOURCE), companyId: OrgIdSchema, taskId: z.string().regex(TASK_ID), project: z.string().min(1).max(200).optional() }).strict();
 const KNOWN_FOR_MS = 30_000;
 
-/** Why the company's budget is unknown (fixed words, never a message, a name or a figure of a company). */
-export const COMPANY_TASK_CAP_UNKNOWN_REASONS = ["bad_event", "task_not_found", "company_mismatch", "project_mismatch", "no_reader", "read_failed"] as const;
+/**
+ * Why the company's budget is unknown (fixed words, never a message, a name or a figure of a company). `read_failed`: the gateway could not be asked or did not answer (a timeout, a dropped connection, a 5xx) or the store could not
+ * be read: worth asking again. `unreadable`: the gateway answered and the answer is not usable: not asked again.
+ */
+export const COMPANY_TASK_CAP_UNKNOWN_REASONS = ["bad_event", "task_not_found", "company_mismatch", "project_mismatch", "no_reader", "read_failed", "unreadable"] as const;
 export type CompanyTaskCapUnknownReason = (typeof COMPANY_TASK_CAP_UNKNOWN_REASONS)[number];
 const micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /** What the helper answers: the company's per-task cap and default task limit in micros (`null`: the company sets none), or that they cannot be had (and why). */
@@ -60,38 +64,57 @@ export async function answerCompanyTaskCap(event: unknown, deps: CompanyTaskCapD
     if (typeof task.project !== "string" || task.project === "" || (asked.project !== undefined && asked.project !== task.project)) return unknown("project_mismatch");
     const read = deps.figures();
     if (read === undefined) return unknown("no_reader");
-    const figures = await read(asked.companyId, task.project);
+    let figures: CompanyTaskFigures;
+    try { figures = await read(asked.companyId, task.project); } catch (error) { return unknown(isUnusableAnswer(error) ? "unreadable" : "read_failed"); }
     return { state: "known", capMicros: figures.capMicros ?? null, defaultMicros: figures.defaultMicros ?? null };
   } catch {
     return unknown("read_failed");
   }
 }
 
+/** Whether a failed ask says the helper or the gateway could not answer NOW (worth asking again, and the last good answer may stand in), rather than that the answer is unusable or the question refused. */
+const transientFailure = (stage: string, reason: string): boolean => (stage === "invoke" && (reason === "timeout" || reason === "invoke_failed")) || (stage === "broker" && reason === "read_failed");
+
 /**
  * The dispatcher's side: the company's budget readers (cap, default) over the helper, or undefined where the install has no model gateway at all (there is no company budget to read, as before). Both readers share one ask,
  * remembered for 30 seconds when known (an unknown answer is never remembered). They THROW (fixed words) on anything but a clear answer, and each failure writes one fixed-words line
- * (`dispatch.company_task_cap_unknown`: the company, the stage and the reason; nothing else). A call with no task id is unknown: the helper checks the task, so it must be named.
+ * (`dispatch.company_task_cap_unknown`: the company, the task, the stage and the reason; nothing else). A call with no task id is unknown: the helper checks the task, so it must be named.
+ *
+ * A read that FAILED (the helper or the gateway could not answer in time: `transientFailure`) throws a `GatewayReadFailedError`, which the run-start gate asks again for when the run is redelivered; any other failure (the
+ * task or company is not as named, the answer is not usable) throws a plain error and stops at once. When a refresh FAILS that way, the last answer that was really read for the same company and project (kept for
+ * `LAST_GOOD_FOR_MS`) stands in for it; an answer that says the figure changed always wins. That is safe because the gateway enforces its own per-task cap on every model call whatever this reader says: a figure that moved
+ * in the last minutes can only leave a SHOWN limit stale for a moment, never let a task spend past the gateway's cap.
  */
 export function companyTaskReadersFromBroker(env: NodeJS.ProcessEnv, clientConfiguration: { region?: string }, log: (entry: Record<string, unknown>) => void, options: { client?: ModelAccessClient; now?: () => number } = {}): { cap: CompanyTaskCapReader; default: CompanyTaskCapReader } | undefined {
   if (readGatewayUrl(env) === undefined) return undefined;
   const holder = { current: options.client };
   const now = options.now ?? Date.now;
-  const remembered = new Map<string, { value: { capMicros: number | null; defaultMicros: number | null }; until: number }>();
-  const figures = async (companyId: string, project: string, taskId: string | undefined): Promise<{ capMicros: number | null; defaultMicros: number | null }> => {
+  type Figures = { capMicros: number | null; defaultMicros: number | null };
+  const remembered = new Map<string, { value: Figures; until: number }>();
+  const lastGood = lastGoodMemo<Figures>(now, LAST_GOOD_FOR_MS);
+  const figures = async (companyId: string, project: string, taskId: string | undefined): Promise<Figures> => {
     const fail = (stage: string, reason: string): never => {
-      logUnknown(log, { event: "dispatch.company_task_cap_unknown", companyId, stage, reason });
-      throw new Error(COMPANY_TASK_CAP_READ_FAILED);
+      logUnknown(log, { event: "dispatch.company_task_cap_unknown", companyId, ...(taskId === undefined ? {} : { taskId }), stage, reason });
+      throw transientFailure(stage, reason) ? new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED) : new Error(COMPANY_TASK_CAP_READ_FAILED);
+    };
+    // A refresh that failed: the last answer really read for this company and project stands in when the failure is one of not getting an answer; anything else (or no such answer) is the failure.
+    const refreshFailed = (stage: string, reason: string): Figures => {
+      const held = transientFailure(stage, reason) ? lastGood.get(`${companyId}/${project}`) : undefined;
+      if (held === undefined) return fail(stage, reason);
+      logUnknown(log, { event: "dispatch.company_task_cap_last_good_used", companyId, taskId, stage, reason });
+      return held;
     };
     if (taskId === undefined) return fail("invoke", "no_task");
     const key = `${companyId}/${taskId}/${project}`;
     const known = remembered.get(key);
     if (known !== undefined && known.until > now()) return known.value;
     const asked = await askModelAccessHelper({ env, clientConfiguration, client: holder, payload: { source: COMPANY_TASK_CAP_SOURCE, companyId, taskId, project }, answerShape: Answer });
-    if (!asked.ok) return fail(asked.stage, asked.reason);
-    if (asked.answer.state === "unknown") return fail("broker", asked.answer.reason);
+    if (!asked.ok) return refreshFailed(asked.stage, asked.reason);
+    if (asked.answer.state === "unknown") return refreshFailed("broker", asked.answer.reason);
     const value = { capMicros: asked.answer.capMicros, defaultMicros: asked.answer.defaultMicros };
     remembered.set(key, { value, until: now() + KNOWN_FOR_MS });
-    if (remembered.size > 500) for (const [stale, entry] of remembered) if (entry.until <= now()) remembered.delete(stale);
+    lastGood.keep(`${companyId}/${project}`, value);
+    if (remembered.size > 500) for (const [old, entry] of remembered) if (entry.until <= now()) remembered.delete(old);
     return value;
   };
   return { cap: async (companyId, project, taskId) => (await figures(companyId, project, taskId)).capMicros ?? undefined, default: async (companyId, project, taskId) => (await figures(companyId, project, taskId)).defaultMicros ?? undefined };

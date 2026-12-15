@@ -34,7 +34,8 @@ import {
 import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, type HoldRequest, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import type { NextCallReader } from "./next-call-bound.js";
-import { RUN_START_ACTION, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
+import { isReadFailure } from "./gateway-read-retry.js";
+import { RUN_START_ACTION, SPEND_READ_FAILED_STOP_REASON, type MoneyStop, type SpendFigures, type SpendStopCode } from "../core/task-flow/money-stop.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import type { CoreService } from "./core-runtime.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -372,15 +373,7 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
       // Work with no one present starts only where a run is also stopped at its cap (until then unattended triggers stay off).
       if (request?.action === "automation.run" && !runStopWired) return refuse("run_stop_not_wired", RUN_STOP_NOT_WIRED);
       // A model run about to be dispatched (the per-run stop's gate): holds nothing, refused where the stop would stop it at once.
-      if (request?.action === RUN_START_ACTION) {
-        if (typeof request.companyId !== "string" || !isAllowed(request.companyId)) return refuse("company_not_allowed", COMPANY_NOT_ALLOWED);
-        const taskId = request.subject?.type === "task" && typeof request.subject.id === "string" && request.subject.id !== "" ? request.subject.id : undefined;
-        if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
-        const reading = await runSpendReading({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap, nextCallMicros: options.nextCallMicros }, request.companyId, taskId, request.projectName);
-        if (reading.state === "within") return { allowed: true };
-        // The staff emergency stop has its own plain words, not the daily limit's.
-        return installStopped(settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
-      }
+      if (request?.action === RUN_START_ACTION) return runStartDecision({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap, nextCallMicros: options.nextCallMicros }, request, isAllowed);
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const earlier = await heldBefore(request);
         if (earlier !== undefined) return earlier;
@@ -432,6 +425,8 @@ type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">
 /** `runSpendState` and, when it is the task's own cap that was reached, what the task had spent and that cap (micro-dollars), so the stop can say them. */
 export interface RunSpendReading {
   state: RunSpendState;
+  /** Only with `spend_unknown`: the cause was a read of the gateway that FAILED (`isReadFailure`: no answer in time, a dropped connection, a 5xx), not a figure that was read and is unusable. Asked again; the money stays fail closed. */
+  readFailed?: true;
   figures?: SpendFigures;
   /** A run within every limit also reports what the task had spent and the limit it is held to (the task's own: the project's when lower), so the 75% and 90% warnings can be said (money-warning.ts). */
   taskFigures?: SpendFigures;
@@ -475,9 +470,22 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     const total = await deps.store.get({ pk: costPartition(companyId, taskId), sk: "TOTAL" });
     const holdId = total?.["holdId"];
     return companyOfReservation(holdId) === companyId && (await openHoldRoom(deps.store, holdId, utcDayOf(deps.now()))) > 0 ? within() : state("company_day_cap");
-  } catch {
-    return state("spend_unknown");
+  } catch (error) {
+    return isReadFailure(error) ? { state: "spend_unknown", readFailed: true } : state("spend_unknown");
   }
+}
+
+/** The run-start check (the per-run stop's gate): holds nothing, and refuses a model run the stop would stop at once. */
+async function runStartDecision(deps: RunSpendDeps, request: AdmissionRequest, isAllowed: (companyId: string) => boolean): Promise<AdmissionDecision> {
+  if (typeof request.companyId !== "string" || !isAllowed(request.companyId)) return refuse("company_not_allowed", COMPANY_NOT_ALLOWED);
+  const taskId = request.subject?.type === "task" && typeof request.subject.id === "string" && request.subject.id !== "" ? request.subject.id : undefined;
+  if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
+  const reading = await runSpendReading(deps, request.companyId, taskId, request.projectName);
+  if (reading.state === "within") return { allowed: true };
+  // A read of the gateway that FAILED (no answer in time) is its own refusal, so the dispatcher asks again before it stops the run (money-stop.ts `SPEND_READ_RETRIES`); a figure that was read and is unusable stays `spend_unknown` and stops at once.
+  if (reading.state === "spend_unknown" && reading.readFailed === true) return refuse("spend_read_failed", SPEND_READ_FAILED_STOP_REASON);
+  // The staff emergency stop has its own plain words, not the daily limit's.
+  return installStopped(deps.settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
 }
 
 /** The refusal of a model run the per-run stop would stop at once. */

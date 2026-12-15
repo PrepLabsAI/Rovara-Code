@@ -37,6 +37,7 @@ const MONEY_REFUSALS: Readonly<Record<string, { code: AgentXErrorCode; reason: "
   project_task_cap: { code: "PROJECT_BUDGET_EXCEEDED", reason: "over_limit" },
   company_day_cap: { code: "ORG_BUDGET_EXCEEDED", reason: "over_limit" },
   spend_unknown: { code: "BUDGET_EXCEEDED", reason: "unavailable" },
+  spend_read_failed: { code: "BUDGET_EXCEEDED", reason: "unavailable" },
 };
 
 /** The error a refused admission becomes. The message is the adapter's own sentence for the person; the code is for callers. */

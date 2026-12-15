@@ -61,7 +61,7 @@ import { EGRESS_POLICY_KINDS, egressPhaseOf, egressPolicyFor, withoutRecordS3Nam
 import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords, withoutUnsupportedAutoServices } from "../test-env/seam.js";
 import { fixtureDigestsOfDispatch } from "../test-env/fixture-callback.js";
-import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendStopCode, queuedCancelOf, spendStopReason, type SpendFigures } from "./money-stop.js";
+import { RUN_START_ACTION, SPEND_READ_FAILED_CODE, SPEND_READ_RETRIES, cancelInvocation, cancelReasonOf, figureOps, isSpendStopCode, queuedCancelOf, spendStopReason, type SpendFigures } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
@@ -429,14 +429,14 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
  */
 async function runStartGate(
   deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord,
-  moves: { retryLater: () => Promise<Outcome>; endAndAck: (status: "FAILED" | "INTERRUPTED", error: string) => Promise<Outcome> },
+  moves: { retryLater: (seconds?: number) => Promise<Outcome>; endAndAck: (status: "FAILED" | "INTERRUPTED", error: string) => Promise<Outcome> },
 ): Promise<Outcome | undefined> {
   const { retryLater, endAndAck } = moves;
   if (deps.moneyStop !== undefined && operation.dispatch.kind === "task") {
-    const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
-    const gate = typeof taskId === "string" && taskId !== ""
-      ? await deps.admission.admit({ companyId: deps.companyId, idempotencyKey: `${RUN_START_ACTION}:${operation.id}`, action: RUN_START_ACTION, projectName: workspace.projectName, subject: { type: "task", id: taskId } })
-      : { allowed: false as const, code: "spend_unknown", message: "" };
+    const answer = await runStartAnswer(deps, operation, workspace);
+    const again = await askAgainAfterFailedRead(deps, message, operation, answer, retryLater);
+    if (again !== undefined) return again;
+    const { gate } = answer;
     if (!gate.allowed) {
       if (!isSpendStopCode(gate.code)) return endAndAck("FAILED", gate.message);
       // A run its task's or the day's cap refuses ends as a spend stop (CANCELLED with its reason, which blocks the step with the fixed words), not as a failure a retry policy would repeat.
@@ -461,6 +461,29 @@ async function runStartGate(
     }
   }
   return undefined;
+}
+
+type RunStartGate = Awaited<ReturnType<TaskFlowDeps["admission"]["admit"]>>;
+
+/** The run-start check's answer for the task the workspace is on (refused as unknown spend where it is on none). */
+async function runStartAnswer(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord): Promise<{ taskId: unknown; gate: RunStartGate }> {
+  const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
+  const gate = typeof taskId === "string" && taskId !== ""
+    ? await deps.admission.admit({ companyId: deps.companyId, idempotencyKey: `${RUN_START_ACTION}:${operation.id}`, action: RUN_START_ACTION, projectName: workspace.projectName, subject: { type: "task", id: taskId } })
+    : { allowed: false as const, code: "spend_unknown", message: "" };
+  return { taskId, gate };
+}
+
+/**
+ * A read of the gateway that FAILED (it did not answer in time) says nothing of the task's spending: the run is asked for again, a few times with a longer wait each time (`SPEND_READ_RETRIES`), before it ends. The money
+ * stays fail closed: no run starts without a real reading, and a figure that was read and is unusable (`spend_unknown`) stops at once, in the gate. The line carries the task and the operation, so one stop can be found from either.
+ * Undefined: this is not that refusal, or the asks are used up (the gate then ends the run with the read-failed words).
+ */
+async function askAgainAfterFailedRead(deps: TaskFlowDeps, message: ReceivedMessage, operation: OperationRecord, answer: { taskId: unknown; gate: RunStartGate }, retryLater: (seconds?: number) => Promise<Outcome>): Promise<Outcome | undefined> {
+  if (answer.gate.allowed || answer.gate.code !== SPEND_READ_FAILED_CODE) return undefined;
+  const retry = message.receiveCount <= SPEND_READ_RETRIES;
+  if (OrgIdSchema.safeParse(deps.companyId).success) log(deps, { event: "task_flow.run_start_read_failed", ...(typeof answer.taskId === "string" ? { taskId: answer.taskId } : {}), operationId: operation.id, receiveCount: message.receiveCount, next: retry ? "retry" : "stop" });
+  return retry ? retryLater(Math.min(DISPATCH_RETRY_DELAY_CAP_SECONDS, 5 * message.receiveCount)) : undefined;
 }
 
 /**

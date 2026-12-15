@@ -11,6 +11,7 @@ import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
 import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
 import type { ProjectTaskCap } from "./hosted-modules.js";
+import { GatewayAnswerUnusableError, GatewayReadFailedError, isReadFailure, isTransientStatus, isUnusableAnswer, lastGoodMemo, withOneQuickRetry } from "./gateway-read-retry.js";
 
 export const TASK_CAP_READ_AUDIENCE = "rovara-model-gateway-task-cap";
 const micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -19,6 +20,8 @@ const answer = z.object({ version: z.literal(1), company: z.string(), project: z
 const PROJECT = /^[a-z][a-z0-9-]{0,62}$/u;
 const KNOWN_FOR_MS = 30_000;
 const UNKNOWN_FOR_MS = 10_000;
+/** How long the last answer that was really read may stand in when a refresh fails to get one. */
+export const LAST_GOOD_FOR_MS = 10 * 60_000;
 
 /** The company's per-task cap in micros, or undefined when none is known. Never throws. */
 export type CompanyTaskCapReader = (companyId: string, project: string, taskId?: string) => Promise<number | undefined>;
@@ -35,18 +38,38 @@ export function companyTaskCapReader(input: OfferedModelsHttpInputs): CompanyTas
 }
 
 export const COMPANY_TASK_CAP_READ_FAILED = "the company's per-task budget could not be read";
-/** One ask of the gateway, STRICT: the figures, or a throw for anything but a 200 with exactly the expected body (a company that sets no cap answers 200 with a null cap: that is a figure, not a failure). */
-async function askCompanyTaskFigures(input: OfferedModelsHttpInputs, companyId: string, project: string): Promise<CompanyTaskFigures> {
+/**
+ * One try of the gateway's answer: the figures, or a throw. Only an answer that was RECEIVED and cannot be used (a 4xx, a body that is not the expected shape) is `GatewayAnswerUnusableError`; every other way of not getting a figure
+ * (the signature, no answer in time, a dropped connection, a 5xx or 429, a body cut off) is `GatewayReadFailedError`, which is asked once more and again at the run-start gate.
+ */
+async function askOnce(input: OfferedModelsHttpInputs, companyId: string, project: string, timeoutMs: number): Promise<CompanyTaskFigures> {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), input.timeoutMs ?? 4_000);
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const unusable = (): Error => new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED);
   try {
     const token = await signServiceToken(input, companyId, TASK_CAP_READ_AUDIENCE);
     const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/task-cap/${project}`, { method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` } });
-    if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw new Error(COMPANY_TASK_CAP_READ_FAILED); }
-    const parsed = answer.safeParse(JSON.parse(await boundedText(response, 4_096)));
-    if (!parsed.success || parsed.data.company !== companyId || parsed.data.project !== project) throw new Error(COMPANY_TASK_CAP_READ_FAILED);
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw isTransientStatus(response.status) ? new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED) : unusable();
+    }
+    let text: string;
+    try { text = await boundedText(response, 4_096); } catch { throw abort.signal.aborted ? new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED) : unusable(); }
+    let parsed: ReturnType<typeof answer.safeParse>;
+    try { parsed = answer.safeParse(JSON.parse(text)); } catch { throw unusable(); }
+    if (!parsed.success || parsed.data.company !== companyId || parsed.data.project !== project) throw unusable();
     return { capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros };
-  } catch { throw new Error(COMPANY_TASK_CAP_READ_FAILED); } finally { clearTimeout(timer); }
+  } catch (error) {
+    throw isUnusableAnswer(error) || isReadFailure(error) ? error : new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED);
+  } finally { clearTimeout(timer); }
+}
+
+/**
+ * One ask of the gateway, STRICT: the figures, or a throw for anything but a 200 with exactly the expected body (a company that sets no cap answers 200 with a null cap: that is a figure, not a failure). A read that FAILED
+ * (`GatewayReadFailedError`: no answer in time, a dropped connection, a 5xx or 429) is asked once more, quickly and within twice the time of one try; an answer that was received and is unusable is not asked again.
+ */
+async function askCompanyTaskFigures(input: OfferedModelsHttpInputs, companyId: string, project: string): Promise<CompanyTaskFigures> {
+  return withOneQuickRetry({ timeoutMs: input.timeoutMs ?? 4_000, pauseMs: input.retryPauseMs }, (timeoutMs) => askOnce(input, companyId, project, timeoutMs));
 }
 
 /**
@@ -55,7 +78,7 @@ async function askCompanyTaskFigures(input: OfferedModelsHttpInputs, companyId: 
  */
 export function companyTaskFiguresStrictReader(input: OfferedModelsHttpInputs): (companyId: string, project: string) => Promise<CompanyTaskFigures> {
   return async (companyId, project) => {
-    if (!OrgIdSchema.safeParse(companyId).success || !PROJECT.test(project)) throw new Error(COMPANY_TASK_CAP_READ_FAILED);
+    if (!OrgIdSchema.safeParse(companyId).success || !PROJECT.test(project)) throw new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED);
     return askCompanyTaskFigures(input, companyId, project);
   };
 }
@@ -63,17 +86,28 @@ export function companyTaskFiguresStrictReader(input: OfferedModelsHttpInputs): 
 export function companyTaskFiguresReader(input: OfferedModelsHttpInputs): (companyId: string, project: string) => Promise<CompanyTaskFigures> {
   const now = input.now ?? Date.now;
   const remembered = new Map<string, { value: CompanyTaskFigures; until: number }>();
-  const ask = async (companyId: string, project: string): Promise<CompanyTaskFigures> => {
-    try { return await askCompanyTaskFigures(input, companyId, project); } catch { return NONE; }
+  // The last answer that was really read, kept for `LAST_GOOD_FOR_MS` and used only when a refresh FAILS to get an answer (never when the gateway answers with another figure: that figure wins at once). The gateway enforces its
+  // own cap on every call whatever this says, so a company's per-task cap that changed in the last minutes can only make a SHOWN limit stale for a moment, never leave a task above the gateway's cap.
+  const lastGood = lastGoodMemo<CompanyTaskFigures>(now, LAST_GOOD_FOR_MS);
+  const ask = async (key: string, companyId: string, project: string): Promise<{ value: CompanyTaskFigures; stale: boolean }> => {
+    try {
+      const value = await askCompanyTaskFigures(input, companyId, project);
+      lastGood.keep(key, value);
+      return { value, stale: false };
+    } catch (error) {
+      const held = isReadFailure(error) ? lastGood.get(key) : undefined;
+      return held === undefined ? { value: NONE, stale: false } : { value: held, stale: true };
+    }
   };
   return async (companyId, project) => {
     if (!OrgIdSchema.safeParse(companyId).success || !PROJECT.test(project)) return NONE;
     const key = `${companyId}/${project}`;
     const known = remembered.get(key);
     if (known !== undefined && known.until > now()) return known.value;
-    const value = await ask(companyId, project);
-    remembered.set(key, { value, until: now() + (value.capMicros === undefined && value.defaultMicros === undefined ? UNKNOWN_FOR_MS : KNOWN_FOR_MS) });
-    if (remembered.size > 500) for (const [stale, entry] of remembered) if (entry.until <= now()) remembered.delete(stale);
+    const { value, stale } = await ask(key, companyId, project);
+    // A stale answer is asked for again soon (as an unknown one is), not for another 30 seconds.
+    remembered.set(key, { value, until: now() + (stale || (value.capMicros === undefined && value.defaultMicros === undefined) ? UNKNOWN_FOR_MS : KNOWN_FOR_MS) });
+    if (remembered.size > 500) for (const [old, entry] of remembered) if (entry.until <= now()) remembered.delete(old);
     return value;
   };
 }
