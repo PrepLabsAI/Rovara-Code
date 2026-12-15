@@ -2,11 +2,12 @@
 // Uses fake AWS/CDK/HTTP/exec ports and throwaway git repos: no AWS, no Docker, no network.
 import type { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { importClosure } from "../support/import-closure.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { betaModelGatewayPullPolicy } from "../../infra/lib/release-pipeline.js";
 import { checkStep, judgeHealthz } from "../../scripts/model-gateway-release/check-step.js";
@@ -153,6 +154,36 @@ describe("protected.json matches real synthesized ModelGatewayStack and ModelGat
     expect(checkProtected(list, cs([{ action: "Modify", logicalId: "MeterFF56B2C9", physicalId: null, resourceType: "AWS::DynamoDB::GlobalTable", replacement: "Conditional" }]), { imageOnly: false }).failures).toHaveLength(1);
     expect(checkProtected(list, cs([{ action: "Modify", logicalId: "ProviderKeyanthropic", physicalId: null, resourceType: "AWS::SecretsManager::Secret", replacement: "False", changedProperties: ["Properties:GenerateSecretString"] }]), { imageOnly: false }).failures).toHaveLength(1);
     expect(checkProtected(list, cs([{ action: "Modify", logicalId: "SomeRole1234ABCD", physicalId: null, resourceType: "AWS::IAM::Role", replacement: "False" }]), { imageOnly: true }).failures[0]).toContain("not one of the image rows");
+  });
+});
+
+describe("protected.json imageOnlyCodePaths covers every file the gateway stacks import", () => {
+  const root = process.cwd();
+  const entries = ["infra/lib/model-gateway-app.ts", "infra/lib/model-gateway.ts"];
+  const listed = (paths: readonly string[]): Set<string> => new Set(
+    // The same pathspec the deploy step hands to `git diff`, so a glob here means what it means there.
+    execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...paths], { cwd: root, encoding: "utf8" }).split("\n").filter((line) => line !== ""),
+  );
+
+  it("walks the real import closure (including the files that @agentx/contracts names are declared in) and finds every file in the list", () => {
+    const list = parseProtected(readFileSync(PROTECTED_PATH, "utf8"));
+    const closure = importClosure({ root, entries });
+    expect(closure).toEqual(expect.arrayContaining(["infra/lib/model-keys.ts", "infra/lib/naming.ts", "infra/lib/gating-test-schedule.ts", "packages/contracts/src/model-providers.ts"]));
+    const covered = listed(list.imageOnlyCodePaths);
+    const missing = closure.filter((file) => !covered.has(file));
+    expect(missing, `imageOnlyCodePaths in protected.json misses files the gateway infra imports: add them so a change there is not an image-only release`).toEqual([]);
+  });
+
+  it("the entry files and the app that starts the gateway branch stay in the list", () => {
+    const list = parseProtected(readFileSync(PROTECTED_PATH, "utf8"));
+    const covered = listed(list.imageOnlyCodePaths);
+    for (const file of [...entries, "infra/lib/app.ts", "infra/bin/agentx.ts", "infra/package.json", "package-lock.json"]) expect(covered.has(file), file).toBe(true);
+  });
+
+  it("fails on a list that leaves an imported file out (the check is not vacuous)", () => {
+    const list = parseProtected(readFileSync(PROTECTED_PATH, "utf8"));
+    const covered = listed(list.imageOnlyCodePaths.filter((path) => path !== "infra/lib/model-keys.ts"));
+    expect(importClosure({ root, entries }).filter((file) => !covered.has(file))).toEqual(["infra/lib/model-keys.ts"]);
   });
 });
 

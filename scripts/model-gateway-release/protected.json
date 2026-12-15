@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "Protected resources for Code's model gateway change-set gate (#1578). A change set that removes or replaces (True or Conditional) any listed resource or stateful type fails. Data-rewriting in-place property changes fail. Image-only gateway changes may touch only the five imageRows. The controlPlane part (State, Slack and turn-record tables, developer sign-in table and keys, secrets, buckets) is checked by the control plane release (scripts/release-protected-gate.ts) on the control plane, runtime and Slack orchestrator stacks; the stateful types apply to every part.",
+  "about": "Protected resources for Code's model gateway change-set gate (#1578). A change set that removes or replaces (True or Conditional) any listed resource or stateful type fails. Data-rewriting in-place property changes fail. Image-only gateway changes may touch only the five imageRows. imageOnlyCodePaths lists every file the gateway stacks import (a test walks the real import closure and fails when this list misses one); a change to any of them is not an image-only change. The controlPlane part (State, Slack and turn-record tables, developer sign-in table and keys, secrets, buckets) is checked by the control plane release (scripts/release-protected-gate.ts) on the control plane, runtime and Slack orchestrator stacks; the stateful types apply to every part.",
   "parts": {
     "gateway": {
       "MeterFF56B2C9": "AWS::DynamoDB::GlobalTable",
@@ -78,6 +78,15 @@
   ],
   "imageOnlyCodePaths": [
     "infra/lib/model-gateway*",
+    "infra/lib/model-keys.ts",
+    "infra/lib/naming.ts",
+    "infra/lib/gating-test-schedule.ts",
+    "packages/contracts/src/core-engine-infra.ts",
+    "packages/contracts/src/environments.ts",
+    "packages/contracts/src/gateway-model-identity.ts",
+    "packages/contracts/src/index.ts",
+    "packages/contracts/src/model-providers.ts",
+    "packages/contracts/src/release-model-register.ts",
     "infra/lib/app.ts",
     "infra/bin/agentx.ts",
     "infra/package.json",
