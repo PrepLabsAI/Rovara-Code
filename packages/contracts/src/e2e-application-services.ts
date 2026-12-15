@@ -13,9 +13,13 @@ const utc = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/).re
   const date = new Date(value); return Number.isFinite(date.getTime()) && date.toISOString() === value;
 }, "timestamp must be a real canonical ISO UTC instant");
 const uuid = z.string().uuid();
-const envName = z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/).refine((value) =>
-  !/^(?:PATH|HOME|USER|SHELL|PWD|TMPDIR|NODE_OPTIONS|NODE_PATH|AWS_|AGENTX_|PI_|GIT_|HTTP_PROXY|HTTPS_PROXY|NO_PROXY)/.test(value)
-  && !/(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY)/.test(value), "environment name is reserved or may carry a secret");
+const ENV_NAME_SHAPE = /^[A-Z_][A-Z0-9_]{0,127}$/;
+const reservedEnvName = (value: string): boolean =>
+  /^(?:PATH|HOME|USER|SHELL|PWD|TMPDIR|NODE_OPTIONS|NODE_PATH|AWS_|AGENTX_|PI_|GIT_|HTTP_PROXY|HTTPS_PROXY|NO_PROXY)/.test(value)
+  || /(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY)/.test(value);
+/** Whether a repository may name this environment variable in its service contract (the port variable, an origin variable): upper-case, and neither reserved nor secret-shaped. Shared by the contract and by Get ready's app start. */
+export const isE2EServiceEnvName = (value: unknown): value is string => typeof value === "string" && ENV_NAME_SHAPE.test(value) && !reservedEnvName(value);
+const envName = z.string().regex(ENV_NAME_SHAPE).refine((value) => !reservedEnvName(value), "environment name is reserved or may carry a secret");
 
 export const E2EApplicationExternalConnectionRefSchema = z.object({
   connectionId: id(), revision, originRef: id(200), grantDigest: digest,

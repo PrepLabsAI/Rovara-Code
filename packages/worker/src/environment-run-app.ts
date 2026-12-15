@@ -40,7 +40,7 @@ export async function appStartOfClone(directory: string, repo: string, commit: s
   return (await detectAppStart(bounded.reader)).find((candidate) => candidate.runnable);
 }
 
-/** The probe as one shell command, or undefined when the candidate is not made of plain words. The app is started in the background with PORT and HOST set, polled once a second, and stopped; the last line says the status. */
+/** The probe as one shell command, or undefined when the candidate is not made of plain words. The app is started in the background with PORT and HOST set (a port variable the repository declares is already in the candidate's own start line, `declaredListenOf`), polled once a second, and stopped; the last line says the status. */
 export function appProbeCommand(candidate: Pick<AppStartCandidate, "start" | "port" | "health">): string | undefined {
   if (!PLAIN_WORDS.test(candidate.start) || !PLAIN_PATH.test(candidate.health) || !Number.isInteger(candidate.port) || candidate.port < 1_024 || candidate.port > 65_535) return undefined;
   const url = `http://127.0.0.1:${String(candidate.port)}${candidate.health}`;
