@@ -78,7 +78,7 @@ export interface IntakeCandidate {
 }
 
 export type IntakeOutcome =
-  | { outcome: "started"; taskId: string; sessionId?: string | undefined }
+  | { outcome: "started"; taskId: string; sessionId?: string | undefined; /** The task was made but waits in its person's line for a place. */ queued?: true }
   | { outcome: "waiting"; reason: IntakeWaitReason }
   | { outcome: "duplicate"; state: IntakeItemRecord["state"] }
   | { outcome: "skipped"; reason: "caused_by_rovara" | "invalid" | "waiting_full" };
@@ -156,6 +156,11 @@ const bindingOf = (record: Pick<IntakeItemRecord, "system" | "id" | "url">): Ext
 const startedNote = (started: { task: { taskId: string }; sessionId?: string | undefined; queued?: boolean | undefined; queuedWords?: string | undefined }) =>
   ({ taskId: started.task.taskId, sessionId: started.sessionId, queued: started.queued === true, ...(started.queuedWords === undefined ? {} : { queuedWords: started.queuedWords }) });
 
+/** The engine's answer for a task the start made: its ids, and that it waits in line when it does. */
+const startedOutcome = (started: { task: { taskId: string }; sessionId?: string | undefined; queued?: boolean | undefined }): IntakeOutcome => ({
+  outcome: "started", taskId: started.task.taskId, ...(started.sessionId === undefined ? {} : { sessionId: started.sessionId }), ...(started.queued === true ? { queued: true as const } : {}),
+});
+
 /**
  * Starts the ticket that this caller already holds (`starting`, under `developerId`'s lease) as `developerId`. Everything it writes to the item is conditioned on that lease, so a start whose
  * lease was taken over changes nothing. A start that is refused leaves the ticket waiting with the refusal's code; a start that finds the ticket already has a session records that
@@ -187,7 +192,7 @@ async function startHeld(ports: IntakePorts, record: IntakeItemRecord, input: Co
     }
     ports.log("intake.started", { orgId, project, system: record.system, channel: record.channel });
     await ports.started?.(orgId, startedNote(started)).catch(() => undefined);
-    return { outcome: "started", taskId: started.task.taskId, ...(started.sessionId === undefined ? {} : { sessionId: started.sessionId }) };
+    return startedOutcome(started);
   } catch (error) {
     if (isPassing(error)) {
       // The start's own refusal (no budget, the project is archived, the process is unavailable): the ticket waits, with the code, for a member to try again. A refusal that is "this ticket

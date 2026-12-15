@@ -46,6 +46,14 @@ const queuedFlag = (started: { queued?: unknown }): { queued?: true; queuedWords
   return { queued: true, ...(typeof words === "string" ? { queuedWords: words } : {}) };
 };
 
+/**
+ * Binds the task's session to its ticket, unless the task waits in its person's line: it has no session yet (its session, and this binding with it, are written in the transaction that takes it out of the line, which carries the ticket), so binding
+ * here finds no session, and the ticket was told "the start was refused" for a task that was only queued (beta 2026-12-15). It is the same task, so its answer names the session it will have.
+ */
+async function bindUnlessQueued(deps: Parameters<typeof bindSessionSurface>[0], input: Parameters<typeof bindSessionSurface>[1], queued: boolean): Promise<void> {
+  if (!queued) await bindSessionSurface(deps, input);
+}
+
 export function instructionsOfRunInput(input: RunInput, fenceId: string): string {
   const item = input.context?.[0];
   return ticketRequestText({ lead: input.text ?? "", title: item?.title, body: item?.body ?? "", fenceId });
@@ -130,8 +138,9 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
       const sessionId = taskSessionId(started.task.taskId);
       // The task follows its ticket (and a ticket follows one task): the binding the engine's lookup, the write-back and the merged milestone read. It was written in the start's own transaction (`startExtras`);
       // for a flow whose start does not carry it, and for a repeat, this binds the same (an already bound ticket answers `already_bound`).
-      await bindSessionSurface({ store: wiring.store, now: wiring.now }, { orgId, sessionId, binding: request.binding });
-      return { task: { taskId: started.task.taskId }, sessionId, ...queuedFlag(started) };
+      const queued = queuedFlag(started);
+      await bindUnlessQueued({ store: wiring.store, now: wiring.now }, { orgId, sessionId, binding: request.binding }, queued.queued === true);
+      return { task: { taskId: started.task.taskId }, sessionId, ...queued };
     },
     sessionOfTicket: async (orgId: OrgId, binding: Extract<SessionBinding, { kind: "tracker_item" }>) => {
       const session = await sessionForSurface(wiring.store, orgId, binding);

@@ -17,6 +17,7 @@ import { developerCharge, taskIndexKey, taskKey, type WorkspaceCharge } from "./
 import { readTask, taskViewOf } from "./reads.js";
 import { toDocument, type QueueRecordFields, type TaskRecord } from "./records.js";
 import { iso, limitsOf, log, newId } from "./support.js";
+import { startFenceItems } from "./start-fence.js";
 
 export const QUEUE_FULL_WORDS = `you already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start; cancel one, or wait for a task to finish`;
 /** What a start from the queue needs from the entry: the ids the queued task already has, and the quote it was given. */
@@ -115,6 +116,9 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     // The company's list of people with a line, for the sweep that starts what a freed place anywhere makes room for.
     { kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } },
     { kind: "put", item: toDocument(task), condition: when.absent() },
+    // The caller's fence (a Slack thread's guard row, the checks of the host's view of the company) is part of THIS transaction too: the start from the queue runs later, outside the caller's call, so a fence not written here is never written
+    // (a queued Slack task had no guard row, and its thread's replies were taken for new questions; beta 2026-12-15).
+    ...startFenceItems({ taskId, workspaceId: task.workspaceId, project: facts.project, title: facts.title, principal: caller.principal, client: facts.client, receivedAt: at, origin: facts.origin, ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) }),
     { kind: "put", item: { ...taskIndexKey(developerId, at, taskId), entityType: "DEVELOPER_TASK_INDEX", taskId, orgId: deps.companyId, project: facts.project, title: facts.title, client: facts.client, status: "STARTING", shared: task.shared, startingRevision: facts.revision, workspaceId: task.workspaceId, createdAt: at, updatedAt: at }, condition: when.absent() },
     { kind: "put", item: { ...facts.idempotencyKey, entityType: "IDEMPOTENCY", taskId, payloadHash: facts.payloadHash }, condition: when.absent() },
     ...stageAudit(deps, { eventId: `task.queued:${taskId}`, actor: { type: "person", id: developerId }, action: "task.queued", subject: { type: "task", id: taskId }, details: { project: facts.project } }),

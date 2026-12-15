@@ -145,17 +145,46 @@ async function sendOne(ports: NotifierPorts, view: TaskView, binding: Binding, s
   }
 }
 
+/**
+ * The status line that points at the loud reply of the same change is sent AFTER that reply, never before: a reply that cannot be sent (a store fault at its claim, a Slack refusal, a lost run) must not leave the thread with "see the message
+ * below" and nothing below it, and a run that fails before the reply leaves the pointer unsent, so the retry says both (beta 2026-12-15: "Needs you: see the message below." with nothing below).
+ */
+const isPointer = (notice: Notice): boolean => notice.target === "slack" && notice.mode === "edit" && notice.whole !== undefined;
+const isLoudPost = (notice: Notice): boolean => notice.target === "slack" && notice.mode === "post" && notice.why === "loud";
+function pointerLast(notices: readonly Notice[]): Notice[] {
+  if (!notices.some(isPointer) || !notices.some(isLoudPost)) return [...notices];
+  return [...notices.filter((notice) => !isPointer(notice)), ...notices.filter(isPointer)];
+}
+
+/** Takes the loud notice for this run; false (logged) when another run took it already. */
+async function takeLoud(ports: NotifierPorts, view: TaskView, binding: Binding, notice: Notice): Promise<boolean> {
+  if (await ports.seen.claim!(view.id, binding, notice.key)) return true;
+  ports.log("notifier.notice_already_taken", { task: view.id, target: binding.kind, why: notice.why });
+  return false;
+}
+
+/** A loud reply that was refused for good: it will never be in the thread. */
+const refusedLoud = (outcome: string, notice: Notice): boolean => outcome === "refused" && isLoudPost(notice);
+
+/** A pointer's whole message, for a reply that is not in the thread; any other notice as it is. */
+const saidWhole = (notice: Notice): Notice => (notice.target === "slack" && notice.whole !== undefined ? { ...notice, message: notice.whole } : notice);
+
 /** Sends one place's notices in order. A refusal that will not pass is settled and the rest still go; a fault that may pass stops the run, counted, with the `Seen` left as it was. */
 async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notices: readonly Notice[]): Promise<{ sent: number; failed: boolean }> {
   let sent = 0;
-  for (const notice of notices) {
+  // Whether the loud reply a pointer points at is in the thread (sent now, or taken by another run that sends it). A reply refused for good is not: the status line then says the whole message itself.
+  let replyInThread = true;
+  for (const notice of pointerLast(notices)) {
     // A loud post (the reply that notifies) is said once per task, place and state: a run that finds another already took it says nothing, and one whose send fails gives it back so the retry can send it.
-    const claimed = notice.target === "slack" && notice.mode === "post" && notice.why === "loud" && ports.seen.claim !== undefined;
-    if (claimed && !(await ports.seen.claim!(view.id, binding, notice.key))) { ports.log("notifier.notice_already_taken", { task: view.id, target: binding.kind, why: notice.why }); continue; }
-    const outcome = await sendOne(ports, view, binding, sink, notice);
-    if (outcome === "failed" && claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
-    if (outcome === "failed") return { sent, failed: true };
-    if (outcome === "sent") sent += 1;
+    const claimed = isLoudPost(notice) && ports.seen.claim !== undefined;
+    if (claimed && !(await takeLoud(ports, view, binding, notice))) continue;
+    const outcome = await sendOne(ports, view, binding, sink, replyInThread ? notice : saidWhole(notice));
+    if (outcome === "failed") {
+      if (claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
+      return { sent, failed: true };
+    }
+    replyInThread = replyInThread && !refusedLoud(outcome, notice);
+    sent += outcome === "sent" ? 1 : 0;
   }
   return { sent, failed: false };
 }
