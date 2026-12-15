@@ -330,7 +330,7 @@ describe("the dispatcher's company-budget readers fail closed", () => {
       const w = ask(GATEWAY_ENV, send);
       await expect(w.readers.cap(A, "web", "t-1"), name).rejects.toThrow(COMPANY_TASK_CAP_READ_FAILED);
       await expect(w.readers.default(A, "web", "t-1"), name).rejects.toThrow(COMPANY_TASK_CAP_READ_FAILED);
-      expect(w.lines[0], name).toEqual({ event: "dispatch.company_task_cap_unknown", companyId: A, stage, reason });
+      expect(w.lines[0], name).toEqual({ event: "dispatch.company_task_cap_unknown", companyId: A, taskId: "t-1", stage, reason });
       expect(JSON.stringify(w.lines)).not.toContain("secret-canary");
     }
   });
@@ -339,7 +339,7 @@ describe("the dispatcher's company-budget readers fail closed", () => {
     const noName = ask({ ROVARA_CORE_MODEL_GATEWAY_URL: GATEWAY }, async () => reply({ state: "known", capMicros: 1, defaultMicros: null }));
     await expect(noName.readers.cap(A, "web", "t-1")).rejects.toThrow(COMPANY_TASK_CAP_READ_FAILED);
     expect(noName.sent).toEqual([]);
-    expect(noName.lines).toEqual([{ event: "dispatch.company_task_cap_unknown", companyId: A, stage: "invoke", reason: "no_helper_function" }]);
+    expect(noName.lines).toEqual([{ event: "dispatch.company_task_cap_unknown", companyId: A, taskId: "t-1", stage: "invoke", reason: "no_helper_function" }]);
     const noTask = ask(GATEWAY_ENV, async () => reply({ state: "known", capMicros: 1, defaultMicros: null }));
     await expect(noTask.readers.cap(A, "web")).rejects.toThrow(COMPANY_TASK_CAP_READ_FAILED);
     expect(noTask.sent).toEqual([]);
@@ -428,18 +428,19 @@ describe("the dispatcher as deployed (no TASK_TOKEN_KEY_ARN): the company's budg
     const answers = { nextCall: async () => ONE_CALL, figures: async () => ({ capMicros: 5_000_000, defaultMicros: undefined }) };
     const refusing = { nextCall: answers.nextCall, figures: async (): Promise<{ capMicros: number | undefined; defaultMicros: number | undefined }> => { throw new Error("gateway down"); } };
     const budgetOnly = (send: (command: InvokeCommand) => Promise<unknown>) => async (command: InvokeCommand) => (payloadOf(command).source === COMPANY_TASK_CAP_SOURCE ? send(command) : reply({ state: "known", micros: ONE_CALL }));
-    const cases: Array<[string, Parameters<typeof dispatcher>[0]]> = [
-      ["invoke fails", { send: budgetOnly(async () => { throw new Error("AccessDeniedException"); }) }],
-      ["times out", { send: budgetOnly(async () => { throw Object.assign(new Error("aborted"), { name: "TimeoutError" }); }) }],
-      ["bad answer", { send: budgetOnly(async () => reply({ state: "known", capMicros: "lots", defaultMicros: null })) }],
-      ["the helper cannot read the gateway", { answers: refusing }],
-      ["no helper function name", { env: environment({ [MODEL_CHECK_REFRESH_FUNCTION_VARIABLE]: "" }), answers }],
+    // A read that FAILED (the helper or the gateway did not answer) is refused as `spend_read_failed`, which the run-start gate asks again for before it stops; an answer that cannot be used stops at once as `spend_unknown`.
+    const cases: Array<[string, Parameters<typeof dispatcher>[0], string]> = [
+      ["invoke fails", { send: budgetOnly(async () => { throw new Error("AccessDeniedException"); }) }, "spend_read_failed"],
+      ["times out", { send: budgetOnly(async () => { throw Object.assign(new Error("aborted"), { name: "TimeoutError" }); }) }, "spend_read_failed"],
+      ["bad answer", { send: budgetOnly(async () => reply({ state: "known", capMicros: "lots", defaultMicros: null })) }, "spend_unknown"],
+      ["the helper cannot read the gateway", { answers: refusing }, "spend_read_failed"],
+      ["no helper function name", { env: environment({ [MODEL_CHECK_REFRESH_FUNCTION_VARIABLE]: "" }), answers }, "spend_unknown"],
     ];
-    for (const [name, options] of cases) {
+    for (const [name, options, code] of cases) {
       const w = await dispatcher(options);
       const taskId = await seedTask(w.store, { companyId: A });
       await expect(w.capUsd(taskId), name).rejects.toThrow(COMPANY_TASK_CAP_READ_FAILED);
-      expect(await w.start(taskId), name).toMatchObject({ allowed: false, code: "spend_unknown" });
+      expect(await w.start(taskId), name).toMatchObject({ allowed: false, code });
       expect(w.lines.filter((line) => line.event === "dispatch.company_task_cap_unknown").length, name).toBeGreaterThan(0);
     }
     // A task of another company: the helper refuses it, so the company's budget is unknown and the run stops; no figure of the other company is read.
@@ -498,7 +499,8 @@ describe("the helper builds both readers from its own four environment values (n
     const ok = await withFetch(async () => new Response(JSON.stringify(okBody)), () => answerCompanyTaskCap(event, build(helperEnvironment)));
     expect(ok.result).toEqual({ state: "known", capMicros: 2_000_000, defaultMicros: null });
     expect(ok.urls).toEqual([`${GATEWAY}/v1/service/companies/${A}/task-cap/web`]);
-    for (const status of [404, 503]) expect((await withFetch(async () => new Response("x", { status }), () => answerCompanyTaskCap(event, build(helperEnvironment)))).result, String(status)).toEqual({ state: "unknown", reason: "read_failed" });
+    // An older gateway's 404 is an answer that cannot be used; a 503 is a read that failed (asked once more, then unknown as a failed read).
+    for (const [status, reason] of [[404, "unreadable"], [503, "read_failed"]] as const) expect((await withFetch(async () => new Response("x", { status }), () => answerCompanyTaskCap(event, build(helperEnvironment)))).result, String(status)).toEqual({ state: "unknown", reason });
     const without = { ...helperEnvironment };
     delete without.TASK_TOKEN_KEY_ARN;
     const none = await withFetch(async () => new Response(JSON.stringify(okBody)), () => answerCompanyTaskCap(event, build(without)));

@@ -34,14 +34,23 @@ const FLUSH_POLL_MS = 250;
 const CANCEL_CAPABILITY_SECONDS = 120;
 
 /** Why a run was stopped for money: the cap it reached (the install's task cap, the project's own per-task limit when that is the lower, or the company's day), or spend that could not be read as dollars. */
-export type SpendStopCode = "task_cap" | "project_task_cap" | "company_day_cap" | "spend_unknown";
-const SPEND_STOP_CODES: ReadonlySet<string> = new Set<SpendStopCode>(["task_cap", "project_task_cap", "company_day_cap", "spend_unknown"]);
+export type SpendStopCode = "task_cap" | "project_task_cap" | "company_day_cap" | "spend_unknown" | "spend_read_failed";
+const SPEND_STOP_CODES: ReadonlySet<string> = new Set<SpendStopCode>(["task_cap", "project_task_cap", "company_day_cap", "spend_unknown", "spend_read_failed"]);
 export const isSpendStopCode = (value: unknown): value is SpendStopCode => typeof value === "string" && SPEND_STOP_CODES.has(value);
 
 /** The short words of a task's own stop, where a line is only a reason (a reviewer that did not run for want of room). The run's own end says which limit (`spendStopReason`). */
 export const SPEND_STOP_REASON = "Stopped: this task reached its spending limit";
 /** The fixed words a run stopped because its spend could not be read ends with. */
 export const SPEND_UNKNOWN_STOP_REASON = "Stopped: this task's spending could not be worked out";
+/**
+ * The fixed words a run that did not start because a gateway read FAILED (the pricing service did not answer, after the run was asked for again a few times: `SPEND_READ_RETRIES`) ends with. Nothing about the task's spending
+ * went wrong, so these words say nothing about spending or limits.
+ */
+export const SPEND_READ_FAILED_STOP_REASON = "Rovara couldn't reach its pricing service, so this run didn't start. Try again.";
+/** How many times the run-start gate asks again (the run is redelivered, with backoff) after a gateway read failed, before the run ends with `SPEND_READ_FAILED_STOP_REASON`. */
+export const SPEND_READ_RETRIES = 3;
+/** The refusal code (and stop code) of a run-start check whose gateway read failed. */
+export const SPEND_READ_FAILED_CODE = "spend_read_failed";
 /** The fixed words a run's end carries: the limit it reached (the task's own, or the company's day) and what to do (lead 4 TA12), or that its spend could not be read. */
 const SPEND_STOP_LIMITS = { task_cap: "task", project_task_cap: "project_task", company_day_cap: "company_day" } as const;
 /** What a task had spent and the limit it was held to when its run was stopped (micro-dollars): the task's own limits only (PRICING-REVIEW-1202 PR2). */
@@ -50,8 +59,8 @@ export interface SpendFigures { spentMicros: number; limitMicros: number; /** TO
 export const figuresOf = (operation: { stopReason?: string | undefined; stopSpentMicros?: number | undefined; stopLimitMicros?: number | undefined; stopNextMicros?: number | undefined }): SpendFigures | undefined =>
   operation.stopSpentMicros !== undefined && operation.stopLimitMicros !== undefined && (operation.stopReason === "task_cap" || operation.stopReason === "project_task_cap") ? { spentMicros: operation.stopSpentMicros, limitMicros: operation.stopLimitMicros, ...(operation.stopNextMicros === undefined ? {} : { nextMicros: operation.stopNextMicros }) } : undefined;
 /** The typed stop of a spend stop (W-STOP): the limit the cap was, with the task's own figures when it has them. Spend that could not be read is no limit. */
-export const spendStopOf = (code: SpendStopCode, figures?: SpendFigures): Stop | undefined => (code === "spend_unknown" ? undefined : readStop({ limit: SPEND_STOP_LIMITS[code], ...figures }));
-export const spendStopReason = (code: SpendStopCode, figures?: SpendFigures): string => { const stop = spendStopOf(code, figures); return stop === undefined ? SPEND_UNKNOWN_STOP_REASON : stopWords(stop); };
+export const spendStopOf = (code: SpendStopCode, figures?: SpendFigures): Stop | undefined => (code === "spend_unknown" || code === "spend_read_failed" ? undefined : readStop({ limit: SPEND_STOP_LIMITS[code], ...figures }));
+export const spendStopReason = (code: SpendStopCode, figures?: SpendFigures): string => { const stop = spendStopOf(code, figures); return stop === undefined ? (code === "spend_read_failed" ? SPEND_READ_FAILED_STOP_REASON : SPEND_UNKNOWN_STOP_REASON) : stopWords(stop); };
 
 export interface MoneyStop {
   /** Accepted-close accounting: stage the immutable amount AND hold closure in the close's receipt transaction. */

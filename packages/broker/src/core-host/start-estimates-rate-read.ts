@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RateQuoteV1Schema, OrgIdSchema, type QuoteModel, type QuoteSource, type QuotePrice } from "@agentx/contracts";
 import { boundedText, signServiceToken, type OfferedModelsHttpInputs, type TaskKeyTokens } from "./offered-models-http.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
+import { GatewayReadFailedError, isTransientStatus, withOneQuickRetry } from "./gateway-read-retry.js";
 import type { StageRates } from "../core/cost/token-profile.js";
 const envelope = z.object({ state: z.literal("available"), value: RateQuoteV1Schema }).strict();
 /** The gateway's own answer for a model it has no price for: HTTP 200 `{ state: "unavailable", reason: "missing_price" }` (rate-quote.ts). Every other non-quote answer (429, 5xx, 401, a timeout, a body that does not read) says nothing of the price. */
@@ -28,12 +29,18 @@ export const readStateOf = (read: PreviewRateRead | undefined): "quoted" | "not_
 export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewRateReader {
  return async (companyId, model) => {
   if (!OrgIdSchema.safeParse(companyId).success || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u.test(model)) return RATE_READ_FAILED;
+ // One try, held to `timeoutMs` as a whole. A read that could not get an answer (a timeout, a dropped connection, a 5xx or 429) throws `GatewayReadFailedError` and is asked once more, quickly and within twice one try's time
+ // (`gateway-read-retry.ts`); an answer that was received and is not usable stays a failed read (or "not priced") at once.
+ const attempt = async (timeoutMs: number): Promise<PreviewRateRead> => {
   const abort = new AbortController();let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<PreviewRateRead>(resolve => { timer = setTimeout(() => { abort.abort();resolve(RATE_READ_FAILED); }, input.timeoutMs ?? 4_000); });
+  const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { abort.abort();reject(new GatewayReadFailedError("the rate quote could not be read in time")); }, timeoutMs); });
   const read = async (): Promise<PreviewRateRead> => {
    const token = await signServiceToken(input, companyId, "rovara-model-gateway-rate-quote");
-   const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/rate-quote?${new URLSearchParams({ model }).toString()}`, { method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` } });
-   if (response.status !== 200) { await response.body?.cancel().catch(() => undefined);return RATE_READ_FAILED; }
+   let response: Response;
+   try {
+    response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/rate-quote?${new URLSearchParams({ model }).toString()}`, { method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` } });
+   } catch { throw new GatewayReadFailedError("the rate quote could not be read"); }
+   if (response.status !== 200) { await response.body?.cancel().catch(() => undefined);if (isTransientStatus(response.status)) throw new GatewayReadFailedError("the rate quote could not be read");return RATE_READ_FAILED; }
    const body: unknown = JSON.parse(await boundedText(response, 65_536));
    if (missingPrice.safeParse(body).success) return RATE_NOT_PRICED;
    const parsed = envelope.safeParse(body);
@@ -42,8 +49,10 @@ export function previewRateQuoteReader(input: OfferedModelsHttpInputs): PreviewR
    if (Date.parse(q.asOf) > now || Date.parse(q.expiresAt) <= now) return RATE_READ_FAILED;
    return { model: q.model, source: q.source, ref: q.ref, expiresAt: q.expiresAt, rates: stageRatesOf(q) };
   };
-  try { return await Promise.race([read(), timeout]); } catch { return RATE_READ_FAILED; }
+  try { return await Promise.race([read(), timeout]); }
   finally { clearTimeout(timer); }
+ };
+ try { return await withOneQuickRetry({ timeoutMs: input.timeoutMs ?? 4_000, pauseMs: input.retryPauseMs }, attempt); } catch { return RATE_READ_FAILED; }
  };
 }
 export function previewRateReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, onNoSigner?: (companyId: string) => void): PreviewRateReader | undefined {

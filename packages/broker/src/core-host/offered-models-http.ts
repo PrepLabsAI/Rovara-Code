@@ -53,6 +53,8 @@ export interface OfferedModelsHttpInputs {
   fetch?: typeof fetch;
   now?: () => number;
   timeoutMs?: number;
+  /** The pause before the one quick retry of a gateway read that failed in a transient way (`gateway-read-retry.ts`); tests shorten it. */
+  retryPauseMs?: number;
 }
 
 /**
