@@ -53,6 +53,35 @@ const MODEL_COMPANY_CAUSE: Readonly<Record<string, (model: string) => string>> =
   quota: (model) => `Your company's AI account has used up its quota for ${model}. A company admin can raise it with the AI provider, or choose another source, in Admin, AI and spending.`,
 };
 
+/**
+ * The spending limits a run is stopped at that the company's people can read about (the `state` of a COMPANY_LIMIT_REACHED stop): the company's month, the project's, a person's, the install's day and nightly upkeep. Their sentences are the
+ * limits' own words (`BUDGET_LIMIT_WORDS`, without the leading "Stopped:"); a test keeps the two tables equal.
+ */
+export const SPEND_LIMIT_STATES = ["org", "project", "member", "company_day", "upkeep"] as const;
+export type SpendLimitState = (typeof SPEND_LIMIT_STATES)[number];
+export const SPEND_LIMIT_CAUSE: Readonly<Record<SpendLimitState, string>> = Object.freeze({
+  org: "Your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
+  project: "This project reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
+  member: "Your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
+  company_day: "Your company reached today's AI spending limit. It starts again tomorrow (UTC); until then, ask whoever runs the install to raise it. Then choose Continue to resume.",
+  upkeep: "This project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
+});
+const spendLimitOf = (params: StopParams): SpendLimitState | undefined => SPEND_LIMIT_STATES.find((state) => state === param(params, "state"));
+/** The label of the link to where a spending limit is raised. */
+export const OPEN_SPENDING_LIMITS_LABEL = "Open spending limits";
+
+/**
+ * The typed stop a spending-limit stop stands for (`workflow.stop`, read by `workflowStopOf`): the company's month, the project's, a person's, the install's day or upkeep's limit is COMPANY_LIMIT_REACHED (which limit, how it is raised, the
+ * link to Spending limits), and the used-up one-time Rovara AI allowance is AI_NOT_SET_UP (connect your own AI key). Neither is a Rovara fault, so neither carries an incident reference. Undefined for any other stop: the task's own limit is
+ * the "Keep going?" question, and a limit no customer sets is the generic words.
+ */
+export function limitStopOf(stop: { limit: string } | undefined): TypedStop | undefined {
+  if (stop === undefined) return undefined;
+  if (stop.limit === "rovara_allowance") return stopOf("AI_NOT_SET_UP", { reason: ROVARA_ALLOWANCE_REASON });
+  const state = SPEND_LIMIT_STATES.find((limit) => limit === stop.limit);
+  return state === undefined ? undefined : stopOf("COMPANY_LIMIT_REACHED", { state });
+}
+
 /** The words table: one row per code (Appendix A.2). */
 export const STOP_TABLE: Record<StopCode, Row> = {
   SECRET_MISSING: {
@@ -71,9 +100,17 @@ export const STOP_TABLE: Record<StopCode, Row> = {
       // The price refusals are stops of the AI limit's family (the run's price grant no longer fits), kept in their stored words: the customer is told the price moved and that starting the step again approves it.
       if (param(p, "state") === "price_rose") return RUN_PRICE_ROSE_MESSAGE;
       if (param(p, "state") === "price_changed") return RUN_PRICE_REFUSED_MESSAGE;
+      // A spending limit a run was stopped at (the limit's own state): the words say WHICH limit and how it is raised, the same sentences every surface says for that limit (`budgetExhaustedWords`, without its "Stopped:").
+      const limit = spendLimitOf(p);
+      if (limit !== undefined) return SPEND_LIMIT_CAUSE[limit];
       return param(p, "state") === "not_set" ? "No monthly AI limit is set for your company. The company owner can set one in Admin, AI and spending." : "Your company reached its monthly AI limit. The company owner can raise it in Admin, AI and spending.";
     },
-    shape: (p) => (param(p, "state") === "price_rose" || param(p, "state") === "price_changed" ? { fixer: "requester", action: button("step.retry", "Start the step again") } : undefined),
+    shape: (p) => {
+      if (param(p, "state") === "price_rose" || param(p, "state") === "price_changed") return { fixer: "requester", action: button("step.retry", "Start the step again") };
+      const limit = spendLimitOf(p);
+      // The day's limit is the install's: nobody in the company can raise it here, and it starts again tomorrow. The month's, the project's, a person's and upkeep's are an admin's to raise.
+      return limit === undefined ? undefined : limit === "company_day" ? { fixer: "rovara", action: { whose: "rovara" } } : { fixer: "admin", action: { whose: "admin" } };
+    },
   },
   AI_NOT_SET_UP: {
     fixer: "owner", action: { whose: "owner" },
@@ -132,7 +169,9 @@ export function stopFixLinkOf(code: StopCode, links: StopLinkFacts, params: Stop
   const fix = FIX_PAGE[code];
   const href = fix === undefined ? undefined : FIX_PATH[fix.page](links);
   // A used-up Rovara AI allowance is fixed by connecting the company's own AI: the link says so.
-  const label = code === "AI_NOT_SET_UP" && param(params, "reason") === ROVARA_ALLOWANCE_REASON ? CONNECT_OWN_AI_LABEL : fix?.label;
+  const label = code === "AI_NOT_SET_UP" && param(params, "reason") === ROVARA_ALLOWANCE_REASON ? CONNECT_OWN_AI_LABEL : code === "COMPANY_LIMIT_REACHED" && spendLimitOf(params) !== undefined ? OPEN_SPENDING_LIMITS_LABEL : fix?.label;
+  // The install's day limit is raised by whoever runs the install, not on a page of the company's: no link.
+  if (code === "COMPANY_LIMIT_REACHED" && param(params, "state") === "company_day") return undefined;
   return fix === undefined || href === undefined || label === undefined ? undefined : { label, href };
 }
 /** "See what failed" (a failed install): the project's setup page, where the run and its result are read. Undefined when the project is not known. */

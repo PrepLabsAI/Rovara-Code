@@ -238,12 +238,12 @@ export function reviewRoundOf(workflow: WorkflowSnapshot | undefined): { round: 
  * Whether the workspace could not be prepared (the repository would not clone): the task's own status reads Failed there (`deriveTaskStatus`), and the standing says Stopped. A preparation a person's Stop ended is that Stop, not a failure (`standingFactsOf`).
  * `noMachine`: the last preparation never got a machine in time (it waited its whole time in the line, or the dispatch gave up), so the repository is not what failed.
  */
-async function failedPrepareOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<{ noMachine: boolean } | undefined> {
+async function failedPrepareOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<{ noMachine: boolean; limit?: string } | undefined> {
   if (task.closedAt !== undefined) return undefined;
   if ((await readWorkspace(deps, task.workspaceId).catch(() => undefined))?.status !== "PREPARATION_FAILED") return undefined;
   const operations = await workspaceOperations(deps, task.workspaceId).catch(() => []);
   const last = operations.filter((operation) => operation.kind === "prepare").sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))[0];
-  return { noMachine: neverGotMachine(last?.error) };
+  return { noMachine: neverGotMachine(last?.error), ...(last?.stopLimit === undefined ? {} : { limit: last.stopLimit }) };
 }
 
 /**
@@ -263,6 +263,9 @@ async function stoppedByPersonOf(deps: Pick<TaskFlowDeps, "store" | "companyId">
   const operations = await workspaceOperations(deps, task.workspaceId).catch(() => undefined);
   return operations !== undefined && !operations.some((operation) => operation.createdAt > mark.at);
 }
+
+/** What a failed preparation adds to the standing: it never got a machine, or a spending limit refused it. */
+const preparedFactsOf = (preparing: { noMachine: boolean; limit?: string } | undefined): Pick<StandingFacts, "noMachine" | "prepareLimit"> => ({ ...(preparing?.noMachine === true ? { noMachine: true } : {}), ...(preparing?.limit === undefined ? {} : { prepareLimit: preparing.limit }) });
 
 /** The facts of a task that waits in its person's queue: it holds nothing and has done nothing, so only its place in line is read. */
 async function queuedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: TaskRecord): Promise<StandingFacts> {
@@ -296,7 +299,7 @@ async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & 
   const waiting = await waitFactsOf(deps, task, extra.wait, startRow.retry);
   return {
     ...waiting,
-    workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing !== undefined && !stopped), ...(preparing?.noMachine === true && !stopped ? { noMachine: true } : {}), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
+    workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing !== undefined && !stopped), ...(stopped ? {} : preparedFactsOf(preparing)), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
     ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...(checksUnattended ? { checksUnattended: true } : {}), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),

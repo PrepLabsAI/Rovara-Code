@@ -4,7 +4,7 @@
 //   - the status line that points at a loud reply is sent after that reply, and never alone.
 import { describe, expect, it } from "vitest";
 import { sharedTaskKey, type SlackThread, type TaskView } from "@agentx/contracts";
-import { createNotifier, documentSeenStore, type Binding, type Sink } from "../../packages/broker/src/core/notifier/index.js";
+import { createNotifier, documentSeenStore, renderMessage, type Binding, type Sink } from "../../packages/broker/src/core/notifier/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { withStartFence, withStartFenceExtras } from "../../packages/broker/src/core/task-flow/start-fence.js";
 import { slackThreadGuardItem } from "../../packages/broker/src/aws/slack-core-start.js";
@@ -158,5 +158,50 @@ describe("the status line that points at a loud reply never stands alone", () =>
     await w.notifier.notify(TASK);
     expect(w.said.map((line) => line.split(":")[0])).toEqual(["post", "edit"]);
     expect(w.said[1]).toContain("see the message below");
+  });
+});
+
+describe("a pointer is sent only by the run that holds the reply it points at, and only for a task that has stopped (beta 2026-12-15: 'Stopped: see the message below.' seconds after the start)", () => {
+  const TASK = "11111111-2222-4333-8444-555555555555";
+  const base: TaskView = {
+    id: TASK, version: 1, project: { id: "p_1", name: "Orders web" }, source: { kind: "slack", requestedBy: { id: "u_1", name: "Dana" } }, asked: "add a CSV export button", title: "Add CSV export to the orders page",
+    stage: "plan", status: "working", headline: "Planning the change.", move: { who: "rovara" }, secondary: [],
+    proof: { level: "not_proven", requirements: [], checks: [], pictures: [], notChecked: [] }, cost: { spentUsd: 0, limitUsd: 5 }, prs: [], proofHere: "Proof here: tests and pictures. Not CI.", updatedAt: "2026-12-15T12:00:00Z",
+  };
+  const stopped: TaskView = { ...base, version: 2, status: "stopped", headline: "Stopped: Your company reached today's AI spending limit.", move: { who: "you" } };
+  const binding: Binding = { kind: "slack", ref: "T1/C1/1.1", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" }, ctx: { taskUrl: "https://app.rovara.example/s/ses_1", mention: "<@U1>" } };
+  const loudKey = `reply:${TASK}:stopped:${""}:2`;
+
+  function world() {
+    const store = new MemoryDocumentStore();
+    const seen = documentSeenStore(store, () => 1_000);
+    const said: string[] = [];
+    const sink: Sink = { async send(_b, notice) { if (notice.target === "slack") said.push(`${notice.mode}:${notice.message.text}`); } };
+    let view: TaskView = base;
+    const notifier = createNotifier({ viewOf: async () => view, bindings: async () => [binding], seen, sinks: { slack: sink }, now: () => 1_000, log: () => undefined });
+    return { said, seen, notifier, move: () => { view = stopped; } };
+  }
+
+  it("a status message of a task that is working, waiting or queued never reads 'see the message below'", () => {
+    for (const status of ["working", "waiting", "queued"] as const) {
+      expect(renderMessage({ ...base, status }, { actionsBelow: true }).text, status).not.toContain("see the message below");
+    }
+    expect(renderMessage(stopped, { actionsBelow: true }).text).toBe("Stopped: see the message below.");
+  });
+
+  it("a run that finds the reply taken by another run sends no pointer and tells the place nothing, so the run that holds the reply sends both, in order", async () => {
+    const w = world();
+    await w.notifier.notify(TASK);
+    w.said.length = 0;
+    w.move();
+    // Another run holds the loud reply (its send is still in flight): this run must not point at it.
+    expect(await w.seen.claim!(TASK, binding, loudKey)).toBe(true);
+    expect(await w.notifier.notify(TASK)).toMatchObject({ failed: 0, sent: 0 });
+    expect(w.said).toEqual([]);
+    // The other run's send failed and it gave the reply back: the retry sends the reply, then the pointer.
+    await w.seen.release!(TASK, binding, loudKey);
+    await w.notifier.notify(TASK);
+    expect(w.said.map((line) => line.split(":")[0])).toEqual(["post", "edit"]);
+    expect(w.said[1]).toBe("edit:Stopped: see the message below.");
   });
 });

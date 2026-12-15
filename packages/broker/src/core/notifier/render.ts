@@ -5,7 +5,7 @@
 // The action never dies with its decoration (P2): every text is shortened to fit, never dropped, and the buttons are built from the view's action and its secondary actions whatever else is long or missing. An action
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
-import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction, type TaskViewStatus } from "@agentx/contracts";
 import { inertTicketLine } from "../ticket-updates/text.js";
 import { approveOnPageWords } from "./plan-note-words.js";
 import type { TicketFacts } from "./ticket-facts.js";
@@ -237,8 +237,14 @@ const askedSectionOf = (view: TaskView, ctx: RenderContext, counter: Counter): s
 
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
-  return ctx.actionsBelow === true ? renderStatusLine(view, statusWordOf(view), { cut: 0 }) : renderFullMessage(view, ctx);
+  return ctx.actionsBelow === true && POINTS_BELOW.has(view.status) ? renderStatusLine(view, statusWordOf(view), { cut: 0 }) : renderFullMessage(view, ctx);
 }
+
+/**
+ * The statuses whose change is said by a loud reply (`decide.ts` LOUD): only these can have a message below them to point at. A task that is still working, waiting or queued says its own words, never "see the message below"
+ * (beta 2026-12-15: "Stopped: see the message below." two seconds after a task started, with the reply minutes later).
+ */
+const POINTS_BELOW: ReadonlySet<TaskViewStatus> = new Set(["needs_you", "stopped", "done"]);
 
 function renderFullMessage(view: TaskView, ctx: RenderContext): RenderedMessage {
   const counter: Counter = { cut: 0 };
