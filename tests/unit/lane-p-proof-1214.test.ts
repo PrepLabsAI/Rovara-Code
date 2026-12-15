@@ -21,6 +21,7 @@ import { heldByPartWords, pageProvenClaimIdsOf } from "../../packages/broker/src
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { asksForMarkupStructure, planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
+import { STRUCTURE_CLAIM_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { headRowOf, reportingRunner } from "../support/fails-without-change-fixture.js";
 import { passedEntry, repositoryWithCandidate } from "../support/test-proof-fixture.js";
 
@@ -59,6 +60,12 @@ describe("issue 2: a plan link that names the test's source file matches the cle
     expect(testMatchesLink("CalcTest::gcdHandlesZero", "src/test/java/demo/CalcTest.java::gcdHandlesZero")).toBe(false);
     expect(testMatchesLink("demo/CalcTestExtra::gcd", "src/test/java/demo/CalcTest.java::gcd")).toBe(false);
     expect(testMatchesLink("xdemo/CalcTest::gcd", "src/test/java/demo/CalcTest.java::gcd")).toBe(false);
+    // Review 1214: a link whose path holds MORE package folders is another package (`com.acme.demo.CalcTest`), never `demo.CalcTest`; only a source root may come before the class path.
+    expect(testMatchesLink("demo/CalcTest::gcd", "src/test/java/com/acme/demo/CalcTest.java::gcd")).toBe(false);
+    expect(testMatchesLink("demo/CalcTest::gcd", "app/src/integrationTest/java/demo/CalcTest.java::gcd")).toBe(true);
+    // A nested class and a parameterized name are not the linked method: never matched.
+    expect(testMatchesLink("demo/CalcTest$Zero::gcd", "src/test/java/demo/CalcTest.java::gcd")).toBe(false);
+    expect(testMatchesLink("demo/CalcTest::gcd(int)[1]", "src/test/java/demo/CalcTest.java::gcd")).toBe(false);
     // Go: another package, another test, and the module's root package (no folder: the module path is unknown) never match.
     expect(testMatchesLink("example.com/mod/other::TestGcd", "pkg/calc_test.go::TestGcd")).toBe(false);
     expect(testMatchesLink("example.com/mod/pkg::TestLcm", "pkg/calc_test.go::TestGcd")).toBe(false);
@@ -213,6 +220,33 @@ describe("issue 3: a filtered control run that matched no test on the old code r
     // head, B, C and BH.
     expect(runs).toBe(4);
     expect(itemOf(proof)).toMatchObject({ verdict: "proves_change", reason: "needs_change_to_load" });
+  });
+
+  // Review 1214, FALSE PROVEN: B (the old code WITH the new test laid over it) printing the same "No tests found" never had the new test (the overlay did not carry it); its failure is not a load failure of that test.
+  it("X7 end to end, adversarial: B that also matched no test never reads needs_change_to_load", async () => {
+    const made = await repositoryWithCandidate(
+      { "src/feature.txt": "old\n", "build.gradle": "plugins {}\n" },
+      { "src/feature.txt": "new\n", "src/Echo.txt": "echo\n", "src/test/EchoControllerTest.txt": 'requires: src/Echo.txt\ntest echoes: src/Echo.txt has "echo"\n' },
+    );
+    cleanup.push(made.directory);
+    const inner = filteredRunner(made.directory);
+    // Every run without the change's code (B and C) prints Gradle's "No tests found" and writes no report, as if the test file never reached B.
+    let none = false;
+    const runner: CheckRunners = {
+      ...inner,
+      lastReport: (): CommandRunReport | undefined => (none ? { state: "none", reason: "not_written" } : inner.lastReport!()),
+      async runProjectCommand(command, signal) {
+        none = !(await stat(join(made.directory, command.cwd, "src/Echo.txt")).then(() => true, () => false));
+        return none ? { exitCode: 1, timedOut: false, stdout: GRADLE_NONE, stderr: "" } : inner.runProjectCommand(command, signal);
+      },
+    };
+    const head = await headRowOf(runner as never, GRADLE);
+    const proof = await runTestProof({
+      plan: { source: "project", readiness: [GRADLE], projectBefore: ["unknown"] }, newEntries: [passedEntry("readiness:0", "gradle test")], runners: runner,
+      repositories: [{ repositoryId: "app", directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha }],
+      candidateDigest: "a".repeat(64), rootPath: made.directory, signal: new AbortController().signal, budgetMs: 120_000, headReports: [head],
+    });
+    expect(itemOf(proof)).toMatchObject({ verdict: "could_not_run_on_old", reason: "test_missing_on_old" });
   });
 
   it("pytest's 'no tests ran' needs exit code 5 exactly (the row says so)", async () => {
@@ -393,6 +427,11 @@ describe("issue 8b(i): the plan check steers a heading level or exact order requ
     provesTests: { "1": [TEST], "1.1": [TEST] }, pageChecks: [PC1], ...over,
   });
   const structure = (doc: PlanDocument) => planQualityFindings(doc, { kind: "plan" }).filter((finding) => finding.code === "structure-claim-test-linked");
+
+  it("the planner is told up front to prove a level, order or position with a file check", () => {
+    expect(planChecksInstructions(["repo/app"])).toContain(STRUCTURE_CLAIM_GUIDANCE);
+    expect(STRUCTURE_CLAIM_GUIDANCE).toMatch(/heading's level, an exact order, or where an element sits.*`file-contains`/u);
+  });
 
   it("the task's plan: 1.1 (a level and a position, only a test proves it) is named; 1 (its page check proves it) is not", () => {
     const [finding] = structure(plan());

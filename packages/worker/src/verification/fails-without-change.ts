@@ -11,7 +11,7 @@
 //   old_code_does_not_build  as above but C's own report shows the old code's tests failing here, so B's failure says nothing about the change (couldn't check). A C that failed WITHOUT running a test (a command that names
 //                          the change's new test file, which the old code does not have; a suite with no test yet; a build that does not start) says nothing either way: the reading is then the older one, never a credit.
 //                          ISSUE 3 (owner option A, 12-14): the one exception is a C whose FILTERED command built and then found no test matching the filter, in the runner's exact words (`controlBuiltNothingMatched`): that is the old code
-//                          building with the new test not there yet, read as a C that passed. A compile or load error beside the sentence, a cut output, another exit code or a runner with no such words stays unknown.
+//                          building with the new test not there yet, read as a C that passed. A compile or load error beside the sentence, a cut output, another exit code, a runner with no such words, or a B that says the same "nothing matched" (B never had the new test: no load failure) stays unknown.
 //   passed_on_old          the test ran in B and passed.
 // BUILD-FILE GUARD: when the change edited a build or dependency file (`isBuildFile`: the stack table's manifests, lockfiles and steering files, version pins, and the test runners' and compilers' own settings), a load failure in B could
 // be the test library the change added, not the feature. Then one more side, BH (base source + the change's test AND build files), decides: it fails to load too -> needs_change_to_load; it passes -> passed_on_old; the test runs and

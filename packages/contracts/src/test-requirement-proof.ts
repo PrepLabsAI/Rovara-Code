@@ -463,6 +463,8 @@ export function testMatchesLink(testId: string, link: string): boolean {
 const CLASS_SOURCE = /\.(?:java|kt|groovy|scala)$/u;
 const GO_TEST_SOURCE = /(?:^|\/)[^/]+_test\.go$/u;
 const RUST_SOURCE = /\.rs$/u;
+/** The folder a JVM build keeps one language's sources in (`src/test/java`, `src/integrationTest/kotlin`): the package path starts right after it. */
+const CLASS_SOURCE_ROOT = /(?:^|\/)(?:java|kotlin|groovy|scala)$/u;
 
 /**
  * Issue 2 (12-14): a `file::name` link that names the test's SOURCE file, for a test id that names its class or package instead. The names must be equal, and the link's file (without its extension) must END in the id's whole class
@@ -482,7 +484,12 @@ function sourceLinkMatches(idFile: string, idName: string, link: string): boolea
   if (CLASS_SOURCE.test(linkFile) || RUST_SOURCE.test(linkFile)) {
     const bare = linkFile.replace(CLASS_SOURCE, "").replace(RUST_SOURCE, "");
     // The id's class path ends the link's path (a package path: one word only when the link names no folder either), or the link's file names the class and the id ends in it (as a class-relative link does).
-    return bare === idFile || (idFile.includes("/") && bare.endsWith(`/${idFile}`)) || (!bare.includes("/") && idFile.endsWith(`/${bare}`));
+    // Review 1214: what is left of the link's path before the class path must be a source root (`src/test/java`, `app/src/test/kotlin`), never more package folders: `src/test/java/com/acme/demo/CalcTest.java` is the class
+    // `com.acme.demo.CalcTest` and never matches `demo/CalcTest`, another package. A layout with another root does not match (Not proven, never a wrong test).
+    if (bare === idFile || (!bare.includes("/") && idFile.endsWith(`/${bare}`))) return true;
+    if (!idFile.includes("/") || !bare.endsWith(`/${idFile}`)) return false;
+    const root = bare.slice(0, bare.length - idFile.length - 1);
+    return RUST_SOURCE.test(linkFile) || CLASS_SOURCE_ROOT.test(root);
   }
   return false;
 }

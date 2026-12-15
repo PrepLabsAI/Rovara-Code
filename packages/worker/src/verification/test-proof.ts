@@ -256,7 +256,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     const base = { checkId: `readiness:${index}`, label: labelOf(entryOf(index), commands[index]!) };
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await viewOf(views, index, ran, entry);
-    pending.push({ index, base, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it.
   await addControl(pending, onOriginal, options.signal, (index) => runnerIdOf(commands[index]!, options.rootPath));
@@ -361,7 +361,7 @@ interface ViewContext {
   headReports: ReadonlyMap<string, Extract<CommandRunReport, { state: "read" }>>;
 }
 interface TestsView { newTests: string[]; tests: SideTests }
-interface PendingCheck { index: number; base: { checkId: string; label: string }; facts: CheckFacts }
+interface PendingCheck { index: number; base: { checkId: string; label: string }; facts: CheckFacts; /** B's own output (the old code with the change's tests laid over it), for the control's "nothing matched" guard. */ baseOutput?: string }
 
 /** What one run on the original code says per test: from the runners' structured reports (the clean round), else from the report the command itself writes; undefined when neither names the change's tests. */
 async function viewOf(context: ViewContext, index: number, run: OriginalRun, entry: CheckEntry): Promise<TestsView | undefined> {
@@ -448,7 +448,12 @@ async function addControl(pending: readonly PendingCheck[], onOriginal: OnOrigin
     const report = run.structured.get(one.index);
     const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
     // Issue 3 (owner option A): a filtered check whose filter named no test on the old code, in its runner's exact words and with no build or load error, built there (the new test was not there yet).
-    const builtNothingMatched = entry.after === "failed" && controlBuiltNothingMatched(await runnerOf(one.index), { after: entry.after, exitCode: entry.exitCode, output: entry.output }, ran > 0);
+    // Review 1214: never when B ITSELF (the old code WITH the change's tests laid over it) says the same "nothing matched": B then did not fail to load the new test, it never had it (a test file the overlay did not
+    // carry), so its failure says nothing about the change and must not read "needs the change to load".
+    const runner = entry.after === "failed" ? await runnerOf(one.index) : undefined;
+    const baseRan = one.facts.base.tests.kind === "read" && one.facts.base.tests.statuses.size > 0;
+    const baseNothingMatched = one.baseOutput !== undefined && controlBuiltNothingMatched(runner, { after: one.facts.base.after, exitCode: one.facts.base.exitCode, output: one.baseOutput }, baseRan);
+    const builtNothingMatched = entry.after === "failed" && !baseNothingMatched && controlBuiltNothingMatched(runner, { after: entry.after, exitCode: entry.exitCode, output: entry.output }, ran > 0);
     one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}) };
   }
 }
