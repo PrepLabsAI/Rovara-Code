@@ -92,6 +92,27 @@ export const SWEEP_MAX_ROWS = 10;
 export const SWEEP_MAX_REQUESTS = 256;
 export const SWEEP_MAX_MS = 20_000;
 /**
+ * How many rows a sweep reads AT THE SAME TIME on the deployed host (`rowLanes`). Rows read one after the other until beta 2026-12-15 (E2E-1215b): a 17 s reads window gave two planned rows 6 s each at least, a row takes 6 to 9 s of GitHub
+ * round trips (waiting on the network, not on the CPU), so a pass read two to four rows (`candidates 10, slots 2, attempted 2-4, deferred 6-8`), about three pull requests a minute, and a burst of 37 pull requests (each read five times
+ * before its card) was queued for up to 48 minutes. Each lane reads its rows one after the other on its own share of the window, so a row has the time it had; the pass's window, its request cap per lane and the code host's
+ * own limits (`RATE_THROTTLE_SHARE`, `RATE_RESERVE_SHARE`) are what bound it. A host that does not pass `rowLanes` reads one row at a time, as before.
+ */
+export const SWEEP_ROW_LANES = 3;
+/** What every lane past the first adds to the sweep's request cap: a lane's rows keep the share they had (about 128 requests for two rows). */
+export const SWEEP_LANE_REQUESTS = 64;
+/** The sweep's request cap for this many lanes (a cap, not a use: a warm row is about 17 requests and most of them answer 304, which GitHub does not count against its limit). */
+export const sweepRequestCap = (lanes: number): number => SWEEP_MAX_REQUESTS + Math.max(0, lanes - 1) * SWEEP_LANE_REQUESTS;
+/** How many rows one sweep picks its candidates from: the usual ten, and four for every lane (the planned rows of two per lane, and room for the rows that finish early). */
+export const sweepMaxRows = (lanes: number): number => Math.max(SWEEP_MAX_ROWS, lanes * 4);
+/**
+ * While less than this share of GitHub's rate limit is left (and the window has not reset), the sweep reads one row at a time again, long before the reserve (`RATE_RESERVE_SHARE`) stops it altogether: more rows at once never
+ * spend the quota people's own actions need. The mark is kept in the process, by company, so the next pass of a warm host starts one lane too.
+ */
+export const RATE_THROTTLE_SHARE = 0.25;
+const rateThrottledUntil = new Map<string, number>();
+/** Forgets the rate-limit mark (a test, or a host that starts again with a new installation token). */
+export const forgetRateThrottle = (): void => { rateThrottledUntil.clear(); };
+/**
  * The least time one row needs to read its pull request (changed files, feedback, checks and reviews are three phases of GitHub calls). A sweep reads only as many due rows as fit its reads window at this time each: more
  * rows only shrink every row's slice below what a read needs, and then every row spends its whole slice, times out and fails (beta 2026-12-08: five rows of 3.4 s each all failed, for days; rows with 6 s or more finished).
  * The rows left over wait for the next pass, the fewest failed attempts first and then the one tried longest ago.
@@ -225,17 +246,17 @@ const freshSince = (row: DueRow, at: number): number => {
  * many failed attempts it has (beta 2026-12-08: a failed read sorted behind every row with fewer attempts and eight rows were deferred every pass, so it was never read again). Then the fresh rows (`isFresh`), at most
  * `FRESH_FIRST_MAX` of them, with the overdue rows between them: the rows that have waited longest past their due time, when that is more than `OVERDUE_FIRST_MS` and whatever their attempts, at most `OVERDUE_FIRST_MAX`,
  * the longest overdue first (aging beats the attempts penalty, so every row is read within a bounded wait). The rest follow in fairness order (the fewest failed attempts, then the longest since the last attempt), so the
- * owed, the fresh and the overdue rows cannot take the whole pass either.
+ * owed, the fresh and the overdue rows cannot take the whole pass either. A sweep with several lanes (`SWEEP_ROW_LANES`) plans that many times the rows, so it puts that many times the fresh and the overdue rows first.
  */
-const orderDue = (rows: readonly DueRow[], at: number): DueRow[] => {
+const orderDue = (rows: readonly DueRow[], at: number, lanes = 1): DueRow[] => {
   const ordered = [...rows].sort(dueOrder);
   const owed = ordered.filter((row) => row.verifyOwed).slice(0, VERIFY_OWED_FIRST_MAX);
-  const fresh = ordered.filter((row) => isFresh(row, at) && !owed.includes(row)).sort((left, right) => freshSince(left, at) - freshSince(right, at) || dueOrder(left, right)).slice(0, FRESH_FIRST_MAX);
+  const fresh = ordered.filter((row) => isFresh(row, at) && !owed.includes(row)).sort((left, right) => freshSince(left, at) - freshSince(right, at) || dueOrder(left, right)).slice(0, FRESH_FIRST_MAX * lanes);
   const first = [...owed, ...fresh];
   // The longest overdue of the others (the first in fairness order among equals), only those past the bound. One overdue row was not enough (beta 2026-12-14): a quiet row with no time named to look again waited behind
   // older overdue rows for 35+ minutes, so the overdue rows now take every other place of the pass, oldest due first.
   const aged = ordered.filter((row) => !first.includes(row) && at - row.nextAttemptAt > OVERDUE_FIRST_MS)
-    .sort((left, right) => left.nextAttemptAt - right.nextAttemptAt).slice(0, OVERDUE_FIRST_MAX);
+    .sort((left, right) => left.nextAttemptAt - right.nextAttemptAt).slice(0, OVERDUE_FIRST_MAX * lanes);
   // The first overdue row is SECOND (after one owed or fresh row), never behind all of them: rows woken after every read (a busy repository's CI events) or a feedback read that keeps asking for one more poll are fresh every
   // pass, so behind two fresh rows the overdue one would never be read (prod 2026-12-10). A failing overdue row keeps that place every pass. A healthy one (a pull request that waits for a person: a webhook wakes it when
   // anything happens) gives it to the second fresh row every other poll while two or more are fresh, so a burst of new pull requests and finished CI is read at two rows a pass, not one (web 2026-12-14).
@@ -295,13 +316,15 @@ export function mergeTaskOf(record: TaskRecord, companyId: OrgId): (MergeTask & 
  * is its own size), else as many as the reads window gives `rowMinMs` to (at least one).
  */
 function sweepBatchSize(first: DueRow, left: number, rowMinMs: number): number {
-  return first.lastFailure === "timeout" || first.lastFailure === "budget_exhausted" || (first.lastFailure === "pass_allowance" && first.attempts >= 2) ? 1 : Math.max(1, Math.floor(left / rowMinMs));
+  return readsAlone(first) ? 1 : Math.max(1, Math.floor(left / rowMinMs));
 }
+/** A row whose last pass ran out of time or requests (or of the pass's allowance twice) is read with the whole window: alone in a one-lane sweep, in a lane of its own with the window to itself in a sweep of several. */
+const readsAlone = (row: DueRow): boolean => row.lastFailure === "timeout" || row.lastFailure === "budget_exhausted" || (row.lastFailure === "pass_allowance" && row.attempts >= 2);
 
 /** One row's bounded share of the sweep's requests, and whether it is the first row owing its changed files (it has the allowance of its own on top of its share; the others' shares are taken from what is left of the sweep's). */
-function rowShareOf(batch: readonly DueRow[], row: DueRow): { owedFirst: boolean; requests: number; rowRequests: number } {
+function rowShareOf(batch: readonly DueRow[], row: DueRow, cap: number = SWEEP_MAX_REQUESTS, sharedBy: number = batch.length): { owedFirst: boolean; requests: number; rowRequests: number } {
   const owedFirst = batch[0]?.verifyOwed === true && row === batch[0];
-  const requests = Math.floor((SWEEP_MAX_REQUESTS - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / batch.length);
+  const requests = Math.floor((cap - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / sharedBy);
   return { owedFirst, requests, rowRequests: requests + (owedFirst ? VERIFY_OWED_REQUESTS : 0) };
 }
 
@@ -453,6 +476,10 @@ export interface MergeTrackingServiceOptions {
    * reads (every row would then look free and the pass would read every candidate).
    */
   extraRows?: boolean;
+  /**
+   * How many rows a sweep reads at the same time (`SWEEP_ROW_LANES` on the deployed host). Absent: one at a time, as before; a test that pins a pass's planned rows with a clock a row moves leaves it absent.
+   */
+  rowLanes?: number;
 }
 
 export interface MergeTrackingService {
@@ -737,7 +764,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    * The due rows of this pass: the owned due rows of the index (up to `DUE_SCAN_MAX` rows read, from where the last pass stopped), in the order `orderDue` gives, and of those the first `SWEEP_MAX_ROWS`. A pull request that keeps
    * failing waits behind every healthy one until it is overdue (`OVERDUE_FIRST_MS`), and a lower key never decides who is read.
    */
-  const dueRows = async (deadline: number): Promise<DueRow[]> => {
+  const dueRows = async (deadline: number, lanes: number): Promise<DueRow[]> => {
     const due: DueRow[] = [];
     const seen = new Set<string>();
     let read = 0;
@@ -761,8 +788,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       if (wrapped) break;
       wrapped = true;
     }
-    scan.complete = scan.cursor === undefined && due.length < SWEEP_MAX_ROWS && now() < deadline;
-    return orderDue(due, now()).slice(0, SWEEP_MAX_ROWS);
+    scan.complete = scan.cursor === undefined && due.length < sweepMaxRows(lanes) && now() < deadline;
+    return orderDue(due, now(), lanes).slice(0, sweepMaxRows(lanes));
   };
 
   /** One write to a row of the recovery index: true when it applied, false when its condition failed, undefined when it threw (logged, never swallowed). */
@@ -849,10 +876,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
   const stallLogged = new Map<string, number>();
   let tierRunning: Promise<number> | undefined;
+  const tierRowId = (row: Record<string, unknown>): string => (typeof row["taskId"] === "string" ? row["taskId"] : "");
   const runTierPass = async (endsAt: number): Promise<number> => {
     await readCooldown();
     const rows = (await queryAll(store, { pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.eq("companyId", companyId) }).catch(() => []))
-      .sort((left, right) => Number(left["lastRunAt"] ?? 0) - Number(right["lastRunAt"] ?? 0));
+      .sort((left, right) => Number(left["lastRunAt"] ?? 0) - Number(right["lastRunAt"] ?? 0) || Number(left["dueAt"] ?? 0) - Number(right["dueAt"] ?? 0) || tierRowId(left).localeCompare(tierRowId(right)));
     const passEnds = Math.min(now() + TIER_PASS_MAX_MS, endsAt);
     let ran = 0;
     for (const row of rows) {
@@ -883,7 +911,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         stop();
       }
       if (outcome === "checked" || outcome === "not_owed") await store.delete({ key: tierDueKey(taskId) }).catch(() => undefined);
-      else await store.update({ key: tierDueKey(taskId), ops: [change.set("lastRunAt", now())], condition: when.present() }).catch(() => undefined);
+      // A task whose first review answered and was kept, and whose second one the pass had no time to start, MADE PROGRESS: it keeps its place at the front, so the next pass finishes it. Moved to the back (as a task that could not
+      // run is), it waited behind every task due before it, a full round at one task a pass (beta 2026-12-15 E2E-1215b: two cards held 14 and 40+ minutes at "running the standard checks" after the sweep had them ready in six).
+      else if (outcome !== "deferred") await store.update({ key: tierDueKey(taskId), ops: [change.set("lastRunAt", now())], condition: when.present() }).catch(() => undefined);
     }
     return ran;
   };
@@ -896,7 +926,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const rateWatch = { resetAt: undefined as number | undefined };
   const onRateLimit = (state: { remaining: number; limit: number; resetAt: number }): void => {
     if (state.remaining < Math.max(RATE_RESERVE_MIN, Math.ceil(state.limit * RATE_RESERVE_SHARE)) && state.resetAt > now()) rateWatch.resetAt = Math.max(rateWatch.resetAt ?? 0, state.resetAt);
+    // Well before the reserve: a quarter of the limit left is the sweep's cue to read one row at a time until the window resets.
+    if (state.remaining < Math.ceil(state.limit * RATE_THROTTLE_SHARE) && state.resetAt > now()) rateThrottledUntil.set(companyId, Math.max(rateThrottledUntil.get(companyId) ?? 0, state.resetAt));
   };
+  /** The rows a sweep may read at once: the host's lanes, one while the rate limit is low. */
+  const lanesNow = (): number => Math.max(1, Math.floor(options.rowLanes ?? 1)) > 1 && (rateThrottledUntil.get(companyId) ?? 0) > now() ? 1 : Math.max(1, Math.floor(options.rowLanes ?? 1));
 
   /** Runs one phase of a row on its own budget: a share of the row's time left, its own signal, the host's request scope around it. */
   const inPhase = async <T>(parent: ReadBudget, rowEnd: number, share: number, work: (budget: ReadBudget) => Promise<T>, rowReads?: Map<string, unknown>): Promise<T> => {
@@ -990,15 +1024,17 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
 
   /** One row that takes a slot: claimed, read on its share of the requests and the time left, settled. True when the sweep must stop here (the pass's allowance is spent, the code host said "slow down", or the rate reserve was used). */
-  const readRow = async (row: DueRow, pass: { batch: readonly DueRow[]; slots: number; attempted: number; readsEnd: number; budget: ReadBudget; extra: boolean }): Promise<boolean> => {
+  const readRow = async (row: DueRow, pass: { batch: readonly DueRow[]; slots: number; attempted: number; readsEnd: number; budget: ReadBudget; extra: boolean; lanes: number; requestCap: number }): Promise<boolean> => {
     await claimRow(row, now());
     const versionBefore = await trackingVersions(row.taskId);
     // A row owns a bounded share of the requests and an equal share of the time left (a row that stalls cannot take the time of the rows after it).
     // The first row of the pass, when it owes its changed files, has the allowance of its own on top of its share (the others' shares are taken from what is left of the sweep's).
     // A row past the planned ones (`EXTRA_ROW_REQUESTS`) reads alone on what is left of the window, on a bounded share of the requests.
-    const { owedFirst, requests, rowRequests } = pass.extra ? { owedFirst: false, requests: EXTRA_ROW_REQUESTS, rowRequests: EXTRA_ROW_REQUESTS } : rowShareOf(pass.batch, row);
+    // Several lanes: a row that must read alone has the lane (and the window) to itself, on the share of the requests a lane has.
+    const alone = pass.lanes > 1 && readsAlone(row);
+    const { owedFirst, requests, rowRequests } = pass.extra ? { owedFirst: false, requests: EXTRA_ROW_REQUESTS, rowRequests: EXTRA_ROW_REQUESTS } : rowShareOf(pass.batch, row, pass.requestCap, alone ? pass.lanes : pass.batch.length);
     const startedAt = now();
-    const rowEnd = startedAt + Math.floor((pass.readsEnd - startedAt) / Math.max(1, pass.slots - pass.attempted + 1));
+    const rowEnd = alone ? pass.readsEnd : startedAt + Math.floor((pass.readsEnd - startedAt) / Math.max(1, pass.slots - pass.attempted + 1));
     const outcome = await attemptRow(row, rowBudget(pass.budget, rowRequests), requests, rowEnd, owedFirst);
     // The pass's own allowance is spent: nothing more can be read or written in it (the claim above is what keeps this row from being first again). Say so once and leave the rest to the next pass.
     if (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance") {
@@ -1016,11 +1052,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
 
   /** Whether the pass reads no further row: it settled its most finished rows, or read its planned rows and one more does not fit (`extraRowFits`). */
-  const passIsFull = (pass: { attempted: number; slots: number; finished: number; readsEnd: number; used: number; hasRoom: (() => boolean) | undefined }): boolean =>
-    pass.finished >= FINISHED_ROWS_PER_PASS || (pass.attempted >= pass.slots && !extraRowFits(pass.readsEnd, pass.used, pass.hasRoom));
+  const passIsFull = (pass: { attempted: number; slots: number; finished: number; readsEnd: number; used: number; requestCap: number; hasRoom: (() => boolean) | undefined }): boolean =>
+    pass.finished >= FINISHED_ROWS_PER_PASS || (pass.attempted >= pass.slots && !extraRowFits(pass.readsEnd, pass.used, pass.requestCap, pass.hasRoom));
   /** Whether one more row fits past the planned ones: a whole row's minimum time left of the reads window, `EXTRA_ROW_REQUESTS` left of the sweep's requests, and room in the pass's store allowance. */
-  const extraRowFits = (readsEnd: number, used: number, hasRoom: (() => boolean) | undefined): boolean =>
-    options.extraRows !== false && readsEnd - now() >= Math.max(rowMinMs, 1) && SWEEP_MAX_REQUESTS - used >= EXTRA_ROW_REQUESTS && hasRoom?.() !== false;
+  const extraRowFits = (readsEnd: number, used: number, requestCap: number, hasRoom: (() => boolean) | undefined): boolean =>
+    options.extraRows !== false && readsEnd - now() >= Math.max(rowMinMs, 1) && requestCap - used >= EXTRA_ROW_REQUESTS && hasRoom?.() !== false;
 
   /**
    * A row after the first starts only while a whole row's minimum time is left: a row that began on what an overrun left (beta 2026-12-15: 1.3 s after the row before it took 15 s of its 8 s slice) could only time out, and then
@@ -1039,10 +1075,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (cooldownUntil !== undefined) await remember(undefined);
     cooldownUntil = undefined;
     rateWatch.resetAt = undefined;
+    // The rows this sweep reads at once (one while the rate limit is low, or on a host that gives no lanes).
+    const lanes = lanesNow();
     let rows: DueRow[];
     let passAt = now();
     try {
-      rows = await dueRows(deadline);
+      rows = await dueRows(deadline, lanes);
       passAt = now();
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.read_failed", error: error instanceof Error ? error.name : "unknown" });
@@ -1053,44 +1091,80 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const readsEnd = deadline - Math.min(SETTLE_RESERVE_MS, Math.floor(total * SETTLE_RESERVE_SHARE));
     const left = readsEnd - now();
     if (left <= 0) return { attempted: 0 };
-    const { budget: passBudget, stop } = createReadBudget(now, { requests: SWEEP_MAX_REQUESTS, ms: left });
+    const requestCap = sweepRequestCap(lanes);
+    const { budget: passBudget, stop } = createReadBudget(now, { requests: requestCap, ms: left });
     // The requests the pass has made so far: a row beyond the planned ones starts only while enough are left for it (`EXTRA_ROW_REQUESTS`).
     let used = 0;
     const budget: ReadBudget = { signal: passBudget.signal, beforeRequest: () => { passBudget.beforeRequest(); used += 1; } };
     // Only as many rows as the reads window gives their minimum time to (at least one): the rest are due again at the next pass, in the same fairness order.
     // A row whose last pass timed out is the best of those due only when no healthy row is due (the order puts failing rows behind them): it is read alone with the whole window. Shared with a second row it had half of it, and a row that
     // needs more than half (about thirty requests of 250 ms each on beta 2026-12-09) timed out at its slice's end again and again. Rows that fail at once (no pull request, a refusal) keep the shared window: they cost no time.
-    const slots = Math.min(rows.length, sweepBatchSize(rows[0]!, left, rowMinMs));
+    // Several lanes: each reads its rows one after the other, so the planned rows are what the window gives every lane (a row that must read alone has a lane and the window to itself: `readRow`).
+    const perLane = Math.max(1, Math.floor(left / rowMinMs));
+    const slots = Math.min(rows.length, lanes === 1 ? sweepBatchSize(rows[0]!, left, rowMinMs) : lanes * perLane);
     // The rows the pass plans to read, for their shares of the requests (`rowShareOf`).
     const batch = rows.slice(0, slots);
     let attempted = 0;
     let reached = 0;
-    try {
-      let finished = 0;
-      for (const row of rows) {
-        // A row whose task is over (closed, merged: it costs the code host next to nothing) is settled at once and takes no slot, so it never waits behind the rows that can be read.
-        // Past the planned rows, one more only while a whole row's minimum time and its requests are left (`EXTRA_ROW_REQUESTS`): the time and requests a pass's quick rows did not use go to the rows that wait.
-        if (passIsFull({ attempted, slots, finished, readsEnd, used, hasRoom })) break;
-        // A code host that said "slow down" in this sweep pauses the rest of it.
-        if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd || tooLateForAnotherRow(attempted, readsEnd)) break;
-        // A row whose task is gone, or is not this company's, takes no slot: the next row in the order takes it (it never stands in front of the rows that can be read).
-        const task = await loadTask(row.taskId);
-        if (task === undefined) { reached += 1; continue; }
-        if (taskIsOver(task)) {
-          reached += 1; finished += 1;
-          if (await settleFinished(row, budget)) break;
+    let finished = 0;
+    let next = 0;
+    // A lane stops the whole pass (the code host said "slow down", the pass's allowance or the rate reserve is spent).
+    let halted = false;
+    // Picking the next row is one step at a time (a row's task is read, and the counts move, before another lane picks): the planned rows are never more than planned.
+    let picking: Promise<unknown> = Promise.resolve();
+    type Pick = { kind: "stop" } | { kind: "finished"; row: DueRow } | { kind: "read"; row: DueRow; extra: boolean; laneAttempted: number };
+    const pickNext = (lane: number, laneAttempted: number): Promise<Pick> => {
+      const work = async (): Promise<Pick> => {
+        for (;;) {
+          // The rate limit ran low while the lanes were reading: every lane but the first reads no further row.
+          if (lane > 0 && (rateThrottledUntil.get(companyId) ?? 0) > now()) return { kind: "stop" };
+          // A row whose task is over (closed, merged: it costs the code host next to nothing) is settled at once and takes no slot, so it never waits behind the rows that can be read.
+          // Past the planned rows, one more only while a whole row's minimum time and its requests are left (`EXTRA_ROW_REQUESTS`): the time and requests a pass's quick rows did not use go to the rows that wait.
+          if (halted || next >= rows.length || passIsFull({ attempted, slots, finished, readsEnd, used, requestCap, hasRoom })) return { kind: "stop" };
+          // A code host that said "slow down" in this sweep pauses the rest of it.
+          if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd || tooLateForAnotherRow(attempted, readsEnd)) return { kind: "stop" };
+          // Several rows at once spend the pass's store allowance several times as fast: a row after the first starts only while the allowance has room for a whole row.
+          if (lanes > 1 && attempted > 0 && hasRoom?.() === false) return { kind: "stop" };
+          const row = rows[next]!;
+          next += 1;
+          // A row whose task is gone, or is not this company's, takes no slot: the next row in the order takes it (it never stands in front of the rows that can be read).
+          const task = await loadTask(row.taskId);
+          if (task === undefined) { reached += 1; continue; }
+          if (taskIsOver(task)) { reached += 1; finished += 1; return { kind: "finished", row }; }
+          reached += 1;
+          attempted += 1;
+          return { kind: "read", row, extra: attempted > slots, laneAttempted: laneAttempted + 1 };
+        }
+      };
+      const run = picking.then(work, work);
+      picking = run.catch(() => undefined);
+      return run;
+    };
+    const readLane = async (lane: number): Promise<void> => {
+      let laneAttempted = 0;
+      for (;;) {
+        const picked = await pickNext(lane, laneAttempted);
+        if (picked.kind === "stop") return;
+        if (picked.kind === "finished") {
+          if (await settleFinished(picked.row, budget)) { halted = true; return; }
           continue;
         }
-        reached += 1;
-        attempted += 1;
-        if (await readRow(row, { batch, slots, attempted, readsEnd, budget, extra: attempted > slots })) break;
+        laneAttempted = picked.laneAttempted;
+        // The lane's own count of its rows is what its time is shared by (with one lane it is the pass's).
+        if (await readRow(picked.row, { batch, slots: lanes === 1 ? slots : perLane, attempted: lanes === 1 ? attempted : laneAttempted, readsEnd, budget, extra: picked.extra, lanes, requestCap })) { halted = true; return; }
       }
+    };
+    try {
+      // `allSettled`: a lane that throws never leaves the others reading after the sweep has ended.
+      const lanesRun = await Promise.allSettled(Array.from({ length: Math.min(lanes, rows.length) }, (_, lane) => readLane(lane)));
+      const failed = lanesRun.find((lane): lane is PromiseRejectedResult => lane.status === "rejected");
+      if (failed !== undefined) throw failed.reason;
     } finally {
       stop();
     }
     if (reached < rows.length) { scan.complete = false; log({ component: "merge_tracking", event: "sweep.rows_deferred", deferred: rows.length - reached }); }
     // What the pass had and what it read, in counts only: a pass that reads one row of ten (beta 2026-12-13) shows as that, not only as "deferred".
-    log({ component: "merge_tracking", event: "sweep.pass", candidates: rows.length, fresh: rows.filter((row) => isFresh(row, passAt)).length, slots, attempted, deferred: rows.length - reached });
+    log({ component: "merge_tracking", event: "sweep.pass", candidates: rows.length, fresh: rows.filter((row) => isFresh(row, passAt)).length, slots, lanes, attempted, deferred: rows.length - reached });
     return { attempted };
   };
 
