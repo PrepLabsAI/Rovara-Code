@@ -11,8 +11,8 @@
 // This file starts a command only through the `PrefetchRun` seam (a sandbox container in production); it downloads nothing itself.
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, type ProjectCommand } from "@agentx/contracts";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
@@ -85,21 +85,46 @@ export const GRADLE_PREFETCH_SCRIPT = [
 ].join(" ");
 
 /**
- * Poetry (clean round): `poetry install` needs the network at its own install, so the prefetch lets Poetry make its environment (the dependencies from poetry.lock, never the project itself), writes what it installed (`uv pip freeze`) and the
- * interpreter it used into `.agentx-cache/poetry-frozen`, and installs the same files into a second environment with `uv`, which fills uv's cache; the round then makes `.venv` from that file and cache with `uv --offline`. The project itself is
- * installed editable last, best effort (a project with `package-mode = false` has nothing to install). `${UV_CACHE_DIR%/*}` is the workspace cache folder every sandbox command is given (home-cache.ts). A test asserts
+ * pnpm (clean round): the image has NO `pnpm` command (the Dockerfile links python, go, java, mvn, gradle, bun, poetry, cargo and dotnet into /usr/local/bin, not pnpm), so both lines run it through corepack, which reads the project's
+ * `packageManager` (or its last known good pnpm) and runs that one. Three things travel with the store entry, so the OFFLINE line needs no network at all:
+ *   - `corepack` (COREPACK_HOME): the pinned pnpm itself, downloaded by the prefetch; the offline line sets COREPACK_ENABLE_NETWORK=0, so a pnpm that is not in the entry fails at once instead of reaching for the registry;
+ *   - `pnpm-cache` (`--cache-dir`): pnpm's registry metadata, which pnpm 12's supply-chain policy check reads even from a frozen lockfile (without it: ERR_PNPM_NO_OFFLINE_META);
+ *   - `pnpm-store`: the packages. The prefetch removes the store's `projects` folder (pnpm registers the project there as an absolute symbolic link to the checkout, which the entry's own symbolic-link check refuses and which nothing offline reads).
+ * `COREPACK_ENABLE_AUTO_PIN=0`: corepack never writes `packageManager` into the clean checkout's package.json. `${UV_CACHE_DIR%/*}` is the workspace cache folder every sandbox command is given (home-cache.ts). A test asserts
  * `packages/stacks/src/clean-round.ts` holds the same text.
  */
+export const PNPM_PREFETCH_SCRIPT = [
+  `c="\${UV_CACHE_DIR%/*}"; export COREPACK_HOME="$c/corepack" COREPACK_ENABLE_AUTO_PIN=0 COREPACK_ENABLE_DOWNLOAD_PROMPT=0;`,
+  `corepack pnpm fetch --store-dir "$c/pnpm-store" --cache-dir "$c/pnpm-cache" && rm -rf "$c"/pnpm-store/v*/projects`,
+].join(" ");
+export const PNPM_INSTALL_SCRIPT = [
+  `c="\${UV_CACHE_DIR%/*}"; export COREPACK_HOME="$c/corepack" COREPACK_ENABLE_AUTO_PIN=0 COREPACK_ENABLE_NETWORK=0;`,
+  `corepack pnpm install --offline --frozen-lockfile --store-dir "$c/pnpm-store" --cache-dir "$c/pnpm-cache"`,
+].join(" ");
+
+/**
+ * Poetry (clean round): `poetry install` needs the network at its own install, so the prefetch lets Poetry make its environment (the dependencies from poetry.lock, never the project itself), writes what it installed (`uv pip freeze`) and the
+ * interpreter it used (its version AND its real path) into `.agentx-cache/poetry-frozen`, and installs the same files into a second environment with `uv`, which fills uv's cache; the round then makes `.venv` from that file and cache with
+ * `uv --offline`, from that same interpreter. The project itself is installed editable last, best effort (a project with `package-mode = false` has nothing to install). `${UV_CACHE_DIR%/*}` is the workspace cache folder every sandbox command
+ * is given (home-cache.ts). A test asserts `packages/stacks/src/clean-round.ts` holds the same text.
+ *   - The image's `python3` is Debian's 3.11 and Python 3.12 is a separate `python3.12`, so when `.python-version` names a minor version the image has (`python3.<minor>`), Poetry is told to make its environment from that one (best effort: when it
+ *     cannot, Poetry chooses as before, and says so in its own words).
+ *   - PYTHON_KEYRING_BACKEND is the null keyring: a fresh container has no keyring service, and Poetry's keyring lookup must never wait on or fail for one.
+ *   - UV_PYTHON_DOWNLOADS=never in both lines: uv uses the image's interpreter (by the recorded path, else by version) and never fetches another one (the round has no network, and the prefetch must not use an interpreter the round cannot find).
+ */
 export const POETRY_PREFETCH_SCRIPT = [
-  `export POETRY_VIRTUALENVS_IN_PROJECT=true; d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `export POETRY_VIRTUALENVS_IN_PROJECT=true PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring UV_PYTHON_DOWNLOADS=never; d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `v="$(sed -n '1s/^\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p' .python-version 2>/dev/null || true)"; if [ -n "$v" ] && p="$(command -v "python$v")"; then poetry env use "$p" || true; fi;`,
   `poetry install --no-interaction --no-root && mkdir -p "$d" && uv pip freeze --python .venv/bin/python > "$d/requirements.txt"`,
   `&& .venv/bin/python -c "import sys; print('%d.%d' % sys.version_info[:2])" > "$d/python-version"`,
-  `&& uv venv --python "$(cat "$d/python-version")" .venv-fill && uv pip install --python .venv-fill/bin/python -r "$d/requirements.txt"`,
+  `&& .venv/bin/python -c "import sys; print(sys._base_executable)" > "$d/python-path"`,
+  `&& i="$(cat "$d/python-path")" && { [ -x "$i" ] || i="$(cat "$d/python-version")"; }`,
+  `&& uv venv --python "$i" .venv-fill && uv pip install --python .venv-fill/bin/python -r "$d/requirements.txt"`,
   `&& { uv pip install --python .venv-fill/bin/python --no-deps -e . || true; }`,
 ].join(" ");
 export const POETRY_INSTALL_SCRIPT = [
-  `d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
-  `uv venv --python "$(cat "$d/python-version")" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
+  `export UV_PYTHON_DOWNLOADS=never; d="\${UV_CACHE_DIR%/*}/poetry-frozen"; i="$(cat "$d/python-path" 2>/dev/null || true)"; { [ -x "$i" ] || i="$(cat "$d/python-version")"; };`,
+  `uv venv --python "$i" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
   `&& { uv pip install --offline --python .venv/bin/python --no-deps -e . || true; }`,
 ].join(" ");
 
@@ -112,9 +137,9 @@ const RECIPES: readonly Recipe[] = [
   { ecosystem: "yarn1", lockfiles: ["yarn.lock"], manifests: ["package.json"], data: ["yarn1"], words: "yarn packages", steering: [".npmrc", ".yarnrc"],
     prefetch: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }],
     install: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }] },
-  { ecosystem: "pnpm", lockfiles: ["pnpm-lock.yaml"], manifests: ["package.json"], data: ["pnpm-store"], words: "pnpm packages", steering: [".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml"],
-    prefetch: () => [{ executable: "pnpm", args: ["fetch", "--store-dir", cacheFolder("pnpm-store")] }],
-    install: () => [{ executable: "pnpm", args: ["install", "--offline", "--frozen-lockfile", "--store-dir", cacheFolder("pnpm-store")] }] },
+  { ecosystem: "pnpm", lockfiles: ["pnpm-lock.yaml"], manifests: ["package.json"], data: ["pnpm-store", "pnpm-cache", "corepack"], words: "pnpm packages", steering: [".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml"],
+    prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, PNPM_PREFETCH_SCRIPT] }],
+    install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, PNPM_INSTALL_SCRIPT] }] },
   { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages", steering: ["setup.py", "setup.cfg", "pyproject.toml"],
     prefetch: () => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }],
     install: () => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }] },
@@ -417,19 +442,38 @@ export async function storedDependencies(root: string, plan: Pick<DependencyPlan
   } catch { return undefined; }
 }
 
-/** Walks `folder` (not following links) and returns the bytes of its files; throws on a symbolic link or past the entry limit: package data holds neither. */
+/**
+ * Whether the symbolic link at `path` is one a package manager's own cache makes: a RELATIVE link whose target stays inside `root` (uv's cache links each `wheels-v7/pypi/<name>/<version>` entry to `archive-v0/<id>`; every uv, Poetry and pyproject
+ * entry holds them, and refusing them refused every such entry: "the dependency data holds a symbolic link"). An absolute link, a link out of the folder (also through other links: the target's real path must be inside) or a link whose
+ * target does not stay inside is refused. A link whose target does not exist is judged by where it points, lexically (nothing is read through it).
+ */
+async function isInternalLink(path: string, root: string): Promise<boolean> {
+  const target = await readlink(path);
+  if (isAbsolute(target)) return false;
+  const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}${sep}`);
+  const real = await realpath(path).catch((error: unknown) => ((error as { code?: unknown }).code === "ENOENT" ? undefined : null));
+  if (real === null) return false;
+  return inside(real ?? resolve(dirname(path), target));
+}
+
+/**
+ * Walks `folder` (not following links) and returns the bytes of its files; throws on a symbolic link that is not one of the package manager's own (`isInternalLink`: relative, inside the folder) or past the entry limit. Package data holds
+ * no other link: one pointing outside the folder would read (and later copy) whatever it names.
+ */
 async function treeBytes(folder: string): Promise<number> {
   let bytes = 0;
   let seen = 0;
+  const root = await realpath(folder);
   const stack = [folder];
   while (stack.length > 0) {
     const current = stack.pop()!;
     for (const entry of await readdir(current, { withFileTypes: true })) {
       seen += 1;
       if (seen > WALK_MAX_ENTRIES) throw new Error("the dependency data has too many files");
-      if (entry.isSymbolicLink()) throw new Error("the dependency data holds a symbolic link");
       const path = join(current, entry.name);
-      if (entry.isDirectory()) stack.push(path);
+      if (entry.isSymbolicLink()) {
+        if (!(await isInternalLink(path, root))) throw new Error("the dependency data holds a symbolic link");
+      } else if (entry.isDirectory()) stack.push(path);
       else if (entry.isFile()) bytes += (await lstat(path)).size;
     }
   }

@@ -39,21 +39,33 @@ export const npmPrefetch = (pinned: boolean): readonly Step[] => [step("npm", pi
 export const npmOffline = (pinned: boolean): readonly Step[] => [pinned ? step("npm", "ci", "--offline", "--no-audit", "--no-fund") : step("npm", "install", "--offline", "--no-package-lock", "--no-audit", "--no-fund")];
 export const yarn1Prefetch = (): readonly Step[] => [step("yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1"))];
 export const yarn1Offline = (): readonly Step[] => [step("yarn", "install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1"))];
-export const pnpmPrefetch = (): readonly Step[] => [step("pnpm", "fetch", "--store-dir", cacheFolder("pnpm-store"))];
-export const pnpmOffline = (): readonly Step[] => [step("pnpm", "install", "--offline", "--frozen-lockfile", "--store-dir", cacheFolder("pnpm-store"))];
+export const PNPM_PREFETCH_LINE = [
+  `c="\${UV_CACHE_DIR%/*}"; export COREPACK_HOME="$c/corepack" COREPACK_ENABLE_AUTO_PIN=0 COREPACK_ENABLE_DOWNLOAD_PROMPT=0;`,
+  `corepack pnpm fetch --store-dir "$c/pnpm-store" --cache-dir "$c/pnpm-cache" && rm -rf "$c"/pnpm-store/v*/projects`,
+].join(" ");
+export const PNPM_INSTALL_LINE = [
+  `c="\${UV_CACHE_DIR%/*}"; export COREPACK_HOME="$c/corepack" COREPACK_ENABLE_AUTO_PIN=0 COREPACK_ENABLE_NETWORK=0;`,
+  `corepack pnpm install --offline --frozen-lockfile --store-dir "$c/pnpm-store" --cache-dir "$c/pnpm-cache"`,
+].join(" ");
+// pnpm (dependency-store.ts RECIPES): through corepack (the image has no `pnpm`), with the pinned pnpm, pnpm's registry metadata and the store all in the entry. A test asserts the two lines equal `PNPM_PREFETCH_SCRIPT` and `PNPM_INSTALL_SCRIPT`.
+export const pnpmPrefetch = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, PNPM_PREFETCH_LINE)];
+export const pnpmOffline = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, PNPM_INSTALL_LINE)];
 export const pipPrefetch = (): readonly Step[] => [step("python3", "-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels"))];
 export const pipOffline = (): readonly Step[] => [step("python3", "-m", "venv", ".venv"), step(".venv/bin/pip", "install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt")];
 // Python project environments (dependency-store.ts RECIPES: uv, poetry, pyproject). A test asserts the Poetry lines below equal `POETRY_PREFETCH_SCRIPT` and `POETRY_INSTALL_SCRIPT`.
 export const POETRY_PREFETCH_LINE = [
-  `export POETRY_VIRTUALENVS_IN_PROJECT=true; d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `export POETRY_VIRTUALENVS_IN_PROJECT=true PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring UV_PYTHON_DOWNLOADS=never; d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
+  `v="$(sed -n '1s/^\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p' .python-version 2>/dev/null || true)"; if [ -n "$v" ] && p="$(command -v "python$v")"; then poetry env use "$p" || true; fi;`,
   `poetry install --no-interaction --no-root && mkdir -p "$d" && uv pip freeze --python .venv/bin/python > "$d/requirements.txt"`,
   `&& .venv/bin/python -c "import sys; print('%d.%d' % sys.version_info[:2])" > "$d/python-version"`,
-  `&& uv venv --python "$(cat "$d/python-version")" .venv-fill && uv pip install --python .venv-fill/bin/python -r "$d/requirements.txt"`,
+  `&& .venv/bin/python -c "import sys; print(sys._base_executable)" > "$d/python-path"`,
+  `&& i="$(cat "$d/python-path")" && { [ -x "$i" ] || i="$(cat "$d/python-version")"; }`,
+  `&& uv venv --python "$i" .venv-fill && uv pip install --python .venv-fill/bin/python -r "$d/requirements.txt"`,
   `&& { uv pip install --python .venv-fill/bin/python --no-deps -e . || true; }`,
 ].join(" ");
 export const POETRY_INSTALL_LINE = [
-  `d="\${UV_CACHE_DIR%/*}/poetry-frozen";`,
-  `uv venv --python "$(cat "$d/python-version")" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
+  `export UV_PYTHON_DOWNLOADS=never; d="\${UV_CACHE_DIR%/*}/poetry-frozen"; i="$(cat "$d/python-path" 2>/dev/null || true)"; { [ -x "$i" ] || i="$(cat "$d/python-version")"; };`,
+  `uv venv --python "$i" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
   `&& { uv pip install --offline --python .venv/bin/python --no-deps -e . || true; }`,
 ].join(" ");
 export const uvPrefetch = (): readonly Step[] => [step("uv", "sync", "--frozen")];

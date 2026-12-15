@@ -1,9 +1,11 @@
 // CLEAN-PROOF: the trusted dependency store (dependency-store.ts). Real files in temp folders; the prefetch container is a seam that writes the data a package manager would.
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEPENDENCY_MARKER, ensureDependencies, placeDependencies, planDependencies, pruneDependencyStore, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+import { DEPENDENCY_MARKER, PNPM_INSTALL_SCRIPT, PNPM_PREFETCH_SCRIPT, POETRY_INSTALL_SCRIPT, POETRY_PREFETCH_SCRIPT, ensureDependencies, placeDependencies, planDependencies, pruneDependencyStore, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
 
 let base: string;
 let checkout: string;
@@ -121,6 +123,27 @@ describe("the dependency plan and its cache key", () => {
       expect(plan.prefetch[0]!.args.at(-1)).toContain("poetry install --no-interaction --no-root");
       expect(plan.install[0]!.args.at(-1)).toContain("uv pip install --offline");
       expect(plan.install[0]!.args.at(-1)).not.toContain("poetry ");
+    });
+
+    // 14 Dec (issue 1): the Poetry clean round fell back in 7 s. uv's cache holds relative symbolic links (`wheels-v*/pypi/<name>/<version>` to `archive-v0/<id>`), and the entry refused every symbolic link: "the dependency data holds a symbolic link".
+    it("poetry.lock: the prefetch uses the image's interpreter for the project's .python-version, a null keyring and no uv download, and keeps the interpreter's path for the offline line", async () => {
+      await put("pyproject.toml", "[tool.poetry]\nname = 'x'\n");
+      await put("poetry.lock", "# lock\n");
+      const plan = (await plans()).plans[0]!;
+      const prefetchLine = plan.prefetch[0]!.args.at(-1)!;
+      const installLine = plan.install[0]!.args.at(-1)!;
+      expect(prefetchLine).toBe(POETRY_PREFETCH_SCRIPT);
+      expect(installLine).toBe(POETRY_INSTALL_SCRIPT);
+      expect(prefetchLine).toContain("PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring");
+      expect(prefetchLine).toContain("UV_PYTHON_DOWNLOADS=never");
+      expect(prefetchLine).toContain('poetry env use "$p"');
+      expect(prefetchLine).toContain("sys._base_executable");
+      expect(prefetchLine.indexOf("poetry env use")).toBeLessThan(prefetchLine.indexOf("poetry install"));
+      // The offline line is offline everywhere it calls uv, never downloads an interpreter, and finds the one the prefetch recorded (its path, else its version).
+      expect(installLine).toContain("UV_PYTHON_DOWNLOADS=never");
+      expect(installLine).toContain("$d/python-path");
+      expect(installLine).toContain("$d/python-version");
+      for (const call of installLine.match(/uv pip install[^&;|]*/gu) ?? []) expect(call, call).toContain("--offline");
     });
 
     it("a [project] table with no lockfile and no requirements is installed with uv, unpinned and said so; a pyproject with no such table is not planned", async () => {
@@ -384,5 +407,125 @@ describe("the store: a miss prefetches once, a hit does not, and nothing but the
     }
     expect(await pruneDependencyStore(store, 1_000, "new")).toEqual(["old", "mid"]);
     expect((await readdir(join(store, "deps"))).sort()).toEqual(["new"]);
+  });
+});
+
+// 14 Dec (issue 1, X4): the worker image has no `pnpm` command, so the clean round's `pnpm fetch` exited 127 and nothing was stored. Both lines now run pnpm through corepack, and everything the offline line reads travels in the entry.
+describe("the pnpm recipe runs through corepack, and its offline line has no network", () => {
+  const run = promisify(execFile);
+  const shape = (commands: ReadonlyArray<{ executable: string; args: readonly string[] }>): string[][] => commands.map((command) => [command.executable, ...command.args]);
+
+  it("the plan: a bash line over corepack (never a bare pnpm), the pinned pnpm, pnpm's metadata cache and its store as the entry's data", async () => {
+    await put("package.json", '{"name":"x","packageManager":"pnpm@12.29.0"}');
+    await put("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    const plan = (await plans()).plans[0]!;
+    expect(plan).toMatchObject({ ecosystem: "pnpm", pinned: true, lockfile: "pnpm-lock.yaml", data: ["pnpm-store", "pnpm-cache", "corepack"] });
+    expect(shape(plan.prefetch)).toEqual([["bash", "-e", "-o", "pipefail", "-c", PNPM_PREFETCH_SCRIPT]]);
+    expect(shape(plan.install)).toEqual([["bash", "-e", "-o", "pipefail", "-c", PNPM_INSTALL_SCRIPT]]);
+    for (const line of [PNPM_PREFETCH_SCRIPT, PNPM_INSTALL_SCRIPT]) {
+      expect(line).toContain("corepack pnpm ");
+      expect(line).not.toMatch(/(?:^|[;&|]\s*)pnpm /u);
+      expect(line).toContain('COREPACK_HOME="$c/corepack"');
+      expect(line).toContain("COREPACK_ENABLE_AUTO_PIN=0");
+      expect(line).toContain('--store-dir "$c/pnpm-store" --cache-dir "$c/pnpm-cache"');
+    }
+    // The offline line: no registry, no corepack download.
+    expect(PNPM_INSTALL_SCRIPT).toContain("COREPACK_ENABLE_NETWORK=0");
+    expect(PNPM_INSTALL_SCRIPT).toContain("corepack pnpm install --offline --frozen-lockfile");
+    expect(PNPM_PREFETCH_SCRIPT).toContain("corepack pnpm fetch ");
+    expect(PNPM_PREFETCH_SCRIPT).not.toContain("COREPACK_ENABLE_NETWORK=0");
+  });
+
+  /** A folder of stand-in programs, each recording its arguments and the corepack and pnpm variables it was started with. */
+  async function standIns(): Promise<{ bin: string; log: string; cache: string }> {
+    const bin = join(base, "bin");
+    const cache = join(base, "ws", ".agentx-cache");
+    await mkdir(bin, { recursive: true });
+    await mkdir(join(cache, "uv-cache"), { recursive: true });
+    const log = join(base, "calls.log");
+    const corepack = `#!/bin/sh\nprintf 'corepack %s | COREPACK_HOME=%s NETWORK=%s AUTO_PIN=%s\\n' "$*" "$COREPACK_HOME" "\${COREPACK_ENABLE_NETWORK-unset}" "\${COREPACK_ENABLE_AUTO_PIN-unset}" >> "${log}"\n`
+      // What the real pnpm leaves: the store, and a `projects` entry that is an absolute link to the checkout.
+      + `case "$*" in *fetch*) mkdir -p "$COREPACK_HOME" "${cache}/pnpm-store/v11/projects" "${cache}/pnpm-cache" "${cache}/pnpm-store/v11/files" && ln -s "$PWD" "${cache}/pnpm-store/v11/projects/abc" && : > "${cache}/pnpm-store/v11/files/pkg";; esac\n`;
+    await writeFile(join(bin, "corepack"), corepack);
+    await chmod(join(bin, "corepack"), 0o755);
+    return { bin, log, cache };
+  }
+  const bash = (line: string, env: Record<string, string>) => run("bash", ["-e", "-o", "pipefail", "-c", line], { env, cwd: checkout });
+
+  it("the prefetch line fetches with the pinned pnpm in the entry's folders and removes the store's absolute project link; the offline line runs with the corepack network off", async () => {
+    const { bin, log, cache } = await standIns();
+    const env = { PATH: `${bin}:/usr/bin:/bin`, UV_CACHE_DIR: join(cache, "uv-cache") };
+    await bash(PNPM_PREFETCH_SCRIPT, env);
+    await bash(PNPM_INSTALL_SCRIPT, env);
+    const calls = (await readFile(log, "utf8")).trim().split("\n");
+    expect(calls).toEqual([
+      `corepack pnpm fetch --store-dir ${cache}/pnpm-store --cache-dir ${cache}/pnpm-cache | COREPACK_HOME=${cache}/corepack NETWORK=unset AUTO_PIN=0`,
+      `corepack pnpm install --offline --frozen-lockfile --store-dir ${cache}/pnpm-store --cache-dir ${cache}/pnpm-cache | COREPACK_HOME=${cache}/corepack NETWORK=0 AUTO_PIN=0`,
+    ]);
+    // The link the entry's own check would refuse (it points outside the data) is gone; the store's files stay.
+    await expect(lstat(join(cache, "pnpm-store", "v11", "projects"))).rejects.toThrow();
+    expect((await stat(join(cache, "pnpm-store", "v11", "files", "pkg"))).isFile()).toBe(true);
+  });
+
+  it("an entry whose pnpm store, metadata cache and corepack folder were left by the prefetch is kept and placed whole", async () => {
+    await put("package.json", '{"name":"x","packageManager":"pnpm@12.29.0"}');
+    await put("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    const plan = (await plans()).plans[0]!;
+    const data = { "pnpm-store/v11/files/ab/cd": "pkg", "pnpm-cache/v12/metadata-full/registry/ms.jsonl": "{}", "corepack/v1/pnpm/12.29.0/bin/pnpm.cjs": "//", "corepack/lastKnownGood.json": "{}" };
+    expect(await ensureDependencies(store, plan, prefetch(data), options())).toEqual({ ok: true, hit: false });
+    const round = join(base, "round");
+    await placeDependencies(store, plan, round);
+    for (const path of Object.keys(data)) expect(await readFile(join(round, ".agentx-cache", path), "utf8")).toBe(data[path as keyof typeof data]);
+  });
+});
+
+// 14 Dec (issue 1, X5): uv's own cache holds relative symbolic links, and every uv, Poetry and pyproject entry has them.
+describe("symbolic links in a stored entry", () => {
+  /** A prefetch leaving uv's cache as uv makes it: `archive-v0/<id>` holds the unpacked wheel, and the wheel's entry is a relative link to it. */
+  const uvCache = (links: Record<string, string>): PrefetchRun => ({ async run() {
+    const root = await mkdtemp(join(base, "prefetch-"));
+    await put(".agentx-cache/uv-cache/archive-v0/abc123/pytest/__init__.py", "x", root);
+    await put(".agentx-cache/poetry-frozen/requirements.txt", "pytest==9.2.0\n", root);
+    for (const [path, target] of Object.entries(links)) {
+      await mkdir(join(root, ".agentx-cache", "uv-cache", path, ".."), { recursive: true });
+      await symlink(target, join(root, ".agentx-cache", "uv-cache", path));
+    }
+    return { ok: true, root, cleanup: async () => { await rm(root, { recursive: true, force: true }); } };
+  } });
+  async function poetryPlan() {
+    await put("pyproject.toml", "[tool.poetry]\nname = 'x'\n");
+    await put("poetry.lock", "# lock\n");
+    return (await plans()).plans[0]!;
+  }
+
+  it("uv's relative links into its own cache are kept, copied as links and still resolve in the round's copy", async () => {
+    const plan = await poetryPlan();
+    const link = "wheels-v7/pypi/pytest/9.2.0-py3-none-any";
+    expect(await ensureDependencies(store, plan, uvCache({ [link]: "../../../archive-v0/abc123" }), options())).toEqual({ ok: true, hit: false });
+    const round = join(base, "round");
+    await placeDependencies(store, plan, round);
+    const placed = join(round, ".agentx-cache", "uv-cache", link);
+    expect(await readlink(placed)).toBe("../../../archive-v0/abc123");
+    expect(await readFile(join(placed, "pytest", "__init__.py"), "utf8")).toBe("x");
+  });
+
+  it.each([
+    ["an absolute link", "/etc/passwd"],
+    ["a relative link out of the data folder", "../../../../../../../../etc/passwd"],
+    ["a relative link to a sibling data folder", "../../../../poetry-frozen"],
+  ])("%s is still refused", async (_name, target) => {
+    const plan = await poetryPlan();
+    const refused = await ensureDependencies(store, plan, uvCache({ "wheels-v7/pypi/pytest/9.2.0-py3-none-any": target }), options());
+    expect(refused).toMatchObject({ ok: false });
+    expect((refused as { reason: string }).reason).toContain("holds a symbolic link");
+    expect(await storedDependencies(store, plan)).toBeUndefined();
+  });
+
+  it("a chain of links that leaves the folder is refused even when each step looks inside", async () => {
+    const plan = await poetryPlan();
+    // `a/up` stays inside the folder by its text, but `a/escape` goes through it: `up` is a link to `..`, so `a/up/../..` would reach the entry's parent.
+    const refused = await ensureDependencies(store, plan, uvCache({ "a/up": "..", "b/escape": "../a/up/../../../.." }), options());
+    expect(refused).toMatchObject({ ok: false });
+    expect((refused as { reason: string }).reason).toContain("holds a symbolic link");
   });
 });
