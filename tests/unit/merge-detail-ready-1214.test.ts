@@ -253,7 +253,9 @@ describe("the flag comes only from the table's own detail rows (#2195's classifi
     const weakened = { result: "checked_not_proven", reason: "test_weakened_existing", kind: "test", provenBy: [], words: "Not proven: the change weakened an existing test", simulatedSignIn: false } as unknown as NonNullable<ProofRow["ruleVerdict"]>;
     expect(flagOf(row({ ruleVerdict: weakened }))).toBeUndefined();
     expect(flagOf(row({ result: "failed", evidence: [{ kind: "check", label: "unit", state: "failed" }] }))).toBeUndefined();
-    expect(flagOf(row({ implementationDetail: undefined }))).toBeUndefined();
+    const unflagged: ProofRow = { ...row({}) };
+    delete unflagged.implementationDetail;
+    expect(flagOf(unflagged)).toBeUndefined();
   });
 
   // Kills: a classifier wider than #2195's: behaviour that names a file, serves a route or maps inputs to outputs is never a detail, so it never becomes Ready by failing.
