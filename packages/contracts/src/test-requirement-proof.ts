@@ -47,6 +47,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_passes_without_change",
   "test_needed_new_code",
   "test_keep_not_shown",
+  "test_keep_needed_new_code",
   "test_old_run_unclear",
   "test_old_code_does_not_build",
   "test_weakened_existing",
@@ -73,6 +74,8 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_passes_without_change: "Not proven: the test also passes without the change",
   test_needed_new_code: "Not proven: on the unchanged code the test could not load, so it did not show the requirement failing",
   test_keep_not_shown: "Not proven: the behaviour should stay the same, but the test did not pass on the unchanged code, so it does not show it unchanged",
+  // E2E 1215: a requirement worded as one to keep whose test needed the new code to load or run on the unchanged code: the test says nothing about the old behaviour, so staying the same is not shown. Held like test_keep_not_shown.
+  test_keep_needed_new_code: "Not proven: the behaviour should stay the same, but the test needed the new code, so staying the same is not shown",
   test_old_run_unclear: "Couldn't check: the run on the unchanged code gave no clear answer",
   test_old_code_does_not_build: "Couldn't check: the project's own tests do not build or pass on the unchanged code here, so its failure says nothing about the change",
   test_weakened_existing: "Not proven: the change weakened an existing test",
@@ -128,7 +131,13 @@ const KEEP_BEHAVIOUR_TEXT = /\b(?:unchanged|unaltered|identical|preserv\w*|as be
  */
 const ASKS_FOR_NEW_TEXT = /\b(?:adds?|added|adding|new|newly|now|also|additionally|introduc\w*|instead|no longer|fix(?:es|ed)?)\b/iu;
 export const asksForNewBehaviour = (text: string): boolean => ASKS_FOR_NEW_TEXT.test(text);
-export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(text) && !asksForNewBehaviour(text);
+/**
+ * "Unchanged" that describes OUTPUT or data, not behaviour to keep (E2E 1215, cell X3: "A text of at most max_chars characters comes back unchanged", "Unit tests cover unchanged, truncated ... cases"): a function that returns its input as it is,
+ * or a test case where the input is not altered. These shapes are taken out of the text before the keep words are looked for; "behaviour is unchanged", "existing X is unchanged", "stays the same", "keeps working as before" and the rest
+ * still read as keep. Only these narrow shapes are released, so a requirement to keep never reads as new by this.
+ */
+const OUTPUT_UNCHANGED_TEXT = /\b(?:comes?\s+back|(?:is|are)\s+(?:returned|given\s+back|passed\s+back)|returns?|returned|gives?\s+back|pass(?:es)?\s+through)\b[^.\n;,]{0,40}?\bunchanged\b|\bunchanged\s+(?:inputs?|texts?|strings?|values?|data)\b|\bcover\w*\s+(?:the\s+)?unchanged\b[^.\n]{0,80}?\bcases?\b/giu;
+export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(text.replace(OUTPUT_UNCHANGED_TEXT, " ")) && !asksForNewBehaviour(text);
 
 /** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
 const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;
@@ -408,7 +417,7 @@ function backedChecksOf(claimId: string, input: TestRequirementInput): string[] 
 }
 
 /** How one TESTPROOF item reads, weakest last (a measurement against the claim is weaker than no answer): the one reading of what the test did on the original code (T2). */
-const ITEM_ORDER = ["strong", "unclear", "old_code_does_not_build", "needed_new_code", "keep_not_shown", "passes_without_change"] as const;
+const ITEM_ORDER = ["strong", "unclear", "old_code_does_not_build", "needed_new_code", "keep_needed_new_code", "keep_not_shown", "passes_without_change"] as const;
 type ItemReading = (typeof ITEM_ORDER)[number];
 function itemReading(item: TestRequirementItem): ItemReading {
   if (item.verdict === "proves_change") return "strong";
@@ -419,6 +428,7 @@ function itemReading(item: TestRequirementItem): ItemReading {
 }
 const ITEM_VERDICT: Readonly<Record<Exclude<ItemReading, "strong">, Verdict>> = {
   needed_new_code: { result: "checked_not_proven", reason: "test_needed_new_code" },
+  keep_needed_new_code: { result: "checked_not_proven", reason: "test_keep_needed_new_code" },
   keep_not_shown: { result: "checked_not_proven", reason: "test_keep_not_shown" },
   unclear: { result: "could_not_check", reason: "test_old_run_unclear" },
   old_code_does_not_build: { result: "could_not_check", reason: "test_old_code_does_not_build" },
@@ -458,9 +468,10 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
 function keepReading(item: TestRequirementItem): ItemReading {
   if (item.verdict === "does_not_prove") return item.reason === "passed_on_old" ? "strong" : "unclear";
   // E2E 1215 (X3): a test that failed on the old code ONLY because the function, route or module it tests is new in this change never ran the behaviour there, so it never says the behaviour changed: it needed the new code (still
-  // not proven). An assertion that failed there, or an existing test that needed the change to load (X1), still reads "not shown unchanged".
-  if (item.verdict === "proves_change" && item.reason === "new_code_missing_on_old") return "needed_new_code";
-  return item.verdict === "proves_change" ? "keep_not_shown" : itemReading(item);
+  // not proven, and its own reason, `test_keep_needed_new_code`, so a keep row it holds is never let go as a detail). An assertion that failed there, or an existing test that needed the change to load (X1), still reads "not shown unchanged".
+  if (item.verdict === "proves_change" && item.reason === "new_code_missing_on_old") return "keep_needed_new_code";
+  const reading = item.verdict === "proves_change" ? "keep_not_shown" : itemReading(item);
+  return reading === "needed_new_code" ? "keep_needed_new_code" : reading;
 }
 
 /**

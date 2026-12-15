@@ -56,7 +56,7 @@ const W4_ITEMS = [
   { checkId: "readiness:2", label: "existing order tests", granularity: "check", verdict: "does_not_prove", reason: "passed_on_old" },
 ] as TestProof["items"];
 
-// X3 (fx-rust-small#4): a new truncate helper; claim 1 happens to use the word "unchanged" (the text comes back as it is), claim 4 too.
+// X3 (fx-rust-small#4): a new truncate helper; claim 1 uses the word "unchanged" for the OUTPUT (the text comes back as it is; follow-up 1215b releases that shape), claim 4 too.
 const X3 = {
   claims: [
     claim("1", "A text of at most max_chars characters comes back unchanged, including when its length equals max_chars.", [claim("1.1", "Length is counted in characters, so accented text is not cut early.")]),
@@ -111,11 +111,11 @@ describe("E2E 1215: a 'pass' prediction measured failing is no keep reading for 
   });
 
   // ADVERSARIAL (false Proven): a requirement whose own words say behaviour stays, and a Not changing entry, are never released by the measurement.
-  it("X3: requirements without keep words are released; one whose words say 'unchanged' (and its part) keep the keep reading, and so does a Not changing entry", () => {
-    for (const id of ["2", "2.1", "3", "3.1"]) expect(keeps(X3, X3_ITEMS, X3_RECORDED, id), id).toBe(false);
-    expect(keeps(X3, X3_ITEMS, X3_RECORDED, "1")).toBe(true);
-    expect(keeps(X3, X3_ITEMS, X3_RECORDED, "1.1")).toBe(true);
+  it("X3: requirements without keep words are released (so is 'comes back unchanged', follow-up 1215b); one whose words say behaviour is unchanged keeps the keep reading, and so does a Not changing entry", () => {
+    for (const id of ["1", "1.1", "2", "2.1", "3", "3.1"]) expect(keeps(X3, X3_ITEMS, X3_RECORDED, id), id).toBe(false);
     expect(keeps(X3, X3_ITEMS, X3_RECORDED, "nc1")).toBe(true);
+    const unchanged = { ...X3, claims: [claim("1", "The behaviour of word_count is unchanged."), claim("2", "A longer text is cut to max_chars characters ending in three dots.")] } as unknown as PlanDocument;
+    expect(keeps(unchanged, X3_ITEMS, X3_RECORDED, "1")).toBe(true);
     const refactor = { ...W4, claims: [claim("1", "Pricing an order returns exactly the same amounts as before for every input.")] } as unknown as PlanDocument;
     expect(keeps(refactor, W4_ITEMS, W4_RECORDED, "1")).toBe(true);
   });
@@ -151,10 +151,11 @@ describe("E2E 1215: the rows the card read", () => {
     for (const id of ["1", "1.1", "1.2", "2"]) expect(rows.get(id)?.reason, id).not.toBe("test_keep_not_shown");
   });
 
-  it("X3: a keep-worded row whose test only failed because the code it tests is new reads 'needed the new code', never 'should stay the same'", () => {
+  it("X3: every row of the new helper goes to the review, 'comes back unchanged' included; a keep-worded row whose test only failed because the code it tests is new reads 'needed the new code', never 'should stay the same'", () => {
     const rows = ruleRows(X3, X3_ITEMS, X3_RECORDED);
-    for (const id of ["2", "2.1", "3", "3.1"]) expect(rows.get(id), id).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
-    for (const id of ["1", "1.1"]) expect(rows.get(id), id).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+    for (const id of ["1", "1.1", "2", "2.1", "3", "3.1"]) expect(rows.get(id), id).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+    const unchanged = { ...X3, claims: [claim("1", "The behaviour of word_count is unchanged."), ...X3.claims.slice(1)] } as unknown as PlanDocument;
+    expect(ruleRows(unchanged, X3_ITEMS, X3_RECORDED).get("1")).toMatchObject({ result: "checked_not_proven", reason: "test_keep_needed_new_code" });
   });
 });
 
@@ -169,7 +170,7 @@ const keepVerdict = (items: TestRequirementItem[]) => testRequirementProofOf({
 
 describe("E2E 1215: a requirement to keep, with a test of code the change adds", () => {
   it("a test that failed on the old code only because the code it tests is new never reads as behaviour changed, and is never Proven", () => {
-    expect(keepVerdict([item("proves_change", "new_code_missing_on_old")])).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+    expect(keepVerdict([item("proves_change", "new_code_missing_on_old")])).toMatchObject({ result: "checked_not_proven", reason: "test_keep_needed_new_code" });
   });
   // ADVERSARIAL (false Proven): N4 is unchanged for an assertion that failed, a test that needed the change to load, and a test that failed by the runner's report.
   it("an assertion that failed on the old code, or an existing test that needed the change to load, still reads not shown unchanged", () => {

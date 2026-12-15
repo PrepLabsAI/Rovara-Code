@@ -104,7 +104,7 @@ describe("T2: what TESTPROOF measured on the original code", () => {
     // N4 (PROVEN-RATE-ANALYSIS-1214, owner-approved): a test that failed on the original code shows the behaviour was different there, never that it stayed the same.
     it("a test that failed on the original code does not show behaviour unchanged; a test that could not load there does not prove it", () => {
       expect(only({ ...keep, proofItems: [PROVES] })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
-      expect(only({ ...keep, proofItems: [item("could_not_run_on_old", "load_failure_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+      expect(only({ ...keep, proofItems: [item("could_not_run_on_old", "load_failure_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_needed_new_code" });
     });
 
     it("a requirement the plan did not mark to keep: passing before is still no proof of the change", () => {

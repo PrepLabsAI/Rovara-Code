@@ -923,17 +923,29 @@ const argWordsOf = (args: readonly string[]): string[] => args.flatMap((arg) => 
 /** A test file named by a check's own arguments (a path, or `path::name`): such a check runs a test of the code, not the project's whole suite. */
 const namesTestFile = (check: { command: { args: readonly string[] } }): boolean => argWordsOf(check.command.args).some((arg) => isTestPath(arg.replace(/::.*$/u, "").replace(/:\d+$/u, "")));
 /** An argument that runs only PART of a suite: a name or path filter, a marker, only the changed or last-failed tests, a shard (`-k`, `-t`, `--filter`, `--grep`, `-run`, `--testPathPattern`, `--onlyChanged`, `--shard`...). */
-const FILTER_ARG = /^(?:-k|-t|-g|-run|--filter|--grep|--fgrep|--testNamePattern|--testPathPattern|--testPathPatterns|--testMatch|--findRelatedTests|--onlyChanged|--changed|--related|--only|--spec|--project|--tests|--test|--lf|--last-failed|--sw|--stepwise|--shard|--selectProjects|--deselect|--ignore|--ignore-glob|--testPathIgnorePatterns|--exclude|--skip)(?:=|$)/u;
-/** A check that runs only part of a suite: a filter argument, or pytest's `-m <marker>` (after `pytest`, so `python -m pytest` is not one). */
-const runsPartOfSuite = (check: { command: { args: readonly string[] } }): boolean => {
-  const words = argWordsOf(check.command.args);
-  return words.some((word, index) => FILTER_ARG.test(word) || (word === "-m" && words.slice(0, index).some((before) => /(?:^|\/)pytest$/u.test(before))));
+const FILTER_ARG = /^(?:-k|-t|-g|-run|--filter|--grep|--fgrep|--testNamePattern|--test-name-pattern|--testPathPattern|--testPathPatterns|--testMatch|--findRelatedTests|--onlyChanged|--changed|--related|--only|--spec|--project|--tests|--lf|--last-failed|--sw|--stepwise|--shard|--selectProjects|--deselect|--ignore|--ignore-glob|--testPathIgnorePatterns|--exclude|--skip)(?:=|$)/u;
+/** The arguments of `cargo test` / libtest that take a value after them (`-- --test-threads 4`): that value is not a test name. */
+const LIBTEST_VALUE_FLAG = /^--(?:test-threads|format|color|logfile|report-time|ensure-time|shuffle-seed)$/u;
+/** `cargo test -- <name>` (E2E 1215 X3: `cargo test --lib -- tests::truncate_`): after the bare `--`, a word that is not a flag is a libtest name filter and runs only the tests whose name has it. Also cargo's own `--test <target>` (one integration test), which is not node's plain `--test` (run the test runner). */
+const cargoFilters = (words: readonly string[]): boolean => {
+  const cargoAt = words.findIndex((word) => /(?:^|\/)cargo$/u.test(word));
+  if (cargoAt < 0) return false;
+  const rest = words.slice(cargoAt + 1);
+  if (rest.some((word) => word === "--test" || word.startsWith("--test="))) return true;
+  const dashes = rest.indexOf("--");
+  if (dashes < 0 || !rest.slice(0, dashes).includes("test")) return false;
+  return rest.slice(dashes + 1).some((word, index, after) => !word.startsWith("-") && !LIBTEST_VALUE_FLAG.test(after[index - 1] ?? ""));
+};
+/** A check that runs only part of a suite: a filter argument, `cargo test -- <name>`, or pytest's `-m <marker>` (after `pytest`, so `python -m pytest` is not one). Node's plain `--test` is the test runner, not a filter. */
+const runsPartOfSuite = (check: { command: { executable?: string | undefined; args: readonly string[] } }): boolean => {
+  const words = [...(check.command.executable === undefined ? [] : [check.command.executable]), ...argWordsOf(check.command.args)];
+  return cargoFilters(words) || words.some((word, index) => FILTER_ARG.test(word) || (word === "-m" && words.slice(0, index).some((before) => /(?:^|\/)pytest$/u.test(before))));
 };
 /**
  * The plan's runs of the project's WHOLE test suite: the project's own verified checks (`alsoRun`, set by Rovara from Get ready, never by the planner) that run tests, name no test file and filter nothing. A check the plan PROPOSED is never one,
  * whatever its command or kind (a planner could propose `true` with kind `test`).
  */
-const wholeSuiteRunsOf = (plan: PlanDocument): ReadonlySet<string> => new Set((plan.checks?.alsoRun ?? []).filter((check) => isTestSuiteRun(check) && !namesTestFile(check) && !runsPartOfSuite(check)).map((check) => check.id));
+export const wholeSuiteRunsOf = (plan: PlanDocument): ReadonlySet<string> => new Set((plan.checks?.alsoRun ?? []).filter((check) => isTestSuiteRun(check) && !namesTestFile(check) && !runsPartOfSuite(check)).map((check) => check.id));
 /**
  * A file that sets up how a test suite runs: its scripts, its runner's config, its collection hooks. A change that edits one in the suite's folder (or above it, or below it) may have changed what the project's suite command runs (a `test`
  * script turned into `exit 0` or into one test file), so the run no longer shows the project's whole suite.
