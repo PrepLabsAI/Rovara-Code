@@ -53,7 +53,7 @@ export const COMPILED_MISSING_NAME_PATTERNS: readonly RegExp[] = [
   /\berror CS(?:0117|1061): '[^']+' does not contain a definition for '([A-Za-z_]\w*)'/gu,
   /\berror\[E0425\]: cannot find (?:function|value|macro) `([A-Za-z_]\w*)`/gu,
   /\berror\[E0599\]: no (?:method|function or associated item|associated item|variant or associated item) named `([A-Za-z_]\w*)` found/gu,
-  /\berror\[E0432\]: unresolved import `(?:[A-Za-z_]\w*::)*([A-Za-z_]\w*)`/gu,
+  /\berror\[E0432\]: unresolved import `(?:[A-Za-z_]\w*::)+([A-Za-z_]\w*)`/gu,
   /\.swift:\d+:\d+: error: cannot find '([A-Za-z_]\w*)' in scope/gu,
   /\.swift:\d+:\d+: error: (?:value of type|type) '[^']+' has no member '([A-Za-z_]\w*)'/gu,
   /\.scala:\d+(?::\d+)?: (?:error: )?not found: (?:value|type|object) ([A-Za-z_]\w*)/gu,

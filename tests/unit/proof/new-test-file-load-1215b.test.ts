@@ -68,6 +68,17 @@ describe("E2E 1215b: B's output names only the new function", () => {
     expect(namesOnlyNewCode(`${X3_B}\nerror[E0308]: mismatched types\n --> tests/truncate.rs:5:5`, X3_ADDED)).toBe(false);
     expect(failureVerdict(X3_B.replaceAll("truncate", "ghost"), X3_ADDED).reason).toBe("load_failure_on_old");
   });
+
+  // ADVERSARIAL (review): rustc names a missing CRATE by itself (`unresolved import \`rand\``: the first segment it cannot resolve). A dependency is never code the change wrote, even when the change's own code uses it (its name is
+  // then an added word that the old code never had), so a one-segment unresolved import is never a missing name.
+  it("a Rust unresolved import of a crate (one segment: a dependency the change added and its code uses) proves nothing", () => {
+    const added = addedCodeOf(diff("src/lib.rs", ["use rand::Rng;", "pub fn roll() -> u8 { rand::thread_rng().gen() }"]));
+    const out = ["   Compiling fx-rust-small v0.1.0 (/w/repo/fx-rust-small)", "error[E0432]: unresolved import `rand`", " --> tests/roll.rs:1:5", "  |", "1 | use rand::Rng;", "  |     ^^^^ use of unresolved module or unlinked crate `rand`"].join("\n");
+    expect(namesOnlyNewCode(out, added)).toBe(false);
+    expect(failureVerdict(out, added).reason).not.toBe("new_code_missing_on_old");
+    // Beside the new function's own unresolved import: still nothing.
+    expect(namesOnlyNewCode(`${out}\nerror[E0432]: unresolved import \`fx_rust_small::roll\``, added)).toBe(false);
+  });
 });
 
 // ---- the rule: the control said nothing because the check names the new test file
@@ -122,6 +133,8 @@ describe("E2E 1215b: per test, a control that ran nothing keeps B's reading of m
     expect(decideTest(facts(failed(X5_B_REPORT, newCode), X5_TESTS, { control: C_RAN_NOTHING, sourceChanged: false }), X5_TESTS[0]!).verdict).not.toBe("proves_change");
     // A cut report (the new test may be past the cut) is not a load failure either.
     expect(decideTest(facts(failed({ ...X5_B_REPORT, complete: false }, newCode), X5_TESTS, { control: C_RAN_NOTHING }), X5_TESTS[0]!).reason).toBe("test_missing_on_old");
+    // A build or dependency file changed and C said nothing: BH never ran, so the change's build file is not told apart from its code (the build-file guard): no credit.
+    expect(decideTest(facts(failed(X5_B_REPORT, newCode), X5_TESTS, { control: C_RAN_NOTHING, buildChanged: true }), X5_TESTS[0]!).reason).toBe("test_missing_on_old");
     // With a control that passed, today's reading stands (needs the change to load).
     expect(decideTest(facts(failed(X5_B_REPORT, newCode), X5_TESTS, { control: C_PASSED }), X5_TESTS[0]!).reason).toBe("needs_change_to_load");
   });
