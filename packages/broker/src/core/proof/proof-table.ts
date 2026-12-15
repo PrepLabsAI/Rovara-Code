@@ -850,8 +850,14 @@ const NEEDED_NEW_CODE_REASONS: ReadonlySet<TestProof["items"][number]["reason"]>
  * A requirement the plan marks to KEEP (the plan card's "Passes today, must keep passing", `PlanBaseExpectation` keeps_passing): every check that proves it is predicted `pass` on the unchanged code and none `fail`. For it a test that passes
  * before and after is the proof that behaviour is unchanged (beta 1212: a refactor's characterization test read "the test also passes without the change" on every row).
  */
-export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>): boolean {
-  return keepReadingOf(plan, checkProves, claimId, passedOnOld).keeps;
+export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>, failedOnOld?: ReadonlySet<string>): boolean {
+  return keepReadingOf(plan, checkProves, claimId, passedOnOld, failedOnOld).keeps;
+}
+
+/** The recorded checks the test proof measured FAILING on the unchanged code with none of their tests passing there (`keepReadingOf` `failedOnOld`): a check read per test with one test that passed there is not one. */
+export function failedOnOldChecksOf(items: TestProof["items"], recorded: readonly string[] | undefined): Set<string> {
+  const passed = checksWith(items, recorded, "does_not_prove", new Set(["passed_on_old"]));
+  return new Set([...checksWith(items, recorded, "proves_change")].filter((checkId) => !passed.has(checkId)));
 }
 
 /**
@@ -859,14 +865,20 @@ export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<
  * MEASURED every such check passing there (`passedOnOld`: the checks the proof says passed on the unchanged code). The measurement is the fact; the prediction was a planning error (a characterization test of a refactor passes before and after), so the
  * requirement is read as one to keep, and still needs the rung-1 review. A check that failed there, a requirement that asks for something new, or no measurement at all never reads this way: an ordinary "fail" prediction that passed on the old code
  * stays "the test also passes without the change".
+ * The other way round (beta E2E 1215, cells W1, W4, X3): the plan predicted `pass` for a check of NEW behaviour because a name filter (`node --test --test-name-pattern=slugify`, `cargo test -- tests::truncate_`) matches no test on the
+ * unchanged code, and the requirement's words never say behaviour stays ("Callers can turn text into a slug"). When the test proof MEASURED a linked check failing there with none of its tests passing (`failedOnOld`), the "passes today"
+ * prediction was wrong, so that requirement is not one to keep: it reads as any other (failed before, passes now, then the review). A requirement whose words say behaviour stays, or a Not changing entry, keeps its keep reading whatever was measured.
  */
-export function keepReadingOf(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>): { keeps: boolean; predictionWrong: boolean } {
+export function keepReadingOf(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>, failedOnOld?: ReadonlySet<string>): { keeps: boolean; predictionWrong: boolean } {
   const linked = Object.entries(checkProves).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => ({ checkId, expected: plan.checks?.expectOnBase?.[checkId] }));
   const predicted = linked.map((entry) => entry.expected);
   // A requirement that asks for something new (`asksForNewBehaviour`) is never one to keep, whatever the plan predicted (Fable 1213 A5): "passes today" alone is no keep reading. A Not changing entry always is one to keep.
   const text = flatClaims(plan.claims).find((claim) => claim.id === claimId)?.text;
   const asksNew = notChangingReference(claimId) === undefined && text !== undefined && asksForNewBehaviour(text);
-  if (predicted.includes("pass") && !predicted.includes("fail")) return { keeps: !asksNew, predictionWrong: false };
+  if (predicted.includes("pass") && !predicted.includes("fail")) {
+    const measuredFailing = failedOnOld !== undefined && linked.some((entry) => failedOnOld.has(entry.checkId)) && !keepWordsOf(plan, claimId);
+    return { keeps: !asksNew && !measuredFailing, predictionWrong: false };
+  }
   const failing = linked.filter((entry) => entry.expected === "fail");
   const wrong = passedOnOld !== undefined && failing.length > 0 && failing.every((entry) => passedOnOld.has(entry.checkId)) && keepWordsOf(plan, claimId);
   return wrong ? { keeps: true, predictionWrong: true } : { keeps: false, predictionWrong: false };
@@ -889,8 +901,8 @@ function keepWordsOf(plan: PlanDocument, claimId: string): boolean {
 }
 
 /** A requirement to keep that the rule has proven by Rovara's own reviewed test (`provenBy` test): only then does a pass before and after count as its proof. */
-const reviewedKeep = (plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, ruled: ReadonlyMap<string, RequirementProofVerdict>, claimId: string, passedOnOld: ReadonlySet<string>): boolean =>
-  keepsBehaviour(plan, checkProves, claimId, passedOnOld) && ruled.get(claimId)?.provenBy.includes("test") === true;
+const reviewedKeep = (plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, ruled: ReadonlyMap<string, RequirementProofVerdict>, claimId: string, measured: { passedOnOld: ReadonlySet<string>; failedOnOld: ReadonlySet<string> }): boolean =>
+  keepsBehaviour(plan, checkProves, claimId, measured.passedOnOld, measured.failedOnOld) && ruled.get(claimId)?.provenBy.includes("test") === true;
 
 /** The checks the test proof says prove a requirement: those that failed on the unchanged code and, for a requirement to keep, those that passed there. */
 const provingChecksOf = (failedBefore: ReadonlySet<string>, passedBefore: ReadonlySet<string>, keeps: boolean): ReadonlySet<string> => (keeps ? new Set([...failedBefore, ...passedBefore]) : failedBefore);
@@ -1092,12 +1104,13 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   const sourced = new Set(rules.testSources.map((file) => file.path));
   const checkProves = ruleCheckProves(input.plan, suiteFactsOf(input, proof));
   const passedOnOld = checksWith(proofItemsOf(proof, recorded), recorded, "does_not_prove", new Set(["passed_on_old"]));
+  const failedOnOld = failedOnOldChecksOf(proofItemsOf(proof, recorded), recorded);
   // Issue 8a: the requirements a page check of their OWN proved on Rovara's run (each verdict is for a requirement the check's `proves` names; a parent or child of it gets nothing here).
   const pageProven = pageProvenClaimIdsOf(input.pageChecks);
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld, failedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -1234,6 +1247,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const provesChange = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "proves_change");
   // For a requirement to keep, the test proof's measurement that a check also passed on the unchanged code is the proof (`keepsBehaviour`).
   const passedBefore = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "does_not_prove", new Set(["passed_on_old"]));
+  const failedBefore = failedOnOldChecksOf(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds);
   const replyStatuses = mappedReplyStatuses(proof, input);
   const checkOrder = [...new Set([...proposed.map((check) => check.id), ...Object.keys(proves)])];
   const suite = suiteFactsOf(input, proof);
@@ -1323,7 +1337,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
     const ruled = verdictFromParts(claim);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
-    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, passedBefore));
+    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, { passedOnOld: passedBefore, failedOnOld: failedBefore }));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     // A requirement that asks for a process (run and report the suite) or says only that the tests pass: a test of the code, or any check the plan proposed, is no evidence of it; only the project's runs of the whole suite are (the run

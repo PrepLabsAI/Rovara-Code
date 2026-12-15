@@ -457,6 +457,9 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
  */
 function keepReading(item: TestRequirementItem): ItemReading {
   if (item.verdict === "does_not_prove") return item.reason === "passed_on_old" ? "strong" : "unclear";
+  // E2E 1215 (X3): a test that failed on the old code ONLY because the function, route or module it tests is new in this change never ran the behaviour there, so it never says the behaviour changed: it needed the new code (still
+  // not proven). An assertion that failed there, or an existing test that needed the change to load (X1), still reads "not shown unchanged".
+  if (item.verdict === "proves_change" && item.reason === "new_code_missing_on_old") return "needed_new_code";
   return item.verdict === "proves_change" ? "keep_not_shown" : itemReading(item);
 }
 
