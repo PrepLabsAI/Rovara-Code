@@ -1,5 +1,6 @@
 // Lane L4-C B1: the verdict object of a pull request (packages/contracts/src/pr-verdict.ts). Trust-critical: it decides which facts may never be left inside a fold. One table row per exception of design 2.3, and one test (with a
 // named mutant it kills, listed in the comment above it) per rule V1 to V9 of the module.
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { describe, expect, it } from "vitest";
 import { rovaraCheckOf } from "../../packages/contracts/src/rovara-check.js";
 import { PR_EXCEPTION_KINDS, prVerdictForCheck, prVerdictMarkdown, prVerdictOf, VERDICT_RESULT_WORDS, type PrExceptionKind, type PrVerdict, type PrVerdictInput, type VerdictCheckRow } from "../../packages/contracts/src/pr-verdict.js";
@@ -422,7 +423,7 @@ describe("review findings", () => {
 });
 
 describe("one set of words for the description and the Check (design rule 2.1.7)", () => {
-  const RECEIVED = { proof: { kind: "proceed" as const, provenCount: 1 }, ci: "passing" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const, firstSeenAtMs: 0, nowMs: 60_000 };
+  const RECEIVED = { proof: PROVEN_6_OF_6, ci: "passing" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const, firstSeenAtMs: 0, nowMs: 60_000 };
   // Mutant K1: the Check's lines are written apart from the description's and drift (here: the list is left out of the Check).
   it("the Check is given the very lines the description prints, and takes them", () => {
     const v = verdict({ weakening: { weaker: ["Snapshot files changed: a.snap"], flags: [], notCompared: [] }, mergeOrder: ["Merge the app first."] });
@@ -433,7 +434,9 @@ describe("one set of words for the description and the Check (design rule 2.1.7)
     expect(forCheck.heading).toBe(v.heading);
     const check = rovaraCheckOf({ ...RECEIVED, verdict: forCheck });
     expect(check.conclusion).toBe("success");
-    expect(check.title).toBe(v.heading);
+    // Owner 2026-12-14: the title is the proof's own sentence; the verdict's heading is the first bold line of the text.
+    expect(check.title).toBe("Proven 6 of 6 by Rovara's checks");
+    expect(check.text).toContain(`**${v.heading}**`);
     expect(check.text).toContain("**Tests may be weaker.**");
   });
   it("a verdict that failed is in the Check's text but never its title; and a long list is bounded by the Check's own limits", () => {
