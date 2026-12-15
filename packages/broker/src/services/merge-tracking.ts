@@ -183,11 +183,17 @@ interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; reche
  * once and then not again for 30 to 75 minutes). Such a row keeps its count for its wait and for "read alone" (`sweepBatchSize`), but is ordered as a healthy row.
  */
 const penaltyOf = (row: DueRow): number => (row.lastFailure === "pass_allowance" || spentRetry(row) ? 0 : row.attempts);
-/** The failures that only say the row's own share of a pass (its time, or its requests) was used up: the same classes `ROW_SPENT` names in the merge core. */
-const SPENT_FAILURES: ReadonlySet<string> = new Set(["budget_exhausted", "timeout"]);
+// A row cut off by the pass's allowance is also owed the prompt retry (`spentRetry`) for its first `SPENT_RETRIES_MAX` cut-offs: it is fresh and read in the pass after its wait, oldest due first.
 /**
- * How many failed passes in a row a row whose share was spent is still owed a prompt retry for. A row that fails this way is not at fault, so it is read again at the pass after its failure wait, first and alone (`isFresh`,
- * `sweepBatchSize`), not after every row due before it (beta 2026-12-15: three new pull requests whose first read ran out of time sat at "checking" for 25 to 47 minutes behind 60 rows that were due, three passes' reads a minute
+ * The failures that only say a share was used up, not that the pull request's read failed: the row's own share of a pass (its time, or its requests: the same classes `ROW_SPENT` names in the merge core), or the pass's
+ * own store allowance, spent inside the row's read (`pass_allowance`: the claim `claimRow` wrote before the read, left in place). The last was missing (beta 2026-12-15, E2E 15c R1): a new pull request fresh at the end
+ * of its "is there CI here" wait was cut off by the pass's allowance; the claim moved its last attempt past its recheck and its due time to a minute later, so it was neither fresh nor first of the overdue rows, and with
+ * six fresh rows a pass and three to five read it waited 19 minutes for its next read (45 rows were cut off by the pass's allowance in 40 passes that half hour).
+ */
+const SPENT_FAILURES: ReadonlySet<string> = new Set(["budget_exhausted", "timeout", "pass_allowance"]);
+/**
+ * How many failed passes in a row a row whose share was spent is still owed a prompt retry for. A row that fails this way is not at fault, so it is read again at the pass after its failure wait, first (`isFresh`), and alone when its own share ran out or the pass's
+ * allowance cut it off twice (`readsAlone`), not after every row due before it (beta 2026-12-15: three new pull requests whose first read ran out of time sat at "checking" for 25 to 47 minutes behind 60 rows that were due, three passes' reads a minute
  * for all of them). A row that keeps running out of time (its own size) is past this and goes back to the fairness order, so it cannot take a pass every wait.
  */
 export const SPENT_RETRIES_MAX = 3;
@@ -241,8 +247,10 @@ const recheckOf = (named: number | undefined, at: number, pollMs: number): numbe
  * pull requests woken by CI events), and with one fresh row read a pass under load it waited until no row was fresh at all: 22 to 25 minutes on beta.
  */
 const freshSince = (row: DueRow, at: number): number => {
-  // A row whose share was spent has been owed its retry since its failure wait ended.
-  if (row.lastAttemptAt === 0 || spentRetry(row)) return row.nextAttemptAt;
+  if (row.lastAttemptAt === 0) return row.nextAttemptAt;
+  // A row whose share was spent keeps the place in line it had when its read was cut off (it was being read, so it was at the front): never behind the rows that became fresh during its failure wait. Ordered by the end
+  // of that wait, a row cut off in every pass went behind each burst of new pull requests and the rows cut off after it, and was never read while more rows came fresh a pass than were read (beta 2026-12-15, E2E 15c R1).
+  if (spentRetry(row)) return row.lastAttemptAt;
   const woken = row.lastHintAt > row.lastAttemptAt ? row.lastHintAt : at;
   return recheckDue(row, at) ? Math.min(woken, row.recheckAt!) : woken;
 };
