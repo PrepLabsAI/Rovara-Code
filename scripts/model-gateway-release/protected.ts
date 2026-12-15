@@ -8,6 +8,8 @@ const METADATA_TYPE = "AWS::CDK::Metadata";
 export interface ImageRowRule {
   resourceType: string;
   logicalIdPattern: string;
+  /** When set ("False"), the row is an image row only with this Replacement: an image change must not replace the service. */
+  replacement?: "False";
 }
 
 /**
@@ -71,10 +73,11 @@ function validateDataRewrites(rewrites: unknown): Record<string, string[]> {
 
 function validateImageRows(rows: unknown): ImageRowRule[] {
   if (!Array.isArray(rows) || rows.length === 0) throw new Error("protected.json: imageRows must be a non-empty list");
-  for (const rule of rows as Array<{ resourceType?: unknown; logicalIdPattern?: unknown }>) {
+  for (const rule of rows as Array<{ resourceType?: unknown; logicalIdPattern?: unknown; replacement?: unknown }>) {
     if (typeof rule.resourceType !== "string" || typeof rule.logicalIdPattern !== "string") {
       throw new Error("protected.json: each image row needs resourceType and logicalIdPattern");
     }
+    if (rule.replacement !== undefined && rule.replacement !== "False") throw new Error("protected.json: an image row's replacement may only be \"False\"");
     new RegExp(rule.logicalIdPattern, "u");
   }
   return rows as ImageRowRule[];
@@ -116,9 +119,12 @@ export function isReplacement(row: ChangeRow): boolean {
   return row.replacement === "True" || row.replacement === "Conditional";
 }
 
+const imageRuleOf = (list: ProtectedList, row: ChangeRow): ImageRowRule | undefined =>
+  list.imageRows.find((rule) => rule.resourceType === row.resourceType && new RegExp(rule.logicalIdPattern, "u").test(row.logicalId));
+
 function isImageRow(list: ProtectedList, row: ChangeRow): boolean {
-  return row.action === "Modify"
-    && list.imageRows.some((rule) => rule.resourceType === row.resourceType && new RegExp(rule.logicalIdPattern, "u").test(row.logicalId));
+  const rule = imageRuleOf(list, row);
+  return row.action === "Modify" && rule !== undefined && (rule.replacement === undefined || row.replacement === rule.replacement);
 }
 
 /**
@@ -206,7 +212,10 @@ export function checkProtected(list: ProtectedList, record: Pick<ChangeSetRecord
     const where = `${record.part}/${row.logicalId} (${row.resourceType})`;
     failures.push(...checkProtectedRow(list, listed, stateful, row, where));
     if (options.imageOnly && !isImageRow(list, row) && !reevaluations.has(row.logicalId)) {
-      failures.push(`${where}: ${row.action} is not one of the image rows, but the gateway infra is unchanged (image-only change)`);
+      const rule = imageRuleOf(list, row);
+      failures.push(rule?.replacement !== undefined && row.action === "Modify"
+        ? `${where}: an image-only change may change it only with Replacement=${rule.replacement}, not ${row.replacement ?? "unknown"}`
+        : `${where}: ${row.action} is not one of the image rows, but the gateway infra is unchanged (image-only change)`);
     }
   }
   if (options.imageOnly) notes.push("gateway: image-only change, rows limited to the known image rows");

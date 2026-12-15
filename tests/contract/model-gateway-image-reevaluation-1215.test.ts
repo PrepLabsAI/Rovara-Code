@@ -137,6 +137,63 @@ describe("image-only gateway change: autoscaling re-evaluations", () => {
     expect(failuresOf(typed).join(" ")).toContain(`gateway/${TARGET} `);
   });
 
+  it("fails a Dynamic DirectModification or a ParameterReference on the read property (a template or parameter edit, not a re-evaluation)", () => {
+    const edits: Array<(c: Change[]) => void> = [
+      // CloudFormation's parameter-change shape: a Dynamic DirectModification beside a Static ParameterReference
+      (c) => { find(c, TARGET).Details.push({ Target: { Attribute: "Properties", Name: "ResourceId", RequiresRecreation: "Always" }, Evaluation: "Dynamic", ChangeSource: "DirectModification" }); },
+      (c) => { find(c, TARGET).Details = [{ Target: { Attribute: "Properties", Name: "ResourceId", RequiresRecreation: "Always" }, Evaluation: "Dynamic", ChangeSource: "DirectModification" }]; },
+      (c) => { find(c, TARGET).Details = [dynamic("ResourceId", "ParameterReference", "ImageDigest")]; },
+      (c) => { find(c, TARGET).Details.push(dynamic("MinCapacity", "ParameterReference", "ImageDigest")); },
+      (c) => { find(c, TARGET).Details[0]!.Target = { Attribute: "Tags" }; },
+    ];
+    for (const [i, edit] of edits.entries()) {
+      const changes = imageChangeSet();
+      edit(changes);
+      expect(failuresOf(changes).join(" "), `edit ${i}`).toContain(`gateway/${TARGET} `);
+    }
+  });
+
+  it("fails when the change set gives no Details at all for a re-evaluation row", () => {
+    const changes = imageChangeSet();
+    delete (find(changes, TARGET) as Partial<Change["ResourceChange"]>).Details;
+    expect(parseChangeRows(changes).find((row) => row.logicalId === TARGET)?.details).toBeUndefined();
+    expect(failuresOf(changes).join(" ")).toContain(`gateway/${TARGET} `);
+  });
+
+  it("anchors every id and cause: look-alikes fail", () => {
+    for (const cause of [`x${SERVICE}.Name`, `${SERVICE}.Name.x`, `${SERVICE}x.Name`, "Serviced69d759b.Name", `${SERVICE}.NameX`, `${SERVICE}\n.Name`]) {
+      const changes = imageChangeSet();
+      find(changes, TARGET).Details[0]!.CausingEntity = cause;
+      expect(failuresOf(changes).join(" "), cause).toContain(`gateway/${TARGET} `);
+    }
+    for (const cause of [`${TARGET}.Arn`, `x${TARGET}`, `${TARGET}x`]) {
+      const changes = imageChangeSet();
+      find(changes, CPU).Details[0]!.CausingEntity = cause;
+      expect(failuresOf(changes).join(" "), cause).toContain(`gateway/${CPU} `);
+    }
+    for (const id of [`${TARGET}0`, `x${TARGET}`, "ServiceTaskCountTargetCpuc81e254e", "ServiceTaskCountTargetCpuC81E254E1"]) {
+      const changes = imageChangeSet();
+      changes.push(change(id, "AWS::ApplicationAutoScaling::ScalingPolicy", "Conditional", [dynamic("ScalingTargetId", "ResourceReference", TARGET)]));
+      expect(failuresOf(changes).join(" "), id).toContain(`gateway/${id} `);
+    }
+  });
+
+  it("fails a replaced service in any image-only change, with or without autoscaling rows", () => {
+    for (const replacement of ["True", "Conditional"]) {
+      const changes = imageChangeSet().filter((c) => !c.ResourceChange.LogicalResourceId.startsWith("ServiceTaskCountTarget"));
+      find(changes, SERVICE).Replacement = replacement;
+      expect(failuresOf(changes).join(" "), replacement).toContain(`gateway/${SERVICE} (AWS::ECS::Service): an image-only change may change it only with Replacement=False, not ${replacement}`);
+    }
+    // the task definitions keep their normal Replacement True (a new revision)
+    expect(failuresOf(imageChangeSet())).toEqual([]);
+  });
+
+  it("refuses a protected.json image row whose replacement is anything but False", () => {
+    const raw = JSON.parse(readFileSync(PROTECTED_PATH, "utf8")) as { imageRows: Array<Record<string, unknown>> };
+    raw.imageRows[0]!.replacement = "Conditional";
+    expect(() => parseProtected(JSON.stringify(raw))).toThrow(/replacement may only be "False"/u);
+  });
+
   it("changes nothing outside image-only mode: the general rules still judge these rows", () => {
     expect(checkProtected(list, record(imageChangeSet()), { imageOnly: false }).failures).toEqual([]);
     const changes = imageChangeSet();
