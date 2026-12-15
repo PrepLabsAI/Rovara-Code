@@ -227,6 +227,40 @@ describe("the reply goes by what the task waits for", () => {
     });
   });
 
+  describe("E2E-1215c: a typed decision word while NO plan waits is never silent for the task's owner", () => {
+    it.each(["approve", "reject"])("%j on a task that is working (or waits for a machine) is told no plan waits, with the page; nothing is saved and the task does not move", async (text) => {
+      for (const mention of [false, true]) {
+        const t = await world({ state: "running" });
+        const before = await t.workflow();
+        const answer = await addChatThreadInput({ ...t.threadDeps, origin: () => "https://app.example.test" }, t.owner, t.reply({ text, mention }));
+        expect(answer).toMatchObject({ outcome: "refused", notice: "decision_none" });
+        expect((answer as { link?: string }).link).toMatch(/^https:\/\/app\.example\.test\//u);
+        expect(await t.noteCount()).toBeUndefined();
+        const after = await t.workflow();
+        expect([after.stage, after.state, after.revision]).toEqual([before.stage, before.state, before.revision]);
+      }
+    });
+
+    it("on a task that still waits in its person's line (no workflow yet) the owner is told it has not started; anyone else hears nothing of it", async () => {
+      const t = await world({ state: "running" });
+      // The record of a task that waits in the line: no workflow, its queue mark (`task-queue.ts` enqueue).
+      const stored = (await t.w.store.get(taskKey(t.task.taskId)))!;
+      const { workflow: _workflow, ...queued } = stored; // eslint-disable-line @typescript-eslint/no-unused-vars -- left out on purpose
+      await t.w.store.put({ item: { ...queued, queued: { at: new Date(t.w.clock.now).toISOString() } } });
+      const answer = await addChatThreadInput({ ...t.threadDeps, origin: () => "https://app.example.test" }, t.owner, t.reply({ text: "approve", mention: false }));
+      expect(answer).toMatchObject({ outcome: "refused", notice: "decision_queued" });
+      expect((answer as { link?: string }).link).toMatch(/^https:\/\/app\.example\.test\//u);
+      // Any other word on a queued task is still not saved, as before.
+      expect(await t.send(t.owner, { text: "also add a test", mention: true })).toEqual({ outcome: "refused", notice: "not_saved" });
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "approve", mention: false })).toEqual({ outcome: "refused", notice: "not_allowed" });
+    });
+
+    it("a stranger's plain word on a working task is still small talk (nothing about the task is said)", async () => {
+      const t = await world({ state: "running" });
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "approve", mention: false })).toEqual({ outcome: "small_talk" });
+    });
+  });
+
   describe("UX lane I: the plan note says where to ask for changes", () => {
     it("names the task's page when the host knows the app's address; no link for no address or an address that is not a plain https origin", async () => {
       const t = await world({ state: "plan_review" });

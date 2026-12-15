@@ -69,6 +69,11 @@ export interface NotifierPorts {
    * log, the stop). Asked for a chat place only when a message is about to be sent. Throws when it could not be had now, so the notice is owed again (a Canvas attempt that cannot be repeated answers the page instead).
    */
   enrich?(view: TaskView, binding: Binding): Promise<Partial<RenderContext> | undefined>;
+  /**
+   * Whether a view that says a pull request is ready to merge would run ahead of what the code host shows for it now (the "Rovara" Check not caught up yet: `readyRunsAheadOfCheck`). True: nobody is told this view yet, and the task is owed, so
+   * the notices pass comes back for it. Absent, or a read that fails: nothing is held.
+   */
+  holdReady?(taskId: string, view: TaskView): Promise<boolean>;
   seen: SeenStore;
   sinks: Partial<Record<TargetKind, Sink>>;
   now: () => number;
@@ -290,6 +295,14 @@ async function readRun(ports: NotifierPorts, taskId: string): Promise<{ view: Ta
   return { view, bindings, said };
 }
 
+/** A view that says the pull request is ready to merge, while the code host does not say so yet: held (logged), and owed. A hold that cannot be read holds nothing. */
+async function readyHeld(ports: NotifierPorts, taskId: string, view: TaskView): Promise<boolean> {
+  if (view.wait?.code !== "READY_TO_MERGE" || ports.holdReady === undefined) return false;
+  const held = await ports.holdReady(taskId, view).catch(() => false);
+  if (held) ports.log("notifier.ready_held", { task: taskId });
+  return held;
+}
+
 export function createNotifier(ports: NotifierPorts): { notify(taskId: string): Promise<NotifyResult> } {
   return {
     async notify(taskId) {
@@ -302,6 +315,7 @@ export function createNotifier(ports: NotifierPorts): { notify(taskId: string): 
         return { ...total, failed: 1, owed: 1 };
       }
       if (run === undefined) return { ...total, skipped: 1 };
+      if (await readyHeld(ports, taskId, run.view)) return { ...total, owed: 1 };
       for (const binding of run.bindings) {
         try {
           const done = await notifyBinding(ports, run.view, binding, run.said);

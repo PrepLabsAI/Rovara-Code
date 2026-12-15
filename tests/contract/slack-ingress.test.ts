@@ -1788,7 +1788,6 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
   const reply = (eventId: string, ts: string, text: string, event: Record<string, unknown> = {}) =>
     signedEvent(mention({ eventId, event: { thread_ts: "1695500000.000001", ts, text, ...event } }));
   const words = {
-    answers_saved: "Thanks. I gave your answers to the task, and it is planning again.",
     plan_note_saved: "Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page.",
     note_saved: "Saved for the next step.",
     not_allowed: "Only the person who owns this task can add to it from Slack. Ask them, or open the task page.",
@@ -1819,7 +1818,7 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
 
   it("BETA FIX 1 (1214): a typed decision word while the plan waits is answered IN the thread, where the owner can see it, saying nothing was decided and where to decide: for a plain reply and a mention alike, once for a mention's two copies", async () => {
     const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
-    const said = `Nothing was approved or rejected: a typed reply does not decide a plan. Use the buttons on the plan message in this thread, or decide on the Rovara page: ${link}`;
+    const said = `Nothing was approved or rejected: a typed reply does not decide a plan. Decide on the Rovara page: ${link} (or press Approve on the plan message in this thread, when it shows that button).`;
     const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "decision_typed", core: true, link } } });
     // A plain "approve" (no mention): said.
     await send(h.handler, signedEvent(mention({ eventId: "EvDecidePlain", event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000010", text: "approve" } })));
@@ -1828,6 +1827,25 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     await send(h.handler, signedEvent(mention({ eventId: "EvDecideCopy", event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000011", text: `<@${bot}> approve` } })));
     expect(h.posts.map((entry) => entry.text)).toEqual([said, said]);
     // In the thread, never a private note: the person who typed it must be able to see the answer.
+    expect(h.ephemerals).toEqual([]);
+    expect(h.routed).toEqual([]);
+  });
+
+  it("E2E-1215c: a typed decision word while NO plan waits is answered in the thread too (queued in line, or anything else), with the page where the plan will be decided; never privately, never routed", async () => {
+    const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
+    for (const [notice, why] of [["decision_queued", "this task is still waiting in line to start, so there is no plan to approve yet"], ["decision_none", "no plan is waiting for a decision in this task right now"]] as const) {
+      const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice, core: true, link } } });
+      await send(h.handler, signedEvent(mention({ eventId: `EvNone-${notice}`, event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000020", text: "approve" } })));
+      expect(h.posts.map((entry) => entry.text)).toEqual([`Nothing was approved or rejected: ${why}. When a plan is ready it is posted in this thread, and you decide it on the Rovara page: ${link}`]);
+      expect(h.ephemerals).toEqual([]);
+      expect(h.routed).toEqual([]);
+    }
+  });
+
+  it("E2E-1215c: answers that were taken are said IN the thread by the mention, once (a private note read as no answer, and the person sent the answers again)", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "captured", extra: { notice: "answers_saved", core: true } }, routing: {} });
+    await send(h.handler, reply("EvAnswers", "1695500002.000030", `<@${bot}> 1. a\n2. a`));
+    expect(h.posts.map((entry) => entry.text)).toEqual(["Thanks. I gave your answers to the task, and it is planning again."]);
     expect(h.ephemerals).toEqual([]);
     expect(h.routed).toEqual([]);
   });

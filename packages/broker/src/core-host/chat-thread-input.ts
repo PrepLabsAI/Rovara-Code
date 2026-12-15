@@ -64,6 +64,8 @@ export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
   /** BETA FIX 1: "approve" or "reject" typed while the plan waits decides nothing in a chat and is not saved: the person is told where the decision is made. `link` is the task's page in the app (absent where its address is not known). */
   | { outcome: "refused"; notice: "decision_typed"; link?: string }
+  /** A typed "approve" or "reject" from the task's owner while NO plan waits (the task still waits in line to start: `decision_queued`; anything else: `decision_none`): nothing is decided or saved, and the owner is told so, with the page. */
+  | { outcome: "refused"; notice: "decision_none" | "decision_queued"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
   | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "review_limit" | "not_saved" | "pull_request_open" | "mention_to_answer" | "task_closed" }
@@ -209,11 +211,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   const workflow = task.workflow;
   const caller: TaskCaller = { principal: deployed.principal, ...(deployed.client === undefined ? {} : { client: deployed.client }) };
 
-  if (task.closedAt !== undefined || workflow === undefined) {
-    // Closed tasks and tasks with no workflow take no notes; who asked is not told which (a person who may not add to the task is told nothing about it). The task's owner is told a closed task is closed.
-    if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
-    return task.closedAt !== undefined ? TASK_CLOSED : NOT_SAVED;
-  }
+  if (task.closedAt !== undefined || workflow === undefined) return await closedOrUnstartedResult(deps, flow, deployed, task, input, text);
 
   // This very reply already answered the task's questions (a Slack retry, or the plain copy of the mention that answered): the task has moved on and is not waiting now, so it must not become a note as well.
   const requestId = requestIdOf(digest);
@@ -232,7 +230,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   // ---- Not waiting for answers: small talk is not input, and a message reaches Rovara only when it is MEANT for Rovara.
   // Small talk ("thanks", "ok") is never input and writes nothing, so it is told apart before anything is asked of who the person is.
   if (input.smallTalk) return { outcome: "small_talk" };
-  // BETA FIX 1: a typed decision word while the plan waits (a mention or not) is never a note and never silent: the task's owner is told the decision is made with the plan message's buttons or on the page.
+  // BETA FIX 1: a typed decision word (a mention or not) is never a note and never silent for the task's owner: told where the plan is decided, or that no plan waits now.
   const typed = await decisionTypedResult(deps, flow, deployed, task, text);
   if (typed !== undefined) return typed;
   // In a channel thread a reply reaches Rovara only when it mentions Rovara (teammates talking to each other are not instructions); in a direct message with Rovara every reply does (Cursor's model).
@@ -255,12 +253,32 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   return noteSavedResult(deps, task, planReview, posted.asksChanges === true);
 }
 
-/** BETA FIX 1: the answer to a typed "approve" or "reject" while the plan waits and the person is the task's owner (nothing is saved); undefined for any other reply. */
+/**
+ * BETA FIX 1: the answer to a typed "approve" or "reject" from the task's owner (nothing is saved): while the plan waits, where the decision is made; while no plan waits (the task waits for a machine, or is working), that no plan waits,
+ * never silence (beta 2026-12-15). Undefined for any other reply, and for anyone else (who hears nothing of the task, as before).
+ */
 async function decisionTypedResult(deps: Pick<ChatThreadInputDeps, "origin">, flow: TaskFlowDeps, deployed: DeployedCaller, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, text: string): Promise<ChatThreadInputResult | undefined> {
+  if (!isDecisionWord(text) || (await acting(flow, deployed, task)) === undefined) return undefined;
   const workflow = task.workflow;
-  if (workflow?.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING" || !isDecisionWord(text) || (await acting(flow, deployed, task)) === undefined) return undefined;
+  if (workflow?.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING") return decisionNoneResult(deps, task, task.queued !== undefined);
   const page = taskPageOf(deps, task);
   return { outcome: "refused", notice: "decision_typed", ...(page === undefined ? {} : { link: page }) };
+}
+
+/**
+ * A closed task and a task with no workflow take no notes; who asked is not told which (a person who may not add to the task is told nothing about it). The task's owner is told a closed task is closed, and a typed decision word on a task
+ * that waits in its person's line (no workflow yet) that there is no plan to decide yet (beta 2026-12-15: it was silent).
+ */
+async function closedOrUnstartedResult(deps: Pick<ChatThreadInputDeps, "origin">, flow: TaskFlowDeps, deployed: DeployedCaller, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, input: ChatThreadInput, text: string): Promise<ChatThreadInputResult> {
+  if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
+  if (task.closedAt !== undefined) return TASK_CLOSED;
+  return isDecisionWord(text) ? decisionNoneResult(deps, task, task.queued !== undefined) : NOT_SAVED;
+}
+
+/** The answer to a typed decision word while no plan waits: nothing is decided or saved; `queued` when the task still waits in its person's line to start. */
+function decisionNoneResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, queued: boolean): ChatThreadInputResult {
+  const page = taskPageOf(deps, task);
+  return { outcome: "refused", notice: queued ? "decision_queued" : "decision_none", ...(page === undefined ? {} : { link: page }) };
 }
 
 /** A clear question about how the task is going ("what's the status?", "any update?"), mentions removed. Anything longer or more specific is a message for the task, as before. */
