@@ -83,8 +83,10 @@ function packageManagerRunsTests(words: readonly string[], from: number, options
 /**
  * Build-tool tasks and goals that are not a run of anything a plan could call a test, even when the plan links them (proven-rate fix N3b): a build, a package, a clean, a compile, a lint or style check, a report, a setup task.
  * Any other Gradle task or Maven goal the plan links to a requirement is read as that requirement's check (`gradle check-names --offline` runs `NamesTest.main` in a project with no JUnit).
+ * Review 1214: a task that compiles the tests without running them (`mvn test-compile`, `gradle testClasses`, `integrationTestClasses`) is a build step too: on the original code it fails with the new test's missing name, which
+ * would read as "fails without the change" for a test that never ran.
  */
-const NON_TEST_BUILD_TASK = /^(?:build|assemble|clean|classes|testclasses|jar|war|ear|package|install|deploy|validate|site|dependencies|dependencyinsight|tasks|help|javadoc|properties|projects|wrapper|init|run|bootrun|bootjar|shadowjar|installdist|distzip|disttar|detekt|ktlint\w*|spotless\w*|checkstyle\w*|spotbugs\w*|pmd\w*|(?:compile|process|generate|resolve|publish|kapt|bundle|dokka|jacocoTestReport|lint|format|fmt)[\w:.-]*|(?:checkstyle|spotbugs|pmd|spotless|jacoco|javadoc|dependency|versions|enforcer|release|help|clean|compiler|resources|jar|war|source|site|install|deploy)(?::[\w.-]+)?)$/iu;
+const NON_TEST_BUILD_TASK = /^(?:build|assemble|clean|classes|\w*testclasses|test-?compile|initialize|jar|war|ear|package|install|deploy|validate|site|dependencies|dependencyinsight|tasks|help|javadoc|properties|projects|wrapper|init|run|bootrun|bootjar|shadowjar|installdist|distzip|disttar|detekt|ktlint\w*|spotless\w*|checkstyle\w*|spotbugs\w*|pmd\w*|(?:compile|process|generate|resolve|publish|kapt|bundle|dokka|jacocoTestReport|lint|format|fmt)[\w:.-]*|(?:checkstyle|spotbugs|pmd|spotless|jacoco|javadoc|dependency|versions|enforcer|release|help|clean|compiler|resources|jar|war|source|site|install|deploy)(?::[\w.-]+)?)$/iu;
 /** The task or goal a word names, without the project path before it (`:app:check-names` is `check-names`). */
 const taskNameOf = (word: string): string => word.replace(/^(?::?[\w.-]+:)+(?=[\w.-]+$)/u, "");
 /** Whether any task or goal among the words is one a plan can link as a check (`planLinked`): not a build, a clean, a compile or a lint. A Maven goal keeps its plugin prefix (`checkstyle:check` is a lint, `exec:java` is not); a Gradle task loses its project path. */
@@ -105,7 +107,9 @@ function buildToolRunsTests(name: string, args: readonly string[], options: Test
   // `gradle build -x test` leaves the tests out: `-x` takes the task as its value, so that `test` is never read as a task.
   if (/^gradle\d*$/u.test(name) || name === "gradlew") {
     const tasks = positionals(args, 0, GRADLE_VALUE_FLAGS);
-    return tasks.some((word) => /^(?:[\w.-]*:)*test$/u.test(word)) || (options.planLinked === true && linkedTaskAmong(tasks, true));
+    // Review 1214: `-x test` leaves the tests out of a linked task too (`gradle check -x test` still compiles them, so the new test's missing name would fail it on the original code).
+    const testsExcluded = args.some((word, index) => ((word === "-x" || word === "--exclude-task") && /^(?:[\w.-]*:)*test$/u.test(args[index + 1] ?? "")) || /^--exclude-task=(?:[\w.-]*:)*test$/u.test(word));
+    return tasks.some((word) => /^(?:[\w.-]*:)*test$/u.test(word)) || (options.planLinked === true && !testsExcluded && linkedTaskAmong(tasks, true));
   }
   if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
   return undefined;
