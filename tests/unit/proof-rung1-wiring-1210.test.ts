@@ -563,12 +563,14 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     // Only the row of reviews fails (the claim on each review is a row of its own, 12-12b): the review is asked, and its answer cannot be kept.
     (store as { put: unknown }).put = async (request: Parameters<typeof put>[0]) => { if (String(request.item["sk"]).startsWith("TEST_REVIEWS#")) throw new Error("store down"); return put(request); };
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("unavailable");
+    // The owed keys are noted on the row before any review is asked (beta 1214): a row that cannot be written stops the run before it pays for an answer it could not keep.
+    expect(prompts).toHaveLength(0);
     (store as { put: unknown }).put = put;
     expect(await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest)).toBeUndefined();
     const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
     expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_asked"], ["passed", "review_not_asked"]]);
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
-    expect(prompts.length).toBeGreaterThan(2);
+    expect(prompts.length).toBeGreaterThan(0);
   });
 
   // Kills: a reviewer that throws (not just one that answers badly) leaving no row or a pass.
