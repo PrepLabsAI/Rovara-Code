@@ -18,6 +18,7 @@
 // fails -> failed_on_old. BH that could not run never credits.
 // TEXT ONLY AS A FALLBACK: a check with no report on either side keeps the output reading (`failureVerdict`): an assertion or a missing name the change added proves only when C passed too (an old suite that already failed is no proof),
 // a load failure becomes needs_change_to_load only with C, and a failure the text cannot tell stays unrecognized (a flaky old test in B must never read as proof). When C could not run, the reading is exactly today's.
+// Per test with C unknown (a check that runs the change's new test file by its path: C has no such file), a new test that did not run in B reads as B's text when that text is new_code_missing_on_old, as the whole check does (E2E 1215b).
 // N5 (PROVEN-RATE-ANALYSIS-1214, S2): an exception the test raised inside a non-test file the change touched, at its innermost frame (`changed-code-exception.ts`: never the test's own setup, import or harness, never a library or an
 // unchanged file), reads failed_on_old, and only when C PASSED: with C unknown it stays unrecognized, with C failing it is old_code_does_not_build.
 // NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
@@ -185,7 +186,9 @@ function testReading(facts: CheckFacts, id: string): Reading {
   const base = testClassOf(facts.base, id);
   if (base.kind === "settled") return base.reading;
   const control = controlOf(facts);
-  if (control === "unknown") return TEST_MISSING_ON_OLD;
+  // E2E 1215b (X3 X5 X9 L1): a check that runs the change's NEW test file by its path gets a control that ran nothing (the old code has no such file), so C says nothing. B's own output that names only code the change added
+  // (`new_code_missing_on_old`) is then the reading, exactly as the whole check already reads it with C unknown (`checkReading`): it still needs the independent review. Any other failure stays a test missing on the old code.
+  if (control === "unknown") return facts.base.text.reason === "new_code_missing_on_old" ? facts.base.text : TEST_MISSING_ON_OLD;
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
   if (!facts.buildChanged) return NEEDS_CHANGE_TO_LOAD;
   const run = facts.headBuild;
