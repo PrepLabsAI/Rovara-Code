@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { AGENTX_NAME_PATTERN, errorBody, RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { AGENTX_NAME_PATTERN, ANSWER_WORDS, errorBody, RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { HostedAnswersWiring } from "./answer-routes.js";
 import { AnswerModelRefused, type AnswerModel, type AnswerModelReply } from "../core/answers/ports.js";
@@ -72,11 +72,17 @@ export async function routeRecording(input: Input): Promise<BrokerResponse> {
     }
     return await draftRecording(model, { companyId, project, personId }, body);
   } catch (error) {
-    if (error instanceof AnswerModelRefused && ["over_budget", "paused"].includes(error.reason)) {
-      return fail(403, "MODEL_NOT_ALLOWED", "Check the workspace AI settings or spending limit.");
-    }
-    return unavailable();
+    return recordingRefusal(error);
   }
+}
+
+function recordingRefusal(error: unknown): BrokerResponse {
+  if (!(error instanceof AnswerModelRefused)) return unavailable();
+  if (error.reason === "allowance_used") return fail(403, "MODEL_NOT_ALLOWED", ANSWER_WORDS.allowanceUsed);
+  if (error.reason === "over_budget" || error.reason === "paused") {
+    return fail(403, "MODEL_NOT_ALLOWED", "Check the workspace AI settings or spending limit.");
+  }
+  return unavailable();
 }
 
 async function draftRecording(model: AnswerModel, scope: { companyId: OrgId; project: string; personId: string }, body: RecordedInput): Promise<BrokerResponse> {

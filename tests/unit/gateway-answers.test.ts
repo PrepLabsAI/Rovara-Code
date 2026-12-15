@@ -10,7 +10,7 @@ import { signedRunPriceResponse } from "../support/signed-run-price-fetch.js";
 // reservation or a refusal; nothing the gateway or the model sent is echoed.
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { CORE_ANSWERS_MODEL_VARIABLE, TaskTokenClaimsSchema, type OrgId } from "@agentx/contracts";
+import { ANSWER_WORDS, CORE_ANSWERS_MODEL_VARIABLE, TaskTokenClaimsSchema, type OrgId } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, readGatewayModelAccess, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import {
@@ -63,7 +63,7 @@ describe("recording draft through a signed Answers reservation", () => {
   function create(mode: string, result: unknown = good, wrongSource = false) {
     const store = new MemoryDocumentStore();
     const astra = mode === "astra";
-    const { seen, fetchImpl } = recording(() => astra ? reply({ model: ASTRA, status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] })
+    const { seen, fetchImpl } = recording(() => result instanceof Response ? result : astra ? reply({ model: ASTRA, status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] })
       : reply({ content: [{ type: "text", text: JSON.stringify(result) }] }));
     const model = astra ? ASTRA : MODEL;
     const gateway = gatewayWith(fetchImpl, { model, runPrice: async companyId => ({ ...runPriceFor(model, NOW), companyId, catalogModel: model,
@@ -117,6 +117,14 @@ describe("recording draft through a signed Answers reservation", () => {
     const other = create("astra", good, true);
     expect((await other.post({ ...clip, mode: "astra" })).statusCode).toBe(503);
     expect(other.seen).toHaveLength(0);
+  });
+  it("reports an exhausted Rovara AI allowance without retrying or leaking gateway words", async () => {
+    const w = create("workspace", refusal(422, "answers_paused", "allowance_used"));
+    const result = await w.post(clip);
+    expect(result.statusCode).toBe(403);
+    expect(JSON.parse(result.body)).toMatchObject({ error: { code: "MODEL_NOT_ALLOWED", message: ANSWER_WORDS.allowanceUsed } });
+    expect(result.body).not.toContain("gateway words");
+    expect(w.seen).toHaveLength(1);
   });
   it("counts six requests per hour before provider dispatch", async () => {
     const w = create("workspace");
