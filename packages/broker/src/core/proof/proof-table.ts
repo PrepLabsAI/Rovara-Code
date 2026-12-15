@@ -16,7 +16,7 @@ import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { commandNamesDocument, commandReadsDocument, documentsNamedBy } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
 import { inertLine } from "./inert-text.js";
-import { isServerRefusalClaim, permissionKindOf } from "../../developer/plan-permission.js";
+import { isPermissionClaim as isPermissionWords, isServerRefusalClaim, permissionKindOf } from "../../developer/plan-permission.js";
 
 const CLAIM_TEXT_MAX = 300;
 const LABEL_MAX = 120;
@@ -95,6 +95,11 @@ export interface ProofRow {
    * not start, a prompt check with no key. Shown on every surface (the PR table, the record's `notes`, the one-line proof). Absent: none.
    */
   notes?: string[];
+  /**
+   * The structural twin of the note "implementation detail: does not decide the parent" (owner 2026-12-14): set ONLY where that note is set (`markDetails`: a leaf `isImplementationDetail` classifies, left out of its parent's decision by
+   * `decidingParts`, not proven and not failed). The merge gate reads this flag, never the note's words (`mergeDecidingCounts`, proof-words.ts). Absent: the row decides as any other.
+   */
+  implementationDetail?: true;
 }
 
 /** The rule's verdict on a requirement, as the row keeps it: the result, the fixed reason and its words, the kinds that proved it, the independent review it rests on (kept on the proof record) and whether the test simulates the sign-in. */
@@ -600,13 +605,19 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
  * about the text of a file (a comment, a docstring, a documentation line: reading the file is its proof), one that asks for a process, or any in a change with no runtime behaviour (there every requirement names a file).
  */
 export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
-  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text) && namesCodeStructure(claim.text) && !OBSERVABLE_BEHAVIOUR.test(claim.text);
+  return !contentOnly && (claim.children ?? []).length === 0 && textFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text) && namesCodeStructure(claim.text) && !OBSERVABLE_BEHAVIOUR.test(claim.text)
+    && !ACCESS_OR_SAFETY.test(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text);
 }
 /**
  * Words of something a person or caller sees (a return value, output, a response, a status code, a route, a mapping of inputs to outputs). `namesCodeStructure` matches any file path or "uses"/"maps" beside a code name, so
  * "src/app.js serves GET /health" or "the charmap maps `u` to `ue`" would read as details: a leaf with these words always decides its parent (it errs toward the old roll-up, never toward Proven).
  */
-const OBSERVABLE_BEHAVIOUR = /\b(?:returns?|returning|prints?|printing|outputs?|responds?|responding|serves?|serving|shows?|displays?|renders?|rejects?|refuses?|exits?|throws?|raises?|redirects?|sends?|emits?|gets?|receives?|becomes?|maps?\s+\S+\s+to)\b|\b[1-5]\d\d\b|\b(?:GET|POST|PUT|PATCH|DELETE)\s+\//iu;
+const OBSERVABLE_BEHAVIOUR = /\b(?:return(?:s|ed|ing)?|print(?:s|ed|ing)?|output(?:s|ted|ting)?|respond(?:s|ed|ing)?|serv(?:e|es|ed|ing)|show(?:s|n|ed|ing)?|display(?:s|ed|ing)?|render(?:s|ed|ing)?|reject(?:s|ed|ing)?|refus(?:e|es|ed|ing)|exit(?:s|ed|ing)?|throw(?:s|n|ing)?|threw|rais(?:e|es|ed|ing)|redirect(?:s|ed|ing)?|send(?:s|ing)?|sent|emit(?:s|ted|ting)?|get(?:s|ting)?|got|receiv(?:e|es|ed|ing)|becom(?:e|es|ing)|became|maps?\s+\S+\s+to)\b|\b[1-5]\d\d\b|\b(?:GET|POST|PUT|PATCH|DELETE)\s+\//iu;
+/**
+ * Merge-gate review 1214: a detail leaf no longer asks the merge tick, so a leaf that says who may do something, what is stopped, or how a secret or input is kept safe always decides (passive voice included: "a member is refused in
+ * src/routes/x.ts", "requests without a token are denied by src/auth.ts", "passwords are hashed with bcrypt in src/hash.ts"). Errs toward deciding, never toward Ready.
+ */
+const ACCESS_OR_SAFETY = /\b(?:den(?:y|ies|ied|ying)|forbid\w*|block(?:s|ed|ing)?|prevent\w*|cannot|can't|can\s+not|must\s+not|may\s+not|never|not\s+allowed|allow(?:s|ed|ing)?|permit\w*|unauthori[sz]ed|authori[sz]\w*|authenticat\w*|permissions?|roles?|admins?|members?|owners?|passwords?|tokens?|secrets?|credentials?|hash(?:es|ed|ing)?|encrypt\w*|decrypt\w*|saniti[sz]\w*|escap(?:e|es|ed|ing)|validat\w*|invalid|errors?|fail(?:s|ed|ing|ure|ures)?|limit(?:s|ed|ing)?|enforc\w*)\b/iu;
 
 /**
  * The parts that decide a parent (owner 2026-12-14): its behaviour parts. An implementation-detail part still reads on its own row, but it neither keeps the parent from Proven nor leaves it partly tested (a failed one still fails it:
@@ -1190,7 +1201,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     for (const { child } of parts) {
       const index = rows.findIndex((row) => row.claimId === child.id);
       const row = rows[index];
-      if (row !== undefined) rows[index] = { ...row, notes: [...new Set([...(row.notes ?? []), proofNote("implementation_detail")])].slice(0, PROOF_NOTES_MAX) };
+      if (row === undefined) continue;
+      const notes = [...new Set([...(row.notes ?? []), proofNote("implementation_detail")])].slice(0, PROOF_NOTES_MAX);
+      // The flag only where the row says so: a note cut for room leaves the row deciding (never a silent exemption).
+      rows[index] = { ...row, notes, ...(notes.includes(proofNote("implementation_detail")) ? { implementationDetail: true as const } : {}) };
     }
   };
 

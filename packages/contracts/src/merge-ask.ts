@@ -5,10 +5,11 @@
 // Pure, browser-safe, fixed words and numbers (never model text). The proof record's own counts are read (`proofShownCounts`, `mergeProofStandingOf`); this file only chooses the words and the button.
 import { z } from "zod";
 import { STATUS_LINES } from "./task-words.js";
-import { checkCounts, mergeProofStandingOf, proofShownCounts } from "./proof-words.js";
+import { checkCounts, mergeDecidingCounts, mergeProofStandingOf, proofShownCounts } from "./proof-words.js";
 import { MERGE_PROOF_WORDS } from "./merge-proof-rules.js";
 import { MERGE_NOT_READY_MESSAGES } from "./merge-messages.js";
-import type { ProofSummary } from "./proof-record.js";
+import type { ProofShownCounts, ProofSummary } from "./proof-record.js";
+import type { MergeProofStanding } from "./merge-proof-rules.js";
 import type { TaskViewAction } from "./task-view-action.js";
 
 /**
@@ -96,9 +97,18 @@ export const FAILED_CHECK_ASK = "A check failed";
 const MERGE_NO_RECORD_WORDS = "Rovara has no proof record for this change";
 
 /** The numbers a merge headline is made of. `undefined` counts mean the proof could not be read. */
-export type MergeAskCounts = { total: number; proven: number; couldNotCheck: number; failed: number; /** Checks that failed or gave no result, beside the requirements. */ failedChecks: number; noResultChecks: number; /** Requirements whose test review is still being asked (absent: none). */ reviewPending?: number | undefined };
+export type MergeAskCounts = { total: number; proven: number; couldNotCheck: number; failed: number; /** Checks that failed or gave no result, beside the requirements. */ failedChecks: number; noResultChecks: number; /** Requirements whose test review is still being asked (absent: none). */ reviewPending?: number | undefined;
+  /** Implementation-detail requirements not proven that do not decide the merge (owner 2026-12-14; absent: none). `total` and `proven` leave them out. */ detailsNotProven?: number | undefined };
 
 const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
+
+/**
+ * "Ready to merge · 5 of 5 behaviours proven (1 implementation detail not proven)" (owner 2026-12-14): the ready headline of a pull request whose only unproven rows are implementation details. Fixed words and numbers; the rows themselves
+ * still say "Not proven" with the note.
+ */
+export function readyWithDetailsHeadline(proven: number, total: number, details: number): string {
+  return `Ready to merge · ${String(proven)} of ${String(total)} ${total === 1 ? "behaviour" : "behaviours"} proven (${String(details)} implementation ${details === 1 ? "detail" : "details"} not proven)`;
+}
 const READ_THE_PROOF = "Read the proof, then merge, ask for changes, or close.";
 
 const noun = (count: number, one: string, many: string): string => (count === 1 ? one : many);
@@ -118,7 +128,7 @@ export function mergeHeadlineOf(state: MergeProofState, counts: MergeAskCounts |
   if (counts === undefined) return options.noRecord === true ? `Review needed: ${MERGE_NO_RECORD_WORDS}. Open the task to see it.` : "Review needed: Rovara has not finished reading the proof. Open the task to see it.";
   switch (state) {
     case "checking": return `Checking: ${MERGE_PROOF_WORDS.reviewPending}`;
-    case "proven": return STATUS_LINES.readyToMerge.next;
+    case "proven": return (counts.detailsNotProven ?? 0) > 0 ? readyWithDetailsHeadline(counts.proven, counts.total, counts.detailsNotProven!) : STATUS_LINES.readyToMerge.next;
     case "failed": return `Not safe to merge yet: ${failedWords(counts)}. Ask Rovara to fix it, or merge and say why.`;
     case "could_not_check": return couldNotCheckHeadline(counts);
     case "none": return counts.total === 0 ? `Review needed: the plan names no requirement, so nothing is proven. ${READ_THE_PROOF}` : `Review needed: 0 of ${requirements(counts.total)} proven. ${READ_THE_PROOF}`;
@@ -127,14 +137,20 @@ export function mergeHeadlineOf(state: MergeProofState, counts: MergeAskCounts |
   }
 }
 
+/**
+ * The requirement counts the card reads: the standing decides whether the implementation details are left out (`detailsNotProven`: only where they are all that is not proven, `mergeProofStandingOf`), so the card counts what the door
+ * counts and says "Ready to merge" exactly where Merge asks no tick.
+ */
+const mergeCountsOf = (proof: ProofSummary, standing: MergeProofStanding): ProofShownCounts => ((standing.detailsNotProven ?? 0) > 0 ? mergeDecidingCounts(proof) : proofShownCounts(proof));
+
 /** The state of a proof record (`undefined`: the record could not be read, which is never "proven"). `noCi`: a repo with no CI, where a check that gave no verdict also keeps the work from fully proven. */
 export function mergeProofStateOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined } = {}): { state: MergeProofState; counts: MergeAskCounts | undefined } {
   if (proof === undefined) return { state: "could_not_check", counts: undefined };
-  const shown = proofShownCounts(proof);
   const standing = mergeProofStandingOf(proof, { noCi: options.noCi });
+  const shown = mergeCountsOf(proof, standing);
   const checks = checkCounts(proof);
   const noResultChecks = checks.could_not_run + checks.failing_before;
-  const counts: MergeAskCounts = { total: shown.total, proven: shown.proven, couldNotCheck: shown.couldNotCheck, failed: shown.failed, failedChecks: standing.failedChecks ?? 0, noResultChecks: Math.max(noResultChecks, standing.uncheckedChecks?.length ?? 0), ...(standing.reviewPending === undefined ? {} : { reviewPending: standing.reviewPending }) };
+  const counts: MergeAskCounts = { total: shown.total, proven: shown.proven, couldNotCheck: shown.couldNotCheck, failed: shown.failed, failedChecks: standing.failedChecks ?? 0, noResultChecks: Math.max(noResultChecks, standing.uncheckedChecks?.length ?? 0), ...(standing.reviewPending === undefined ? {} : { reviewPending: standing.reviewPending }), ...(standing.detailsNotProven === undefined ? {} : { detailsNotProven: standing.detailsNotProven }) };
   // A test review still being asked comes first: the proof is not final (the merge core refuses the press for the same reason).
   if ((standing.reviewPending ?? 0) > 0) return { state: "checking", counts };
   if (standing.failed > 0) return { state: "failed", counts };

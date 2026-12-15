@@ -72,6 +72,16 @@ export interface ProofSummaryInput {
 }
 
 const clean = (text: string, max: number): string => inertLine(text, max);
+/** The rules' reasons that say the change weakened a test or the suite: a detail row held back by one still decides the merge. */
+const WEAKENED_REASONS: ReadonlySet<string> = new Set(["test_weakened_existing", "run_suite_weakened"]);
+/**
+ * The merge gate's other structural signal (owner 2026-12-14): the table left this implementation-detail row out of its parent's decision (`ProofRow.implementationDetail`), and it reads Not proven or Couldn't check (`shown`: absent for
+ * a proven row). A row the weakened-suite rules kept from Proven is never exempt (a weakened test is a fault of the change, not a gap in a detail's proof); a failed row never is; a pending review refuses Merge on its own flag whatever this says.
+ */
+function detailFieldOf(row: ProofRow, shown: ProofShownState | undefined): { implementationDetail?: true } {
+  const exempt = row.implementationDetail === true && shown !== undefined && shown !== "failed" && shown !== "proven" && !WEAKENED_REASONS.has(row.ruleVerdict?.reason ?? "");
+  return exempt ? { implementationDetail: true } : {};
+}
 
 /**
  * Whether a requirement's row counts as proven under the one rule: a test that fails on the original code proves it, and so does a file read for a text change in a document.
@@ -253,6 +263,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
     ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
     ...(shown !== undefined && reviewPending ? { reviewPending: true as const } : {}),
+    ...detailFieldOf(row, shown?.state),
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
     const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);
