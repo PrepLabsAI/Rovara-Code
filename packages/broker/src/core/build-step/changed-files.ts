@@ -28,7 +28,7 @@ import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
-import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js";
+import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -202,11 +202,17 @@ export async function hostChangedFiles(host: CodeHost, input: { repositoryId: st
 export type VerifyOutcome = "verified" | "already" | "not_applicable" | "unavailable";
 
 /**
+ * What a bounded pass gives the verification for the reviews of Rovara's own tests (`runTestReviews`): the store it is built on (a review's writes go there, so a paid answer is kept), when it ends (a review is not started too late),
+ * and a note that a review is still owed and waits for a later pass (the caller reads the row again soon). All absent where the pass has no time bound.
+ */
+export interface VerifyPassOptions { paidStore?: TaskFlowDeps["store"] | undefined; endsAt?: number | undefined; onReviewWaiting?: (() => void) | undefined }
+
+/**
  * Reads the changed files of the task's pull requests from the code host and judges the risk from them, once for the code the pull requests hold. Only when every pull request is open, holds the checked candidate, and the
  * host shows the very head Rovara recorded (a pull request that moved is not what was checked). It then records the risk, keeps the verified list, and brings each pull request's description up to date (only a description nobody
  * edited since Rovara wrote it). `beforeRequest` is the caller's read allowance. Never throws for a host that cannot answer: the risk then stays high.
  */
-export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void): Promise<VerifyOutcome> {
+export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, pass: VerifyPassOptions = {}): Promise<VerifyOutcome> {
   const workflow = task.workflow;
   const candidate = workflow?.candidate;
   if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined || deps.codeHosts === undefined || task.closedAt !== undefined) return "not_applicable";
@@ -216,7 +222,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
     // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept.
-    await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest });
+    await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest, pass });
     // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
     await retryDescriptions(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest });
     return "already";
@@ -284,11 +290,18 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
   let inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
   // Rung 1: before any description with a Proof table is written for this code, the independent review of each test Rovara wrote in its own change is asked for (once; kept), so a requirement a test carries is Proven only after it passed review.
-  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles, readHeadFile: headFileReader(deps, hosts, pullRequests) });
+  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles, readHeadFile: headFileReader(deps, hosts, pullRequests) }, pass);
   if (reviewed === "reviewed") inputs = { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) };
   const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return "verified";
+}
+
+/** Runs the reviews of Rovara's own tests with what the pass gives them (the store it is built on, its end), and tells the pass when one waits for a later pass. */
+async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, pass: VerifyPassOptions): Promise<TestReviewRunOutcome> {
+  const reviewed = await runTestReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt });
+  if (reviewed === "waiting") pass.onReviewWaiting?.();
+  return reviewed;
 }
 
 /** The reason a pass could not judge the change, in fixed words (these returns were silent: a task stuck at "not judged" said nothing about why). */
@@ -347,7 +360,7 @@ export const DESCRIPTION_TRIES_MAX = 5;
 interface DescriptionTarget { host: CodeHost; url: string; number: number; repositoryId: string; url_: string }
 
 /** The names of an error that is the pass's own allowance running out (it says nothing about the host): not counted as a try of a description. */
-const PASS_STOP_NAMES: ReadonlySet<string> = new Set(["GithubBudgetExhaustedError", "AbortError"]);
+const PASS_STOP_NAMES: ReadonlySet<string> = new Set(["GithubBudgetExhaustedError", "AbortError", "PassBudgetExhausted"]);
 
 /** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */
 async function updateDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; inputs: DescriptionInputs; hosts: readonly DescriptionTarget[]; read: ChangedFilesRead; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<{ failed: number[]; allowanceOnly: boolean }> {
@@ -404,6 +417,11 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
 export const TEST_REVIEW_SWEEPS_MAX = 5;
+/**
+ * The most sweep passes in which a review that waits (`waiting`: another asker holds it, the pass was short, its allowance ran out) has its row read again in one poll, first. Past it the row keeps its normal place in the due order
+ * and its wait: a row that waits on every pass would otherwise take the first slot of every pass, ahead of every other row. A wait is still never a try (`TEST_REVIEW_SWEEPS_MAX`): the review stays owed and is asked when a pass has the time.
+ */
+export const TEST_REVIEW_PRIORITY_WAITS_MAX = 12;
 /** How long after the publication verified the code a sweep leaves the review to it: the publication asks right after it keeps the files, and a sweep in that time would ask (and pay) twice. */
 export const TEST_REVIEW_QUIET_MS = 2 * 120_000;
 
@@ -426,21 +444,37 @@ async function descriptionTargetsOf(deps: TaskFlowDeps, task: TaskRecord, pullRe
  */
 async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
   const { candidate, kept, location } = input;
-  const tries = typeof kept["testReviewSweeps"] === "number" ? kept["testReviewSweeps"] : 0;
-  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
-  if (Number.isNaN(verifiedAt) || (deps.now?.() ?? new Date()).getTime() - verifiedAt < TEST_REVIEW_QUIET_MS) return;
+  const tries = countOf(kept["testReviewSweeps"]);
+  const waits = countOf(kept["testReviewWaits"]);
+  if (!quietSinceVerified(deps, kept)) return;
   try {
     const state = await testReviewsState(deps, location.workspaceKey, candidate.digest);
     // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and would be read on every sweep.
     if (state === "settled" || tries >= TEST_REVIEW_SWEEPS_MAX) return;
-    const outcome = await askOwedTestReviews(deps, task, input);
+    // Past `TEST_REVIEW_PRIORITY_WAITS_MAX` waits the caller is no longer told: the row goes back to its normal place in the due order, so a row that waits on every pass cannot starve the others.
+    const prioritised = waits < TEST_REVIEW_PRIORITY_WAITS_MAX;
+    const outcome = await askOwedTestReviews(deps, task, prioritised ? input : { ...input, pass: { ...input.pass, onReviewWaiting: undefined } });
     log(deps, { event: "test_review.sweep", taskId: task.taskId, outcome });
-    if (outcome !== "reviewed") await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("testReviewSweeps", tries + 1)], condition: when.present() }).catch(() => undefined);
+    // A review that waits for a later pass (another asker holds it, the pass was short) is not a try: an owed review is never given up because a pass was short. It is counted apart, only to end its row's priority.
+    if (outcome === "reviewed" || (outcome === "waiting" && !prioritised)) return;
+    await countOnVerifiedRow(deps, input, outcome === "waiting" ? ["testReviewWaits", waits + 1] : ["testReviewSweeps", tries + 1]);
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "test_review.sweep_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
 }
+
+/** Whether the publication verified this code at least `TEST_REVIEW_QUIET_MS` ago (the review is its to ask until then); a row with no time of its own never is. */
+function quietSinceVerified(deps: Pick<TaskFlowDeps, "now">, kept: Record<string, unknown>): boolean {
+  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
+  return !Number.isNaN(verifiedAt) && (deps.now?.() ?? new Date()).getTime() - verifiedAt >= TEST_REVIEW_QUIET_MS;
+}
+
+const countOf = (value: unknown): number => (typeof value === "number" ? value : 0);
+
+/** Writes one of the sweep's counts on the verified row, on the store the pass is built on: a count the spent pass refused never counted, and the sweep asked (and paid) on every pass (beta 1214). */
+const countOnVerifiedRow = (deps: TaskFlowDeps, input: SweepReviewInput, [field, value]: ["testReviewSweeps" | "testReviewWaits", number]): Promise<unknown> =>
+  (input.pass.paidStore ?? deps.store).update({ key: verifiedFilesKey(input.location.workspaceKey, input.candidate.digest), ops: [change.set(field, value)], condition: when.present() }).catch(() => undefined);
 
 /**
  * Fix 4 (1214): reads one file of a pull request's repository at the head commit Rovara checked, for the test review's context (the whole test files and the files they read). A repository with no pull request or no head is
@@ -455,11 +489,11 @@ function headFileReader(deps: Pick<TaskFlowDeps, "companyId">, targets: Readonly
   };
 }
 
-interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }
+interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined; pass: VerifyPassOptions }
 
 /** Asks the owed reviews from the patches the publication kept and, when one was kept, rewrites the descriptions with the new words. No kept patches: no test text to show a reviewer (asking would keep "nothing to read" for good), so nothing is asked. */
 async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<Awaited<ReturnType<typeof runTestReviews>>> {
-  const { workflow, candidate, kept, location, beforeRequest } = input;
+  const { workflow, candidate, kept, location, beforeRequest, pass } = input;
   const pullRequests = workflow.pullRequests ?? [];
   const published = await publishedDiffsOf(deps, location.workspaceKey, candidate.digest, pullRequests);
   if (published === undefined) return "not_applicable";
@@ -467,10 +501,15 @@ async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
   const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
   const hosts = await descriptionTargetsOf(deps, task, pullRequests);
-  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files, readHeadFile: headFileReader(deps, hosts, pullRequests) });
+  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files, readHeadFile: headFileReader(deps, hosts, pullRequests) }, pass);
   if (reviewed !== "reviewed") return reviewed;
+  // The descriptions are owed the new words from here: noted on the store the pass is built on first, so a pass that runs out writing them leaves them to the description retry (`retryDescriptions`), not stale for good.
+  const paying: TaskFlowDeps = pass.paidStore === undefined ? deps : { ...deps, store: pass.paidStore };
+  const verifiedKey = verifiedFilesKey(location.workspaceKey, candidate.digest);
+  await keepPendingDescriptions(paying, verifiedKey, hosts.map((host) => host.number));
   const { failed } = await updateDescriptions(deps, task, { workflow, inputs: { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) }, hosts, read, location, beforeRequest });
-  await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
+  if (failed.length === 0) await paying.store.update({ key: verifiedKey, ops: [change.set("descriptionPending", [])], condition: when.present() }).catch(() => undefined);
+  else await keepPendingDescriptions(paying, verifiedKey, failed);
   return reviewed;
 }
 

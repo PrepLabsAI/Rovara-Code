@@ -11,7 +11,7 @@
 // Without a `SummaryCheckSource` (the `summaryCheck` gate off) nothing here runs.
 import { createHash } from "node:crypto";
 import {
-  agentRerunOutcome, companyScoped, rovaraCheckOf, type ChangeRequestStatus, type CodeHost, type DocumentStore, type HostScope, type OrgId, type ReadBudget, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckPayload, type RovaraCheckProblem, type RovaraCheckVerdict,
+  ROVARA_PROOF_UNREAD, agentRerunOutcome, companyScoped, rovaraCheckOf, type ChangeRequestStatus, type CodeHost, type DocumentStore, type HostScope, type OrgId, type ReadBudget, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckPayload, type RovaraCheckProblem, type RovaraCheckProofStanding, type RovaraCheckVerdict,
 } from "@agentx/contracts";
 import { plain } from "./store.js";
 import type { MergeTask } from "./seams.js";
@@ -30,6 +30,11 @@ export interface SummaryCheckSource {
    * of things to check, already inert). The Check then says the same words as the description. Undefined, or a read that fails: the Check is what it was. It never changes the conclusion.
    */
   verdict?: (input: SummaryCheckVerdictInput) => Promise<RovaraCheckVerdict | undefined>;
+  /**
+   * The merge standing of the head's proof (owner 2026-12-14): what the Check's colour is made of. The host reads the proof the way the merge card and the door read it (`rovaraProofOf` over `mergeProofStateOf`), so GitHub, the card and the
+   * door never disagree. Absent, or a read that fails or takes longer than `PROOF_READ_MAX_MS`: the proof is unread, and the Check is neutral ("Review needed"), never green.
+   */
+  proofStanding?: (input: SummaryCheckVerdictInput) => Promise<RovaraCheckProofStanding>;
   /** The name of a person as Rovara shows it (the override's actor). Undefined: "a person". */
   personName?(orgId: OrgId, personId: string): Promise<string | undefined>;
   /** Where the Check's "Details" opens: the task's signed-in page. Only an https address is used. */
@@ -47,6 +52,18 @@ export async function readVerdict(source: SummaryCheckSource["verdict"], input: 
   return Promise.race([
     (async () => source(input))().catch(() => undefined),
     new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), VERDICT_READ_MAX_MS); }),
+  ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+}
+/** The longest the proof source may take: the Check says the proof was not read after this (neutral, never green). */
+export const PROOF_READ_MAX_MS = 10_000;
+
+/** The merge standing of the head's proof from a source, or the unread standing: a source that is absent, fails or takes longer than `PROOF_READ_MAX_MS` is never read as proven. Never throws. */
+export async function readProofStanding(source: SummaryCheckSource["proofStanding"], input: SummaryCheckVerdictInput): Promise<RovaraCheckProofStanding> {
+  if (source === undefined) return ROVARA_PROOF_UNREAD;
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    (async () => source(input))().catch(() => ROVARA_PROOF_UNREAD),
+    new Promise<RovaraCheckProofStanding>((resolve) => { timer = setTimeout(() => resolve(ROVARA_PROOF_UNREAD), PROOF_READ_MAX_MS); }),
   ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
 }
 /** How long after a refused write (no Check permission) the write is tried again. */
@@ -136,9 +153,13 @@ export interface SummaryCheckPass {
   ready: boolean;
 }
 
-/** The proof part of the Check: a pull request that is ready is ready; anything else is not judged yet. (The change proof's hold is gone: the merge box says what is proven and the person decides.) */
-function proofOf(pass: SummaryCheckPass): { proof: RovaraCheckInput["proof"] } {
-  return { proof: pass.ready ? { kind: "proceed", provenCount: 0 } : { kind: "not_judged" } };
+/**
+ * The proof part of the Check: a head Rovara is still working on is not judged yet; a pull request that is ready is judged by its merge standing (the one the merge card and the door read, `SummaryCheckSource.proofStanding`),
+ * so the Check is green exactly where the card reads "Ready to merge".
+ */
+async function proofOf(source: SummaryCheckSource, pass: SummaryCheckPass, headSha: string): Promise<RovaraCheckInput["proof"]> {
+  if (!pass.ready) return { kind: "not_judged" };
+  return readProofStanding(source.proofStanding, { task: pass.task, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha });
 }
 
 /** A rerun of the builder's own tests for the candidate that did not all pass: the Check says so and is never "Ready". Nothing for a rerun that passed, none, or one for an earlier candidate. */
@@ -171,7 +192,7 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
     // A source that cannot say what it knows is a Rovara problem: neutral, never a failure and never a guess.
     let unreadable = false;
     const facts = await (async () => deps.source.facts?.({ task: pass.task, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: head }))().catch(() => { unreadable = true; return undefined; });
-    const { proof } = proofOf(pass);
+    const proof = await proofOf(deps.source, pass, head);
     const problem = unreadable ? "rovara_problem" : facts?.problem ?? (pass.headByRovara ? undefined : "not_run");
     // The verdict is only words: a source that cannot give it leaves the Check as it was (never a different conclusion, never a problem of its own).
     const verdict = await readVerdict(deps.source.verdict, { task: pass.task, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: head });

@@ -50,6 +50,8 @@ interface Work {
   verified?: boolean;
   /** N3: the app start the clean copy saw answer 2xx. */
   app?: AppStartFact | undefined;
+  /** The declared seed step failed, so the app was not started: the plain sentence for the row. */
+  appFailure?: string | undefined;
   /** GET READY LOCAL AWS: the repository's test services (started by its first test check, ended before its row is made). */
   services?: RepoServices | undefined;
 }
@@ -446,6 +448,7 @@ async function startApp(ctx: RunContext, fresh: ReturnType<typeof freshSandbox>,
   if (ctx.over() || ctx.appStarts.get(repository.name) === undefined) return;
   work.app = await proveAppStart({
     candidate: ctx.appStarts.get(repository.name),
+    seedFailed: (why) => { work.appFailure = why; },
     exec: (command, seconds, onData) => fresh.shell.operations.exec(command, directory, { onData, timeout: seconds }).then((result) => result.exitCode, () => null),
   }).catch(() => undefined);
 }
@@ -500,6 +503,7 @@ function rowOf(ctx: RunContext, work: Work, aiStart: number): SessionRow {
     asks: work.asks, verified: work.verified === true, aiCents: spentSince(ctx, aiStart), notes: work.notes, startedFrom: startedFrom(work),
     // N3: only a row the clean copy verified carries the start (the broker keeps it on a verified row only, too).
     ...(work.app !== undefined && work.verified === true ? { app: work.app } : {}),
+    ...(work.appFailure !== undefined && work.app === undefined && work.verified === true ? { appFailure: work.appFailure } : {}),
     // PR-5: the versions the run's commands used (read before the first command ran); left out when the repository's files name none.
     ...(toolchain === undefined || Object.keys(toolchain).length === 0 ? {} : { toolchain }),
   };

@@ -15,7 +15,7 @@ import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/swe
 import { instrumentGithubFetch, githubRequestContext, withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
 
 type Hooks = {
-  verify?: (taskId: string, beforeRequest: () => void) => Promise<"verified" | "unavailable">;
+  verify?: (taskId: string, beforeRequest: () => void, pass?: ChangedFilesModule.VerifyPassOptions) => Promise<"verified" | "already" | "unavailable">;
   feedback?: (taskId: string, budget: ReadBudget) => Promise<"unchanged" | "collected" | "retry">;
   reconcile?: (taskId: string, budget: ReadBudget) => Promise<{ kind: "OBSERVED"; nextAt?: number } | { kind: "RETRY"; retryAt: number; scope: "task" | "github-global" }>;
 };
@@ -23,7 +23,7 @@ const hooks = vi.hoisted((): { current: Hooks } => ({ current: {} }));
 
 vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (importOriginal) => ({
   ...await importOriginal<typeof ChangedFilesModule>(),
-  verifyPublishedChanges: (_flow: unknown, task: { taskId: string }, beforeRequest?: () => void) => hooks.current.verify === undefined ? Promise.resolve("verified" as const) : hooks.current.verify(task.taskId, beforeRequest ?? (() => undefined)),
+  verifyPublishedChanges: (_flow: unknown, task: { taskId: string }, beforeRequest?: () => void, pass?: ChangedFilesModule.VerifyPassOptions) => hooks.current.verify === undefined ? Promise.resolve("verified" as const) : hooks.current.verify(task.taskId, beforeRequest ?? (() => undefined), pass),
 }));
 vi.mock("../../packages/broker/src/core/pr-feedback/service.js", async (importOriginal) => ({
   ...await importOriginal<typeof FeedbackServiceModule>(),
@@ -48,14 +48,25 @@ const stallUntilPhaseEnds = (): Promise<never> => new Promise((_resolve, reject)
 /** The real verify catches a read that failed and says "unavailable" (a rate limit excepted). */
 const stallVerify = (): Promise<"unavailable"> => stallUntilPhaseEnds().catch(() => "unavailable" as const);
 
-async function world(options: { pollMs?: number; drift?: boolean; rowMinMs?: number; extraRows?: boolean } = {}) {
+/** A store as a deployed pass bounds it (`aws/core-job-pass.ts`): once the pass is spent, every operation on it is refused. */
+const boundedOver = <T extends object>(store: T, spent: { value: boolean }): T => new Proxy(store, {
+  get(target, property) {
+    const value = Reflect.get(target, property, target) as unknown;
+    if (typeof value !== "function") return value;
+    return async (...args: unknown[]) => { if (spent.value) throw new PassBudgetExhausted(); return await Reflect.apply(value, target, args) as unknown; };
+  },
+});
+
+async function world(options: { pollMs?: number; drift?: boolean; rowMinMs?: number; extraRows?: boolean; bounded?: { value: boolean } } = {}) {
   const w = await host();
   // `drift`: the service's clock keeps running while the test waits (the harness clock is otherwise frozen, so a row's elapsed time would never show).
   const started = Date.now();
   const now = (): number => w.clock.ms + (options.drift === true ? Date.now() - started : 0);
   const entries: Array<Record<string, unknown>> = [];
+  // `bounded`: the service reads and writes through the pass's bounded store, and is given the store it is built on as `paidStore` (as the deployed pass composer does).
+  const flow = options.bounded === undefined ? w.h.deps : { ...w.h.deps, store: boundedOver(w.h.store, options.bounded) };
   const tracking = createMergeTrackingService({
-    flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now }), people: w.people,
+    flow, registry: w.registry, ...(options.bounded === undefined ? {} : { paidStore: w.h.store }), companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now }), people: w.people,
     settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now,
     // These sweeps run over many rows in a few hundred fake milliseconds: the least time a row is given (`ROW_MIN_MS`) is off here, and tested in core-job-sweep-attempts.test.ts.
     requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: options.rowMinMs ?? 0, extraRows: options.extraRows ?? false, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
@@ -568,6 +579,38 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     hooks.current.reconcile = async () => { throw new PassBudgetExhausted(); };
     await w.tracking.sweep({ budgetMs: 1_000 });
     expect(w.entries.some((entry) => entry["event"] === "sweep.claim_failed" && entry["taskId"] === TASK_ID && entry["error"] === "PassBudgetExhausted")).toBe(true);
+  });
+
+  // Kills: the settle written through the pass's bounded store (beta 1214, X7: the row was ready at 8.3 minutes, `sweep.settle_failed PassBudgetExhausted` left it claimed, and the card came at 25 minutes).
+  it("a read that spends the pass and still answers is settled on the store the pass is built on: no settle failure, no claim left", async () => {
+    const spent = { value: false };
+    const w = await world({ bounded: spent });
+    hooks.current.reconcile = async () => { spent.value = true; return { kind: "OBSERVED" }; };
+    const at = w.clock.ms;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(w.entries.filter((entry) => entry["event"] === "sweep.settle_failed" || entry["event"] === "sweep.claim_failed")).toEqual([]);
+    const settled = await w.row(TASK_ID);
+    expect(settled).toMatchObject({ attempts: 0, lastAttemptAt: at, lastObservedAt: at });
+    expect(settled["lastFailure"]).toBeUndefined();
+  });
+
+  // Kills: a review of Rovara's own test that waits for a later pass (too little time left, another asker's claim) leaving the row to the slow round robin, where it is read last and never has the time to start it.
+  it("a test review that waits for a later pass has the row read again in one poll, as a fresh row; the verify is given the pass's end and the store it is built on", async () => {
+    const w = await world({ bounded: { value: false } });
+    const passes: Array<ChangedFilesModule.VerifyPassOptions | undefined> = [];
+    hooks.current.verify = async (_taskId, _beforeRequest, pass) => { passes.push(pass); pass?.onReviewWaiting?.(); return "already"; };
+    const at = w.clock.ms;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(passes).toHaveLength(1);
+    expect(passes[0]?.paidStore).toBe(w.h.store);
+    expect(passes[0]?.endsAt).toBe(at + 1_000);
+    const waiting = await w.row(TASK_ID);
+    expect(waiting).toMatchObject({ attempts: 0, nextAttemptAt: at + 60_000, recheckAt: at + 60_000 });
+    // Positive control: with no review waiting, a row read once names no recheck of its own.
+    hooks.current.verify = async () => "already";
+    w.clock.ms += 61_000;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect((await w.row(TASK_ID))["recheckAt"]).toBeUndefined();
   });
 
   it("a finished read replaces the claim: nothing of it stays on a row that was read", async () => {

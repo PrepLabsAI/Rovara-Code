@@ -1,34 +1,92 @@
 // TE-B4: the one "Rovara" Check's conclusion (testing plan O48) and its words. Pure: the table, the precedence, the bounds, refusal of bad input, no echoed input.
 import { describe, expect, it } from "vitest";
+import { PROVEN_6_OF_6, standing } from "../support/rovara-check-proof.js";
 import {
-  ROVARA_CHECK_NAME, ROVARA_CHECK_STALE_MS, ROVARA_CHECK_TEXT_MAX, ROVARA_CHECK_TITLE_MAX, rovaraCheckOf, withoutOwnRovaraCheck, type ChangeRequestStatus, type RovaraCheckInput,
+  MERGE_PROOF_STATES, ROVARA_CHECK_NAME, ROVARA_CHECK_STALE_MS, ROVARA_CHECK_TEXT_MAX, ROVARA_CHECK_TITLE_MAX, rovaraCheckOf, withoutOwnRovaraCheck, type ChangeRequestStatus, type RovaraCheckInput,
 } from "../../packages/contracts/src/index.js";
 
 const T0 = Date.parse("2026-11-15T10:00:00.000Z");
 const base: RovaraCheckInput = { proof: { kind: "not_judged" }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: T0, nowMs: T0 + 60_000 };
 const of = (over: Partial<RovaraCheckInput>) => rovaraCheckOf({ ...base, ...over });
 type Proof = RovaraCheckInput["proof"];
-const PROCEED = { kind: "proceed", provenCount: 2 } satisfies Proof;
+const PROCEED = PROVEN_6_OF_6 satisfies Proof;
 
-describe("the conclusion table (O48)", () => {
-  it("ready with nothing proven claims no proof: the title is only 'Ready'", () => {
-    expect(of({ proof: { ...PROCEED, provenCount: 0 } })).toMatchObject({ conclusion: "success", title: "Ready" });
+// Owner 2026-12-14: green is "Ready to merge" and nothing else (the merge standing the card and the door read); grey is anything unproven, couldn't check or needing review, even where the repository's CI passes; red only a failed full suite.
+describe("the conclusion table (O48, owner 2026-12-14)", () => {
+  it("proven on a repository with no CI: success, titled with the counts and the no-CI note", () => {
+    expect(of({ proof: PROCEED, ci: "none" })).toMatchObject({ status: "completed", conclusion: "success", title: "Proven 6 of 6 by Rovara's checks; no CI on this repository" });
+  });
+  it("proven with CI passing: success", () => {
+    expect(of({ proof: PROCEED, ci: "passing" })).toMatchObject({ status: "completed", conclusion: "success", title: "Proven 6 of 6 by Rovara's checks" });
+  });
+  it("2 of 6 proven with CI passing: neutral, never green on the CI alone", () => {
+    expect(of({ proof: standing("partly", { total: 6, proven: 2 }), ci: "passing" })).toMatchObject({ status: "completed", conclusion: "neutral", title: "Review needed: 2 of 6 proven" });
+  });
+  it("2 of 6 proven with no CI: neutral too", () => {
+    expect(of({ proof: standing("partly", { total: 6, proven: 2 }), ci: "none" })).toMatchObject({ conclusion: "neutral", title: "Review needed: 2 of 6 proven" });
+  });
+  it("a failed full suite is failure, whatever the proof says", () => {
+    for (const proof of [PROCEED, standing("partly", { total: 6, proven: 2 }), { kind: "not_judged" }] satisfies Proof[]) expect(of({ proof, fullSuite: "failed" })).toMatchObject({ conclusion: "failure", title: "The full suite failed." });
+    expect(of({ fullSuite: "failed", ci: "none" }).conclusion).toBe("failure");
+  });
+  it("detail-only: the unproven rows are implementation details, so it is success, and the title says how many", () => {
+    const detailOnly = standing("proven", { total: 5, proven: 5, detailsNotProven: 2 });
+    expect(of({ proof: detailOnly })).toMatchObject({ conclusion: "success", title: "Proven 5 of 5 by Rovara's checks; 2 implementation details not proven (does not decide the merge)" });
+    expect(of({ proof: standing("proven", { total: 5, proven: 5, detailsNotProven: 1 }), ci: "none" }).title).toBe("Proven 5 of 5 by Rovara's checks; 1 implementation detail not proven (does not decide the merge); no CI on this repository");
+  });
+  it("a test review still being asked: neutral", () => {
+    expect(of({ proof: standing("checking", { total: 6, proven: 4 }) })).toMatchObject({ status: "completed", conclusion: "neutral", title: "Review needed: Rovara is still checking the tests" });
+  });
+  it.each([
+    ["none proven", standing("none", { total: 6, proven: 0 }), "Review needed: 0 of 6 proven"],
+    ["no requirement at all", standing("none", { total: 0, proven: 0 }), "Review needed: the plan names no requirement, so nothing is proven"],
+    ["couldn't check", standing("could_not_check", { total: 6, proven: 3, couldNotCheck: 3 }), "Review needed: Rovara couldn't check 3 of 6"],
+    ["all proven but a check gave no result", standing("could_not_check", { total: 6, proven: 6, noResultChecks: 2 }), "Review needed: all 6 proven, but 2 checks gave no result"],
+    ["a requirement failed", standing("failed", { total: 6, proven: 5, failed: 1 }), "Review needed: 1 of 6 requirements failed"],
+    ["only a check failed", standing("failed", { total: 6, proven: 6, failedChecks: 1 }), "Review needed: 1 check failed"],
+    ["the proof could not be read", { kind: "standing", state: "could_not_check" }, "Review needed: Rovara has not finished reading the proof"],
+    ["no proof record", { kind: "standing", state: "could_not_check", noRecord: true }, "Review needed: Rovara has no proof record for this change"],
+  ] as const satisfies ReadonlyArray<readonly [string, Proof, string]>)("%s: neutral, titled with the counts", (_label, proof, title) => {
+    for (const ci of ["passing", "none"] as const) expect(of({ proof, ci })).toMatchObject({ status: "completed", conclusion: "neutral", title });
+  });
+  it("proven but the head's CI is not passing: a warning (neutral), never green", () => {
+    expect(of({ proof: PROCEED, ci: "failing" })).toMatchObject({ conclusion: "neutral", title: "Proven 6 of 6 by Rovara's checks, but your CI is failing (it does not block the merge)" });
+    expect(of({ proof: PROCEED, ci: "pending" }).conclusion).toBe("neutral");
+    expect(of({ proof: PROCEED, ci: "required_missing" }).conclusion).toBe("neutral");
+  });
+  it("a project checked in Rovara's sandbox only by choice follows the proof, and says so", () => {
+    expect(of({ proof: PROCEED, ciMode: "sandbox_only", ci: "none" })).toMatchObject({ conclusion: "success", title: "Proven 6 of 6 by Rovara's checks; no CI on this repository" });
+    expect(of({ proof: PROCEED, ciMode: "sandbox_only", ci: "passing" })).toMatchObject({ conclusion: "success", title: "Proven 6 of 6 by Rovara's checks; checked in Rovara's sandbox only" });
+    expect(of({ proof: standing("partly", { total: 6, proven: 2 }), ciMode: "sandbox_only", ci: "none" }).conclusion).toBe("neutral");
   });
   it.each([
     ["rovara_problem", { problem: "rovara_problem" }],
     ["not run", { problem: "not_run" }],
     ["CI not readable", { ci: "unreadable" }],
-    ["No CI", { ci: "none" }],
-    ["sandbox only by choice", { ciMode: "sandbox_only", ci: "none" }],
-    ["sandbox only by choice, CI passing", { ciMode: "sandbox_only", ci: "passing" }],
   ] as const)("%s: neutral, whatever the proof says", (_label, over) => {
     for (const proof of [PROCEED, { kind: "not_judged" }] satisfies Proof[]) {
       expect(of({ ...over, proof })).toMatchObject({ status: "completed", conclusion: "neutral" });
     }
   });
-  it("a failed full suite is failure, with or without a proof", () => {
-    expect(of({ proof: PROCEED, fullSuite: "failed" }).conclusion).toBe("failure");
-    expect(of({ fullSuite: "failed" }).conclusion).toBe("failure");
+  it("a full suite that could not run is neutral and one still running is in progress, before the proof", () => {
+    expect(of({ proof: PROCEED, fullSuite: "not_run" })).toMatchObject({ conclusion: "neutral", title: "Full suite not run (it does not block the merge)" });
+    expect(of({ proof: PROCEED, fullSuite: "pending" })).toMatchObject({ status: "in_progress" });
+  });
+  it("a head not judged yet is in progress", () => {
+    expect(of({ proof: { kind: "not_judged" } })).toMatchObject({ status: "in_progress", title: "Rovara is checking this change" });
+  });
+  it("the proof is said in the text, and a verdict never replaces the title", () => {
+    const out = of({ proof: PROCEED, verdict: { resultKind: "verified", heading: "Verified · Low risk", body: ["**Changed** 1 file."] } });
+    expect(out.title).toBe("Proven 6 of 6 by Rovara's checks");
+    expect(out.text).toContain("Verified · Low risk");
+    expect(out.text).toContain("**Change proof**\n- Proven 6 of 6 by Rovara's checks.");
+  });
+  it("the title and the counts are one voice for every state, and each state is covered", () => {
+    for (const state of MERGE_PROOF_STATES) {
+      const out = of({ proof: standing(state, { total: 6, proven: 3, couldNotCheck: 1, failed: 1 }) });
+      expect(out.status).toBe("completed");
+      expect(out.conclusion).toBe(state === "proven" ? "success" : "neutral");
+    }
   });
 });
 
@@ -39,11 +97,13 @@ describe("words and bounds", () => {
   it.each([
     ["unknown proof kind", { proof: { kind: "maybe" } }],
     ["the old held kind", { proof: { kind: "held", reasons: ["because"], provenCount: 0 } }],
+    ["the old proceed kind", { proof: { kind: "proceed", provenCount: 2 } }],
+    ["an unknown standing state", { proof: { kind: "standing", state: "green" } }],
     ["unknown ci", { ci: "green" }],
     ["unknown full suite", { fullSuite: "half" }],
     ["unknown problem", { problem: "oops" }],
     ["clock not a number", { nowMs: "soon" }],
-    ["negative proven count", { proof: { ...PROCEED, provenCount: -1 } }],
+    ["negative proven count", { proof: { ...PROCEED, counts: { ...PROCEED.counts, proven: -1 } } }],
     ["an old override field", { proof: PROCEED, override: { by: 42 } }],
   ])("bad input (%s) is a fixed neutral refusal, never a throw or a guess, and echoes nothing", (_label, over) => {
     const refused = rovaraCheckOf({ ...base, ...(over as object) });

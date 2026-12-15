@@ -7,7 +7,7 @@
 // Each case names the mutant it kills.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
+import { change, PROOF_RULES_VERSION, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { askedTextsFor, reviewedFor, replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
@@ -16,10 +16,12 @@ import { proofParts, type ProofContext } from "../../packages/broker/src/core/pr
 import { ruleCheckProves } from "../../packages/broker/src/core/proof/proof-table.js";
 import { readKeptTestRules, runTestReviews, TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
-import { publishedDiffKey, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { publishedDiffKey, TEST_REVIEW_PRIORITY_WAITS_MAX, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { ORG } from "../support/service-host.js";
+import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/sweep.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, reviewerCallsPk } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 
 const taskId = "e2830309-e73e-4a5a-a09b-7a372e195e37";
 const now = "2026-12-12T08:00:00.000Z";
@@ -281,7 +283,8 @@ describe("one asker per test review: a claim written before the call", () => {
     (w.deps as unknown as Record<string, unknown>)["tierReviewCall"] = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); await gate; return reply(prompt); };
     const first = runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
+    // The other asker holds it: this one waits (a later pass looks again), it does not ask.
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("waiting");
     open();
     expect(await first).toBe("reviewed");
     expect(w.prompts).toHaveLength(1);
@@ -298,7 +301,7 @@ describe("one asker per test review: a claim written before the call", () => {
     const workspace = (await workspaceKeys(w.deps, "ws-1")).workspaceKey;
     const claim = testReviewClaimKey(workspace, CODE.digest, "proposed-1");
     await w.store.put({ item: { ...claim, entityType: "TEST_REVIEW_CLAIM", taskId, token: "other", claimedAt: Date.parse(now) } });
-    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("waiting");
     expect(w.prompts).toHaveLength(0);
     w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("reviewed");
@@ -349,5 +352,218 @@ describe("a test review only for a check the row's rule reads", () => {
     expect(lint).toHaveLength(1);
     expect(lint[0]).not.toContain("The response status is 200");
     expect(lint[0]).not.toContain("The body is");
+  });
+});
+
+// ---- beta 1214: a pass that runs out never loses a paid review, and never leaves a card "still checking the tests" for good
+
+/** A store as a deployed pass bounds it (`aws/core-job-pass.ts`): once the pass is spent, every operation on it is refused. */
+const boundedOver = (store: MemoryDocumentStore, spent: { value: boolean }): MemoryDocumentStore => new Proxy(store, {
+  get(target, property) {
+    const value = Reflect.get(target, property, target) as unknown;
+    if (typeof value !== "function") return value;
+    return async (...args: unknown[]) => { if (spent.value) throw new PassBudgetExhausted(); return await Reflect.apply(value, target, args) as unknown; };
+  },
+});
+const headCountAfter = async (w: ReturnType<typeof world>) => (await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"] as number;
+/** The world's deps on a bounded store whose pass is spent by the reviewer's call (W4: 12 requirements, about 15 seconds of a 20-second pass). */
+function spentByTheCall(w: ReturnType<typeof world>) {
+  const spent = { value: false };
+  const base = w.deps as unknown as { tierReviewCall: (input: { prompt: string }) => Promise<string> };
+  const deps = { ...(w.deps as object), store: boundedOver(w.store, spent), tierReviewCall: async (input: { prompt: string }) => { const reply = await base.tierReviewCall(input); spent.value = true; return reply; } } as never;
+  return { deps, spent };
+}
+const claimsOf = async (w: ReturnType<typeof world>, workspace: { pk: string }) => (await w.store.query({ pk: workspace.pk, sk: { op: "beginsWith", prefix: `TEST_REVIEW_CLAIM#${CODE.digest}#` } })).items;
+const QUIET_AT = Date.parse(now) + TEST_REVIEW_QUIET_MS + 1;
+
+describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
+  // Kills: the review's claim, count and answers written through the pass's bounded store: the answer came back after the pass was spent, `test_review.not_kept PassBudgetExhausted`, the claim stayed, the sweep's count
+  // was refused too, and the next pass paid again (seven paid calls for one task, the card at "Checking" for good).
+  it("the answer of a review that outlasted the pass is kept on the store the pass is built on, its claim is given back, and no later pass pays again", async () => {
+    const w = world();
+    const workspace = await published(w);
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    const { deps, spent } = spentByTheCall(w);
+    expect(await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store })).toBe("already");
+    expect(w.prompts).toHaveLength(1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    expect(rowsOf({ ...proof, testRules: await readKeptTestRules(w.deps, workspace, CODE.digest) }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
+    expect(await claimsOf(w, workspace)).toEqual([]);
+    spent.value = false;
+    await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store });
+    expect(w.prompts).toHaveLength(1);
+  });
+
+  // N7 (beta 1214, W4): eight sweep passes each spent by the reviewer's call counted a call and kept nothing, so the head's cap of 16 was used up (`call_limit` at 01:56:43Z) and the review could never land.
+  // Kills: the call counted on one store and the answer kept on another (or the answer kept only after the pass's allowance is checked): every aborted pass then spends a call of the cap.
+  it("eight sweep passes, each spent by the reviewer's call: one call is counted and its answer kept, the head's cap is never reached, and the rows are Proven", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const { deps, spent } = spentByTheCall(w);
+    const headCount = async () => (await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"];
+    for (let pass = 0; pass < 8; pass += 1) {
+      // The passes come a sweep apart, each past the claim's life (a claim left by an aborted pass would be taken over).
+      w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+      spent.value = false;
+      await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store });
+    }
+    expect(w.prompts).toHaveLength(1);
+    expect(await headCount()).toBe(1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    const kept = await readKeptTestRules(w.deps, workspace, CODE.digest);
+    expect(Object.values(kept!.reviews).some((outcome) => outcome?.ran !== true)).toBe(false);
+    expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
+  });
+
+  // The same eight passes as they ran on beta (no store of the pass's own): each aborted pass counts a call and keeps nothing, so the count climbs one a pass toward the cap.
+  it("without the store the pass is built on, each of the eight aborted passes counts a call and keeps nothing (the W4 sequence)", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const { deps, spent } = spentByTheCall(w);
+    for (let pass = 0; pass < 8; pass += 1) {
+      w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+      spent.value = false;
+      await verifyPublishedChanges(deps, taskOf(w));
+    }
+    expect(w.prompts).toHaveLength(8);
+    expect((await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"]).toBe(8);
+    // W4's 12 requirements took two calls a pass (ten requirements a call), so its eight aborted passes reached the head's cap exactly.
+    expect(await headCountAfter(w)).toBeLessThan(REVIEWER_CALLS_PER_HEAD_MAX);
+    expect(await readKeptTestRules(w.deps, workspace, CODE.digest).then((rules) => Object.keys(rules?.reviews ?? {}))).toEqual([]);
+  });
+
+  // The fault as it was: the same pass with no store of its own to write to throws the paid answer away and leaves the claim, and the review is owed again.
+  it("without the store the pass is built on, the paid answer is lost: the row stays owed (never read as settled) and says so", async () => {
+    const w = world();
+    const workspace = await published(w);
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    const { deps, spent } = spentByTheCall(w);
+    let waited = 0;
+    await verifyPublishedChanges(deps, taskOf(w), undefined, { onReviewWaiting: () => { waited += 1; } });
+    spent.value = false;
+    expect(w.prompts).toHaveLength(1);
+    expect(waited).toBe(1);
+    // The owed keys were noted before the ask: the row reads "unsettled", so the sweep asks again (and the try was not counted).
+    expect(Object.keys((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["owed"] as object).sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBeUndefined();
+  });
+
+  // Kills: a review started with a few seconds of the pass left (it outlasts the pass and the host that runs it), or a short pass counted as one of the sweep's bounded tries (five short passes and the review is given up for good).
+  it("a pass with too little time left starts no review and counts no try; a pass with the time asks it", async () => {
+    const w = world();
+    const workspace = await published(w);
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    let waited = 0;
+    for (let index = 0; index < TEST_REVIEW_SWEEPS_MAX + 2; index += 1) {
+      expect(await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 9_999, onReviewWaiting: () => { waited += 1; } })).toBe("already");
+    }
+    expect(w.prompts).toHaveLength(0);
+    expect(waited).toBe(TEST_REVIEW_SWEEPS_MAX + 2);
+    expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBeUndefined();
+    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 10_000 });
+    expect(w.prompts).toHaveLength(1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+  });
+});
+
+describe("an ask that never finished is asked again (beta 1214, X1 and the old X1: 'still checking the tests' for 8 hours)", () => {
+  /** X1's row: every answer but one kept and settled; the missing one was being asked when its pass ran out, and its claim is still on the store. */
+  async function x1(w: ReturnType<typeof world>, workspace: { pk: string; sk: string }) {
+    const answered = ALL.filter((id) => id !== "2.1.1");
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, askedTexts: askedTextsFor("proposed-1", PLAN), candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: reviewedFor("proposed-1", answered, REVIEWED) as never, attempts: Object.fromEntries(answered.map((id) => [testReviewKeyForRequirement("proposed-1", id), 1])), testSources: testSourcesOf(patched) as never } });
+  }
+
+  // Kills: the sweep's gate reading only the kept answers: every kept one settled read "settled", so the requirement with no answer was never asked again.
+  it("a claim left on the store makes a row whose kept answers are all settled read 'unsettled'; with no claim it reads 'settled'", async () => {
+    const w = world();
+    const workspace = await published(w);
+    await x1(w, workspace);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    await w.store.put({ item: { ...testReviewClaimKey(workspace, CODE.digest, "proposed-1"), entityType: "TEST_REVIEW_CLAIM", taskId, token: "left-behind", claimedAt: Date.parse(now) } });
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+  });
+
+  // Kills: a held claim counted as one of the sweep's tries (five sweeps inside the claim's life and the review is given up), or the stale claim never taken over.
+  it("the sweep waits while the claim is live (no try counted), then takes the stale claim, asks only the missing requirement, and the row settles", async () => {
+    const w = world();
+    const workspace = await published(w);
+    await x1(w, workspace);
+    await w.store.put({ item: { ...testReviewClaimKey(workspace, CODE.digest, "proposed-1"), entityType: "TEST_REVIEW_CLAIM", taskId, token: "left-behind", claimedAt: Date.parse(now) } });
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    for (let index = 0; index < TEST_REVIEW_SWEEPS_MAX + 1; index += 1) await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(0);
+    expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBeUndefined();
+    w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+    await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts[0]).toContain("The test asserts the version value");
+    expect(w.prompts[0]).not.toContain("The response status is 200");
+    expect(await claimsOf(w, workspace)).toEqual([]);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    expect(rowsOf({ ...proof, testRules: await readKeptTestRules(w.deps, workspace, CODE.digest) }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
+  });
+
+  // Kills: the owed keys not noted before the ask: a pass that stops after keeping some answers leaves a row that reads "settled" with one never answered.
+  it("an owed key noted on the row with no answer reads 'unsettled', whatever the kept answers say", async () => {
+    const w = world();
+    const workspace = await published(w);
+    await x1(w, workspace);
+    await w.store.update({ key: testReviewsKey(workspace, CODE.digest), ops: [change.set("owed", { [testReviewKeyForRequirement("proposed-1", "2.1.1")]: true })] });
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+  });
+});
+
+describe("a review that waits on every pass, and owed keys of an older plan (beta 1214 follow-ups)", () => {
+  // Kills: a row whose review waits on every pass told to the caller for ever (it is read first in every pass and starves the other rows), or the waits counted as tries (the review is given up).
+  it("a review that waits has its row read first for at most TEST_REVIEW_PRIORITY_WAITS_MAX passes; it stays owed, no try is counted, and a pass with the time asks it", async () => {
+    const w = world();
+    const workspace = await published(w);
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    let waited = 0;
+    for (let index = 0; index < TEST_REVIEW_PRIORITY_WAITS_MAX + 3; index += 1) {
+      expect(await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 9_999, onReviewWaiting: () => { waited += 1; } })).toBe("already");
+    }
+    expect(waited).toBe(TEST_REVIEW_PRIORITY_WAITS_MAX);
+    const verified = await w.store.get(verifiedFilesKey(workspace, CODE.digest));
+    expect(verified?.["testReviewWaits"]).toBe(TEST_REVIEW_PRIORITY_WAITS_MAX);
+    expect(verified?.["testReviewSweeps"]).toBeUndefined();
+    expect(w.prompts).toHaveLength(0);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 10_000 });
+    expect(w.prompts).toHaveLength(1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+  });
+
+  // Kills: `clearStaleRow` keeping the owed keys of the older rules (a requirement that left the plan keeps the row "unsettled" for good), or clearing them after this pass noted its own (a pass that stops part-way reads "settled").
+  it("a stale row's owed keys are cleared with it: a requirement owed under the older rules that left the plan does not keep the row unsettled", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const gone = testReviewKeyForRequirement("proposed-1", "9.9.9");
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION - 1, candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: {}, attempts: {}, askedTexts: {}, owed: { [gone]: true }, testSources: testSourcesOf(patched) as never } });
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(1);
+    const owed = Object.keys((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["owed"] as object);
+    expect(owed).not.toContain(gone);
+    expect(owed.sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+  });
+
+  // Kills: an owed key of a requirement that left the plan (same rules) kept for good: the row reads "unsettled" and every sweep reads the proof again until its tries run out.
+  it("an owed key the rule no longer owes is let go when nothing is owed: the row reads settled again", async () => {
+    const w = world();
+    const workspace = await published(w);
+    const answered = ALL;
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, askedTexts: askedTextsFor("proposed-1", PLAN), candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: reviewedFor("proposed-1", answered, REVIEWED) as never, attempts: Object.fromEntries(answered.map((id) => [testReviewKeyForRequirement("proposed-1", id), 1])), owed: { [testReviewKeyForRequirement("proposed-1", "9.9.9")]: true }, testSources: testSourcesOf(patched) as never } });
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(0);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
   });
 });

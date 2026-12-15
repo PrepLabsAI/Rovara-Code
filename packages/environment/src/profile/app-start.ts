@@ -3,8 +3,10 @@
 //
 // Stacks: package.json scripts (and the framework's default port), Python (uvicorn, Flask, Django), Go (an HTTP server in a `main` package), Java and Kotlin with Gradle or Maven (Spring Boot, Quarkus, Micronaut), a Procfile
 // `web:` line, and a docker-compose service that publishes a port. Rovara never runs a compose file as written, so a compose candidate only says the port and the service, and is `runnable: false`.
+import { isE2EServiceEnvName } from "@agentx/contracts";
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
 import { readInOrder, type RepositoryReader } from "../reader.js";
+import { declaredSeedOf, isHostSetEnvName, type DeclaredSeed } from "./app-seed.js";
 import { gradleExecutable, mavenWrapperComplete } from "../scan/java.js";
 import { nodeManagerOf } from "../scan/node.js";
 
@@ -21,6 +23,8 @@ export type AppStartCandidate = {
   runnable: boolean;
   /** The file the candidate was read from (relative to the unit). */
   file: string;
+  /** The seed step the repository declares for this app (`declaredSeedOf`): run before the start, here and at task time. Absent: none declared. */
+  seed?: DeclaredSeed;
 };
 
 const SAFE_SCRIPT = /^[A-Za-z0-9:_-]{1,60}$/u;
@@ -52,7 +56,40 @@ async function runLine(reader: RepositoryReader, manifest: unknown, script: stri
   return (await nodeManagerOf(reader, typeof declared === "string" ? { packageManager: declared } : {})).run(script);
 }
 
-/** A package.json whose scripts start something: the first of dev, start, serve, preview. A library (no such script) gives nothing. */
+/** How the repository says its app listens: the port, the variable the app reads it from (absent: the app does not read one) and the page that answers 2xx when it is up. Any part may be absent. */
+export type DeclaredListen = { port?: number; portEnv?: string; health?: string };
+const DECLARED_HEALTH = /^\/[A-Za-z0-9_./~-]{0,200}$/u;
+
+/**
+ * What a package.json declares about how its app listens, from the repository's own application contract (`agentx.e2e`, the one the task-time browser and API checks start the app from): `service.listenPort`,
+ * `service.portEnv` and `recipe.launch.health.path`. Read leniently (a part that does not read is left out, never a reason to drop the others) and bounded: a port Rovara may hold, a variable name the contract itself accepts
+ * (`isE2EServiceEnvName`), a plain path whose declared status is a 2xx (the app-start probe only accepts a 2xx page). Nothing is run and nothing is guessed.
+ */
+export function declaredListenOf(manifest: unknown): DeclaredListen {
+  const contract = ownGet(ownGet(manifest, "agentx"), "e2e");
+  const service = ownGet(contract, "service");
+  const port = ownGet(service, "listenPort");
+  const portEnv = ownGet(service, "portEnv");
+  const launch = ownGet(ownGet(contract, "recipe"), "launch");
+  const health = ownGet(ownGet(launch, "health"), "path");
+  const status = ownGet(ownGet(launch, "health"), "expectedStatus");
+  return {
+    ...(typeof port === "number" && validPort(port) ? { port } : {}),
+    // Never a variable Rovara sets itself (the seed's `ROVARA_ACCOUNTS_FILE`, `ROVARA_DATA_DIR`) or HOST, which the probe sets: the start line would replace it. PORT is the probe's own and reads as no extra variable.
+    ...(isE2EServiceEnvName(portEnv) && portEnv !== "HOST" && (portEnv === "PORT" || !isHostSetEnvName(portEnv)) ? { portEnv } : {}),
+    ...(ownGet(launch, "kind") === "service" && typeof health === "string" && DECLARED_HEALTH.test(health) && (status === undefined || (typeof status === "number" && status >= 200 && status <= 299)) ? { health } : {}),
+  };
+}
+
+/**
+ * The start line with the declared port variable in front (`APP_PORT=4317 npm run start`), so the app listens where the repository says it does. The probe, and the browser run that starts the proven app later, set `PORT`
+ * themselves; a declared variable other than `PORT` is set as well, never instead. The line stays plain words (`NAME=digits` then the command).
+ */
+function withDeclaredPortEnv(start: string, declared: DeclaredListen, port: number): string {
+  return declared.portEnv === undefined || declared.portEnv === "PORT" ? start : `${declared.portEnv}=${String(port)} ${start}`;
+}
+
+/** A package.json whose scripts start something: the first of dev, start, serve, preview. A library (no such script) gives nothing. A declared listen port, port variable and health page (`declaredListenOf`) win over the guesses. */
 export async function nodeAppStart(reader: RepositoryReader): Promise<AppStartCandidate[]> {
   const manifest = await packageJsonOf(reader);
   const scripts = ownGet(manifest, "scripts");
@@ -61,8 +98,11 @@ export async function nodeAppStart(reader: RepositoryReader): Promise<AppStartCa
   const body = ownGet(scripts, script) as string;
   const deps = depsOf(manifest);
   const known = NODE_FRAMEWORKS.find((entry) => deps.has(entry.dependency));
-  const port = portIn(body) ?? known?.port ?? 3000;
-  return [{ start: await runLine(reader, manifest, script), port, health: known?.health ?? "/", framework: known?.framework ?? "node", confidence: known === undefined ? "medium" : "high", runnable: true, file: "package.json" }];
+  const declared = declaredListenOf(manifest);
+  const seed = declaredSeedOf(manifest);
+  const port = declared.port ?? portIn(body) ?? known?.port ?? 3000;
+  const start = withDeclaredPortEnv(await runLine(reader, manifest, script), declared, port);
+  return [{ start, port, health: declared.health ?? known?.health ?? "/", framework: known?.framework ?? "node", confidence: known === undefined && declared.port === undefined ? "medium" : "high", runnable: true, file: "package.json", ...(seed === undefined ? {} : { seed }) }];
 }
 
 // ---- Procfile

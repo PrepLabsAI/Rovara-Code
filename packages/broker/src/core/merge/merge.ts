@@ -38,7 +38,7 @@ import {
   type ChangeRequestStatus,
   type CodeHost,
   type CodeSettings,
-  MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeGapWordsOf, mergeProofRefusal, redactText, uncheckedCount,
+  MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeGapWordsOf, mergeProofRefusal, mergedWithDetailsWords, redactText, uncheckedCount,
   type DocumentStore,
   type MergeProofStanding,
   type HostScope,
@@ -684,8 +684,17 @@ interface ProofAcceptance { couldNotCheck: number; /** The "Not proven" requirem
  * `MERGE_FAILED_REASON_MIN` characters. A count that is not the count now is "it changed" (the same refusal as a changed head), a missing tick or reason is `needs_input` (nothing written). The proof is read now, fail closed: a read that
  * fails refuses. Returns what the press accepted (for the audit), or undefined when the proof asked nothing.
  */
-async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: string; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<ProofAcceptance | undefined> {
-  if (deps.proofStanding === undefined) return undefined;
+/** A merge whose only unproven rows were implementation details (owner 2026-12-14): nobody ticked them, so the merge's own audit fact names them ("merged with 1 implementation detail not proven: 1.3"). */
+interface MergeDetailsNotProven { count: number; ids: string[]; words: string }
+const detailsNotProvenOf = (standing: { detailsNotProven?: number | undefined; detailIds?: string[] | undefined } | undefined): MergeDetailsNotProven | undefined => {
+  const count = standing?.detailsNotProven ?? 0;
+  if (count === 0) return undefined;
+  const ids = standing?.detailIds ?? [];
+  return { count, ids, words: mergedWithDetailsWords(count, ids) };
+};
+
+async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: string; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<{ accepted?: ProofAcceptance; details?: MergeDetailsNotProven | undefined }> {
+  if (deps.proofStanding === undefined) return {};
   const task = await deps.host.loadTask(input.taskId);
   if (task === undefined) throw agentXError("NOT_FOUND", "task not found");
   const standing = await deps.proofStanding(task).catch(() => "unreadable" as const);
@@ -693,11 +702,11 @@ async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: strin
   const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason });
   // A test review still being asked (`pending`) and a proof that changed are both "not ready" (wait, or read it again); a missing tick or reason is `needs_input`.
   if (refusal !== undefined) throw refusal.kind === "needs_input" ? agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" }) : agentXError("MERGE_NOT_READY", refusal.words);
-  if (standing === undefined || (uncheckedCount(standing) === 0 && standing.failed === 0)) return undefined;
+  if (standing === undefined || (uncheckedCount(standing) === 0 && standing.failed === 0)) return { details: detailsNotProvenOf(standing) };
   // The whole text is redacted, never cut first (`mergeProofRefusal` refuses a reason over the limit): a token that straddled the cut would not be found.
   const reason = standing.failed > 0 ? redactText((input.failedReason ?? "").trim()) : undefined;
   const gaps = mergeGapWordsOf(standing);
-  return { couldNotCheck: standing.couldNotCheck, ...(standing.notProvenCount === undefined || standing.notProvenCount === 0 ? {} : { notProven: standing.notProvenCount }), failed: standing.failed, ...(reason === undefined ? {} : { reason }), ...(standing.uncheckedChecks === undefined ? {} : { checks: standing.uncheckedChecks }), gaps };
+  return { accepted: { couldNotCheck: standing.couldNotCheck, ...(standing.notProvenCount === undefined || standing.notProvenCount === 0 ? {} : { notProven: standing.notProvenCount }), failed: standing.failed, ...(reason === undefined ? {} : { reason }), ...(standing.uncheckedChecks === undefined ? {} : { checks: standing.uncheckedChecks }), gaps } };
 }
 
 /** A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written. */
@@ -724,7 +733,7 @@ export async function pressMergeAsPerson(
 ): Promise<MergePressResult> {
   requireHeadsShown(input.expectedHeads);
   const prepared = await prepareMerge(deps, input);
-  const proofAccepted = await proofAcceptanceOf(deps, input);
+  const { accepted: proofAccepted, details: detailsNotProven } = await proofAcceptanceOf(deps, input);
   if (input.risk !== undefined && input.risk !== prepared.risk.level) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   // The approvers point's own count still holds: a merge that needs more than one approver is never one person's press.
   if (prepared.requirement.minApprovers !== 1) throw agentXError("FORBIDDEN", NEEDS_MORE_APPROVERS);
@@ -742,6 +751,7 @@ export async function pressMergeAsPerson(
     decidedBy: input.presserPersonId, occurrence: input.requestId, method: WEBSITE_PRESS_METHOD, mergeMethod: prepared.mergeMethod, requestId: input.requestId, tier: prepared.tier,
     ...(prepared.mergeOrder === undefined ? {} : { mergeOrder: prepared.mergeOrder }),
     proofAccepted,
+    detailsNotProven,
   });
   return { status: "MERGED", pullRequests, ...waiverFact(waived) };
 }
@@ -996,7 +1006,7 @@ type ClaimResult = { claimed: true; at: string } | { claimed: false; reason: "he
  */
 async function claimMerge(
   deps: MergeDependencies, task: { taskId: string; orgId: OrgId }, pr: { repositoryId: string; number: number; url: string; repositoryKey: string }, headSha: string, by: string,
-  audit: { occurrence: string; method: string; pressMethod: string; requestId: string; waived?: boolean; proofAccepted?: ProofAcceptance | undefined },
+  audit: { occurrence: string; method: string; pressMethod: string; requestId: string; waived?: boolean; proofAccepted?: ProofAcceptance | undefined; detailsNotProven?: MergeDetailsNotProven | undefined },
 ): Promise<ClaimResult> {
   const now = deps.now();
   const at = new Date(now).toISOString();
@@ -1004,7 +1014,9 @@ async function claimMerge(
   const staged = deps.audit.stage({
     eventId, companyId: task.orgId, at, actor: { type: "person", id: by }, action: "pull_request.merge_requested", subject: { type: "change_request", id: `${pr.repositoryKey}#${String(pr.number)}` },
     // Which press merged: its request id and its method (`approvedBy`). Never a token.
-    details: { repository: pr.repositoryKey, number: pr.number, method: audit.method, approvedBy: audit.pressMethod, requestId: audit.requestId, ...(audit.waived === true ? { approvalWaived: SOLO_OWNER_BASIS } : {}) },
+    details: { repository: pr.repositoryKey, number: pr.number, method: audit.method, approvedBy: audit.pressMethod, requestId: audit.requestId, ...(audit.waived === true ? { approvalWaived: SOLO_OWNER_BASIS } : {}),
+      // Implementation details not proven ride on the merge's own fact (no tick accepted them, so no proof-accepted fact is written for them).
+      ...(audit.detailsNotProven === undefined ? {} : { detailsNotProven: audit.detailsNotProven.count, detailIds: audit.detailsNotProven.ids, detailsNotProvenWords: audit.detailsNotProven.words }) },
   });
   // A merge without the second approval leaves its own audit fact, in the same transaction as the claim: no fact, no claim, and no merge.
   const waivedFact = audit.waived !== true ? [] : deps.audit.stage({
@@ -1058,7 +1070,7 @@ const hashNumber = (seed: string): number => Number.parseInt(createHash("sha256"
  */
 async function mergeTask(
   deps: MergeDependencies, tracked: MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, subject: MergeSubject,
-  who: { decidedBy: string; occurrence: string; method: string; mergeMethod: CodeSettings["mergeMethod"]; requestId: string; tier?: TierLevel | undefined; mergeOrder?: readonly string[]; proofAccepted?: ProofAcceptance | undefined },
+  who: { decidedBy: string; occurrence: string; method: string; mergeMethod: CodeSettings["mergeMethod"]; requestId: string; tier?: TierLevel | undefined; mergeOrder?: readonly string[]; proofAccepted?: ProofAcceptance | undefined; detailsNotProven?: MergeDetailsNotProven | undefined },
 ): Promise<{ pullRequests: Array<{ repositoryId: string; number: number }>; waived: boolean }> {
   const { plan: checkedPlan, settings, alreadyMerged, mergedBefore, entries, waived } = await mergeableNow(deps, tracked, subject, who.decidedBy, who.tier);
   // MR3: the order the person approved (bound into the digest the request carries): providers first, so a pull request is never merged before one it depends on.
@@ -1079,7 +1091,7 @@ async function mergeTask(
     const { entry, url, headSha } = step;
     const claim = await claimMerge(
       deps, tracked, { repositoryId: entry.repositoryId, number: entry.number, url, repositoryKey: requireRepositoryKey(providerOf(step.codeHost), url) }, headSha, who.decidedBy,
-      { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived, proofAccepted: who.proofAccepted },
+      { occurrence: who.occurrence, method: settings.mergeMethod, pressMethod: who.method, requestId: who.requestId, waived, proofAccepted: who.proofAccepted, detailsNotProven: who.detailsNotProven },
     );
     if (!claim.claimed) {
       // Another run holds the claim, or tracking has no item for the pull request yet: whichever it is, a later run finds out (the pull request merged, the claim gone stale).

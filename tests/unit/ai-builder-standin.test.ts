@@ -3,6 +3,7 @@
 // changed-prompt classifier, the broker's eval-round reader, the evidence pack and the pull request description. Stand-ins: the model (a local stub), the money (a scripted meter), the sandbox (a checkout).
 // Tests named "KNOWN GAP" pin what Rovara does TODAY (G1, the Vertex-shaped client, was closed by L4-EVV: see the Vertex describe below) where a customer would expect more; each is listed in briefs/lead4/L4-VX-SCOPE.md. When a gap is closed, its test is changed on purpose.
 // vitest: fresh-modules (in some shuffled orders of the whole suite its check makes one extra eval run, 50 model calls and not 40, even in a process of its own; kept out of the shared workers until that is traced.)
+import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -200,7 +201,7 @@ describe("L4-EVP: AI code was touched and no eval ran: the description says so, 
     expect(body).toContain("not a prompt location the project confirmed");
     // Advisory (owner, for the pilot): it is a thing to check in the description, and the Rovara Check stays green like for "Worse on eval" (G5).
     const payload = rovaraCheckOf({
-      proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
+      proof: PROVEN_6_OF_6, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
       verdict: { resultKind: "checks_passed", heading: heading(block), body: [] },
     });
     expect(payload).toMatchObject({ status: "completed", conclusion: "success" });
@@ -289,12 +290,12 @@ describe("the check: a change that regresses one eval case", () => {
   it("KNOWN GAP (G5): Worse on eval is a thing to check in the description, but the Rovara Check on the pull request stays green", async () => {
     const { block } = await pullRequest(w, artifact);
     const payload = rovaraCheckOf({
-      proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
+      proof: PROVEN_6_OF_6, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
       verdict: { resultKind: "checks_passed", heading: heading(block), body: [] },
     });
-    // DECISIONS 192b says a measured regression is "red like a failing test"; nothing feeds the eval into the Check's conclusion, so it reads success, titled with the verdict heading.
-    expect(payload).toMatchObject({ status: "completed", conclusion: "success" });
-    expect(payload.title).toContain("1 thing to check");
+    // DECISIONS 192b says a measured regression is "red like a failing test"; nothing feeds the eval into the Check's conclusion, so it reads success (the proof is what colours it), with the verdict heading in the text.
+    expect(payload).toMatchObject({ status: "completed", conclusion: "success", title: "Proven 6 of 6 by Rovara's checks" });
+    expect(payload.text).toContain("1 thing to check");
   });
   it("the project's own gate would also have failed, so the two agree", async () => {
     expect(teamGate(w.candidateDir).status).toBe(1);

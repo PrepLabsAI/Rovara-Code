@@ -1,5 +1,5 @@
 // Lane L4-C (design pr-redesign.md, sections 2.1 to 2.3 and 4): the verdict of a pull request, as one pure object. It is what the description's heading and six lines, the "Check these before you approve" list and the
-// drawers' one-line summaries are written from, and what the "Rovara" Check's title is written from, so every surface says the same words (rule 7).
+// drawers' one-line summaries are written from, and what the "Rovara" Check's text is written from (its title is the gate's own sentence), so every surface says the same words (rule 7).
 //
 // PURE and browser-safe: no clock (the caller gives `asOf`), no network, no model. It decides what is said where, and the rules below are the reason it exists. A layout puts text on a page; this object decides which facts
 // may NOT be left inside a fold. Every rule has a test and a mutant that the test kills (tests/unit/contracts-pr-verdict.test.ts).

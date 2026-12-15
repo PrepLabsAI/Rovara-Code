@@ -5,7 +5,10 @@
 // What is listed (and nothing else: the customer's own build output is theirs to keep or ignore, and Rovara does not guess at it):
 //   - `.agentx` and `.agentx-*` (the task store, the check history `.agentx/last-checks.json`, the preparation manifest, the sandbox's scratch folders), as a file or a folder, at any depth;
 //   - Code's local store files if one is misplaced inside a checkout: `.rovara/state.db*` and `.rovara/audit.db*` (the database and its `-wal`, `-shm` and `-journal` files; O40). Only those: `.rovara/rules/`, `.rovara/project.yaml` and
-//     `.rovara/lessons.md` are the customer's own files and stay committable.
+//     `.rovara/lessons.md` are the customer's own files and stay committable;
+//   - `.venv`, at any depth: the Python virtual environment Rovara's own setup and clean round make in the checkout (`python3 -m venv .venv`, `uv sync`, `uv venv`). It is built for one machine and is never part of a change
+//     (beta 1214: a task's pull request committed six `.venv/` files, and the empty `.venv/.lock`, which has no patch, stopped the risky reviews). Matched by its exact name only, without regard to case: `venv/`, `env/` and the like
+//     may be a customer's own folders and stay theirs.
 // Names are matched without regard to case (`:(icase)`), so a case-insensitive file system cannot hide `.AGENTX` from the rule.
 //
 // Each entry is a Git pathspec (`glob` magic), so Git does the matching, in `git add` and in `git diff` alike, and the two cannot drift apart. The worker deletes the Git variables that change how a pathspec is read
@@ -19,6 +22,8 @@ export const ROVARA_NEVER_COMMIT: readonly string[] = Object.freeze([
   ":(top,icase,glob)**/.agentx-*/**",
   ":(top,icase,glob)**/.rovara/state.db*",
   ":(top,icase,glob)**/.rovara/audit.db*",
+  ":(top,icase,glob)**/.venv",
+  ":(top,icase,glob)**/.venv/**",
 ]);
 
 /** The same entries as exclusions, to put after `.` in `git add --all -- . <these>`. */

@@ -376,12 +376,14 @@ export const REPORTED_APP_START = z.object({
   health: z.string().min(1).max(500).regex(/^\/[^\p{Cc}\p{Cf}\s?#]*$/u),
   status: z.number().int().min(200).max(299),
 }).strict();
+/** Why the app was not started: the repository's declared seed step failed. One plain sentence, redacted by the worker and checked again here. */
+export const REPORTED_APP_FAILURE = z.string().min(1).max(300).regex(/^[^\p{Cc}\p{Cf}]*$/u).refine(unredacted, "no secret in the sentence");
 /** PR-5: the tool versions the run's commands used, by tool (`{ node: "24", java: "17" }`). Short words and numbers only: a value is the worker's fixed table, never repository text, and is checked again here. */
 export const REPORTED_TOOLCHAIN = z.record(z.string().regex(/^[a-z][a-z0-9-]{0,19}$/u), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._;,<>= -]{0,63}$/u)).refine((used) => Object.keys(used).length <= 8, "at most 8 tools");
 /** What the run saw, kept on the row: N3, an app start only on a row that is itself verified (the clean copy proved the install and the checks first); PR-5, the versions the run's commands used (the profile's `toolchainUsed`). */
-function reportedFacts(body: Pick<RepoResultBody, "app" | "verified" | "toolchain" | "testServicesUsage">, refused: boolean, plannedServices: readonly string[] | undefined): { app?: RepoResultBody["app"]; toolchain?: RepoResultBody["toolchain"]; testServicesUsage?: TestServicesUsageRecord } {
+function reportedFacts(body: Pick<RepoResultBody, "app" | "appFailure" | "verified" | "toolchain" | "testServicesUsage">, refused: boolean, plannedServices: readonly string[] | undefined): { app?: RepoResultBody["app"]; appFailure?: string; toolchain?: RepoResultBody["toolchain"]; testServicesUsage?: TestServicesUsageRecord } {
   const usage = usageOfRow(body.testServicesUsage, plannedServices);
-  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }), ...(usage === undefined ? {} : { testServicesUsage: usage }) };
+  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.appFailure === undefined || body.app !== undefined || !body.verified || refused ? {} : { appFailure: body.appFailure }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }), ...(usage === undefined ? {} : { testServicesUsage: usage }) };
 }
 /**
  * GET READY LOCAL AWS: what the repository's test services did, kept as the worker reported it only when it reads as the contract's record AND the run pinned a services plan for this repository AND every dependency the
@@ -403,6 +405,7 @@ export const RepoResultBodySchema = z.object({
   noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).strict().optional(),
   verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(400)).max(10),
   app: REPORTED_APP_START.optional(),
+  appFailure: REPORTED_APP_FAILURE.optional(),
   toolchain: REPORTED_TOOLCHAIN.optional(),
   /** GET READY LOCAL AWS: what the repository's test services did (read again as the contract's usage record in `reportedFacts`; a value that does not read is dropped, the row is kept). */
   testServicesUsage: z.unknown().optional(),

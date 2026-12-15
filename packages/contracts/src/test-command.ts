@@ -26,8 +26,10 @@ const GRADLE_VALUE_FLAGS: ReadonlySet<string> = new Set(["-p", "--project-dir", 
 const MAVEN_VALUE_FLAGS: ReadonlySet<string> = new Set(["-pl", "-f", "-P", "-T", "-s", "-rf", "-t", "-l", "-gs", "-b"]);
 const MAKE_VALUE_FLAGS: ReadonlySet<string> = new Set(["-C", "-f", "-j", "-I", "-o", "-W", "-l"]);
 const CARGO_VALUE_FLAGS: ReadonlySet<string> = new Set(["-Z", "--config", "--manifest-path", "-C"]);
-const UV_VALUE_FLAGS: ReadonlySet<string> = new Set(["--python", "-p", "--with", "--with-requirements", "--extra", "--group", "--project", "--directory", "--env-file", "--package"]);
+const UV_VALUE_FLAGS: ReadonlySet<string> = new Set(["--python", "-p", "--with", "--with-editable", "--with-requirements", "--extra", "--group", "--project", "--directory", "--env-file", "--package"]);
 const NPX_VALUE_FLAGS: ReadonlySet<string> = new Set(["-p", "--package"]);
+/** `uvx` (an alias of `uv tool run`): the tool's source and extras are options with a value (`uvx --with-editable . pytest`, `uvx --from pytest --with requests pytest`), so that value is never taken for the program. */
+const UVX_VALUE_FLAGS: ReadonlySet<string> = new Set(["--from", "--with", "--with-editable", "--with-requirements", "-p", "--python", "--index", "--default-index", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--constraints", "-c", "--overrides", "--env-file", "--directory", "--project", "--config-file", "--cache-dir", "--package"]);
 const GO_VALUE_FLAGS: ReadonlySet<string> = new Set(["-C"]);
 const NONE: ReadonlySet<string> = new Set();
 const ENV_VALUE_FLAGS: ReadonlySet<string> = new Set(["-u", "-C", "--unset", "--chdir"]);
@@ -78,16 +80,37 @@ function packageManagerRunsTests(words: readonly string[], from: number, options
   return script === "test" || (options.testScripts === true && script !== undefined && TEST_SCRIPT.test(script)) || (script !== undefined && script === first && RUNNERS.has(script));
 }
 
-/** A build tool's test task: cargo, make, Maven, Gradle (`gradle9` too, a versioned launcher a toolchain image installs), rake; undefined for any other program. */
+/**
+ * Build-tool tasks and goals that are not a run of anything a plan could call a test, even when the plan links them (proven-rate fix N3b): a build, a package, a clean, a compile, a lint or style check, a report, a setup task.
+ * Any other Gradle task or Maven goal the plan links to a requirement is read as that requirement's check (`gradle check-names --offline` runs `NamesTest.main` in a project with no JUnit).
+ * Review 1214: a task that compiles the tests without running them (`mvn test-compile`, `gradle testClasses`, `integrationTestClasses`) is a build step too: on the original code it fails with the new test's missing name, which
+ * would read as "fails without the change" for a test that never ran.
+ */
+const NON_TEST_BUILD_TASK = /^(?:build|assemble|clean|classes|\w*testclasses|test-?compile|initialize|jar|war|ear|package|install|deploy|validate|site|dependencies|dependencyinsight|tasks|help|javadoc|properties|projects|wrapper|init|run|bootrun|bootjar|shadowjar|installdist|distzip|disttar|detekt|ktlint\w*|spotless\w*|checkstyle\w*|spotbugs\w*|pmd\w*|(?:compile|process|generate|resolve|publish|kapt|bundle|dokka|jacocoTestReport|lint|format|fmt)[\w:.-]*|(?:checkstyle|spotbugs|pmd|spotless|jacoco|javadoc|dependency|versions|enforcer|release|help|clean|compiler|resources|jar|war|source|site|install|deploy)(?::[\w.-]+)?)$/iu;
+/** The task or goal a word names, without the project path before it (`:app:check-names` is `check-names`). */
+const taskNameOf = (word: string): string => word.replace(/^(?::?[\w.-]+:)+(?=[\w.-]+$)/u, "");
+/** Whether any task or goal among the words is one a plan can link as a check (`planLinked`): not a build, a clean, a compile or a lint. A Maven goal keeps its plugin prefix (`checkstyle:check` is a lint, `exec:java` is not); a Gradle task loses its project path. */
+const linkedTaskAmong = (words: readonly string[], gradle: boolean): boolean => words.length > 0 && words.some((word) => !NON_TEST_BUILD_TASK.test(gradle ? taskNameOf(word) : word));
+
+/** A build tool's test task: cargo, make, Maven, Gradle (`gradle9` too, a versioned launcher a toolchain image installs), rake; undefined for any other program. With `planLinked`, a Gradle task or Maven goal that is not a build step counts too. */
 function buildToolRunsTests(name: string, args: readonly string[], options: TestCommandOptions): boolean | undefined {
   if (name === "cargo") {
     const [subcommand, next] = positionals(args, 0, CARGO_VALUE_FLAGS).filter((word) => !word.startsWith("+"));
     return subcommand === "test" || (subcommand === "nextest" && next === "run");
   }
   if (name === "make" || name === "gmake") return positionals(args, 0, MAKE_VALUE_FLAGS).some((word) => word === "test" || word === "check" || (options.testScripts === true && TEST_TARGET.test(word)));
-  if (name === "mvn" || name === "mvnw" || name === "mvnd") return !args.some((word) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/u.test(word)) && positionals(args, 0, MAVEN_VALUE_FLAGS).includes("test");
+  if (name === "mvn" || name === "mvnw" || name === "mvnd") {
+    const skipped = args.some((word) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/u.test(word));
+    const goals = positionals(args, 0, MAVEN_VALUE_FLAGS);
+    return !skipped && (goals.includes("test") || (options.planLinked === true && linkedTaskAmong(goals, false)));
+  }
   // `gradle build -x test` leaves the tests out: `-x` takes the task as its value, so that `test` is never read as a task.
-  if (/^gradle\d*$/u.test(name) || name === "gradlew") return positionals(args, 0, GRADLE_VALUE_FLAGS).some((word) => /^(?:[\w.-]*:)*test$/u.test(word));
+  if (/^gradle\d*$/u.test(name) || name === "gradlew") {
+    const tasks = positionals(args, 0, GRADLE_VALUE_FLAGS);
+    // Review 1214: `-x test` leaves the tests out of a linked task too (`gradle check -x test` still compiles them, so the new test's missing name would fail it on the original code).
+    const testsExcluded = args.some((word, index) => ((word === "-x" || word === "--exclude-task") && /^(?:[\w.-]*:)*test$/u.test(args[index + 1] ?? "")) || /^--exclude-task=(?:[\w.-]*:)*test$/u.test(word));
+    return tasks.some((word) => /^(?:[\w.-]*:)*test$/u.test(word)) || (options.planLinked === true && !testsExcluded && linkedTaskAmong(tasks, true));
+  }
   if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
   return undefined;
 }
@@ -108,6 +131,11 @@ function programRunsTests(name: string, words: readonly string[], from: number, 
 export interface TestCommandOptions {
   /** Also read a package manager's `test:unit`, `test-e2e` scripts (and make's `test-unit`, `check-all` targets) as test runs, in any letter case. Off by default: a check the plan wrote to prove NEW behaviour (`npm run test:badge`) is not "the project's test suite". On for a guard that must not miss a removed test step. */
   testScripts?: boolean;
+  /**
+   * The plan links this command to a requirement as its check (proven-rate fix N3b). A Gradle task or Maven goal that is not a build step (`gradle check-names`, `mvn verify`, `mvn exec:java`) is then read as a test run, so it is compared on the
+   * unchanged code like any test. Off by default: a build tool task nobody linked is not "the project's tests". A caller that knows the plan's `proves` links sets it for the checks in them.
+   */
+  planLinked?: boolean;
 }
 
 /** The file name of a program (`./gradlew` -> `gradlew`, `/usr/bin/python3.11` -> `python3.11`), lower case, without a Windows suffix. */
@@ -145,13 +173,15 @@ function afterPrefix(words: readonly string[], index: number): number | undefine
   }
   // `corepack pnpm test`, `corepack yarn test`: corepack only picks the package manager's pinned version, then runs it.
   if (name === "corepack") return afterFlags(words, index + 1, NONE);
-  if (name === "npx" || name === "bunx" || name === "pnpx" || name === "uvx") return afterFlags(words, index + 1, NPX_VALUE_FLAGS);
+  if (name === "uvx") return afterFlags(words, index + 1, UVX_VALUE_FLAGS);
+  if (name === "npx" || name === "bunx" || name === "pnpx") return afterFlags(words, index + 1, NPX_VALUE_FLAGS);
   return afterRunSubcommand(words, index, name);
 }
 
 /** Past a tool's run-a-program subcommand (`uv run`, `poetry run`, `pipenv run`, `bundle exec`, `pnpm exec`, `yarn dlx`), or undefined when there is none. */
 function afterRunSubcommand(words: readonly string[], index: number, name: string): number | undefined {
   if ((name === "uv" || name === "poetry" || name === "pipenv") && words[index + 1] === "run") return afterFlags(words, index + 2, UV_VALUE_FLAGS);
+  if (name === "uv" && words[index + 1] === "tool" && words[index + 2] === "run") return afterFlags(words, index + 3, UVX_VALUE_FLAGS);
   if (name === "bundle" && words[index + 1] === "exec") return afterFlags(words, index + 2, NONE);
   if (name !== "npm" && name !== "pnpm" && name !== "yarn") return undefined;
   const subcommand = afterFlags(words, index + 1, PACKAGE_MANAGER_VALUE_FLAGS);

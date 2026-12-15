@@ -15,7 +15,7 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *      so only the change's non-test files make it load; a changed build file was ruled out by a run with the change's build files) are `proves_change` too, and still need the review (T6). `old_code_does_not_build` (the original
  *      code's own tests do not build or pass here, so its failure says nothing about the change) is "could not check".
  *      A test that passed on the original code too proves nothing ("it passes without the change"), except for a requirement the plan marks to KEEP (`keepsBehaviour`, the plan's "Passes today, must keep passing"): there a test
- *      that passes before and after IS the proof that behaviour is unchanged (`test_unchanged_passes_both`). BINDING: this is the one reading of TESTPROOF for a requirement a Rovara-written test carries; the table's older
+ *      that passes before and after IS the proof that behaviour is unchanged (`test_unchanged_passes_both`), and (N4, 12-14) the ONLY one: a test that failed or could not load on the original code never shows it (`test_keep_not_shown`, `keepReading`). BINDING: this is the one reading of TESTPROOF for a requirement a Rovara-written test carries; the table's older
  *      "the suite passed and the tests could not load there" reading no longer proves it. ONE WEAK LINK BLOCKS: the checks linked to a claim are read one by one and the claim is as proven as its weakest
  *      (a test that also passes without the change makes the claim "checked, not proven" even when another linked check does fail on the original code).
  *  T3. Weakening blocks: a skip that rose among the tests the change did not touch, or a test that ran on the original code and is gone from the new run (TestProofWeakening), is "checked, not
@@ -46,6 +46,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_not_run",
   "test_passes_without_change",
   "test_needed_new_code",
+  "test_keep_not_shown",
   "test_old_run_unclear",
   "test_old_code_does_not_build",
   "test_weakened_existing",
@@ -71,6 +72,7 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_not_run: "Couldn't check: the test did not run on the change",
   test_passes_without_change: "Not proven: the test also passes without the change",
   test_needed_new_code: "Not proven: on the unchanged code the test could not load, so it did not show the requirement failing",
+  test_keep_not_shown: "Not proven: the behaviour should stay the same, but the test did not pass on the unchanged code, so it does not show it unchanged",
   test_old_run_unclear: "Couldn't check: the run on the unchanged code gave no clear answer",
   test_old_code_does_not_build: "Couldn't check: the project's own tests do not build or pass on the unchanged code here, so its failure says nothing about the change",
   test_weakened_existing: "Not proven: the change weakened an existing test",
@@ -406,7 +408,7 @@ function backedChecksOf(claimId: string, input: TestRequirementInput): string[] 
 }
 
 /** How one TESTPROOF item reads, weakest last (a measurement against the claim is weaker than no answer): the one reading of what the test did on the original code (T2). */
-const ITEM_ORDER = ["strong", "unclear", "old_code_does_not_build", "needed_new_code", "passes_without_change"] as const;
+const ITEM_ORDER = ["strong", "unclear", "old_code_does_not_build", "needed_new_code", "keep_not_shown", "passes_without_change"] as const;
 type ItemReading = (typeof ITEM_ORDER)[number];
 function itemReading(item: TestRequirementItem): ItemReading {
   if (item.verdict === "proves_change") return "strong";
@@ -417,6 +419,7 @@ function itemReading(item: TestRequirementItem): ItemReading {
 }
 const ITEM_VERDICT: Readonly<Record<Exclude<ItemReading, "strong">, Verdict>> = {
   needed_new_code: { result: "checked_not_proven", reason: "test_needed_new_code" },
+  keep_not_shown: { result: "checked_not_proven", reason: "test_keep_not_shown" },
   unclear: { result: "could_not_check", reason: "test_old_run_unclear" },
   old_code_does_not_build: { result: "could_not_check", reason: "test_old_code_does_not_build" },
   passes_without_change: { result: "checked_not_proven", reason: "test_passes_without_change" },
@@ -430,19 +433,46 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
   const status = (checkId: string) => input.checkResults.find((result) => result.checkId === checkId)?.status;
   if (checkIds.some((checkId) => status(checkId) === "FAILED")) return verdictOf("failed", "test_failed_now");
   if (checkIds.some((checkId) => status(checkId) !== "PASS")) return verdictOf("could_not_check", "test_not_run");
-  const { items, scopedChecks } = itemsOfClaim(claimId, checkIds, input);
+  const { items: claimItems, scopedChecks } = itemsOfClaim(claimId, checkIds, input);
+  const items = keeps ? keepItemsOf(claimItems, scopedChecks) : claimItems;
   // The requirement's linked tests are none of the new ones in every check read per test: its own test did not change, so it was never shown failing before. A check read as a whole beside it never stands in for the missing
   // test (review 12-13: otherwise the whole check's measurement proved a requirement whose named test never changed).
   if (scopedChecks.length > 0 && !items.some((item) => scopedChecks.includes(item.checkId))) return verdictOf("checked_not_proven", "test_not_among_new");
   // A linked check with no item says nothing about the original code: that is no measurement, never a proof (a check read per test has its own items above).
   const unmeasured = checkIds.filter((checkId) => !scopedChecks.includes(checkId) && !items.some((item) => item.checkId === checkId));
-  const readings = items.map((item) => { const reading = itemReading(item); return keeps && reading === "passes_without_change" ? "strong" : reading; });
+  const readings = items.map((item) => (keeps ? keepReading(item) : itemReading(item)));
   const weakest = ITEM_ORDER.slice().reverse().find((reading) => readings.includes(reading));
   if (unmeasured.length > 0 && (weakest === undefined || weakest === "strong")) return ITEM_VERDICT.unclear;
   if (weakest !== undefined && weakest !== "strong") return ITEM_VERDICT[weakest];
   if (weakest === undefined) return ITEM_VERDICT.unclear;
   const weakened = input.weakening.some((entry) => checkIds.includes(entry.checkId) && (entry.skippedAfter > entry.skippedBefore || entry.absentOnNewCount > 0));
   return weakened ? verdictOf("checked_not_proven", "test_weakened_existing") : undefined;
+}
+
+/**
+ * N4 (PROVEN-RATE-ANALYSIS-1214, cells W10 and X1, owner-approved): a requirement to KEEP behaviour ("numbers inside the range give the same results as before") is shown only by tests that PASSED on the unchanged code and pass now.
+ * A test that failed there, or could not build or load there (`needs_change_to_load`: X1's existing tests in a class that did not compile on the old code read so), shows the old code behaving differently or not at all, never that the
+ * behaviour stayed: it reads "not shown unchanged", never a proof, and never goes to the review. A passing test is still read through the review (it must exercise the behaviour and not be weakened by the change), and a skip that
+ * rose or a test the change removed (T3) still blocks.
+ */
+function keepReading(item: TestRequirementItem): ItemReading {
+  if (item.verdict === "does_not_prove") return item.reason === "passed_on_old" ? "strong" : "unclear";
+  return item.verdict === "proves_change" ? "keep_not_shown" : itemReading(item);
+}
+
+/**
+ * N4: the items a requirement to keep is read from. A check read per test that is NOT linked to the requirement's own tests holds the change's new tests too (W10: `go test ./...` with the new out-of-range test beside the existing
+ * in-range ones), and a new test failing on the old code says nothing about the behaviour to keep: only the check's tests that passed on the old code and pass now speak for it, when there are any. A linked test, and a check read as a
+ * whole, speak as they are (a whole check that failed on the old code cannot show which tests passed there: not shown).
+ */
+function keepItemsOf(items: readonly TestRequirementItem[], scopedChecks: readonly string[]): TestRequirementItem[] {
+  const byCheck = new Map<string, TestRequirementItem[]>();
+  for (const item of items) byCheck.set(item.checkId, [...(byCheck.get(item.checkId) ?? []), item]);
+  return [...byCheck.entries()].flatMap(([checkId, checkItems]) => {
+    if (scopedChecks.includes(checkId)) return checkItems;
+    const passing = checkItems.filter((item) => item.granularity === "test" && item.verdict === "does_not_prove" && item.reason === "passed_on_old");
+    return passing.length > 0 ? passing : checkItems;
+  });
 }
 
 /** Whether a test id (`file::name`) is one a plan link names: the same id, a test file, or a test name (a file link may be a path suffix). */

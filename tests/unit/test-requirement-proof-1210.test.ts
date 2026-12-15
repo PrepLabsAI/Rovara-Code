@@ -101,8 +101,9 @@ describe("T2: what TESTPROOF measured on the original code", () => {
       expect(only({ ...keep, proofItems: [PASSES_BOTH], reviews: R({ ran: true, verdict: verdictOf({ real: answer(false, "asserts nothing") }) }) })).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
     });
 
-    it("a test that failed on the original code still reads as any other; a test that could not load there does not prove it", () => {
-      expect(only({ ...keep, proofItems: [PROVES] })).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+    // N4 (PROVEN-RATE-ANALYSIS-1214, owner-approved): a test that failed on the original code shows the behaviour was different there, never that it stayed the same.
+    it("a test that failed on the original code does not show behaviour unchanged; a test that could not load there does not prove it", () => {
+      expect(only({ ...keep, proofItems: [PROVES] })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
       expect(only({ ...keep, proofItems: [item("could_not_run_on_old", "load_failure_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
     });
 

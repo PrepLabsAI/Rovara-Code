@@ -55,7 +55,8 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   // #1478: the model gateway's ~140 tests/unit/model-gateway-* files took tests-unit-g-q past the 4 GB heap on CI, so m (232 files) is a shard of its own with a bigger heap.
   { name: "tests-unit-g-l", directories: ["tests/unit/g*.ts", "tests/unit/h*.ts", "tests/unit/i*.ts", "tests/unit/j*.ts", "tests/unit/k*.ts", "tests/unit/l*.ts"] },
   { name: "tests-unit-m", directories: ["tests/unit/m*.ts"], heapMb: 6144 },
-  { name: "tests-unit-n-q", directories: ["tests/unit/n*.ts", "tests/unit/o*.ts", "tests/unit/p*.ts", "tests/unit/q*.ts"] },
+  // Combined 1214c: the proof-rule, proven-rate and plan tests took tests-unit-n-q past the 4 GB heap on CI twice, so it gets a bigger heap like c, m, r-v and w-z.
+  { name: "tests-unit-n-q", directories: ["tests/unit/n*.ts", "tests/unit/o*.ts", "tests/unit/p*.ts", "tests/unit/q*.ts"], heapMb: 6144 },
   { name: "tests-unit-r-v", directories: ["tests/unit/r*.ts", "tests/unit/s*.ts", "tests/unit/t*.ts", "tests/unit/u*.ts", "tests/unit/v*.ts"], heapMb: 6144 },
   // #1900: tests-unit-w-z ran out of the 4 GB heap on CI twice (the type graph behind the workflow-* tests grew), so it gets a bigger heap like c and m.
   { name: "tests-unit-w-z", directories: ["tests/unit/w*.ts", "tests/unit/x*.ts", "tests/unit/y*.ts", "tests/unit/z*.ts"], heapMb: 6144 },
