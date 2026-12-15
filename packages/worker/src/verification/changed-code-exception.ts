@@ -9,6 +9,9 @@
 //  2. NOT THE HARNESS: an output that shows the test's own setup or harness failing (pytest "ERROR at setup of", an `ERROR` summary line, a missing fixture, unittest setUp, a JS before/after hook) never counts, nor does a load or
 //     import failure (the caller reads those first: `LOAD_FAILURE`).
 //  3. SOMETHING TO READ: at least one exception with a frame must be found; output with none stays unclear.
+//  4. EACH FAILURE ITS OWN FRAME (review 1214): when the output splits into one block per failure (pytest `____ test ____`, unittest `FAIL:`/`ERROR:`, vitest ` FAIL  file > name`, jest `●`), only the blocks are read, pytest's
+//     captured output inside them is left out (what a test printed or the code logged, a caught exception's traceback, is text, never where THIS failure was raised), and EVERY block must hold a frame of its own: a second failure
+//     with none (a timeout, `pytest.fail(pytrace=False)`) is never covered by a chained exception or a logged traceback elsewhere.
 // The caller (`fails-without-change.ts`) credits it only when the control run of the old code with its own tests PASSED, and the requirement still needs the independent review.
 
 /** Python, pytest long and line formats: the last line of a failure, `app/main.py:13: RuntimeError` (a frame in the middle reads `path:12: in name`, never an exception). */
@@ -83,14 +86,44 @@ export function exceptionSites(output: string): string[] {
   return [...pytest, ...pythonTracebackTops(lines), ...jsStackTops(lines)];
 }
 
+/** pytest's captured output of a test (`----- Captured stdout call -----`, `stderr`, `log`): what the test printed or the code logged, never where the failure was raised. */
+const CAPTURED_HEADER = /^-{3,} Captured (?:stdout|stderr|log)\b[^\n]*-{3,}\s*$/u;
+/** The header of one failure's own block: pytest (`____ test_name ____`; the `_ _ _` frame separator is not one), unittest (`FAIL: test_x (mod.Case)`), vitest (` FAIL  tests/a.test.ts > name`), jest (`  ● suite › name`). */
+const FAILURE_HEADER = /^(?:_{3,} \S.* _{3,}\s*|(?:FAIL|ERROR): \S.*|\s*FAIL\s+\S.* > .*|\s*● \S.*)$/u;
+/** Where a failure's block ends with no next header: a pytest or unittest rule line (`=== short test summary info ===`), vitest's separator, a run summary. */
+const BLOCK_END = /^(?:={3,}.*|\s*⎯{3,}.*|\s*Test Files\s.*|Tests:\s.*|Ran \d+ tests? in .*)$/u;
+
+/** One text per failure block, pytest's captured output left out; empty when the output has no block structure. */
+export function failureBlocks(output: string): string[] {
+  const blocks: string[][] = [];
+  let current: string[] | undefined;
+  let captured = false;
+  for (const line of output.split(/\r?\n/u)) {
+    if (FAILURE_HEADER.test(line)) { current = []; blocks.push(current); captured = false; continue; }
+    if (BLOCK_END.test(line)) { current = undefined; continue; }
+    if (current === undefined) continue;
+    if (CAPTURED_HEADER.test(line)) { captured = true; continue; }
+    if (!captured) current.push(line);
+  }
+  return blocks.map((lines) => lines.join("\n"));
+}
+
 /**
  * Whether a failed run on the ORIGINAL code shows the test ran and raised an exception inside a non-test file the change touched (guards above). Load and import failures are read by the caller before this, and an assertion
  * failure has its own reading; this is the last reading before "unclear".
  */
 export function exceptionFromChangedCode(output: string, changedSources: readonly string[]): boolean {
   if (changedSources.length === 0 || HARNESS.some((pattern) => pattern.test(output))) return false;
+  const failedLines = output.match(PYTEST_FAILED_LINE)?.length ?? 0;
+  const blocks = failureBlocks(output);
+  if (blocks.length > 0) {
+    // Guard 4: every failure block holds a frame of its own, every frame is in the change's files, and pytest's summary names no failure without a block.
+    if (failedLines > blocks.length) return false;
+    const perBlock = blocks.map(exceptionSites);
+    return perBlock.every((sites) => sites.length > 0 && sites.every((site) => frameInChanged(site, changedSources)));
+  }
   // A pytest failure Rovara found no raising frame for (a frozen or generated frame, a cut output) is an exception it cannot place: the whole check is then unclear.
   const sites = exceptionSites(output);
-  if ((output.match(PYTEST_FAILED_LINE)?.length ?? 0) > sites.length) return false;
+  if (failedLines > sites.length) return false;
   return sites.length > 0 && sites.every((site) => frameInChanged(site, changedSources));
 }

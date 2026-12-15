@@ -44,6 +44,12 @@ describe("N6: a later assertion of the same test, when the old code lacks the pa
     expect(never).toMatch(/sits in another test/u);
     expect(never).toMatch(/only repeats the earlier step's check/u);
     expect(never).toMatch(/the feature already exists on the old code and the earlier step failed for another reason/u);
+    // Review 1214: the requirement itself must be a result of the new feature, never a behaviour the old code already shows another way.
+    expect(DEPENDENT_ASSERTION_RULES[0]).toMatch(/The requirement must itself be a result of that new feature/u);
+    expect(never).toMatch(/the requirement is a behaviour the old code already shows another way/u);
+    // Review 1214: a whole-check exception reading names no test, and a keep row's edited existing test fails the review whatever its reason.
+    expect(prompt).toMatch(/does not say which of the check's tests raised, so pass only if THIS test runs the changed code/u);
+    expect(prompt).toMatch(/edits an existing test of this behaviour so it expects a different result than before \(whatever that test's reason\), the behaviour changed: fail/u);
     // Only question 2 is eased: question 1 still asks the test to check THIS requirement, and the strict line it eases is kept as it was.
     expect(prompt).toContain("1. checks: does the test really check what THIS requirement asks");
     expect(prompt).toContain("   - assertion_failed_on_old: pass only if the assertion that failed is about the requirement.");
@@ -154,6 +160,41 @@ describe("N5: reading the exception", () => {
     const frozen = S2_OLD.replace("app/main.py:13: RuntimeError", "<frozen importlib._bootstrap>:241: RuntimeError");
     expect(exceptionFromChangedCode(`${frozen}\n=== warnings summary ===\napp/main.py:5: DeprecationWarning: old call`, CHANGED)).toBe(false);
     expect(exceptionFromChangedCode(S2_OLD, [])).toBe(false);
+  });
+});
+
+// ADVERSARIAL (review 1214): a failure with no frame of its own is never covered by a frame elsewhere in the output (a chained exception, a logged or printed traceback).
+describe("N5: each failure needs its own frame in the change's files", () => {
+  const SUMMARY = "=========================== short test summary info ============================";
+  it("pytest: a second failure with no frame is not covered by the first one's chained exception", () => {
+    const out = ["___ test_a ___", "app/main.py:13: RuntimeError", "", "The above exception was the direct cause of the following exception:", "", "app/main.py:20: ValueError", "___ test_b ___", "flaky env", SUMMARY,
+      "FAILED tests/test_x.py::test_a - ValueError", "FAILED tests/test_x.py::test_b - flaky env"].join("\n");
+    expect(exceptionFromChangedCode(out, CHANGED)).toBe(false);
+  });
+
+  it("pytest: a traceback in the captured log or a printed fake one is text, never the failure's frame", () => {
+    const logged = ["___ test_b ___", "boom", "------------------------------ Captured log call -------------------------------", "ERROR app:main.py:9 failed", "Traceback (most recent call last):",
+      '  File "app/main.py", line 9, in run', "    x()", "RuntimeError: x", SUMMARY, "FAILED tests/test_x.py::test_b - boom"].join("\n");
+    expect(exceptionFromChangedCode(logged, CHANGED)).toBe(false);
+    expect(exceptionFromChangedCode(logged.replace("ERROR app:main.py:9 failed", "").replace("Captured log call", "Captured stdout call"), CHANGED)).toBe(false);
+    // S2 itself with a captured log after its own frame still reads.
+    const s2Logged = S2_OLD.replace("app/main.py:13: RuntimeError", ["app/main.py:13: RuntimeError", "------------------------------ Captured log call -------------------------------", "INFO app:main.py:3 starting"].join("\n"));
+    expect(exceptionFromChangedCode(s2Logged, CHANGED)).toBe(true);
+  });
+
+  it("unittest: every ERROR/FAIL block needs its own frame; a block that has one in the changed file reads", () => {
+    const rule = "=".repeat(70);
+    const dash = "-".repeat(70);
+    const errorBlock = [rule, "ERROR: test_a (tests.test_x.T)", dash, "Traceback (most recent call last):", '  File "/w/tests/test_x.py", line 8, in test_a', "    run()", '  File "/w/app/main.py", line 9, in run', "    x()", "RuntimeError: x", ""];
+    expect(exceptionFromChangedCode([...errorBlock, dash, "Ran 1 test in 0.001s", "", "FAILED (errors=1)"].join("\n"), CHANGED)).toBe(true);
+    expect(exceptionFromChangedCode([...errorBlock, rule, "FAIL: test_b (tests.test_x.T)", dash, "something odd", "", dash, "Ran 2 tests in 0.001s"].join("\n"), CHANGED)).toBe(false);
+  });
+
+  it("vitest: a stack the code logged does not stand in for a failure with none (a timeout)", () => {
+    const out = ["stderr | tests/a.test.js > works", "Error: connection refused", "    at connect (/repo/src/db.js:13:11)", "    at tests/a.test.js:5:3", "",
+      "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯", "", " FAIL  tests/a.test.js > works", "Error: Test timed out in 5000ms.", "⎯⎯⎯⎯⎯⎯⎯[1/1]⎯", "", " Test Files  1 failed (1)"].join("\n");
+    expect(exceptionFromChangedCode(out, ["src/db.js"])).toBe(false);
+    expect(exceptionFromChangedCode(out.replace("Error: Test timed out in 5000ms.", "Error: DATABASE_URL is not set\n ❯ connect src/db.js:13:11\n ❯ tests/a.test.js:8:5"), ["src/db.js"])).toBe(true);
   });
 });
 
