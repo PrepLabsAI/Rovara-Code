@@ -9,6 +9,7 @@ import { TASK_ID } from "../support/merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { readTask, readTaskFresh } from "../../packages/broker/src/core/task-flow/reads.js";
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { memoTaskRecords, TASK_RECORD_MEMO_MS } from "../../packages/broker/src/aws/task-record-memo.js";
@@ -69,9 +70,9 @@ it("the pass reads each task record from the store once per row, not about fourt
   w.h.store.get = async (key: DocumentKey) => { if (key.pk === `DEVTASK#${TASK_ID}` && key.sk === "META") reads += 1; return await get(key); };
   await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
   expect(w.lines.find((line) => line["event"] === "sweep.pass")).toMatchObject({ attempted: 1 });
-  // One read, and one more after each write the pass made to the record (its workflow and its view).
+  // The pick, the read after the verify phase's write, and the reconcile's reads it decides from (the task, each pull request, the replies), which always ask the store (`readTaskFresh`). About fourteen before the memo.
   expect(reads).toBeGreaterThan(0);
-  expect(reads).toBeLessThanOrEqual(4);
+  expect(reads).toBeLessThanOrEqual(6);
 });
 
 it("the memo never answers with a record older than a write the pass made, nor longer than its time, and a changed answer never changes the next one", async () => {
@@ -98,4 +99,34 @@ it("the memo never answers with a record older than a write the pass made, nor l
   await store.get(other);
   await w.h.store.update({ key: other, ops: [change.set("attempts", 7)] });
   expect((await store.get(other))!["attempts"]).toBe(7);
+});
+
+it("a task another writer closes in the middle of its row is read from the store for the decision: the pull request is not called ready on the memo's earlier answer", async () => {
+  const w = await world(1);
+  // The worker callback or a person's stop closes the task while the row is being read: here when the reconcile reads the row's tracking cursor, after it read the task once and before it decides on the pull request
+  // (`trackTask`), well inside the memo's time and after the row's last write to the record.
+  const update = w.h.store.update.bind(w.h.store);
+  const get = w.h.store.get.bind(w.h.store);
+  let verified = false;
+  let closed = false;
+  w.h.store.update = async (request) => { if (request.key.sk.startsWith("VERIFIED_FILES#")) verified = true; return await update(request); };
+  w.h.store.get = async (key: DocumentKey) => {
+    if (verified && !closed && key.pk === "WORKFLOW_MERGE_RECOVERY") { closed = true; await update({ key: taskKey(TASK_ID), ops: [change.set("closedAt", new Date(w.clock.ms).toISOString())] }); }
+    return await get(key);
+  };
+  await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
+  expect(closed).toBe(true);
+  // Read on the memo's answer from before the close, the reconcile marked the closed task's pull request ready and said so (a `pr_ready` milestone).
+  const said = await w.h.store.query({ pk: `DEVTASK#${TASK_ID}`, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#pr_ready" } });
+  expect(said.items).toEqual([]);
+});
+
+it("a fresh read through the memo asks the store, and its answer is what the next reads get", async () => {
+  const w = await host();
+  const store = memoTaskRecords(w.h.store, () => 1_000);
+  await store.get(taskKey(TASK_ID));
+  await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("closedAt", "2026-12-15T00:00:00.000Z")] });
+  expect((await readTask({ store }, TASK_ID))?.closedAt).toBeUndefined();
+  expect((await readTaskFresh({ store }, TASK_ID))?.closedAt).toBe("2026-12-15T00:00:00.000Z");
+  expect((await readTask({ store }, TASK_ID))?.closedAt).toBe("2026-12-15T00:00:00.000Z");
 });

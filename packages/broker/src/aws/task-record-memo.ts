@@ -1,4 +1,5 @@
 import type { DocumentKey, DocumentStore, StoredDocument, TransactItem } from "@agentx/contracts";
+import { FRESH_READS } from "../core/task-flow/reads.js";
 
 /**
  * How long one read of a task record (`DEVTASK#<id>` / `META`) answers the reads of the same record in a merge pass. One row's read takes 6 to 9 s and reads the record about fourteen times (the pass's pick, verify, the
@@ -18,6 +19,8 @@ const keysOfTransact = (items: readonly TransactItem[]): DocumentKey[] => items.
  *
  * Only task records, only `get`, only for `TASK_RECORD_MEMO_MS`; every other read goes to the store as before. Any write that names the record (a put, update, delete or transaction step, whether it applied, failed its
  * condition or threw) drops it first, so a write retried on a failed condition reads the record again from the store. Each answer is a copy: a caller that changes what it was given cannot change what the next one gets.
+ * Writes by OTHER processes (dispatch, the worker callback, a person's stop on the web) cannot drop it, so the reads a decision is made from (the reconcile's task, the pick: closed, stopped, ready, the Check) ask the store
+ * through `FRESH_READS` (`readTaskFresh`), and what they read answers the reads after them. A pull request was otherwise called ready on a task closed seconds before (review of PR 2223).
  */
 export function memoTaskRecords(store: DocumentStore, now: () => number): DocumentStore {
   const kept = new Map<string, { at: number; read: Promise<StoredDocument | undefined> }>();
@@ -25,23 +28,30 @@ export function memoTaskRecords(store: DocumentStore, now: () => number): Docume
   const generation = new Map<string, number>();
   const drop = (keys: readonly DocumentKey[]): void => { for (const key of keys) { const id = keyOf(key); kept.delete(id); generation.set(id, (generation.get(id) ?? 0) + 1); } };
   const copy = (document: StoredDocument | undefined): StoredDocument | undefined => (document === undefined ? undefined : structuredClone(document));
+  // One read of the store, kept for the next reads of the same record unless a write named it while it was in flight.
+  const readThrough = async (key: DocumentKey, id: string): Promise<StoredDocument | undefined> => {
+    const began = generation.get(id) ?? 0;
+    const read = store.get(key);
+    const entry = { at: now(), read };
+    kept.set(id, entry);
+    // A read that failed (the pass ran out, the store refused) is never kept: the next read asks the store.
+    read.catch(() => { if (kept.get(id) === entry) kept.delete(id); });
+    const document = await read;
+    if ((generation.get(id) ?? 0) !== began && kept.get(id) === entry) kept.delete(id);
+    return copy(document);
+  };
+  // The reads a decision is made from (`readTaskFresh`) always ask the store, and what they read answers the reads after them.
+  const fresh: Pick<DocumentStore, "get"> = { get: async (key) => (isTaskRecord(key) ? await readThrough(key, keyOf(key)) : await store.get(key)) };
   return new Proxy(store, {
     get(target, property) {
+      if (property === FRESH_READS) return fresh;
       if (property === "get") {
         return async (key: DocumentKey): Promise<StoredDocument | undefined> => {
           if (!isTaskRecord(key)) return await target.get(key);
           const id = keyOf(key);
           const found = kept.get(id);
           if (found !== undefined && now() - found.at < TASK_RECORD_MEMO_MS) return copy(await found.read);
-          const began = generation.get(id) ?? 0;
-          const read = target.get(key);
-          const entry = { at: now(), read };
-          kept.set(id, entry);
-          // A read that failed (the pass ran out, the store refused) is never kept: the next read asks the store.
-          read.catch(() => { if (kept.get(id) === entry) kept.delete(id); });
-          const document = await read;
-          if ((generation.get(id) ?? 0) !== began && kept.get(id) === entry) kept.delete(id);
-          return copy(document);
+          return await readThrough(key, id);
         };
       }
       if (property === "put") return async (request: Parameters<DocumentStore["put"]>[0]) => { drop([request.item]); try { return await target.put(request); } finally { drop([request.item]); } };

@@ -51,7 +51,7 @@ import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { skippedPlanning } from "../core/decisions/change-tier.js";
 import { growthOwedOf, owedLevelOf } from "../core/merge/grown-owed.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
-import { readTask } from "../core/task-flow/reads.js";
+import { readTask, readTaskFresh } from "../core/task-flow/reads.js";
 import { announceTaskEnd, completedByMerge } from "../core/task-flow/task-end.js";
 import { closeAfterMerge } from "../core/task-flow/close.js";
 import { recordedHeadOf } from "../core/build-step/head-check.js";
@@ -616,7 +616,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // D1-2 (ruling g): a task with no core mark is the retired old workflow's. It reads as absent here, so the sweep, the observation and the hooks never touch its row (no read of GitHub, no
     // settle, no delete): its WORKFLOW_MERGE_RECOVERY row stays exactly as it is.
     if (await store.get(coreTaskMarkKey(taskId)) === undefined) return undefined;
-    const record = await readTask(flow, taskId);
+    const record = await readTaskFresh(flow, taskId); // The pick, the observation and the reconcile decide from it (closed, stopped, ready, the Check): from the store, never a memo's earlier answer.
     return record === undefined ? undefined : mergeTaskOf(record, companyId);
   };
 
