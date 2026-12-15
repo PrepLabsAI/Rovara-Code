@@ -185,6 +185,17 @@ const recheckDue = (row: DueRow, at: number): boolean => row.recheckAt !== undef
 const isFresh = (row: DueRow, at: number): boolean => penaltyOf(row) === 0 && (row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheckDue(row, at));
 /** The time a reconcile named for its answer to change by itself, as a row outcome's field. */
 const namedRecheck = (reconciled: MergeRecoveryResult): { recheckAt?: number } => (reconciled.kind === "OBSERVED" && reconciled.nextAt !== undefined ? { recheckAt: reconciled.nextAt } : {});
+/**
+ * A row's outcome from its reconcile and what its other phases left. Feedback that did not finish asks for another look in one poll (`soonest`); it is not a failure of the pull request's tracking (no growing wait). A review of
+ * Rovara's own test that waits for a later pass does too, and names its own recheck, so the row is fresh then (`isFresh`) and is read first, with the most of a pass's time: a row read last in every pass would never have the
+ * time to start it.
+ */
+function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boolean; unfinished: boolean; reviewWaiting: boolean }, soonest: number): RowOutcome {
+  const readState = read.unverified ? { readState: "github_read_incomplete" as const } : read.unfinished ? { readState: "feedback_incomplete" as const } : {};
+  if (reconciled.kind !== "OBSERVED" || !(read.unfinished || read.reviewWaiting)) return { result: reconciled, ...namedRecheck(reconciled), ...readState };
+  const soon = Math.min(soonest, reconciled.nextAt ?? Number.MAX_SAFE_INTEGER);
+  return { result: { kind: "OBSERVED", nextAt: soon }, ...(read.reviewWaiting ? { recheckAt: soon } : namedRecheck(reconciled)), ...readState };
+}
 /** The end of a wait the reconcile named (`named`), kept on the row: never before the row's own next poll. Undefined when none was named or it has passed. */
 const recheckOf = (named: number | undefined, at: number, pollMs: number): number | undefined => (named !== undefined && named > at ? Math.max(at + pollMs, named) : undefined);
 /**
@@ -676,6 +687,14 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
   let cooldownRead = false;
   let sweeping: Promise<{ attempted: number }> | undefined;
+  /** When the running sweep's pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS`). */
+  let passEndsAt: number | undefined;
+  /**
+   * The store a row's own bookkeeping is written to: its claim, its settle, and the mark that its tier checks are owed. These are a few small writes per row, made AFTER the row's read, and the pass's bounded store refused them
+   * once the read had used the pass's allowance (beta 1214, X7: `sweep.settle_failed PassBudgetExhausted` right after a read that found the row ready, and the tier mark swallowed the same refusal, so the standard checks ran 16
+   * minutes later and the card came at 25 minutes instead of 8). The store the pass is built on (`paidStore`), where there is one.
+   */
+  const bookStore = options.paidStore ?? store;
 
   const scan = options.scan ?? { cursor: undefined as string | undefined, complete: false };
   /** A due row as the sweep reads it from the recovery index (fields of the row only; its task's ownership is checked before it is counted). */
@@ -736,7 +755,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   /** One write to a row of the recovery index: true when it applied, false when its condition failed, undefined when it threw (logged, never swallowed). */
   const writeRow = async (taskId: string, ops: UpdateOp[], condition: Condition): Promise<boolean | undefined> => {
     try {
-      return (await store.update({ key: recoveryRowKey(taskId), ops, condition })).applied;
+      return (await bookStore.update({ key: recoveryRowKey(taskId), ops, condition })).applied;
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.settle_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
       return undefined;
@@ -767,7 +786,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const claimRow = async (row: DueRow, at: number): Promise<void> => {
     const attempts = row.attempts + 1;
     try {
-      await store.update({ key: recoveryRowKey(row.taskId), ops: [change.set("lastAttemptAt", at), change.set("attempts", attempts), change.set("nextAttemptAt", at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), change.set("lastFailure", "pass_allowance")], condition: when.present() });
+      await bookStore.update({ key: recoveryRowKey(row.taskId), ops: [change.set("lastAttemptAt", at), change.set("attempts", attempts), change.set("nextAttemptAt", at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), change.set("lastFailure", "pass_allowance")], condition: when.present() });
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.claim_failed", taskId: row.taskId, attempts, error: error instanceof Error ? error.name : "unknown" });
     }
@@ -777,7 +796,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const key = recoveryRowKey(row.taskId);
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more passes. The row goes; the task's history stays on the task.
-      try { await store.delete({ key, condition: when.present() }); } catch (error) { log({ component: "merge_tracking", event: "sweep.settle_failed", taskId: row.taskId, error: error instanceof Error ? error.name : "unknown" }); }
+      try { await bookStore.delete({ key, condition: when.present() }); } catch (error) { log({ component: "merge_tracking", event: "sweep.settle_failed", taskId: row.taskId, error: error instanceof Error ? error.name : "unknown" }); }
       return;
     }
     const at = now();
@@ -799,9 +818,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    */
   const tierDueKey = (taskId: string) => ({ pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: `TASK#${taskId}` });
   const markTierDue = async (taskId: string): Promise<void> => {
-    await store.put({ item: { ...tierDueKey(taskId), entityType: "TIER_CHECKS_DUE", companyId, taskId, lastRunAt: 0, dueAt: now() }, condition: when.absent() }).catch(() => undefined);
+    await bookStore.put({ item: { ...tierDueKey(taskId), entityType: "TIER_CHECKS_DUE", companyId, taskId, lastRunAt: 0, dueAt: now() }, condition: when.absent() }).catch(() => undefined);
     // A host that sweeps but never runs the tier pass (`tierChecks`) leaves every lighter-flow task held: say so loudly, once per task and hour.
-    const row = await store.get(tierDueKey(taskId)).catch(() => undefined);
+    const row = await bookStore.get(tierDueKey(taskId)).catch(() => undefined);
     const dueAt = typeof row?.["dueAt"] === "number" ? row["dueAt"] : now();
     const lastRunAt = typeof row?.["lastRunAt"] === "number" ? row["lastRunAt"] : 0;
     if (now() - Math.max(dueAt, lastRunAt) > TIER_STALL_MS && (stallLogged.get(taskId) ?? 0) + 3_600_000 < now()) {
@@ -906,7 +925,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // The changed files are read from the code host once for the code the pull requests hold (review H3): until then the risk is high. A host that cannot answer now is asked again soon. A row that already failed to read them
     // has an allowance of its own for it (`VERIFY_OWED_REQUESTS`, `VERIFY_OWED_SHARE`), never the leftovers of a share the other rows' reads shrank.
     const verifyBudget = rowBudget(taskBudget, verifyOwed ? VERIFY_OWED_REQUESTS : Math.floor(requests / 2));
-    const verified = task === undefined ? undefined : await inPhase(verifyBudget, rowEnd, verifyOwed ? VERIFY_OWED_SHARE : VERIFY_SHARE, (budget) => verifyPublishedChanges(flow, task, budget.beforeRequest), rowReads);
+    // A review of Rovara's own test writes to the store the pass is built on (a paid answer is kept) and is not started too close to the pass's end; one that waits for a later pass has the row read again in one poll, first.
+    let reviewWaiting = false;
+    const pass = { paidStore: options.paidStore, endsAt: passEndsAt, onReviewWaiting: () => { reviewWaiting = true; } };
+    const verified = task === undefined ? undefined : await inPhase(verifyBudget, rowEnd, verifyOwed ? VERIFY_OWED_SHARE : VERIFY_SHARE, (budget) => verifyPublishedChanges(flow, task, budget.beforeRequest, pass), rowReads);
     const unverified = verified === "unavailable";
     // A task whose planning steps were skipped owes the lighter flow's checks on its current head. They take model calls, so they run in a pass of their own with an allowance of their own (`tierChecks`), never inside this sweep.
     // A task that ran its whole plan owes the same pass once its change grew (the verify phase above is what records the growth, so the task is read again): the higher level's code and security reviews on the current head.
@@ -915,9 +937,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (checked?.workflow !== undefined && (skippedPlanning(checked.workflow.flow) || await growthReviewsDue(checked))) await markTierDue(taskId);
     const unfinished = await inPhase(taskBudget, rowEnd, FEEDBACK_SHARE, (budget) => feedbackUnfinished(taskId, budget, lastHintAt), rowReads);
     const reconciled = verificationResult(unverified, await inPhase(taskBudget, rowEnd, 1, (budget) => reconcileTrackingTask(deps, taskId, budget), rowReads));
-    // Feedback that did not finish asks for another look in one poll; it is not a failure of the pull request's tracking (no growing wait).
-    const result: MergeRecoveryResult = unfinished && reconciled.kind === "OBSERVED" ? { kind: "OBSERVED", nextAt: Math.min(now() + pollMs, reconciled.nextAt ?? Number.MAX_SAFE_INTEGER) } : reconciled;
-    return { result, ...namedRecheck(reconciled), ...(unverified ? { readState: "github_read_incomplete" as const } : unfinished ? { readState: "feedback_incomplete" as const } : {}) };
+    return rowOutcomeOf(reconciled, { unverified, unfinished, reviewWaiting }, now() + pollMs);
   };
 
   const attemptRow = async (row: DueRow, taskBudget: ReadBudget, requests: number, rowEnd: number, verifyOwed = false): Promise<RowOutcome> => {
@@ -993,6 +1013,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0 };
     const total = Math.min(budgetMs, SWEEP_MAX_MS);
     const deadline = now() + total;
+    passEndsAt = deadline;
     scan.complete = false;
     await readCooldown();
     if (cooldownUntil !== undefined && now() < cooldownUntil) return { attempted: 0 };

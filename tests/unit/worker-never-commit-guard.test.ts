@@ -52,6 +52,8 @@ const WORKING_FILES = [
   "svc/.agentx/last-checks.json", "svc/.agentx-runtime/tmp/a", "svc/.rovara/state.db",
   // Names are matched without regard to case (a case-insensitive file system, a tool that upper-cases).
   ".AGENTX/x", ".Agentx-foo/y", ".rovara/STATE.DB", "svc/.AgEnTx-runtime/a", ".AGENTX-file",
+  // The Python virtual environment Rovara's setup makes (beta 1214, a uv project: the pull request held these, the empty `.venv/.lock` among them), at the top and nested.
+  ".venv/.lock", ".venv/lib/python3.11/site-packages/cachetools-7.2.1.dist-info/RECORD", ".venv/lib/python3.11/site-packages/cachetools-7.2.1.dist-info/uv_cache.json", "svc/.venv/bin/python", ".VENV/pyvenv.cfg",
 ];
 /** Paths that look close but are the customer's own, including their build reports (Rovara does not guess at those). */
 const CUSTOMER_FILES = [
@@ -59,16 +61,18 @@ const CUSTOMER_FILES = [
   "agentx/readme.md", "docs/agentx-notes.md", ".agentxrc", "src/target/Main.java", "build/libs/app.jar", "build/test-resources/a.txt",
   "src/test/resources/build/test-results/test/TEST-a.xml", "docs/target/site/jacoco/jacoco.xml", "target/surefire-reports/TEST-b.xml",
   "svc/target/failsafe-reports/TEST-c.xml", "build/test-results/test/TEST-d.xml", "build/reports/jacoco/test/jacocoTestReport.xml",
+  // Only `.venv` by its exact name: a customer's own `venv/`, `env/`, `.venvrc` or `docs/.venv-notes.md` stays theirs.
+  "venv/notes.txt", "env/settings.py", ".venvrc", "docs/.venv-notes.md", "src/my.venv/a.py",
 ];
 
 describe("the list", () => {
   it("is one exported list of pathspecs, with an exclude form of every entry", () => {
-    expect(ROVARA_NEVER_COMMIT).toHaveLength(6);
+    expect(ROVARA_NEVER_COMMIT).toHaveLength(8);
     expect(ROVARA_NEVER_COMMIT_EXCLUDE).toHaveLength(ROVARA_NEVER_COMMIT.length);
     for (const entry of ROVARA_NEVER_COMMIT) expect(entry).toMatch(/^:\(top,icase,glob\)/u);
     for (const entry of ROVARA_NEVER_COMMIT_EXCLUDE) expect(entry).toMatch(/^:\(top,exclude,icase,glob\)/u);
     const joined = ROVARA_NEVER_COMMIT.join("\n");
-    for (const name of [".agentx", ".agentx-*", ".rovara/state.db*", ".rovara/audit.db*"]) expect(joined).toContain(name);
+    for (const name of [".agentx", ".agentx-*", ".rovara/state.db*", ".rovara/audit.db*", "**/.venv", "**/.venv/**"]) expect(joined).toContain(name);
     // The customer's build reports are not on the list.
     for (const name of ["surefire", "failsafe", "jacoco", "test-results"]) expect(joined).not.toContain(name);
   });
