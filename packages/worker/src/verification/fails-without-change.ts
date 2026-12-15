@@ -18,6 +18,8 @@
 // fails -> failed_on_old. BH that could not run never credits.
 // TEXT ONLY AS A FALLBACK: a check with no report on either side keeps the output reading (`failureVerdict`): an assertion or a missing name the change added proves only when C passed too (an old suite that already failed is no proof),
 // a load failure becomes needs_change_to_load only with C, and a failure the text cannot tell stays unrecognized (a flaky old test in B must never read as proof). When C could not run, the reading is exactly today's.
+// N5 (PROVEN-RATE-ANALYSIS-1214, S2): an exception the test raised inside a non-test file the change touched, at its innermost frame (`changed-code-exception.ts`: never the test's own setup, import or harness, never a library or an
+// unchanged file), reads failed_on_old, and only when C PASSED: with C unknown it stays unrecognized, with C failing it is old_code_does_not_build.
 // NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
 // disagrees with its exit code, that is the very bytes head wrote, or that is cut short is no report (the caller's `SideTests`); a failing test OUTSIDE the change's test files in B (a flake, or a stop at the first failure before the new
 // test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
@@ -68,7 +70,7 @@ export interface CheckFacts {
   headBuild?: SideRun | undefined;
 }
 
-type CheckClass = { kind: "settled"; reading: Reading } | { kind: "load" | "new_code" | "assertion" | "unclear" };
+type CheckClass = { kind: "settled"; reading: Reading } | { kind: "load" | "new_code" | "assertion" | "exception" | "unclear" };
 const settled = (value: Reading): { kind: "settled"; reading: Reading } => ({ kind: "settled", reading: value });
 const failedWithExit = (run: Pick<SideRun, "after" | "exitCode">): boolean => run.after === "failed" && run.exitCode !== null && run.exitCode !== undefined;
 
@@ -79,6 +81,8 @@ function checkClassOf(run: SideRun, headReported: boolean): CheckClass {
   if (run.text.reason === "new_code_missing_on_old") return { kind: "new_code" };
   if (run.text.reason === "load_failure_on_old") return { kind: "load" };
   if (run.text.reason === "assertion_failed_on_old") return { kind: "assertion" };
+  // N5: from the text only, the test raised an exception inside one of the change's non-test files (`exceptionFromChangedCode`); credited only with a control that passed (`checkReading`).
+  if (run.text.reason === "failed_on_old") return { kind: "exception" };
   return { kind: "unclear" };
 }
 
@@ -105,7 +109,7 @@ const loadClass = (facts: CheckFacts): boolean => (perTestMode(facts)
 /** Whether C must run: B failed in a way only C can tell (a test that did not load, or, with no report, any failure the text reads). */
 export function needsControl(facts: CheckFacts): boolean {
   if (perTestMode(facts)) return loadClass(facts);
-  return ["load", "new_code", "assertion"].includes(checkClassOf(facts.base, facts.newTests !== undefined).kind);
+  return ["load", "new_code", "assertion", "exception"].includes(checkClassOf(facts.base, facts.newTests !== undefined).kind);
 }
 
 type ControlState = "passed" | "failed" | "unknown";
@@ -154,10 +158,10 @@ function checkReading(facts: CheckFacts): Reading {
   if (base.kind === "settled") return base.reading;
   if (base.kind === "unclear") return facts.base.text;
   const control = controlOf(facts);
-  // C could not run (time, a fault): today's reading, never a better one.
-  if (control === "unknown") return facts.base.text;
+  // C could not run (time, a fault): today's reading, never a better one. N5: today's reading of an exception is "unclear", so it needs a control that passed (an old suite that already fails here says nothing).
+  if (control === "unknown") return base.kind === "exception" ? UNRECOGNIZED_ON_OLD : facts.base.text;
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
-  if (base.kind === "assertion") return facts.base.text;
+  if (base.kind === "assertion" || base.kind === "exception") return facts.base.text;
   if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;
   const fromHeadBuild = headBuildCheck(facts.headBuild, headReported);
   return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);

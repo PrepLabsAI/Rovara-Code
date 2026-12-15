@@ -33,6 +33,7 @@ import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type Add
 import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRecords, recordsOfReport, type ProofReportSource, type TestRecord } from "./test-proof-reports.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
+import { exceptionFromChangedCode } from "./changed-code-exception.js";
 import { controlBuiltNothingMatched, decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -94,6 +95,8 @@ interface ChangedTests {
   build: string[];
   /** P3: how many changed paths are none of these (the change's code): without one, B holds head's very files and no failure there is the change's. */
   source: number;
+  /** N5: those paths (the change's non-test code files, deleted ones too): an exception the original code raises in one of them is read as failing there (`exceptionFromChangedCode`). */
+  sources: string[];
   /** Paths the candidate has (added or changed), for matching a report's tests. */
   present: string[];
   added: number;
@@ -108,7 +111,7 @@ function sortedAsTest(result: ChangedTests, path: string): boolean {
   if (build) result.build.push(path);
   if (isTestPath(path)) return true;
   if (isTestSupportPath(path)) result.support.push(path);
-  else if (!build) result.source += 1;
+  else if (!build) { result.source += 1; result.sources.push(path); }
   return false;
 }
 
@@ -119,7 +122,7 @@ async function changedInlineTests(repository: Pick<TestProofRepository, "directo
     const candidate = await git(repository.directory, ["show", `${repository.candidateTreeSha}:${path}`], {}, false);
     const original = status === "A" ? undefined : await git(repository.directory, ["show", `${repository.startCommit}:${path}`], {}, false).catch(() => undefined);
     const change = inlineChangeOf(original, candidate);
-    if (change.tests && !change.code) result.source -= 1;
+    if (change.tests && !change.code) { result.source -= 1; result.sources = result.sources.filter((source) => source !== path); }
     return change.tests;
   } catch {
     return false;
@@ -128,7 +131,7 @@ async function changedInlineTests(repository: Pick<TestProofRepository, "directo
 
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
-  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, present: [], added: 0, changed: 0, deleted: 0 };
+  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
@@ -249,6 +252,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const views: ViewContext = { options, commands, reports, changed: { paths: changedPresent, sources }, headReports: headReportsOf(options.headReports) };
   const buildChanged = perRepository.some(({ changed }) => changed.build.length > 0);
   const sourceChanged = perRepository.some(({ changed }) => changed.source > 0);
+  const changedSources = perRepository.flatMap(({ changed }) => changed.sources);
   const pending: PendingCheck[] = [];
   const settledItems = new Map<string, TestProofItem>();
   for (const [position, index] of runIndexes.entries()) {
@@ -256,11 +260,11 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     const base = { checkId: `readiness:${index}`, label: labelOf(entryOf(index), commands[index]!) };
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await viewOf(views, index, ran, entry);
-    pending.push({ index, base, baseOutput: entry.output, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position]), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it.
   await addControl(pending, onOriginal, options.signal, (index) => runnerIdOf(commands[index]!, options.rootPath));
-  await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor });
+  await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor, changedSources });
   const { perCheck, perTest } = readingsOf(runIndexes, pending, settledItems, options.signal.aborted);
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
   const weakening: Weakened = { compared: [], notCompared: [] };
@@ -484,7 +488,7 @@ export async function runnerIdOf(command: ProjectCommand, rootPath: string): Pro
 }
 
 /** BH: the original source with the change's test and build files, for the checks whose answer is a load failure while a build file changed. A run that could not be made never credits. */
-async function addHeadBuild(pending: readonly PendingCheck[], onOriginal: OnOriginal, context: { views: ViewContext; signal: AbortSignal; newCodeFor: (outputs: readonly string[]) => Promise<AddedCode | undefined> }): Promise<void> {
+async function addHeadBuild(pending: readonly PendingCheck[], onOriginal: OnOriginal, context: { views: ViewContext; signal: AbortSignal; newCodeFor: (outputs: readonly string[]) => Promise<AddedCode | undefined>; changedSources: readonly string[] }): Promise<void> {
   const wanted = pending.filter((one) => needsHeadBuild(one.facts));
   if (wanted.length === 0 || context.signal.aborted) return;
   const run = await onOriginal(wanted.map((one) => one.index), withTestsAndBuild, true).catch(unlessUnsafe);
@@ -494,7 +498,7 @@ async function addHeadBuild(pending: readonly PendingCheck[], onOriginal: OnOrig
     const entry = run.entries[position];
     if (entry === undefined) continue;
     const view = await viewOf(context.views, one.index, run, entry);
-    const side: SideRun = { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, context.signal.aborted, added), tests: view?.tests ?? NO_TESTS };
+    const side: SideRun = { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, context.signal.aborted, added, undefined, context.changedSources), tests: view?.tests ?? NO_TESTS };
     one.facts.headBuild = side;
   }
 }
@@ -654,7 +658,7 @@ function labelOf(entry: CheckEntry | undefined, command: ProjectCommand): string
 }
 
 /** One check's verdict from its run on the original code. */
-function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | undefined, queried?: readonly string[]): { verdict: TestProofVerdict; reason: TestProofReason } {
+function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | undefined, queried?: readonly string[], changedSources?: readonly string[]): { verdict: TestProofVerdict; reason: TestProofReason } {
   if (stopped) return { verdict: "not_checked", reason: "stopped" };
   if (entry.after === "passed") return { verdict: "does_not_prove", reason: "passed_on_old" };
   if (entry.after === "timed_out") return { verdict: "not_checked", reason: "timed_out" };
@@ -663,7 +667,7 @@ function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | u
   }
   // A failure with no exit code is a command that never ran to an end (it could not be started): nothing is known about the code.
   if (entry.exitCode === undefined || entry.exitCode === null) return { verdict: "not_checked", reason: "infrastructure" };
-  return failureVerdict(entry.output, added, queried);
+  return failureVerdict(entry.output, added, queried, changedSources);
 }
 
 /** For each entry, the words its failure looks up when it is only a changed test finding nothing (`queriedByNewTest`); the tests' texts are read only when some failure reads a property of a missing value. */
@@ -712,13 +716,18 @@ export const ASSERTION_FAILURE = [
   /^E\s+assert\b/m, ASSERT_THEN_WHERE, /--- FAIL: /, /\bExpected:?[\s\S]{0,200}\b(?:Actual|Received|Got):?/i, PYTEST_FAILED_ASSERT, /Assertion (?:failed|error)/i, /TestingLibraryElementError/,
 ];
 
-/** The verdict for a failure on the original code, from the check's output (and, when known, what the change added to the code). See the heuristic at the top of this file. */
-export function failureVerdict(output: string, added?: AddedCode, queried?: readonly string[]): { verdict: TestProofVerdict; reason: TestProofReason } {
+/**
+ * The verdict for a failure on the original code, from the check's output (and, when known, what the change added to the code). See the heuristic at the top of this file.
+ * N5: last before "unclear", an exception the test raised inside one of the change's non-test files (`changedSources`), read at its innermost frame (`exceptionFromChangedCode`), is `failed_on_old`. It is a TEXT reading: the rule
+ * (`fails-without-change.ts`) credits it only when the control run passed, and never when that run could not be made.
+ */
+export function failureVerdict(output: string, added?: AddedCode, queried?: readonly string[], changedSources?: readonly string[]): { verdict: TestProofVerdict; reason: TestProofReason } {
   if (added !== undefined && namesOnlyNewCode(output, added)) return { verdict: "proves_change", reason: "new_code_missing_on_old" };
   // `queried` is set only for a failure that is nothing but a changed test's lookup finding nothing (`queriedByNewTest`); it proves the change when that lookup uses a word the change added and the original code did not have.
   if (added !== undefined && queried?.some((word) => added.words.has(word)) === true) return { verdict: "proves_change", reason: "new_code_missing_on_old" };
   if (LOAD_FAILURE.some((pattern) => pattern.test(output))) return { verdict: "could_not_run_on_old", reason: "load_failure_on_old" };
   if (ASSERTION_FAILURE.some((pattern) => pattern.test(output))) return { verdict: "proves_change", reason: "assertion_failed_on_old" };
+  if (changedSources !== undefined && exceptionFromChangedCode(output, changedSources)) return { verdict: "proves_change", reason: "failed_on_old" };
   return { verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" };
 }
 
