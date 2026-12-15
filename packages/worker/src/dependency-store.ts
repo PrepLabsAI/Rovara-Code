@@ -12,7 +12,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, type ProjectCommand } from "@agentx/contracts";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
@@ -265,6 +265,9 @@ function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockByte
   if (ecosystem === "gradle") return commit ?? randomUUID();
   // The same for uv, Poetry and a pyproject-only project: the prefetch installs the project itself (its build backend, a `setup.py`, a build hook) with the network, which can write anything into the cache.
   if (ecosystem === "uv" || ecosystem === "poetry" || ecosystem === "pyproject") return commit ?? randomUUID();
+  // pnpm too: `pnpm fetch` loads the project's pnpmfile hooks (`.pnpmfile.cjs`, or the file `.npmrc`/pnpm-workspace.yaml names), which can require any of the checkout's files, and the entry now carries the pnpm that the offline line RUNS
+  // (`corepack`). A candidate's hooks must never fill the entry the original code's side, or another task, runs.
+  if (ecosystem === "pnpm") return commit ?? randomUUID();
   const local = ecosystem === "pip" && lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")));
   return local ? commit ?? randomUUID() : undefined;
 }
@@ -445,15 +448,13 @@ export async function storedDependencies(root: string, plan: Pick<DependencyPlan
 /**
  * Whether the symbolic link at `path` is one a package manager's own cache makes: a RELATIVE link whose target stays inside `root` (uv's cache links each `wheels-v7/pypi/<name>/<version>` entry to `archive-v0/<id>`; every uv, Poetry and pyproject
  * entry holds them, and refusing them refused every such entry: "the dependency data holds a symbolic link"). An absolute link, a link out of the folder (also through other links: the target's real path must be inside) or a link whose
- * target does not stay inside is refused. A link whose target does not exist is judged by where it points, lexically (nothing is read through it).
+ * target does not stay inside is refused. A link whose target does not exist (or that loops) is refused too: judging it by its text alone is not where the kernel would take it (`up -> ..` then `x -> up/../gone` reads `<folder>/gone` but
+ * resolves to `<folder>/../gone`), and once copied into a round it would point wherever that path lands there.
  */
 async function isInternalLink(path: string, root: string): Promise<boolean> {
-  const target = await readlink(path);
-  if (isAbsolute(target)) return false;
-  const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}${sep}`);
-  const real = await realpath(path).catch((error: unknown) => ((error as { code?: unknown }).code === "ENOENT" ? undefined : null));
-  if (real === null) return false;
-  return inside(real ?? resolve(dirname(path), target));
+  if (isAbsolute(await readlink(path))) return false;
+  const real = await realpath(path).catch(() => undefined);
+  return real !== undefined && (real === root || real.startsWith(`${root}${sep}`));
 }
 
 /**
@@ -511,8 +512,12 @@ async function copyPrefetchedData(prefetchedRoot: string, plan: DependencyPlan, 
     // lstat: a link the prefetch left in place of a data folder is never followed into the worker's files.
     const info = await lstat(from).catch(() => undefined);
     if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) continue;
-    bytes += await treeBytes(from);
-    await copyTree(from, join(work, "data", relative));
+    // Checked twice: the prefetch's folder first (a quick refusal before a large copy), then the COPY, which is what is kept. The prefetch's container may still be running when this reads its folder, so a link
+    // it swaps in after the first walk would otherwise be kept unchecked; the copy is out of its reach.
+    await treeBytes(from);
+    const kept = join(work, "data", relative);
+    await copyTree(from, kept);
+    bytes += await treeBytes(kept);
     any = true;
   }
   return { bytes, any };
@@ -563,13 +568,17 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
   return job.finally(() => INFLIGHT.delete(plan.key));
 }
 
-/** Copies the entry's data into the round's fresh `.agentx-cache` (the paths homeCacheEnvironment already names), writable by the round. Throws when the entry is not there. */
+/**
+ * Copies the entry's data into the round's fresh `.agentx-cache` (the paths homeCacheEnvironment already names), writable by the round. Throws when the entry is not there, or when its data no longer passes the check it was stored with
+ * (`treeBytes`: no symbolic link but the package manager's own, inside the folder): the round reads the entry as it is now, not as it was when stored.
+ */
 export async function placeDependencies(root: string, plan: DependencyPlan, roundRoot: string): Promise<void> {
   const entry = await storedDependencies(root, plan);
   if (entry === undefined) throw new Error("the dependency data is not in the store");
   for (const relative of plan.data) {
     const from = join(entry, "data", relative);
     if (!(await lstat(from).then((info) => info.isDirectory() && !info.isSymbolicLink(), () => false))) continue;
+    await treeBytes(from);
     await copyTree(from, join(roundRoot, SANDBOX_CACHE_DIRECTORY, relative));
   }
 }

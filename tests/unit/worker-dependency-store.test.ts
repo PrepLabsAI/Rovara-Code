@@ -255,6 +255,13 @@ describe("the dependency plan and its cache key", () => {
     expect(await keyOf("b".repeat(40))).toBe(pip);
     await put("setup.py", "import os\n");
     expect(await keyOf("b".repeat(40))).not.toBe(pip);
+    // pnpm (review of #2199): `pnpm fetch` runs the project's pnpmfile hooks, and the entry carries the pnpm (corepack) the offline line runs, so another commit never shares the entry.
+    await rm(checkout, { recursive: true, force: true }); await mkdir(checkout);
+    await put("package.json", '{"name":"x","packageManager":"pnpm@12.29.0"}'); await put("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    expect(await keyOf("a".repeat(40))).not.toBe(await keyOf("b".repeat(40)));
+    expect(await keyOf("a".repeat(40))).toBe(await keyOf("a".repeat(40)));
+    await rm(checkout, { recursive: true, force: true }); await mkdir(checkout);
+    await put("requirements.txt", "pytest==8.3.0\n"); await put("setup.py", "import os\n");
     // `-e .` runs the repository's own build in the prefetch: another commit never shares the entry.
     await put("requirements.txt", "-e .\npytest==8.3.0\n");
     expect(await keyOf("a".repeat(40))).not.toBe(await keyOf("b".repeat(40)));
@@ -519,6 +526,28 @@ describe("symbolic links in a stored entry", () => {
     expect(refused).toMatchObject({ ok: false });
     expect((refused as { reason: string }).reason).toContain("holds a symbolic link");
     expect(await storedDependencies(store, plan)).toBeUndefined();
+  });
+
+  // Review of #2199: a link whose target does not exist was judged by its text. `a/up -> ..` resolves to the folder itself (allowed), and `b/gone -> ../a/up/../gone` READS as `<folder>/a/gone` but the kernel takes it to `<folder>/../gone`.
+  it.each([
+    ["a missing target reached through an inside link that climbs out", { "a/up": "..", "b/gone": "../a/up/../gone-outside" }],
+    ["a missing target inside the folder", { "b/gone": "../nothing-here" }],
+    ["a link loop", { "b/one": "two", "b/two": "one" }],
+  ])("%s is refused (judged by where it really resolves, never by its text)", async (_name, links) => {
+    const plan = await poetryPlan();
+    const refused = await ensureDependencies(store, plan, uvCache(links), options());
+    expect(refused).toMatchObject({ ok: false });
+    expect((refused as { reason: string }).reason).toContain("holds a symbolic link");
+  });
+
+  it("an entry is checked again when a round is given it: a link added to the stored entry after it was kept is refused, and nothing is placed", async () => {
+    const plan = await poetryPlan();
+    expect(await ensureDependencies(store, plan, uvCache({ "wheels-v7/pypi/pytest/9.2.0": "../../../archive-v0/abc123" }), options())).toEqual({ ok: true, hit: false });
+    const entry = (await storedDependencies(store, plan))!;
+    await symlink("/etc", join(entry, "data", "uv-cache", "planted"));
+    const round = join(base, "round");
+    await expect(placeDependencies(store, plan, round)).rejects.toThrow("holds a symbolic link");
+    await expect(lstat(join(round, ".agentx-cache", "uv-cache"))).rejects.toThrow();
   });
 
   it("a chain of links that leaves the folder is refused even when each step looks inside", async () => {
