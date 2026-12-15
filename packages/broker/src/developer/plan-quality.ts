@@ -752,6 +752,9 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
   ];
 }
 
+/** A check in a claim's `proves` is the plan's own check for that requirement: a Gradle task or Maven goal that is not a build step (`gradle check-names`) is read as a test run (proven-rate fix N3b). */
+const PLAN_LINKED = { planLinked: true } as const;
+
 /** Words that say how code is written rather than what it does. */
 const STRUCTURE_WORDS = /\b(?:uses?|using|delegates?\s+to|imports?|requires?\s+\w+\s+from|maps?|defines?|declares?|gains?|refactor\w*|private\s+helpers?|helper\s+functions?|comments?|docstrings?|constants?|a\s+seen\s+set|sorted\(\)\s+copy)\b/iu;
 /**
@@ -771,7 +774,7 @@ export function namesCodeStructure(text: string): boolean {
  */
 function implementationClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
   const { textOf } = claimTextsOf(plan);
-  const testChecks = new Set([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args])).map((check) => check.id));
+  const testChecks = new Set([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args], PLAN_LINKED)).map((check) => check.id));
   const flagged = new Set<string>();
   for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
     if (!testChecks.has(checkId)) continue;
@@ -785,7 +788,7 @@ function implementationClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
  * whole check, and reads "matched by the reviewer"; this only tells the owner and the planner. A Not changing entry is left out (it is proved by a file check or a suite that keeps passing).
  */
 function provesTestsFindings(plan: PlanDocument): PlanQualityFinding[] {
-  const testChecks = new Set((plan.checks?.proposed ?? []).filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args])).map((check) => check.id));
+  const testChecks = new Set((plan.checks?.proposed ?? []).filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args], PLAN_LINKED)).map((check) => check.id));
   const named = (claimId: string): boolean => (plan.provesTests?.[claimId] ?? []).some((test) => test.trim() !== "");
   const claimIds = [...new Set(Object.entries(plan.checks?.proves ?? {}).filter(([checkId]) => testChecks.has(checkId)).flatMap(([, ids]) => ids))]
     .filter((claimId) => notChangingReference(claimId) === undefined && !named(claimId));

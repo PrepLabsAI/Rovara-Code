@@ -8,8 +8,11 @@ import { isMutationCodePath } from "./mutation-auto.js";
 const TEXT_REQUIREMENT_WORDS = /\b(?:comments?|doc-?strings?|constants?|(?:doc|documentation)\s+lines?|settings?|config(?:uration)?\s+(?:values?|keys?|entry|entries)|values?\s+of)\b/iu;
 /** A constant or setting named the way code names it (PAGE_SIZE, MAX_RETRIES): a claim about its value in a file is about the file's text. */
 const CONSTANT_NAME = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/u;
-/** Where a claim about a comment turns to what the comment SAYS: the words after it describe the comment's text, not what the code does. */
-const COMMENT_SAYS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?)\b[\s\S]{0,80}?\b(?:says?|saying|states?|stating|explains?|mentions?|notes?|describes?|warns?|tells?)\b/iu;
+/**
+ * Where a claim about a comment, or about a document part (a README, a section, a note, a bullet, a line, a paragraph, a heading), turns to what the text SAYS: the words after it describe the text, not what the code does
+ * ("a note saying the tests were run", "a section explaining the tests that are known to fail", "the section says the two tests fail on purpose"). `that are known|documented|expected...` after such a noun cuts the same way.
+ */
+const COMMENT_SAYS = /\b(?:comments?|doc-?strings?|(?:doc|documentation)\s+lines?|readmes?|sections?|notes?|bullets?|lines?|paragraphs?|headings?)\b[\s\S]{0,80}?\b(?:says?|saying|states?|stating|explains?|explaining|mentions?|mentioning|notes?|describes?|describing|warns?|tells?|that\s+are\s+(?:known|documented|expected|currently|intentionally|listed|skipped|marked|supported|deprecated))\b/iu;
 /** Files whose text is markup or a template with logic in it: reading them shows no more of what they do than reading a script. */
 const TEMPLATE_FILE = /\.(?:vue|svelte|html?|astro|erb|ejs|hbs|php)$/iu;
 /** A path that is a code file (or a template) a check might read. */
@@ -28,9 +31,14 @@ const DOCUMENT_WORDS = /\b(?:readme|contributing|changelog|docs?|documentation|g
 // ("cleared after a user saves the profile section" stays behaviour).
 const PULL_REQUEST_PHRASE = /\b(?:pull|merge|feature|change)[\s-]+requests?\b/giu;
 const POSITION_PHRASE = new RegExp(`\\b(?:after|before|below|above|under)\\s+(?:(?:the|a|an|its|this|that|existing|current)\\s+)?(?:(?!(?:${BEHAVIOUR_WORD_LIST})\\b)[\\p{L}\\p{N}#_.-]+\\s+){0,4}?(?:sections?|headings?|headers?|lines?|paragraphs?|titles?|lists?|tables?|blocks?|entries|entry|items?|bullets?|sentences?)\\b`, "giu");
+/**
+ * Proven-rate fix N2 (D1, "bullets for new users"): beside words about a document, "for new users" says who the text is written for, never that a user does something. "users can sign in" and "shows a banner for users" still read
+ * as behaviour (their other behaviour words stay).
+ */
+const AUDIENCE_PHRASE = new RegExp(`\\b(?:for|aimed\\s+at)\\s+(?:(?!(?:${BEHAVIOUR_WORD_LIST})\\b)[\\p{L}-]+\\s+){0,2}?(?:users?|customers?|visitors?|readers?)\\b`, "giu");
 /** Whether words (read outside quoted text) say what code or a person DOES: a behaviour word that is not one of the phrases above. */
 const saysBehaviour = (words: string): boolean => {
-  const plain = (DOCUMENT_WORDS.test(words) ? words.replace(PULL_REQUEST_PHRASE, " ") : words).replace(POSITION_PHRASE, " ");
+  const plain = (DOCUMENT_WORDS.test(words) ? words.replace(PULL_REQUEST_PHRASE, " ").replace(AUDIENCE_PHRASE, " ") : words).replace(POSITION_PHRASE, " ");
   return BEHAVIOUR_WORDS.test(plain);
 };
 /** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
