@@ -41,6 +41,9 @@ describe("a ready notice never runs ahead of the Rovara Check of the same head",
     expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral", headSha: "c".repeat(40) } }), ORG, TASK, readyView(), now)).toBe(true);
     expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral" } }), ORG, TASK, readyView("proven"), now)).toBe(true);
     expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "success" } }), ORG, TASK, readyView("proven"), now)).toBe(false);
+    // A grey Check written before readiness is left over (held); one the ready pass wrote itself is its verdict (a Rovara problem, CI not readable, a full suite not run): GitHub says why, and the notice is not held for it.
+    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral", writtenAtMs: READY_AT - 60_000 } }), ORG, TASK, readyView("proven"), now)).toBe(true);
+    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral", writtenAtMs: READY_AT + 1_000 } }), ORG, TASK, readyView("proven"), now)).toBe(false);
     // "Review needed" (partly proven) is grey on GitHub too: a finished neutral Check agrees with it.
     expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral" } }), ORG, TASK, readyView("partly"), now)).toBe(false);
   });

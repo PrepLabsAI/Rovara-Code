@@ -90,13 +90,15 @@ export interface SummaryCheckRecord {
   status?: RovaraCheckPayload["status"];
   conclusion?: RovaraCheckPayload["conclusion"];
   noPermissionAtMs?: number;
+  /** When the Check was last written to the code host (absent on records written before this field): lets `readyRunsAheadOfCheck` tell a grey Check written for the ready head from one left over from before it was ready. */
+  writtenAtMs?: number;
 }
 
 const SHA = /^[a-f0-9]{40}$/u;
 /** A stored record of this org and task, or undefined (never one of another). */
 export function summaryCheckRecordOf(stored: Record<string, unknown> | undefined, orgId: OrgId, taskId: string): SummaryCheckRecord | undefined {
   if (stored === undefined || stored["entityType"] !== SUMMARY_CHECK_ENTITY || stored["orgId"] !== orgId || stored["taskId"] !== taskId) return undefined;
-  const { repositoryId, number, headSha, firstSeenAtMs, runId, digest, status, conclusion, noPermissionAtMs } = stored;
+  const { repositoryId, number, headSha, firstSeenAtMs, runId, digest, status, conclusion, noPermissionAtMs, writtenAtMs } = stored;
   if (typeof repositoryId !== "string" || typeof number !== "number" || !Number.isSafeInteger(number) || typeof headSha !== "string" || !SHA.test(headSha) || typeof firstSeenAtMs !== "number" || !Number.isFinite(firstSeenAtMs)) return undefined;
   return {
     orgId, taskId, repositoryId, number, headSha, firstSeenAtMs,
@@ -105,6 +107,7 @@ export function summaryCheckRecordOf(stored: Record<string, unknown> | undefined
     ...(status === "in_progress" || status === "completed" ? { status } : {}),
     ...(conclusion === "success" || conclusion === "failure" || conclusion === "neutral" ? { conclusion } : {}),
     ...(typeof noPermissionAtMs === "number" && Number.isFinite(noPermissionAtMs) ? { noPermissionAtMs } : {}),
+    ...(typeof writtenAtMs === "number" && Number.isFinite(writtenAtMs) ? { writtenAtMs } : {}),
   };
 }
 
@@ -206,7 +209,7 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
     const written = await pass.codeHost.upsertSummaryCheck({ url: pass.repositoryUrl }, { headRevision: head, payload, ...(same?.runId === undefined ? {} : { runId: same.runId }), ...(detailsUrl === undefined ? {} : { detailsUrl }) }, pass.scope, pass.budget);
     const record: SummaryCheckRecord = {
       orgId: pass.task.orgId, taskId: pass.task.taskId, repositoryId: pass.pullRequest.repositoryId, number: pass.pullRequest.number, headSha: head, firstSeenAtMs,
-      ...(written === "no_permission" ? { noPermissionAtMs: now } : { runId: written.runId, digest, status: payload.status, ...(payload.conclusion === undefined ? {} : { conclusion: payload.conclusion }) }),
+      ...(written === "no_permission" ? { noPermissionAtMs: now } : { runId: written.runId, digest, status: payload.status, ...(payload.conclusion === undefined ? {} : { conclusion: payload.conclusion }), writtenAtMs: now }),
     };
     await deps.store.put({ item: plain({ ...key, entityType: SUMMARY_CHECK_ENTITY, ...record }) });
     if (written === "no_permission") {
@@ -235,7 +238,7 @@ async function finishOpen(deps: SummaryCheckDependencies, home: { url: string; c
   const payload = rovaraCheckOf({ proof: { kind: "not_judged" }, ci: "pending", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: record.firstSeenAtMs, nowMs: deps.now(), stopped: true });
   const written = await home.codeHost.upsertSummaryCheck({ url: home.url }, { headRevision: record.headSha, payload, runId: record.runId }, scope, budget);
   if (written === "no_permission") return false;
-  await deps.store.put({ item: plain({ ...summaryCheckKey(record.orgId, record.taskId, record.repositoryId, record.number), entityType: SUMMARY_CHECK_ENTITY, ...record, digest: digestOf(payload, undefined), status: payload.status, conclusion: payload.conclusion }) });
+  await deps.store.put({ item: plain({ ...summaryCheckKey(record.orgId, record.taskId, record.repositoryId, record.number), entityType: SUMMARY_CHECK_ENTITY, ...record, digest: digestOf(payload, undefined), status: payload.status, conclusion: payload.conclusion, writtenAtMs: deps.now() }) });
   return true;
 }
 
