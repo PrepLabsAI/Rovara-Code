@@ -6,7 +6,7 @@
 import { isE2EServiceEnvName } from "@agentx/contracts";
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
 import { readInOrder, type RepositoryReader } from "../reader.js";
-import { declaredSeedOf, type DeclaredSeed } from "./app-seed.js";
+import { declaredSeedOf, isHostSetEnvName, type DeclaredSeed } from "./app-seed.js";
 import { gradleExecutable, mavenWrapperComplete } from "../scan/java.js";
 import { nodeManagerOf } from "../scan/node.js";
 
@@ -75,7 +75,8 @@ export function declaredListenOf(manifest: unknown): DeclaredListen {
   const status = ownGet(ownGet(launch, "health"), "expectedStatus");
   return {
     ...(typeof port === "number" && validPort(port) ? { port } : {}),
-    ...(isE2EServiceEnvName(portEnv) ? { portEnv } : {}),
+    // Never a variable Rovara sets itself (the seed's `ROVARA_ACCOUNTS_FILE`, `ROVARA_DATA_DIR`) or HOST, which the probe sets: the start line would replace it. PORT is the probe's own and reads as no extra variable.
+    ...(isE2EServiceEnvName(portEnv) && portEnv !== "HOST" && (portEnv === "PORT" || !isHostSetEnvName(portEnv)) ? { portEnv } : {}),
     ...(ownGet(launch, "kind") === "service" && typeof health === "string" && DECLARED_HEALTH.test(health) && (status === undefined || (typeof status === "number" && status >= 200 && status <= 299)) ? { health } : {}),
   };
 }

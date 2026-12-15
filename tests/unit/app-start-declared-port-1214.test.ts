@@ -60,7 +60,7 @@ describe("a declared listen port, port variable and health page are honoured", (
 describe("what does not read is left out, and the guess stands", () => {
   it("a port Rovara cannot hold, a reserved or secret-shaped or lower-case variable, a health path with a query and a health status that is not 2xx are each ignored", () => {
     expect(declaredListenOf(E2E({ ...ORDERS, listenPort: 80 }))).toEqual({ portEnv: "APP_PORT", health: "/health" });
-    for (const portEnv of ["AWS_REGION", "GIT_DIR", "API_TOKEN", "app_port", "NODE_OPTIONS", "A B", 7]) expect(declaredListenOf(E2E({ ...ORDERS, portEnv })).portEnv, String(portEnv)).toBeUndefined();
+    for (const portEnv of ["AWS_REGION", "GIT_DIR", "API_TOKEN", "app_port", "NODE_OPTIONS", "A B", 7, "ROVARA_DATA_DIR", "ROVARA_ACCOUNTS_FILE", "ROVARA_ANY", "HOST"]) expect(declaredListenOf(E2E({ ...ORDERS, portEnv })).portEnv, String(portEnv)).toBeUndefined();
     expect(declaredListenOf(E2E(ORDERS, { path: "/health?full=1", expectedStatus: 200 })).health).toBeUndefined();
     expect(declaredListenOf(E2E(ORDERS, { path: "/health", expectedStatus: 401 })).health).toBeUndefined();
     expect(declaredListenOf(E2E(ORDERS, { path: "/health" })).health).toBe("/health");

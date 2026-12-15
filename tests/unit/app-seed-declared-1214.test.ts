@@ -5,6 +5,7 @@
 //   3. a failing seed ends the run before the app starts, and the row says why (Run the app reads "could not start", with the seed's words);
 //   4. the task-time script is the same prelude in front of the same start command.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -47,7 +48,7 @@ describe("only a seed the repository declares, read within bounds, ever runs", (
   });
 
   it("a time over the contract's limit is cut to it; a declared env is kept, Rovara's own variables are not replaceable", () => {
-    const seed = declaredSeedOf(manifestOf({ seed: { ...SEED, timeoutMs: 300_000, env: { SEED_MODE: "orders", ROVARA_DATA_DIR: "/etc", PORT: "1" } } }))!;
+    const seed = declaredSeedOf(manifestOf({ seed: { ...SEED, timeoutMs: 300_000, env: { SEED_MODE: "orders", ROVARA_DATA_DIR: "/etc", ROVARA_SEED_DIR: "/etc", PORT: "1" } } }))!;
     expect(seed.timeoutSeconds).toBe(60);
     expect(seed.env).toEqual({ SEED_MODE: "orders" });
   });
@@ -60,7 +61,7 @@ describe("only a seed the repository declares, read within bounds, ever runs", (
     for (const bad of [
       { ...SEED, program: "sh" }, { ...SEED, program: "/bin/bash" }, { ...SEED, program: "node; rm -rf x" }, { ...SEED, args: ["a;b"] }, { ...SEED, args: ["$(id)"] }, { ...SEED, args: [1] },
       { ...SEED, cwd: "../x" }, { ...SEED, cwd: "/abs" }, { ...SEED, cwd: "a b" }, { ...SEED, timeoutMs: 0 }, { ...SEED, timeoutMs: "30" }, { ...SEED, env: { lower: "x" } }, { ...SEED, env: { AWS_REGION: "x" } },
-      { ...SEED, env: { OK: "a b" } }, { ...SEED, args: Array.from({ length: 17 }, () => "a") },
+      { ...SEED, env: { OK: "a b" } }, { ...SEED, args: Array.from({ length: 17 }, () => "a") }, { ...SEED, program: "-k" }, { ...SEED, cwd: "-" }, { ...SEED, cwd: "a/-P" },
     ]) expect(declaredSeedOf(manifestOf({ seed: bad })), JSON.stringify(bad)).toBeUndefined();
     for (const value of [undefined, null, "x", [], {}, { agentx: { e2e: { recipe: { seed: 1 } } } }]) expect(declaredSeedOf(value)).toBeUndefined();
   });
@@ -180,6 +181,37 @@ describe("a real start of the fixture's shape", () => {
     expect(secret).not.toMatch(/\p{Cc}/u);
     expect(seedFailureOf("ROVARA_APP_STATUS=000\n", seed)).toBeUndefined();
   });
+
+  it("the sentence always passes the broker's check, so the row is never refused over it: the repository's own words are redacted too, and a cut never leaves words the redactor would change", () => {
+    const body = { kind: "repo_result", repo: "svc", commit: "a".repeat(40), startedFrom: "scan", outcome: "ok", install: [], checks: [], verified: true, asks: [], aiCents: 0, notes: [] };
+    const cases: Array<[string, { program: string; args: string[] }]> = [
+      ["ROVARA_SEED_FAILED=1\nROVARA_SEED_LAST=x\n", { program: "node", args: ["seed.mjs", "--token=abc123def"] }],
+      [`ROVARA_SEED_FAILED=1\nROVARA_SEED_LAST=${"a".repeat(150)} api_key=sk_live_${"Z".repeat(40)}\n`, { program: "node", args: ["scripts/seed.mjs"] }],
+      [`ROVARA_SEED_FAILED=1\nROVARA_SEED_LAST=${"b".repeat(240)} password: hunter2hunter2\n`, { program: "node", args: ["scripts/seed.mjs"] }],
+      ["ROVARA_SEED_FAILED=1\nROVARA_SEED_LAST=postgres://u:pw@h/db\n", { program: "node", args: Array.from({ length: 16 }, () => "x".repeat(30)) }],
+    ];
+    for (const [output, seed] of cases) {
+      const words = seedFailureOf(output, seed)!;
+      expect(words, output).not.toMatch(/abc123def|sk_live|hunter2|:pw@/u);
+      expect(RepoResultBodySchema.safeParse({ ...body, appFailure: words }).success, words).toBe(true);
+    }
+  });
+
+  it("a run that is stopped (SIGTERM to its group, as the runners stop the app) still removes its run folder, under dash too", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "seed-stop-"));
+    try {
+      const prelude = seedPrelude({ program: "node", args: ["-e", "0"], cwd: ".", env: {}, timeoutSeconds: 10, profiles: [{ profileId: "p", tenantRef: "t", roleRef: "r" }] });
+      // The "app" (a background sleep, then `wait`) is already running when the folder is printed: a signal sent between the print and a foreground start would wait for that foreground command (the shell's rule, not the trap's), and make the test race.
+      for (const shell of ["/bin/sh", ...(existsSync("/bin/dash") ? ["/bin/dash"] : [])]) {
+        const child = spawn(shell, ["-c", `${prelude}\nsleep 30 &\necho "$ROVARA_DATA_DIR"\nwait`], { detached: true, env: { ...process.env, TMPDIR: tmp } });
+        await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+        expect((await readdir(tmp)).filter((name) => name.startsWith("rovara-seed.")), shell).toHaveLength(1);
+        process.kill(-child.pid!, "SIGTERM");
+        await new Promise((resolve) => child.once("exit", resolve));
+        expect((await readdir(tmp)).filter((name) => name.startsWith("rovara-seed.")), shell).toEqual([]);
+      }
+    } finally { await rm(tmp, { recursive: true, force: true }); }
+  }, 30_000);
 });
 
 describe("the row says why the app was not started", () => {

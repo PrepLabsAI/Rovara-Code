@@ -16,13 +16,14 @@ export type DeclaredSeed = { program: string; args: string[]; cwd: string; env: 
 export const SEED_FAILED_MARK = "ROVARA_SEED_FAILED=";
 export const SEED_LAST_MARK = "ROVARA_SEED_LAST=";
 
-const PROGRAM = /^[A-Za-z0-9_./@-]{1,200}$/u;
+// Neither the program nor the folder may start with `-`: it would read as an option of `timeout` or `cd`.
+const PROGRAM = /^[A-Za-z0-9_./@][A-Za-z0-9_./@-]{0,199}$/u;
 const SHELL_PROGRAM = /(?:^|\/)(?:sh|bash|zsh|dash|ash|fish|cmd|powershell|pwsh)(?:\.exe)?$/iu;
 const WORD = /^[A-Za-z0-9_./:=@%+,-]{1,200}$/u;
-const CWD = /^(?:\.|[A-Za-z0-9_@-][A-Za-z0-9._@-]*(?:\/[A-Za-z0-9_@-][A-Za-z0-9._@-]*)*)$/u;
+const CWD = /^(?:\.|[A-Za-z0-9_@][A-Za-z0-9._@-]*(?:\/[A-Za-z0-9_@][A-Za-z0-9._@-]*)*)$/u;
 const REF = /^[A-Za-z0-9._@-]{1,120}$/u;
-/** The two variables Rovara sets itself: a declared env never replaces them, and PORT is the app start's. */
-const HOST_SET = new Set(["ROVARA_ACCOUNTS_FILE", "ROVARA_DATA_DIR", "PORT"]);
+/** The variables Rovara sets itself (every `ROVARA_` name, and PORT, the app start's): a variable the repository declares never replaces them. */
+export const isHostSetEnvName = (name: string): boolean => name === "PORT" || name.startsWith("ROVARA_");
 const MAX_ARGS = 16;
 const MAX_ENV = 8;
 const MAX_PROFILES = 8;
@@ -56,7 +57,7 @@ export function declaredSeedOf(manifest: unknown): DeclaredSeed | undefined {
   const env: Record<string, string> = {};
   for (const [name, value] of declaredEnv) {
     if (!isE2EServiceEnvName(name) || typeof value !== "string" || !WORD.test(value)) return undefined;
-    if (!HOST_SET.has(name)) env[name] = value;
+    if (!isHostSetEnvName(name)) env[name] = value;
   }
   return { program, args: args as string[], cwd, env, timeoutSeconds: Math.ceil(Math.min(timeoutMs, E2E_SEED_COMMAND_MAX_TIMEOUT_MS) / 1000), profiles };
 }
@@ -81,6 +82,8 @@ export function seedPrelude(seed: DeclaredSeed): string {
   return [
     'rovara_seed_dir=$(mktemp -d "${TMPDIR:-/tmp}/rovara-seed.XXXXXX") || exit 1',
     "trap 'rm -rf \"$rovara_seed_dir\"' EXIT",
+    // A stopped run (the runners send the group SIGTERM) still removes the folder: a shell ended by a signal it does not trap skips its EXIT trap (dash).
+    "trap 'exit 143' HUP INT TERM",
     'mkdir -p "$rovara_seed_dir/data"',
     `ROVARA_SEED_DIR="$rovara_seed_dir" ROVARA_SEED_PROFILES='${profiles}' node -e '${ACCOUNTS_SCRIPT}' || { echo "${SEED_FAILED_MARK}accounts"; exit 1; }`,
     'export ROVARA_ACCOUNTS_FILE="$rovara_seed_dir/accounts.json" ROVARA_DATA_DIR="$rovara_seed_dir/data"',
@@ -99,11 +102,18 @@ export function seedPreludeOfManifest(text: string): string | undefined {
 }
 
 const FAILURE_MAX = 300;
-/** The plain sentence for a seed that did not pass, read from what the script printed; undefined when it printed no failure. The seed's own last line is redacted and cut; control characters never reach the row. */
+/** Whether the broker keeps the sentence as it is: it refuses the whole row when the redactor would change `appFailure`. */
+const stable = (text: string): boolean => redactText(text) === text;
+/**
+ * The plain sentence for a seed that did not pass, read from what the script printed; undefined when it printed no failure. The whole sentence (the repository's own program and arguments too) is redacted, then cut, and only a
+ * sentence the redactor leaves unchanged is returned, so the broker never refuses the row over it: else the sentence without the seed's last line, else one without the step's words. Control characters never reach the row.
+ */
 export function seedFailureOf(output: string, seed: Pick<DeclaredSeed, "program" | "args">): string | undefined {
   const code = new RegExp(`${SEED_FAILED_MARK}(\\w{1,12})`, "u").exec(output)?.[1];
   if (code === undefined) return undefined;
   const last = new RegExp(`${SEED_LAST_MARK}([^\\n]*)`, "u").exec(output)?.[1]?.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
   const why = code === "124" ? "it ran out of time" : code === "accounts" ? "the test accounts could not be made" : `exit ${code}`;
-  return `the seed step (${seedWordsOf(seed)}) did not pass (${why})${last === undefined || last === "" ? "" : `: ${redactText(last)}`}`.slice(0, FAILURE_MAX);
+  const head = `the seed step (${seedWordsOf(seed)}) did not pass (${why})`;
+  const sentences = [last === undefined || last === "" ? head : `${head}: ${last}`, head].map((text) => redactText(text).slice(0, FAILURE_MAX));
+  return sentences.find(stable) ?? `the seed step did not pass (${why})`;
 }

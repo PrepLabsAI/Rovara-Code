@@ -24,7 +24,7 @@ export const NO_FIX: TaskViewAction = { id: "profile.none", label: "Nothing to d
 const fix = (row: { id: string; label: string }): TaskViewAction => ({ ...row, allowed: true });
 
 /** One step of a run, with the evidence the run left. `ok` is "exit 0" (or the step's own pass). */
-export type StepProof = { ok: boolean; evidence: CapabilityEvidence; /** Fixed words about why it did not pass (never program output). */ why?: string | undefined };
+export type StepProof = { ok: boolean; evidence: CapabilityEvidence; /** Fixed words about why it did not pass. Never program output, with one exception: an app start or declared seed failure may end with one line of the step's own output, redacted and bounded (`seedFailureOf`, at most 300 characters in all). */ why?: string | undefined };
 export type TestProof = StepProof & { tests: number; minutes: number; /** The object-store key of the baseline of failing and flaky tests, by commit. Never the baseline itself. */ baselineRef: string };
 /** The app probe: the start command was run, answered 2xx on the health path, and a picture of at least one page was taken. */
 export type AppProof = StepProof & { start: string; port: number; health: string; pages: string[]; /** The started app's sign-in surface answered as the files say (a sign-in or sign-up page, or a redirect to one). Only a run sets it. */ authConfirmed?: boolean | undefined };
