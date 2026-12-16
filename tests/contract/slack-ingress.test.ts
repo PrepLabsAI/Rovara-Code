@@ -76,7 +76,7 @@ function harness(options: {
   const routed: Array<{ message: SlackRequestMessage; groupId: string; taskQuestion?: TaskQuestionRoute }> = [];
   const answers: Array<{ thread: unknown; userId: string }> = [];
   let routeFailures = options.routing?.fail ?? 0;
-  const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string }> = [];
+  const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string; mention?: true }> = [];
   const startedClaims = new Set<string>();
   const hintClaims = new Set<string>();
   const ephemerals: Array<{ channel: string; threadTs: string; user: string; text: string; blocks?: Array<Record<string, unknown>> }> = [];
