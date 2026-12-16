@@ -37,7 +37,7 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
     return version;
   };
   const [node20, node24] = [only("node", 0), only("node", 1)];
-  const [python, go] = [only("python"), only("go")];
+  const [python, go, ruby, php] = [only("python"), only("go"), only("ruby"), only("php")];
   return [
     { name: "the worker's own Node stays pinned", script: `test "$(node --version)" = ${WORKER_NODE_VERSION}` },
     {
@@ -112,9 +112,30 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
     },
     {
       name: "Ruby",
-      script: ["ruby --version", "printf \"require 'minitest/autorun'\\nclass T < Minitest::Test\\n  def test_adds = assert_equal(2, 1 + 1)\\nend\\n\" > smoke_test.rb", "ruby smoke_test.rb"].join("\n"),
+      script: [
+        `test "$(ruby -e 'print RUBY_VERSION')" = ${ruby}`,
+        "bundle --version && gem --version && rake --version",
+        "printf \"require 'minitest/autorun'\\nclass T < Minitest::Test\\n  def test_adds = assert_equal(2, 1 + 1)\\nend\\n\" > smoke_test.rb",
+        "ruby smoke_test.rb",
+        // Rovara's Minitest reporter (what the clean proof round turns on): one JUnit file with the test's own name, written only when ROVARA_JUNIT_FILE is set, found through RUBYLIB.
+        "ROVARA_JUNIT_FILE=\"$PWD/minitest.xml\" RUBYLIB=/opt/rovara/ruby/lib ruby smoke_test.rb",
+        "grep -q 'name=\"test_adds\"' minitest.xml",
+        "grep -q 'file=\"smoke_test.rb\"' minitest.xml",
+        // The image's gem folder is read-only for this user: a project's gems go to its own folder (`bundle config set --local path`).
+        "printf \"source 'https://rubygems.org'\\n\" > Gemfile && bundle config set --local path vendor/bundle && bundle install --local",
+      ].join("\n"),
     },
-    { name: "PHP and Composer", script: ["php --version", "composer --version", "php -r 'exit(1 + 1 === 2 ? 0 : 1);'"].join("\n") },
+    {
+      name: "PHP and Composer",
+      script: [
+        `test "$(php -r 'echo PHP_VERSION;')" = ${php}`,
+        "composer --version",
+        "php -r 'exit(1 + 1 === 2 ? 0 : 1);'",
+        // The extensions the common PHP test suites reach for.
+        "for e in mbstring curl dom xml zip openssl sqlite3 pdo_sqlite intl tokenizer xmlwriter phar sodium bcmath; do php -m | grep -qix \"$e\"; done",
+        "printf '{\"name\":\"smoke/smoke\",\"require\":{}}' > composer.json && composer install --no-interaction --no-progress",
+      ].join("\n"),
+    },
     {
       name: "C and C++ with CMake",
       script: [

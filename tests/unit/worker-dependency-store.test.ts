@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEPENDENCY_MARKER, PNPM_INSTALL_SCRIPT, PNPM_PREFETCH_SCRIPT, POETRY_INSTALL_SCRIPT, POETRY_PREFETCH_SCRIPT, ensureDependencies, placeDependencies, planDependencies, pruneDependencyStore, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+import { BUNDLER_INSTALL_SCRIPT, BUNDLER_PREFETCH_SCRIPT, COMPOSER_INSTALL_SCRIPT, COMPOSER_PREFETCH_SCRIPT, DEPENDENCY_MARKER, PNPM_INSTALL_SCRIPT, PNPM_PREFETCH_SCRIPT, POETRY_INSTALL_SCRIPT, POETRY_PREFETCH_SCRIPT, ensureDependencies, placeDependencies, planDependencies, pruneDependencyStore, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
 
 let base: string;
 let checkout: string;
@@ -178,14 +178,53 @@ describe("the dependency plan and its cache key", () => {
 
   const REFUSAL = (what: string): string => `this repository uses ${what}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
   it.each([
-    ["Pipenv", "Pipfile.lock", "{}"], ["Composer", "composer.lock", "{}"],
-    ["Bundler", "Gemfile.lock", "x"], ["Bun (binary lockfile)", "bun.lockb", "x"], ["Bun", "bun.lock", "{}"],
+    ["Pipenv", "Pipfile.lock", "{}"], ["Bun (binary lockfile)", "bun.lockb", "x"], ["Bun", "bun.lock", "{}"],
   ] as const)("%s: a stack with no clean-round recipe is REFUSED with the reason (couldn't run), never planned without its dependencies", async (_tool, file, text) => {
     await put("package.json", "{}");
     await put(file, text);
     const planned = await plans();
     expect(planned.plans).toEqual([]);
     expect(planned.refused).toBe(REFUSAL(file));
+  });
+
+  // P4: Composer and Bundler have recipes (they were refused before). The lines are the ones `packages/stacks/src/clean-round.ts` holds (stacks-install.test.ts compares them).
+  it("Composer and Bundler are planned: the install goes through git (--prefer-source) with the network off in the round, the gems through bundle cache and --local, each into a folder of the entry", async () => {
+    await put("composer.json", "{}");
+    await put("composer.lock", "{}");
+    const composer = (await plans()).plans[0]!;
+    expect(composer.ecosystem).toBe("composer");
+    expect(composer.pinned).toBe(true);
+    expect(composer.data).toEqual(["composer"]);
+    expect(composer.prefetch.map((command) => command.args.at(-1))).toEqual([COMPOSER_PREFETCH_SCRIPT]);
+    expect(composer.install.map((command) => command.args.at(-1))).toEqual([COMPOSER_INSTALL_SCRIPT]);
+    expect(COMPOSER_PREFETCH_SCRIPT).toContain("--prefer-source --no-scripts --no-plugins");
+    expect(COMPOSER_INSTALL_SCRIPT).toContain("COMPOSER_DISABLE_NETWORK=1");
+    expect(COMPOSER_PREFETCH_SCRIPT).not.toContain("COMPOSER_DISABLE_NETWORK");
+    await rm(join(checkout, "composer.lock"));
+    const unpinned = (await plans()).plans[0]!;
+    expect([unpinned.ecosystem, unpinned.pinned]).toEqual(["composer", false]);
+    await rm(join(checkout, "composer.json"));
+    await put("Gemfile", "source 'https://rubygems.org'\n");
+    await put("Gemfile.lock", "GEM\n");
+    const bundler = (await plans()).plans[0]!;
+    expect(bundler.ecosystem).toBe("bundler");
+    expect(bundler.data).toEqual(["bundler-gems"]);
+    expect(bundler.prefetch.map((command) => command.args.at(-1))).toEqual([BUNDLER_PREFETCH_SCRIPT]);
+    expect(bundler.install.map((command) => command.args.at(-1))).toEqual([BUNDLER_INSTALL_SCRIPT]);
+    expect(BUNDLER_INSTALL_SCRIPT).toContain("bundle config set --local path vendor/bundle && bundle install --local");
+    expect(BUNDLER_PREFETCH_SCRIPT).toContain("bundle cache --no-install");
+    // A Gemfile is Ruby and runs in the prefetch: the entry is one commit's alone (the same Gemfile at another commit is another entry). Composer runs no script or plugin there, so its entry is shared.
+    const keyOf = async (commit: string): Promise<string> => (await planDependencies({ checkoutRoot: checkout, repoPath: ".", image: IMAGE, commit })).plans[0]!.key;
+    expect(await keyOf("a".repeat(40))).not.toBe(await keyOf("b".repeat(40)));
+    await rm(join(checkout, "Gemfile"));
+    await rm(join(checkout, "Gemfile.lock"));
+    await put("composer.json", "{}");
+    await put("composer.lock", "{}");
+    expect(await keyOf("a".repeat(40))).toBe(await keyOf("b".repeat(40)));
+    // The version a repository pins for PHP or Ruby is in the key: another pin is another entry.
+    const before = await keyOf("a".repeat(40));
+    await put(".php-version", "8.4\n");
+    expect(await keyOf("a".repeat(40))).not.toBe(before);
   });
 
   it("Yarn 2 or later (a yarn.lock with __metadata): refused; a Yarn 1 lockfile is planned with the Yarn 1 recipe", async () => {

@@ -304,36 +304,134 @@ export const DOTNET_TEST: RunnerRow = {
   },
 };
 
-const phpIsArtisan = (command: CommandLike): boolean => programNameOf(command.executable) === "php" && positionals(command.args, NONE)[0] === "artisan";
+// ---- PHP and Ruby (P4): the wrappers a repository's own commands go through are looked through here, once, so every runner row below reads the program that really runs.
+
+/** `bundle exec <program> ...` as the program it runs (Bundler's own options between `exec` and the program are skipped); any other command as it is. A `bundle` that is not `exec` is left alone. */
+function throughBundler(command: CommandLike): CommandLike {
+  if (programNameOf(command.executable) !== "bundle" && programNameOf(command.executable) !== "bundler") return command;
+  const exec = command.args.indexOf("exec");
+  if (exec < 0 || command.args.slice(0, exec).some((word) => !word.startsWith("-"))) return command;
+  let at = exec + 1;
+  while (at < command.args.length && command.args[at]!.startsWith("-") && command.args[at] !== "--") at += 1;
+  if (command.args[at] === "--") at += 1;
+  const program = command.args[at];
+  return program === undefined ? command : { ...command, executable: program, args: command.args.slice(at + 1) };
+}
+
+/** `composer <script>` / `composer run-script <script>` as the command line of the script in composer.json (a plain string or a one-element list), or undefined. A script that calls other scripts (`@other`) is not followed. */
+async function composerScript(command: CommandLike, side: SideFiles): Promise<string | undefined> {
+  if (programNameOf(command.executable) !== "composer") return undefined;
+  const rest = positionals(command.args, new Set(["-d", "--working-dir", "--timeout"]));
+  const name = rest[0] === "run-script" || rest[0] === "run" ? rest[1] : rest[0];
+  if (name === undefined || command.args.some((word) => word === "-d" || word === "--working-dir" || word.startsWith("--working-dir="))) return undefined;
+  try {
+    const script = (JSON.parse(await side.read("composer.json") ?? "{}") as { scripts?: Record<string, unknown> }).scripts?.[name];
+    const line = typeof script === "string" ? script : Array.isArray(script) && script.length === 1 && typeof script[0] === "string" ? script[0] : undefined;
+    return line?.trim().replace(/^@php\s+/u, "php ");
+  } catch { return undefined; }
+}
+
+const OWN_OR_PARALLEL = /^--(?:log-junit|parallel)(?:=.*)?$/u;
+/** `phpunit`, `pest`, `php vendor/bin/phpunit`, `php artisan test`: the programs that take PHPUnit's own `--log-junit`. */
+const isPhpunitWords = (executable: string, args: readonly string[]): boolean => {
+  const program = programNameOf(executable);
+  if (program === "phpunit" || program === "pest") return true;
+  if (program !== "php") return false;
+  const [script, next] = positionals(args, NONE);
+  return script !== undefined && (["phpunit", "pest"].includes(script.slice(script.lastIndexOf("/") + 1)) || (script === "artisan" && next === "test"));
+};
+/** A composer script that is the runner and only plain words after it (`phpunit --colors`, `@php artisan test`): arguments after `--` are appended to its end. */
+const PHP_RUNNER_SCRIPT = /^(?:(?:php\s+)?(?:\.?\/?vendor\/bin\/)?(?:phpunit|pest)|php\s+artisan\s+test)(?=\s|$)/u;
+const PHP_PLAIN_TAIL = /^[\w\s@./=:,+-]*$/u;
+const isPlainPhpScript = (script: string): boolean => { const found = PHP_RUNNER_SCRIPT.exec(script); return found !== null && PHP_PLAIN_TAIL.test(script.slice(found[0].length)); };
 
 export const PHPUNIT: RunnerRow = {
   id: "phpunit",
-  matches: async (command) => {
-    if (programNameOf(command.executable) === "phpunit") return true;
-    if (programNameOf(command.executable) !== "php") return false;
-    const [script, next] = positionals(command.args, NONE);
-    return script !== undefined && (script.slice(script.lastIndexOf("/") + 1) === "phpunit" || (script === "artisan" && next === "test"));
+  matches: async (command, side) => {
+    if (isPhpunitWords(command.executable, command.args)) return true;
+    const script = await composerScript(command, side);
+    if (script !== undefined) { const [program = "", ...args] = script.split(/\s+/u); return isPhpunitWords(program, args); }
+    return false;
   },
-  // `php artisan test` hands its own options to PHPUnit only in some modes (`--parallel` runs another runner), so only a PHPUnit program takes the flag.
-  report: { how: "args", read: "junit", file: "r.xml", allows: async (command) => !phpIsArtisan(command) && !namesAny(command.args, /^--log-junit(?:=.*)?$/u), apply: (command, nonceDir) => beforeDashes(command, ["--log-junit", `${nonceDir}/r.xml`]) },
+  // `php artisan test` forwards the options it does not know to PHPUnit, except in `--parallel` mode (another runner), so that mode is left as it is; a run that refuses the flag exits at once without a report and is run again as it was (runner-reports.ts).
+  // A composer script gets the flag after `--` only when the script is the runner and plain words (composer appends the words after `--` to the script's command).
+  report: {
+    how: "args", read: "junit", file: "r.xml",
+    allows: async (command, side) => {
+      if (namesAny(command.args, OWN_OR_PARALLEL)) return false;
+      if (programNameOf(command.executable) !== "composer") return true;
+      const script = await composerScript(command, side);
+      return script !== undefined && isPlainPhpScript(script) && !namesAny(script.split(/\s+/u), OWN_OR_PARALLEL);
+    },
+    apply: (command, nonceDir) => {
+      const flags = ["--log-junit", `${nonceDir}/r.xml`];
+      if (programNameOf(command.executable) !== "composer") return beforeDashes(command, flags);
+      return withArgs(command, command.args.includes("--") ? flags : ["--", ...flags]);
+    },
+  },
   fallback: { ...noWords, summary: [/^OK \([1-9]\d* tests?\b/u], loadFailure: [NO_SUCH_FILE], assertion: [ASSERTION_WORD, EXPECTED_ACTUAL] },
 };
 
 const rspecNamesFormat = (args: readonly string[]): boolean => args.some((word) => word === "--format" || word === "-f" || word.startsWith("--format=") || /^-f\w/u.test(word));
+const rakeTasks = (command: CommandLike): string[] => positionals(command.args, NONE).filter((word) => !word.includes("="));
+const RSPEC_OWN_REPORT = /^(?:json|--format=json|--out(?:=.*)?|-fj)$/u;
 
 export const RSPEC: RunnerRow = {
   id: "rspec",
-  matches: async (command) => programNameOf(command.executable) === "rspec",
+  matches: async (command) => {
+    const inner = throughBundler(command);
+    return programNameOf(inner.executable) === "rspec" || (programNameOf(inner.executable) === "rake" && rakeTasks(inner).some((task) => task === "spec" || task.startsWith("spec:")));
+  },
   // A formatter named on the command line REPLACES the ones in `.rspec`, so naming only `json` would silence the console: `progress` keeps a summary line (a command that names formatters keeps them and only adds `json`). Exit codes are the same.
+  // `rake spec` takes the same words in SPEC_OPTS (RSpec reads that variable), unless the command or its environment already sets it.
   report: {
-    how: "args", read: "rspec-json", file: "r.json", allows: async (command) => !namesAny(command.args, /^(?:json|--format=json|--out(?:=.*)?|-fj)$/u),
-    apply: (command, nonceDir) => beforeDashes(command, [...(rspecNamesFormat(command.args) ? [] : ["--format", "progress"]), "--format", "json", "--out", `${nonceDir}/r.json`]),
+    how: "args", read: "rspec-json", file: "r.json",
+    allows: async (command) => !namesAny(command.args, RSPEC_OWN_REPORT) && (programNameOf(throughBundler(command).executable) !== "rake" || (command.env?.["SPEC_OPTS"] ?? "").trim() === ""),
+    apply: (command, nonceDir) => {
+      const inner = throughBundler(command);
+      if (programNameOf(inner.executable) === "rake") return { ...command, env: { ...command.env, SPEC_OPTS: `--format progress --format json --out ${nonceDir}/r.json` } };
+      // The flags go before a `--` and after the program: `bundle exec rspec --format json` hands them on.
+      return beforeDashes(command, [...(rspecNamesFormat(command.args) ? [] : ["--format", "progress"]), "--format", "json", "--out", `${nonceDir}/r.json`]);
+    },
   },
   fallback: { ...noWords, summary: [/^[1-9]\d* examples?, /u], loadFailure: [NO_SUCH_FILE], assertion: [EXPECTED_ACTUAL] },
 };
 
+/** Where the image keeps Rovara's Minitest reporter (environments/base/Dockerfile; a contract test keeps them equal). Minitest finds `minitest/*_plugin.rb` on RUBYLIB. */
+export const MINITEST_PLUGIN_DIRECTORY = "/opt/rovara/ruby/lib";
+const RUBY_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.rb$/u;
+const RUBY_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-r", "-C", "-W"]);
+/** `ruby [-Ilib -Itest -w] test/x_test.rb`, `rake test` and its `test:` tasks, `rails test` and `bin/rails test`, each through `bundle exec` too. */
+function isMinitestWords(command: CommandLike): boolean {
+  const inner = throughBundler(command);
+  const program = programNameOf(inner.executable);
+  if (program === "ruby") return positionals(inner.args, RUBY_VALUE_FLAGS).some((word) => RUBY_TEST_FILE.test(word));
+  if (program === "rake") return rakeTasks(inner).some((task) => task === "test" || task.startsWith("test:"));
+  if (program === "rails") return positionals(inner.args, NONE)[0] === "test";
+  return false;
+}
+const minitestOwnsReport = (command: CommandLike): boolean => command.env?.["ROVARA_JUNIT_FILE"] !== undefined;
+
+/**
+ * Minitest has no report of its own: Rovara's reporter (`MINITEST_PLUGIN_DIRECTORY/minitest/rovara_junit_plugin.rb`, loaded by Minitest from RUBYLIB) writes the JUnit XML the other languages give, to the path in ROVARA_JUNIT_FILE. Nothing
+ * of the repository changes; a repository that already uses its own Minitest reporter library may drop ours, and the check then has no report (judged by exit code and words, as before). The file names the test's own path and its method, so an id is `test/x_test.rb::test_adds`.
+ */
+export const MINITEST: RunnerRow = {
+  id: "minitest",
+  matches: async (command) => isMinitestWords(command),
+  report: {
+    how: "env", read: "junit", file: "minitest.xml", allows: async (command) => !minitestOwnsReport(command),
+    apply: (command, nonceDir) => {
+      const own = command.env?.["RUBYLIB"];
+      return { ...command, env: { ...command.env, ROVARA_JUNIT_FILE: `${nonceDir}/minitest.xml`, RUBYLIB: own === undefined || own.trim() === "" ? MINITEST_PLUGIN_DIRECTORY : `${MINITEST_PLUGIN_DIRECTORY}:${own}` } };
+    },
+  },
+  // Minitest's own words: the summary line a passing run prints, and its failure's `Expected: x\n  Actual: y`. A script that cannot be loaded says `No such file or directory -- <file> (LoadError)`: the existing `no such file` pattern.
+  fallback: { ...noWords, summary: [/^\d+ runs?, \d+ assertions?, 0 failures, 0 errors\b/u], loadFailure: [NO_SUCH_FILE], assertion: [EXPECTED_ACTUAL] },
+};
+
 /** What `contracts/src/test-command.ts` `isTestRunnerCommand` recognises as a test run that no runner row models yet (T2d decides): runners by name, wrapper tools, and build-tool test targets. */
-export const RUNNERS_WITHOUT_ROWS: readonly string[] = ["mocha", "tox", "nox", "ctest", "python -m unittest", "npm/pnpm/yarn/bun/composer test", "make test", "make check", "rake test", "rake spec"];
+export const RUNNERS_WITHOUT_ROWS: readonly string[] = ["mocha", "tox", "nox", "ctest", "python -m unittest", "npm/pnpm/yarn/bun/composer test", "make test", "make check"];
 
 // ---- "no test matched the filter" (issue 3, owner option A, 12-14)
 

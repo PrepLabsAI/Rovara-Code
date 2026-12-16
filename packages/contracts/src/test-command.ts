@@ -10,7 +10,10 @@ const DURATION = /^\d+(?:\.\d+)?[smhd]?$/u;
 const WINDOWS_SUFFIX = /\.(?:cmd|bat|exe)$/u;
 
 /** Runners that are a test run by themselves, whatever follows. */
-const RUNNERS: ReadonlySet<string> = new Set(["pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "ctest"]);
+const RUNNERS: ReadonlySet<string> = new Set(["pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "pest", "ctest"]);
+/** A Ruby file that is a test by its name (`test/lru_cache_test.rb`, `test/test_cache.rb`): what `ruby -Ilib -Itest <file>` runs as Minitest. */
+const RUBY_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.rb$/u;
+const RUBY_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-r", "-C", "-W"]);
 /** `python -m <module>` that runs tests. */
 const PYTHON_MODULES: ReadonlySet<string> = new Set(["pytest", "unittest", "py.test"]);
 /** Package managers whose `test` script (or `run test`) is the test run. */
@@ -111,7 +114,8 @@ function buildToolRunsTests(name: string, args: readonly string[], options: Test
     const testsExcluded = args.some((word, index) => ((word === "-x" || word === "--exclude-task") && /^(?:[\w.-]*:)*test$/u.test(args[index + 1] ?? "")) || /^--exclude-task=(?:[\w.-]*:)*test$/u.test(word));
     return tasks.some((word) => /^(?:[\w.-]*:)*test$/u.test(word)) || (options.planLinked === true && !testsExcluded && linkedTaskAmong(tasks, true));
   }
-  if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
+  // `rake test`, `rake spec`, and Rails' and RSpec's namespaced tasks (`test:units`, `test:system`, `spec:models`).
+  if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec" || /^(?:test|spec):[\w:.-]+$/u.test(word));
   return undefined;
 }
 
@@ -124,6 +128,9 @@ function programRunsTests(name: string, words: readonly string[], from: number, 
   if (PACKAGE_MANAGERS.has(name)) return packageManagerRunsTests(words, from, options);
   if (name === "go") return positionals(args, 0, GO_VALUE_FLAGS)[0] === "test";
   if (name === "dotnet") return positionals(args, 0, NONE)[0] === "test";
+  // Ruby (P4): a test file run by the interpreter, and a Rails app's `rails test` / `bin/rails test`. `rake test` and `bundle exec ...` are read below and by the wrapper rule.
+  if (name === "ruby") return positionals(args, 0, RUBY_VALUE_FLAGS).some((word) => RUBY_TEST_FILE.test(word));
+  if (name === "rails") return positionals(args, 0, NONE)[0] === "test";
   if (name === "php") { const [script, next] = positionals(args, 0, NONE); return script !== undefined && (script.slice(script.lastIndexOf("/") + 1) === "phpunit" || (script === "artisan" && next === "test")); }
   return buildToolRunsTests(name, args, options) ?? false;
 }

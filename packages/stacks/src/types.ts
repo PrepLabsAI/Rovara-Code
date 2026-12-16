@@ -70,7 +70,7 @@ export interface DetectRow {
   readonly markers?: { readonly files?: readonly string[]; readonly lockText?: RegExp; readonly topLevelPatterns?: readonly RegExp[] };
 }
 
-export type ChooserId = "node" | "java" | "python" | "rust" | "go";
+export type ChooserId = "node" | "java" | "python" | "rust" | "go" | "php" | "ruby" | "dotnet";
 
 export interface ToolsRow {
   /** The files the tool chooser (`runtime-select.ts`) reads to pick the version; empty when there is no chooser. */
@@ -100,7 +100,7 @@ export interface TestPathRule {
   readonly lists: readonly ("shared" | "compiled")[];
 }
 
-export type RunnerId = "pytest" | "vitest" | "jest" | "node-test" | "go-test" | "gradle-test" | "maven-surefire" | "cargo-test" | "nextest" | "dotnet-test" | "phpunit" | "rspec";
+export type RunnerId = "pytest" | "vitest" | "jest" | "node-test" | "go-test" | "gradle-test" | "maven-surefire" | "cargo-test" | "nextest" | "dotnet-test" | "phpunit" | "rspec" | "minitest";
 export type ReportReaderId = "junit" | "vitest-json" | "jest-json" | "gotest-json" | "libtest-json" | "trx" | "rspec-json" | "records-folder";
 
 /** A command as a runner row reads and rewrites it. */

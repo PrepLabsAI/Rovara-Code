@@ -6,6 +6,10 @@ import { describe, expect, it } from "vitest";
 import { OFFERED_NODE } from "../../packages/worker/src/env-detect/node-version.js";
 import { DEFAULT_RUST, RUSTUP_BIN } from "../../packages/worker/src/runtime-rust.js";
 import { NODE_20_BIN, NODE_24_BIN } from "../../packages/worker/src/runtime-select.js";
+import { DEFAULT_DOTNET_MAJOR } from "../../packages/worker/src/runtime-dotnet.js";
+import { DEFAULT_PHP } from "../../packages/worker/src/runtime-php.js";
+import { DEFAULT_RUBY } from "../../packages/worker/src/runtime-ruby.js";
+import { MINITEST_PLUGIN_DIRECTORY } from "../../packages/stacks/src/index.js";
 import { webApiProbeRunnerConfig } from "../../packages/verifier/src/install-qualification-cli.js";
 import { miseVersions } from "../../scripts/worker-toolchain-smoke.js";
 
@@ -141,11 +145,46 @@ describe("the worker image", () => {
     // Each of the four archives is checked by hash before it is unpacked (the generic check above covers the order); none comes from a mutable "latest" URL.
     for (const file of ["/tmp/node20.txz", "/tmp/node24.txz", "/tmp/python.tgz", "/tmp/go.tgz"]) expect(toolsStage, file).toMatch(new RegExp(`echo "[0-9a-f]{64}  ${file.replace(/\./g, "\\.")}" \\| sha256sum -c -`));
     expect(toolsStage).not.toMatch(/\/latest\/|latest-release/);
-    expect(Object.keys(mise).sort()).toEqual(["go", "node", "python"]);
+    expect(Object.keys(mise).sort()).toEqual(["go", "node", "php", "python", "ruby"]);
     for (const version of Object.values(mise).flat()) expect(version, "exact versions only").toMatch(/^\d+\.\d+\.\d+$/);
     // The mise binary is not linked into /usr/local/bin and no ENV puts it, its shims or any language on PATH.
     expect(finalStage).not.toMatch(/\/usr\/local\/bin\/mise|mise\/shims/);
     expect(finalStage).not.toMatch(/\nENV[^\n]*PATH=/);
+  });
+
+  // P4 (toolchain, owner decision 2026-12-16): PHP and Ruby are mise's folders, pinned like Node, Python and Go, and Debian's own Ruby 3.1 and PHP 8.2 (which turned away a composer.json that asks for 8.3) are gone.
+  it("unpacks the default Ruby and builds the default PHP at the versions mise.toml names, from SHA-pinned sources, with Composer pinned behind a launcher; Debian's Ruby, PHP and Composer are not installed", () => {
+    expect(toolsStage).toContain(`ARG RUBY_VERSION=${mise.ruby![0]}`);
+    expect(toolsStage).toContain(`ARG PHP_VERSION=${mise.php![0]}`);
+    expect(mise.ruby![0]).toBe(DEFAULT_RUBY);
+    expect(mise.php![0]).toBe(DEFAULT_PHP);
+    expect(toolsStage).toMatch(/ARG RUBY_BUILD_REVISION=3\.\d+\.\d+-\d+\n/);
+    expect(toolsStage).toContain("https://github.com/jdx/ruby/releases/download/$RUBY_BUILD_REVISION/ruby-$RUBY_VERSION.x86_64_linux.tar.gz");
+    expect(toolsStage).toContain("https://www.php.net/distributions/php-$PHP_VERSION.tar.xz");
+    expect(toolsStage).toMatch(/ARG COMPOSER_VERSION=\d+\.\d+\.\d+\n/);
+    expect(toolsStage).toContain("https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar");
+    for (const file of ["/tmp/ruby.tgz", "/tmp/php.txz", "/tmp/composer.phar"]) expect(toolsStage, file).toMatch(new RegExp(`echo "[0-9a-f]{64}  ${file.replace(/\./g, "\\.")}" \\| sha256sum -c -`));
+    // PHP goes to the folder mise would use, and the extensions the common test suites need are checked at build time.
+    expect(toolsStage).toContain('--prefix="/opt/mise/installs/php/$PHP_VERSION"');
+    expect(toolsStage).toContain('"/opt/mise/installs/ruby/$RUBY_VERSION"');
+    expect(toolsStage).toMatch(/foreach \(\["mbstring","curl","dom","xml","zip","openssl","sqlite3","pdo_sqlite","intl"/);
+    // The whole install statement of the final stage (it runs over several lines).
+    const install = finalStage.slice(finalStage.indexOf("apt-get install --yes --no-install-recommends"), finalStage.indexOf("&& rm -rf /var/lib/apt/lists")).replace(/\\\n/g, " ");
+    for (const pkg of ["ruby", "ruby-dev", "php-cli", "php-curl", "php-mbstring", "php-xml", "php-zip", "composer"]) expect(install.split(/\s+/), pkg).not.toContain(pkg);
+    for (const pkg of ["libcurl4", "libzip4", "libonig5", "libsodium23"]) expect(install.split(/\s+/), pkg).toContain(pkg);
+    for (const link of ["ruby", "gem", "bundle", "bundler", "rake"]) expect(finalStage, link).toContain(`/opt/mise/installs/ruby/*.*.*/bin/${link}`);
+    expect(finalStage).toContain("/opt/mise/installs/php/*.*.*/bin/php /opt/rovara/composer/bin/composer");
+    expect(toolsStage).toContain("exec php /opt/rovara/composer/composer.phar");
+  });
+
+  it("carries Rovara's Minitest reporter where the proof round's RUBYLIB points, and keeps the .NET roll-forward the image needs for older target frameworks", () => {
+    expect(MINITEST_PLUGIN_DIRECTORY).toBe("/opt/rovara/ruby/lib");
+    expect(toolsStage).toContain("COPY environments/base/rovara-ruby /opt/rovara/ruby/lib");
+    expect(existsSync("environments/base/rovara-ruby/minitest/rovara_junit_plugin.rb")).toBe(true);
+    // Read-only like everything under /opt/rovara: the chmod comes after the copy.
+    expect(toolsStage.indexOf("RUN chmod -R go-w /opt/rovara /opt/mise")).toBeGreaterThan(toolsStage.indexOf("COPY environments/base/rovara-ruby"));
+    expect(finalStage).toMatch(/DOTNET_ROLL_FORWARD=Major/);
+    expect(toolsStage).toContain(`ARG DOTNET_SDK_VERSION=${String(DEFAULT_DOTNET_MAJOR)}.`);
   });
 
   // Lane E (Node 24 per repo): the second Node, for a repository whose own files ask for it. The default stays 22. Until the mise resolver replaces node-runtime.ts the path it puts

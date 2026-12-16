@@ -58,6 +58,10 @@ ARG BUN_VERSION=1.4.5
 ARG DOTNET_SDK_VERSION=10.0.405
 ARG RUSTUP_VERSION=1.29.3
 ARG RUST_VERSION=1.100.1
+ARG PHP_VERSION=8.3.37
+ARG RUBY_VERSION=3.4.13
+ARG RUBY_BUILD_REVISION=3.4.13-1
+ARG COMPOSER_VERSION=2.11.4
 # xz-utils: Node's archives are .tar.xz (the slim base has no xz); unzip: Gradle's distribution is a zip.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl unzip xz-utils \
@@ -166,12 +170,49 @@ RUN set -eu; \
     UV_PYTHON_DOWNLOADS=never uv venv --python "/opt/mise/installs/python/$PYTHON_VERSION/bin/python3.12" /opt/rovara/poetry; \
     UV_PYTHON_DOWNLOADS=never uv pip install --no-cache --python /opt/rovara/poetry/bin/python --require-hashes --only-binary :all: -r /tmp/poetry-requirements.txt; \
     test -x /opt/rovara/poetry/bin/poetry
+# PHP, Composer and Ruby (P4; owner decision 2026-12-16: PHP, Ruby and .NET through mise, and the default PHP is no longer Debian's 8.2, which turned away a composer.json that asks for 8.3 or later). They sit in the folders mise installs into
+# (/opt/mise/installs/<tool>/<version>) and environments/base/mise.toml names the versions, exactly like Node, Python and Go above: mise itself is not run (its core backends take each checksum from the archive's own origin; every archive here is
+# pinned by SHA-256 in this file). Ruby is the precompiled build mise's `ruby` installs (jdx/ruby, the release asset's checksum as GitHub publishes it); its ri documentation (63 MB) is dropped to stay inside the image size budget. PHP is built from the
+# official source tarball (the SHA-256 php.net publishes) as a command-line PHP with the extensions the common test suites (PHPUnit, Pest, Laravel, Symfony) need; the -dev libraries it is built against exist in this stage only, and the final stage carries
+# their shared libraries. Composer is the pinned .phar behind a one-line `composer` launcher that runs it with whichever `php` is first on PATH, so a repository's own PHP (runtime-select.ts) runs its Composer too.
+# Rovara's Minitest reporter (environments/base/rovara-ruby) lands at /opt/rovara/ruby/lib, where the proof round's RUBYLIB points: it is read-only like everything under /opt/rovara.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends build-essential pkg-config libxml2-dev libssl-dev libcurl4-openssl-dev libzip-dev libonig-dev libsodium-dev libsqlite3-dev zlib1g-dev libicu-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    install -d /opt/mise/installs/ruby "/opt/mise/installs/ruby/$RUBY_VERSION" /opt/mise/installs/php /opt/rovara/composer/bin; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/ruby.tgz "https://github.com/jdx/ruby/releases/download/$RUBY_BUILD_REVISION/ruby-$RUBY_VERSION.x86_64_linux.tar.gz"; \
+    echo "bbe91d035fa17a37cbd481e2fe8c5b9842133bdbdcbe38bde534e7368bf72cb3  /tmp/ruby.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/ruby.tgz -C "/opt/mise/installs/ruby/$RUBY_VERSION" --strip-components=1 --no-same-owner; \
+    rm -rf "/opt/mise/installs/ruby/$RUBY_VERSION/share/ri"; \
+    test -x "/opt/mise/installs/ruby/$RUBY_VERSION/bin/ruby"; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/php.txz "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz"; \
+    echo "0237af84478b7a7649d3964153f1b8653d622550b846f56d63062de683fb86bb  /tmp/php.txz" | sha256sum -c -; \
+    mkdir /tmp/php-src; \
+    tar -xJf /tmp/php.txz -C /tmp/php-src --strip-components=1 --no-same-owner; \
+    cd /tmp/php-src; \
+    ./configure --prefix="/opt/mise/installs/php/$PHP_VERSION" --with-config-file-path="/opt/mise/installs/php/$PHP_VERSION/etc" --with-config-file-scan-dir="/opt/mise/installs/php/$PHP_VERSION/etc/conf.d" \
+      --disable-cgi --disable-phpdbg --without-pear --enable-mbstring --enable-bcmath --enable-intl --enable-pcntl --enable-sockets --enable-exif --enable-calendar --enable-mysqlnd \
+      --with-openssl --with-zip --with-zlib --with-sodium --with-mhash --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd --with-pdo-sqlite --with-sqlite3 --with-curl > /tmp/php-configure.log 2>&1 || { tail -40 /tmp/php-configure.log; exit 1; }; \
+    make -j"$(nproc)" > /tmp/php-make.log 2>&1 || { tail -40 /tmp/php-make.log; exit 1; }; \
+    make install > /tmp/php-install.log 2>&1 || { tail -40 /tmp/php-install.log; exit 1; }; \
+    install -d "/opt/mise/installs/php/$PHP_VERSION/etc/conf.d"; \
+    strip --strip-unneeded "/opt/mise/installs/php/$PHP_VERSION/bin/php"; \
+    rm -rf "/opt/mise/installs/php/$PHP_VERSION/php/man" /tmp/php-src; \
+    cd /; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/composer.phar "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar"; \
+    echo "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de  /tmp/composer.phar" | sha256sum -c -; \
+    install -m 0644 /tmp/composer.phar /opt/rovara/composer/composer.phar; \
+    printf '#!/bin/sh\nexec php /opt/rovara/composer/composer.phar "$@"\n' > /opt/rovara/composer/bin/composer; \
+    chmod 0755 /opt/rovara/composer/bin/composer; \
+    "/opt/mise/installs/php/$PHP_VERSION/bin/php" -r 'foreach (["mbstring","curl","dom","xml","zip","openssl","sqlite3","pdo_sqlite","intl","tokenizer","xmlwriter","phar","sodium"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "missing $e\n"); exit(1); } }'
+COPY environments/base/rovara-ruby /opt/rovara/ruby/lib
 RUN chmod -R go-w /opt/rovara /opt/mise
 
 FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # What a repository's setup and tests reach for, from Debian: Python 3 with pip and venv, C and C++ (gcc, make, cmake, pkg-config and the common -dev headers), Git LFS,
-# Ruby and PHP with Composer, and the shared libraries .NET needs. tini, pinned, runs as PID 1 and reaps the processes a command leaves behind: commands run in their own
+# and the shared libraries .NET and the image's own PHP need (libcurl4, libzip4, libonig5, libsodium23; the rest of PHP's libraries are among the -dev packages). Ruby, PHP and Composer are the tools stage's (mise's folders, pinned): Debian's Ruby 3.1 and PHP 8.2 are not installed. tini, pinned, runs as PID 1 and reaps the processes a command leaves behind: commands run in their own
 # process group (#170). This image is also the task sandbox a project without a devcontainer runs in, so it carries curl, git, python3, bash and a POSIX shell (dash).
 # iptables (TS-SEAL-5): the sealed check round starts one short-lived helper container of this image, with NET_ADMIN alone, joined to the check sandbox's network namespace, to drop its traffic to Docker's embedded
 # resolver (127.0.0.11) before any command runs (packages/worker/src/check-sandbox.ts `resolverGuardRunArgs`). It is run as `iptables-nft`, which talks netlink and needs no other capability. The sandbox itself has
@@ -180,7 +221,7 @@ FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl git git-lfs iproute2 iptables openssh-client python3 python3-pip python3-venv tini=0.19.0-1+b3 xz-utils \
       build-essential cmake pkg-config libssl-dev libffi-dev zlib1g-dev libsqlite3-dev libpq-dev libxml2-dev libxslt1-dev libicu72 \
-      ruby ruby-dev php-cli php-curl php-mbstring php-xml php-zip composer unzip zip \
+      libcurl4 libzip4 libonig5 libsodium23 unzip zip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=tools /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=tools /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
@@ -191,8 +232,8 @@ COPY --from=tools /opt/mise /opt/mise
 COPY --from=tools /opt/rovara /opt/rovara
 # The default toolchain on the ordinary PATH. Python 3.12 is `python3.12`: `python3` stays Debian's, so a Python repository's commands do not change under it. Node 20 and 24 sit at
 # /opt/rovara/node/20 and /opt/rovara/node/24 (links into mise's install; packages/worker/src/runtime-select.ts puts one on PATH for a repository that asks for it) and are NOT on the default PATH:
-# /usr/local/bin/node stays Node 22, and so does the worker. Java, Go, Rust and .NET find their own
-# homes from the real path of the binary, so linking the executables is enough.
+# /usr/local/bin/node stays Node 22, and so does the worker. Java, Go, Rust, .NET, Ruby and PHP find their own
+# homes from the real path of the binary, so linking the executables is enough (the launcher `composer` is a script that runs the first `php` on PATH).
 RUN set -eu; \
     install -d /opt/rovara/node; \
     ln -s "$(ls -d /opt/mise/installs/node/20.*.*)" /opt/rovara/node/20; \
@@ -205,7 +246,9 @@ RUN set -eu; \
       /opt/rovara/maven/bin/mvn /opt/rovara/gradle/bin/gradle \
       /opt/rovara/bun/bin/bun /opt/rovara/poetry/bin/poetry \
       "$rust_bin/cargo" "$rust_bin/rustc" "$rust_bin/rustdoc" \
-      /opt/rovara/dotnet/dotnet; do \
+      /opt/rovara/dotnet/dotnet \
+      /opt/mise/installs/ruby/*.*.*/bin/ruby /opt/mise/installs/ruby/*.*.*/bin/gem /opt/mise/installs/ruby/*.*.*/bin/bundle /opt/mise/installs/ruby/*.*.*/bin/bundler /opt/mise/installs/ruby/*.*.*/bin/rake /opt/mise/installs/ruby/*.*.*/bin/irb /opt/mise/installs/ruby/*.*.*/bin/erb \
+      /opt/mise/installs/php/*.*.*/bin/php /opt/rovara/composer/bin/composer; do \
       test -x "$link"; \
       ln -s "$link" "/usr/local/bin/$(basename "$link")"; \
     done; \
@@ -238,7 +281,9 @@ RUN set -eu; \
 
 # AGENTX_WORKER_PROCESS_SCOPE: this container is the worker's own process namespace, so before a push every other
 # process of the worker's user in it is stopped (packages/worker/src/workspace-processes.ts).
-# JAVA_HOME and DOTNET_ROOT name the preinstalled SDKs for the tools that read them; neither adds anything to PATH.
+# JAVA_HOME and DOTNET_ROOT name the preinstalled SDKs for the tools that read them; neither adds anything to PATH. DOTNET_ROLL_FORWARD=Major (P4): a test project that targets `net8.0` starts its test host on the .NET 8 runtime, which this image's
+# SDK 10 does not carry; with this the host runs on the runtime that is there, as a Java 17 build runs on JDK 21. A project that sets its own RollForward keeps it, and a repository that pins .NET 8 or 9 gets that SDK from the tool store
+# (packages/worker/src/runtime-select.ts).
 # COREPACK_NPM_REGISTRY: corepack fetches a declared pnpm or Yarn (Berry too, as @yarnpkg/cli-dist, signature-checked) from the npm registry the allow-list already has; without it Yarn 2+ comes from repo.yarnpkg.com, which it does not.
 ENV AGENTX_WORKSPACE_ROOT=/mnt/workspace \
     COREPACK_NPM_REGISTRY=https://registry.npmjs.org \
@@ -248,7 +293,8 @@ ENV AGENTX_WORKSPACE_ROOT=/mnt/workspace \
     JAVA_HOME=/opt/rovara/java \
     DOTNET_ROOT=/opt/rovara/dotnet \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
-    DOTNET_NOLOGO=1
+    DOTNET_NOLOGO=1 \
+    DOTNET_ROLL_FORWARD=Major
 EXPOSE 8080
 USER node
 ENTRYPOINT ["/usr/bin/tini", "--"]

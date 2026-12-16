@@ -4,13 +4,12 @@ import {
   bundlerOnline, bunOnline, cargoOnline, composerOnline, dotnetOnline, goOnline, gradleOnline, mavenOnline, npmOnline, pipOnline, pipenvOnline, pnpmOnline, poetryOnline, uvOnline, yarn1Online, yarnBerryOnline,
 } from "./online.js";
 import {
-  cargoPrefetch, goPrefetch, gradlePrefetch, mavenPrefetch, npmOffline, npmPrefetch, pipOffline, pipPrefetch, pnpmOffline, pnpmPrefetch, poetryOffline, poetryPrefetch, pyprojectOffline, pyprojectPrefetch, readsDataDirectly, uvOffline, uvPrefetch, yarn1Offline, yarn1Prefetch,
+  bundlerOffline, bundlerPrefetch, cargoPrefetch, composerOffline, composerPrefetch, goPrefetch, gradlePrefetch, mavenPrefetch, npmOffline, npmPrefetch, pipOffline, pipPrefetch, pnpmOffline, pnpmPrefetch, poetryOffline, poetryPrefetch, pyprojectOffline, pyprojectPrefetch, readsDataDirectly, uvOffline, uvPrefetch, yarn1Offline, yarn1Prefetch,
 } from "./clean-round.js";
-import { CARGO_TEST, DOTNET_TEST, GO_TEST, GRADLE_TEST, JEST, MAVEN_SUREFIRE, NEXTEST, NODE_TEST, PHPUNIT, PYTEST, RSPEC, VITEST } from "./runners.js";
+import { CARGO_TEST, DOTNET_TEST, GO_TEST, GRADLE_TEST, JEST, MAVEN_SUREFIRE, MINITEST, NEXTEST, NODE_TEST, PHPUNIT, PYTEST, RSPEC, VITEST } from "./runners.js";
 import { DOTNET_TEST_PATHS, GO_TEST_PATHS, JS_TEST_PATHS, JVM_TEST_PATHS, PHP_TEST_PATHS, PYTHON_TEST_PATHS, RUBY_TEST_PATHS, RUST_TEST_PATHS } from "./test-paths.js";
 import type { HostsRow, StackRow, ToolsRow } from "./types.js";
 
-const NO_HOSTS: HostsRow = { fetch: [], redirectsTo: [], workerOnly: [] };
 const NODE_HOSTS = ["registry.npmjs.org", "npm.pkg.github.com"] as const;
 const NODE_REDIRECTS = ["pkg-npm.githubusercontent.com"] as const;
 const PYTHON_HOSTS = ["pypi.org", "files.pythonhosted.org"] as const;
@@ -21,7 +20,9 @@ const PYTHON_TOOLS: ToolsRow = {
   storeEntries: ["python:3.9", "python:3.10", "python:3.13", "python:3.14"], imageVersions: ["3.11", "3.12"],
 };
 const JAVA_FILES = [".java-version", ".sdkmanrc", ".tool-versions", "mise.toml", ".mise.toml", "pom.xml", "build.gradle", "build.gradle.kts", "gradle/wrapper/gradle-wrapper.properties"] as const;
-const NO_TOOLS: ToolsRow = { versionFiles: [], chooser: undefined, pinKeyFiles: [], storeEntries: [], imageVersions: [] };
+const PHP_TOOLS: ToolsRow = { versionFiles: [".php-version", ".tool-versions", "mise.toml", ".mise.toml", "composer.json"], chooser: "php", pinKeyFiles: [".php-version", ".tool-versions"], storeEntries: [], imageVersions: ["8.3"] };
+const RUBY_TOOLS: ToolsRow = { versionFiles: [".ruby-version", ".tool-versions", "mise.toml", ".mise.toml", "Gemfile", "Gemfile.lock"], chooser: "ruby", pinKeyFiles: [".ruby-version", ".tool-versions"], storeEntries: ["ruby:3.3.14"], imageVersions: ["3.4"] };
+const DOTNET_TOOLS: ToolsRow = { versionFiles: ["global.json", ".tool-versions", "mise.toml", ".mise.toml"], chooser: "dotnet", pinKeyFiles: [], storeEntries: ["dotnet:8", "dotnet:9"], imageVersions: ["10"] };
 
 /** Node rows: the same chooser, the same test runners, the same hosts; they differ in lockfile, install line and what the clean round does with them. */
 const nodeRow = (id: "npm" | "yarn1" | "yarn-berry" | "pnpm" | "bun", parts: Pick<StackRow, "detect" | "install"> & { hosts?: HostsRow }): StackRow => ({
@@ -126,22 +127,22 @@ export const STACK_ROWS: readonly StackRow[] = [
   // ---- Scan-only stacks: Get ready proposes an install line, the clean round has no recipe and no hosts are on the install's list.
   {
     id: "composer", language: "php",
-    detect: { lockfiles: ["composer.lock"], getReadyLockfiles: [], manifests: ["composer.json"], steering: [], precedence: { getReady: 0, cleanRound: undefined } },
-    install: { online: composerOnline, data: [], words: "", cleanRoundToday: "refused", enablesPackageManager: false },
-    hosts: NO_HOSTS, tools: NO_TOOLS, tests: { paths: PHP_TEST_PATHS, runners: [PHPUNIT] },
+    detect: { lockfiles: ["composer.lock"], getReadyLockfiles: [], manifests: ["composer.json"], steering: ["auth.json"], precedence: { getReady: 0, cleanRound: 0 } },
+    install: { online: composerOnline, prefetch: composerPrefetch, offline: composerOffline, data: ["composer"], words: "PHP packages", cleanRoundToday: "recipe", enablesPackageManager: false },
+    hosts: { fetch: ["repo.packagist.org"], redirectsTo: [], workerOnly: [] }, tools: PHP_TOOLS, tests: { paths: PHP_TEST_PATHS, runners: [PHPUNIT] },
   },
   {
     id: "bundler", language: "ruby",
-    detect: { lockfiles: ["Gemfile.lock"], getReadyLockfiles: [], manifests: ["Gemfile"], steering: [], precedence: { getReady: 0, cleanRound: undefined } },
-    install: { online: bundlerOnline, data: [], words: "", cleanRoundToday: "refused", enablesPackageManager: false },
-    hosts: { fetch: ["rubygems.org", "*.rubygems.org"], redirectsTo: [], workerOnly: [] }, tools: NO_TOOLS, tests: { paths: RUBY_TEST_PATHS, runners: [RSPEC] },
+    detect: { lockfiles: ["Gemfile.lock"], getReadyLockfiles: [], manifests: ["Gemfile"], steering: [".bundle/config"], precedence: { getReady: 0, cleanRound: 0 } },
+    install: { online: bundlerOnline, prefetch: bundlerPrefetch, offline: bundlerOffline, data: ["bundler-gems"], words: "Ruby gems", cleanRoundToday: "recipe", enablesPackageManager: false },
+    hosts: { fetch: ["rubygems.org", "*.rubygems.org"], redirectsTo: [], workerOnly: [] }, tools: RUBY_TOOLS, tests: { paths: RUBY_TEST_PATHS, runners: [MINITEST, RSPEC] },
   },
   {
     id: "dotnet", language: "dotnet",
-    // A solution or project file at the folder's top. The clean round neither installs nor refuses it (it is not looked at), and no NuGet host is on the install's list.
+    // A solution or project file at the folder's top. The clean round neither installs nor refuses it (it is not looked at). NuGet's package host and Microsoft's SDK download host (the tool store's .NET 8 and 9) are on the install's list.
     detect: { lockfiles: [], getReadyLockfiles: [], manifests: [], steering: [], precedence: { getReady: 0, cleanRound: undefined }, markers: { topLevelPatterns: [/\.(?:sln|slnx|csproj|fsproj)$/u] } },
     install: { online: dotnetOnline, data: [], words: "", cleanRoundToday: "ignored", enablesPackageManager: false },
-    hosts: NO_HOSTS, tools: NO_TOOLS, tests: { paths: DOTNET_TEST_PATHS, runners: [DOTNET_TEST] },
+    hosts: { fetch: ["api.nuget.org", "builds.dotnet.microsoft.com"], redirectsTo: [], workerOnly: [] }, tools: DOTNET_TOOLS, tests: { paths: DOTNET_TEST_PATHS, runners: [DOTNET_TEST] },
   },
 ];
 

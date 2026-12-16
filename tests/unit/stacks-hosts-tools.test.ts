@@ -71,7 +71,7 @@ describe("table 5: the rows' hosts are the ecosystem hosts on the install's allo
 
 describe("table 4: the rows' tool entries are the tool manifest's", () => {
   it("every manifest entry is named by a row, and every row's manifest entry exists", () => {
-    const named = new Set(STACK_ROWS.flatMap((row) => row.tools.storeEntries).filter((entry) => /^(?:jdk|python|rust):/u.test(entry)));
+    const named = new Set(STACK_ROWS.flatMap((row) => row.tools.storeEntries).filter((entry) => /^(?:jdk|python|rust|ruby|dotnet):/u.test(entry)));
     expect([...named].sort()).toEqual(TOOL_MANIFEST.map((entry) => `${entry.tool}:${entry.version}`).sort());
   });
   it("the distributions and the Go toolchain are named by the rows that need them", () => {
@@ -89,6 +89,10 @@ const VERSION_FILE_TEXT: Record<string, Record<string, string>> = {
   java: { ".java-version": "17\n", ".tool-versions": "java 17\n", "mise.toml": "[tools]\njava = \"17\"\n", ".mise.toml": "[tools]\njava = \"17\"\n" },
   go: { "go.mod": "module x\n\ngo 1.21\n" },
   rust: { "rust-toolchain.toml": "[toolchain]\nchannel = \"1.85.1\"\n", "rust-toolchain": "1.85.1\n" },
+  // P4: PHP, Ruby and .NET (a catalogue with none of them still records what the files ask for, as a refusal in words).
+  php: { ".php-version": "8.3\n", ".tool-versions": "php 8.3.1\n", "mise.toml": "[tools]\nphp = \"8.3\"\n", ".mise.toml": "[tools]\nphp = \"8.3\"\n", "composer.json": JSON.stringify({ require: { php: ">=8.3" } }) },
+  ruby: { ".ruby-version": "3.3.5\n", ".tool-versions": "ruby 3.3.5\n", "mise.toml": "[tools]\nruby = \"3.3\"\n", ".mise.toml": "[tools]\nruby = \"3.3\"\n", Gemfile: "ruby '3.3.5'\n", "Gemfile.lock": "RUBY VERSION\n   ruby 3.3.5p100\n" },
+  dotnet: { "global.json": JSON.stringify({ sdk: { version: "8.0.100" } }), ".tool-versions": "dotnet 8.0.100\n", "mise.toml": "[tools]\ndotnet = \"8\"\n", ".mise.toml": "[tools]\ndotnet = \"8\"\n" },
 };
 
 describe("table 4: the rows' version files are the files the tool choosers read", () => {
@@ -127,6 +131,6 @@ describe("table 1 vs proof-tools.ts: which data folders a clean proof home links
     const home = join(root, SANDBOX_CACHE_DIRECTORY, PROOF_HOME_DIRECTORY);
     const linked = (path: string): boolean => { try { return lstatSync(join(home, path)).isSymbolicLink() || readdirSync(join(home, path)).includes("marker"); } catch { return false; } };
     expect(allData.filter(linked).sort()).toEqual(["cargo/git/db", "cargo/registry/cache", "cargo/registry/index", "gradle/caches/modules-2"]);
-    expect(allData).toHaveLength(14); // 14 Dec: pnpm also keeps its metadata cache and the corepack folder in the entry
+    expect(allData).toHaveLength(16); // 14 Dec: pnpm also keeps its metadata cache and the corepack folder in the entry; 16 Dec: Composer's cache and Bundler's gem files
   });
 });

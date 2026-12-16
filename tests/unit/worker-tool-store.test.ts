@@ -128,13 +128,16 @@ describe("the store's folder and the manifest", () => {
       const key = `${entry.tool}/${entry.version}`;
       expect(seen.has(key), key).toBe(false);
       seen.add(key);
-      expect(entry.url, key).toMatch(/^https:\/\/(?:github\.com\/(?:adoptium|astral-sh)\/|static\.rust-lang\.org\/dist\/|go\.dev\/dl\/)/u);
+      expect(entry.url, key).toMatch(/^https:\/\/(?:github\.com\/(?:adoptium|astral-sh|jdx)\/|static\.rust-lang\.org\/dist\/|go\.dev\/dl\/|builds\.dotnet\.microsoft\.com\/dotnet\/Sdk\/)/u);
       expect(entry.sha256, key).toMatch(/^[0-9a-f]{64}$/u);
       expect(entry.bytes, key).toBeGreaterThan(1_000_000);
-      expect(entry.strip).toBe(1);
-      expect(entry.version, key).toMatch(entry.tool === "jdk" ? /^\d{1,2}$/u : entry.tool === "python" ? /^3\.\d{1,2}$/u : /^\d\.\d{1,3}\.\d{1,2}$/u);
+      // The .NET SDK's archive holds the SDK at its top (nothing in front to strip); every other archive has one folder.
+      expect(entry.strip, key).toBe(entry.tool === "dotnet" ? 0 : 1);
+      expect(entry.version, key).toMatch(entry.tool === "jdk" || entry.tool === "dotnet" ? /^\d{1,2}$/u : entry.tool === "python" ? /^3\.\d{1,2}$/u : /^\d\.\d{1,3}\.\d{1,2}$/u);
     }
     expect(TOOL_MANIFEST.filter((entry) => entry.tool === "jdk").map((entry) => entry.version)).toEqual(["8", "11", "17"]);
+    expect(TOOL_MANIFEST.filter((entry) => entry.tool === "ruby").map((entry) => entry.version)).toEqual(["3.3.14"]);
+    expect(TOOL_MANIFEST.filter((entry) => entry.tool === "dotnet").map((entry) => entry.version)).toEqual(["8", "9"]);
   });
 });
 

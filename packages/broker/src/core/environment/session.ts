@@ -13,7 +13,7 @@
 // CI source with its file and (redacted) quote, anything else is `agent`. A line that fails the Environment's own rules for a non-person line is dropped with a note and the row is not `verified`.
 import { z } from "zod";
 import { SetupTestSummarySchema, TestServicesUsageRecordSchema, agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument, type TestServicesUsageRecord } from "@agentx/contracts";
-import { lineProblem } from "@agentx/environment";
+import { leftOutWords, lineProblem } from "@agentx/environment";
 import { ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf, type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
@@ -501,15 +501,17 @@ async function scanOfRow(deps: Pick<RepoResultDeps, "scan">, run: RunScope, body
 function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath: string) {
   const notes = [...body.notes.map((note) => redactText(note))];
   let refused = false;
-  const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
+  const keep = <T extends { text: string }>(line: T, where: "install" | "checks"): Array<T & { source: LineSource }> => {
     const source = sourceOf(basis, where, line.text, (line as { id?: string }).id);
     const { why: _why, tests: _tests, ...plain } = line as T & { why?: unknown; tests?: unknown };
     void _why; void _tests;
-    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...plain, source } as unknown as T & { source: LineSource }];
-    refused = true; notes.push(left); return [];
+    const problem = source.kind !== "agent" ? undefined : lineProblem(line.text, repositoryPath, false);
+    if (problem === undefined || !("problem" in problem)) return [{ ...plain, source } as unknown as T & { source: LineSource }];
+    // Each rule has its own words (line-rules.ts): a line that holds a secret is not reported as "not a plain command".
+    refused = true; notes.push(leftOutWords(where === "install" ? "install" : "check", problem.problem, line.text)); return [];
   };
-  const install = body.install.flatMap((line) => keep(line, "install", "An install line was left out because it is not a plain command."));
-  const checks = body.checks.flatMap((check) => keep(check, "checks", "A check was left out because it is not a plain command."));
+  const install = body.install.flatMap((line) => keep(line, "install"));
+  const checks = body.checks.flatMap((check) => keep(check, "checks"));
   return { install, checks, notes, refused };
 }
 

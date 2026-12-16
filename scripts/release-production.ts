@@ -104,6 +104,7 @@ export const WORKER_IMAGE_INPUTS = [
   "environments/base/Dockerfile",
   "environments/base/mise.toml",
   "environments/base/poetry-requirements.txt",
+  "environments/base/rovara-ruby",
   ".dockerignore",
   "package.json",
   "package-lock.json",
