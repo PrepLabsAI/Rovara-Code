@@ -79,10 +79,10 @@ describe("answers and the Slack chat have their own words for source_stopped", (
   it("the Slack chat says the account is paused, not the month's limit", () => {
     expect(modelRefusalFor("source_stopped")).toBe("sourceStopped");
     expect(SLACK_MODEL_WORDS.sourceStopped).not.toMatch(/month|raise/u);
-    expect(SLACK_MODEL_WORDS.sourceStopped).toMatch(/own AI account.*24 hours/u);
+    expect(SLACK_MODEL_WORDS.sourceStopped).toMatch(/own AI account.*owner or admin chooses Continue/u);
   });
   it("an answer says the same, never 'paused for this month'", () => {
-    expect(ANSWER_WORDS.sourceStopped).toMatch(/own AI account.*24 hours/u);
+    expect(ANSWER_WORDS.sourceStopped).toMatch(/own AI account.*owner or admin chooses Continue/u);
     expect(ANSWER_WORDS.sourceStopped).not.toBe(ANSWER_WORDS.paused);
   });
 });
@@ -107,8 +107,8 @@ describe("a stop only Rovara's team clears (OpenRouter, an unexpected write): ho
       expect(words).toMatch(/until Rovara's team clears it/u);
       expect(words).toMatch(/No spending limit was reached/u);
     }
-    // The own-Bedrock overage stop keeps its promise.
-    for (const words of [CUSTOMER_SOURCE_STOP_MESSAGE, CUSTOMER_SOURCE_STOP_CAUSE, SLACK_MODEL_WORDS.sourceStopped, ANSWER_WORDS.sourceStopped]) expect(words).toMatch(/24 hours/u);
+    // B5-HOLDS: a project's stop promises no time either; it names who ends it.
+    for (const words of [CUSTOMER_SOURCE_STOP_MESSAGE, CUSTOMER_SOURCE_STOP_CAUSE, SLACK_MODEL_WORDS.sourceStopped, ANSWER_WORDS.sourceStopped]) { expect(words).not.toMatch(/24 hours/u); expect(words).toMatch(/owner or admin chooses Continue/u); }
   });
   it("its stop is COMPANY_LIMIT_REACHED with its own state and cause, Continue, no fix page, and the same short words", () => {
     const stop = limitStopOf({ limit: "customer_source_held" })!;

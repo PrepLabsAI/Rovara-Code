@@ -76,7 +76,7 @@ function harness(options: {
   const routed: Array<{ message: SlackRequestMessage; groupId: string; taskQuestion?: TaskQuestionRoute }> = [];
   const answers: Array<{ thread: unknown; userId: string }> = [];
   let routeFailures = options.routing?.fail ?? 0;
-  const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string }> = [];
+  const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string; mention?: true }> = [];
   const startedClaims = new Set<string>();
   const hintClaims = new Set<string>();
   const ephemerals: Array<{ channel: string; threadTs: string; user: string; text: string; blocks?: Array<Record<string, unknown>> }> = [];
@@ -101,6 +101,8 @@ function harness(options: {
   // #1650: the workspace reaches Rovara through its company (tests/support/slack-company-fake.ts).
   const handler = createSlackIngressHandler({
     ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
+    // B6: a plain copy that names the bot does not wait for its mention-event twin here; the orders of arrival are slack-message-dedupe-1216.test.ts's.
+    sleep: async () => undefined,
     secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
     getBinding: async (teamId, channelId) =>
       options.bound === false || channelId !== channel
@@ -303,6 +305,13 @@ function signedEvent(payload: unknown, options: { timestamp?: number; signature?
   };
 }
 
+/** B6: each Slack message has its own ts, and the ingress handles one message (team, channel, ts) once: a test reply gets a ts of its own from its event id (a retry of the event keeps it). */
+function replyTs(eventId: string): string {
+  let hash = 0;
+  for (const letter of eventId) hash = (hash * 31 + letter.charCodeAt(0)) % 900_000;
+  return `1695400000.${String(100_000 + hash).padStart(6, "0")}`;
+}
+
 function mention(overrides: { event?: Record<string, unknown>; eventId?: string; teamId?: string } = {}) {
   return {
     type: "event_callback",
@@ -385,8 +394,8 @@ describe("Slack mention ingress", () => {
     expect((await send(h.handler, reply("EvNote01", { ts: "1695500002.000007", text: `<@${bot}> Please keep the old flag.` }))).status).toBe(200);
     expect((await send(h.handler, reply("EvNote02", { type: "message", channel_type: "channel", ts: "1695500002.000007", text: `<@${bot}> Please keep the old flag.` }))).status).toBe(200);
     expect((await send(h.handler, reply("EvNote03", { type: "message", channel_type: "channel", user: "U0TEAMMATE1", ts: "1695500003.000001", text: "Also check the mobile layout" }))).status).toBe(200);
+    // B6: the mention's plain copy (same ts) is the same message, saved once.
     expect(h.threadNotes.map((note) => [note.userId, note.messageTs, note.text])).toEqual([
-      [pratik, "1695500002.000007", "Please keep the old flag."],
       [pratik, "1695500002.000007", "Please keep the old flag."],
       ["U0TEAMMATE1", "1695500003.000001", "Also check the mobile layout"],
     ]);
@@ -495,12 +504,15 @@ describe("Slack mention ingress", () => {
       expect(refused.ephemerals.map((entry) => entry.text)).toEqual(["I couldn't save this reply for the task. It may be closed, or it already has as many replies as I keep."]);
     });
 
-    it("saves a plain message only, and never routes the plain copy of a mention", async () => {
+    it("saves a plain message only, and routes a lone plain copy of a mention as the mention it is (B6: its mention event never came)", async () => {
       const h = harness({ shared: { threads }, threadNote: {}, routing: {} });
       await send(h.handler, reply("EvTq0007", "1695500002.000013", "Agreed, thanks", { type: "message", channel_type: "channel" }));
-      await send(h.handler, reply("EvTq0008", "1695500002.000014", `<@${bot}> Why?`, { type: "message", channel_type: "channel" }));
-      expect(h.threadNotes).toHaveLength(2);
       expect(h.routed).toEqual([]);
+      await send(h.handler, reply("EvTq0008", "1695500002.000014", `<@${bot}> Why?`, { type: "message", channel_type: "channel" }));
+      // Its mention-event twin, later: the same message, handled once.
+      await send(h.handler, reply("EvTq0018", "1695500002.000014", `<@${bot}> Why?`));
+      expect(h.threadNotes.map((note) => [note.messageTs, note.mention === true])).toEqual([["1695500002.000013", false], ["1695500002.000014", true]]);
+      expect(h.routed).toHaveLength(1);
       expect(h.ephemerals).toEqual([]);
     });
 
@@ -611,7 +623,8 @@ describe("Slack mention ingress", () => {
     expect(retried.status).toBe(200);
     expect(queue).toHaveLength(1);
     expect(posts).toHaveLength(1);
-    expect(logs.some((entry) => entry.fields.reason === "duplicate_event")).toBe(true);
+    // B6: the retry is the same message, so the message's claim answers it before the event's.
+    expect(logs.some((entry) => entry.fields.reason === "duplicate_message")).toBe(true);
   });
 
   it.each([
@@ -953,7 +966,7 @@ describe("messages a person posts through another app (spec 014 US2)", () => {
     expect(posts).toHaveLength(0);
     expect(memberChecks).toEqual([]);
     expect(logs.at(-1)).toMatchObject({ event: "event.ignored", fields: { reason: "app_posted_disabled" } });
-    await send(handler, signedEvent(mention({ eventId: "Ev0000000002" })));
+    await send(handler, signedEvent(mention({ eventId: "Ev0000000002", event: { ts: "1695500000.000002" } })));
     expect(queue).toHaveLength(1);
   });
 });
@@ -1230,7 +1243,7 @@ describe("starting a task from a Slack mention (gap 3)", () => {
   const topThread = { teamId: team, channelId: channel, threadTs: "1695500000.000001" };
   const choiceThread = { teamId: team, channelId: channel, threadTs: "1695500000.000100" };
   const threadReply = (eventId: string, text: string, event: Record<string, unknown> = {}) =>
-    signedEvent(mention({ eventId, event: { ts: "1695500000.000200", thread_ts: "1695500000.000100", text, ...event } }));
+    signedEvent(mention({ eventId, event: { ts: replyTs(eventId), thread_ts: "1695500000.000100", text, ...event } }));
 
   it("asks Quick or Full for a plain mention, and queues nothing for the chat agent", async () => {
     const { handler, queue, posts, workflowStarts, workflowChoices } = harness(starting);
@@ -1363,13 +1376,16 @@ describe("starting a task from a Slack mention (gap 3)", () => {
     expect(waiting.workflowSelections).toEqual([{ thread: choiceThread, userId: pratik, workflowPath: "FULL" }]);
     expect(waiting.claimedEvents()).toEqual(["EvPlainPick1"]);
     expect(waiting.posts.map((post) => post.text)).toEqual([workflowStartedNotice("FULL")]);
-    // Another member's answer, any other text, and the plain copy of an @AgentX answer are left alone, unclaimed.
+    // Another member's answer and any other text are left alone, unclaimed.
     await send(waiting.handler, plain("EvPlainPick2", "quick", "U0TEAMMATE1"));
     await send(waiting.handler, plain("EvPlainPick3", "sounds good"));
-    await send(waiting.handler, plain("EvPlainPick4", `<@${bot}> quick`));
     expect(waiting.workflowSelections).toHaveLength(1);
     expect(waiting.claimedEvents()).toEqual(["EvPlainPick1"]);
     expect(waiting.pendingLookups).toEqual(["1695500000.000100", "1695500000.000100"]);
+    // B6: the plain copy of an @AgentX answer whose mention event never came is that mention, so it is read as one (not as a plain reply).
+    await send(waiting.handler, plain("EvPlainPick4", `<@${bot}> quick`));
+    expect(waiting.workflowSelections.at(-1)).toEqual({ thread: choiceThread, userId: pratik, workflowPath: "QUICK" });
+    expect(waiting.claimedEvents()).toEqual(["EvPlainPick1", "EvPlainPick4"]);
     // With no choice waiting in the thread, the answer is ignored and not claimed.
     const nothing = harness({ ...starting, pendingChoice: {} });
     await send(nothing.handler, plain("EvPlainPick5", "full"));
@@ -1566,7 +1582,7 @@ describe("starting a task from a Slack mention (gap 3)", () => {
   it("refuses to start or choose a Slack task with an admin message when the ingress cannot read task threads", async () => {
     const { handler, posts, queue, workflowStarts, workflowChoices, workflowSelections } = harness({ workflowStart: {}, workflowChoice: {}, workflowSelection: {}, ...waitingForPratik });
     await send(handler, signedEvent(mention({ eventId: "EvNoThreads1", event: { text: `<@${bot}> quick: Add password reset` } })));
-    await send(handler, signedEvent(mention({ eventId: "EvNoThreads2", event: { text: `<@${bot}> Add password reset` } })));
+    await send(handler, signedEvent(mention({ eventId: "EvNoThreads2", event: { ts: "1695500000.000002", text: `<@${bot}> Add password reset` } })));
     await send(handler, threadReply("EvNoThreads3", `<@${bot}> Full`));
     expect(workflowStarts).toEqual([]);
     expect(workflowChoices).toEqual([]);
@@ -1579,7 +1595,7 @@ describe("starting a task from a Slack mention (gap 3)", () => {
 describe("shared task threads (spec 025 FR-035, C10)", () => {
   // `at` signs the request at the harness clock's time, so a request an hour later is still fresh.
   const reply = (eventId: string, text = `<@${bot}> also bump the version`, at = nowSeconds) =>
-    signedEvent(mention({ eventId, event: { ts: "1695500000.000200", thread_ts: "1695500000.000100", text } }), { timestamp: at });
+    signedEvent(mention({ eventId, event: { ts: replyTs(eventId), thread_ts: "1695500000.000100", text } }), { timestamp: at });
 
   it("answers a mention in a view-only thread with the fixed notice, and queues nothing (US3 scenario 4)", async () => {
     const h = harness({ shared: { threads: { "1695500000.000100": { mode: "view" } } }, turnsPerMinute: 6 });
@@ -1943,12 +1959,13 @@ describe("a card word said again after its choice was taken (SLACK-UX-1207)", ()
     expect(h.threadNotes).toHaveLength(1);
   });
 
-  it("the plain copy of an @mention is ignored before anything is asked of the broker (its mention copy is the one handled)", async () => {
+  it("the plain copy of an @mention and its mention copy are one message, told once (B6: whichever comes first is handled as the mention)", async () => {
     const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: started } });
     await send(h.handler, said("EvRepeatE", "1695500003.000006", `<@${bot}> start`));
-    expect(h.threadNotes).toEqual([]);
-    expect(h.ephemerals).toEqual([]);
+    expect(h.threadNotes).toHaveLength(1);
+    expect(h.ephemerals.map((entry) => entry.text)).toEqual([heard]);
     await send(h.handler, signedEvent(mention({ eventId: "EvRepeatF", event: { thread_ts: threadTs, ts: "1695500003.000006", text: `<@${bot}> start` } })));
+    expect(h.threadNotes).toHaveLength(1);
     expect(h.ephemerals.map((entry) => entry.text)).toEqual([heard]);
   });
 
@@ -2006,7 +2023,7 @@ describe("#1944 review probe: who may act on a routed card by thread reply", () 
   const choiceThread = { teamId: team, channelId: channel, threadTs: choiceTs };
   const mate = "U0TEAMMATE1";
   const reply = (eventId: string, text: string, event: Record<string, unknown> = {}, threadTs = choiceTs) =>
-    signedEvent(mention({ eventId, event: { ts: "1695500000.000200", thread_ts: threadTs, text, ...event } }));
+    signedEvent(mention({ eventId, event: { ts: replyTs(eventId), thread_ts: threadTs, text, ...event } }));
   const card = (extra: Parameters<typeof harness>[0] = {}) =>
     harness({ ...starting, pendingChoice: { [choiceTs]: pratik }, answerChoice: {}, suggestion: "small_change", ...extra });
 
@@ -2100,7 +2117,7 @@ describe("the copy of an event the entry acknowledged (slack-ack-handler.ts)", (
   }
   const starting = { shared: { threads: {} }, workflowStart: {}, workflowChoice: {}, workflowSelection: {} };
   const choiceTs = "1695500000.000100";
-  const typedReply = (eventId: string, text: string) => signedEvent(mention({ eventId, event: { type: "message", ts: "1695500000.000200", thread_ts: choiceTs, text } }));
+  const typedReply = (eventId: string, text: string) => signedEvent(mention({ eventId, event: { type: "message", ts: replyTs(eventId), thread_ts: choiceTs, text } }));
 
   it("takes a mention whose copy ran twenty minutes after the ack, though Slack signed it more than five minutes before", async () => {
     const h = harness();
@@ -2159,7 +2176,8 @@ describe("the copy of an event the entry acknowledged (slack-ack-handler.ts)", (
     expect(replay.status).toBe(200);
     expect(h.queue).toHaveLength(1);
     expect(h.posts).toHaveLength(1);
-    expect(h.logs.filter((entry) => entry.fields.reason === "duplicate_event")).toHaveLength(1);
+    // B6: the replay is the same message, so the message's claim (kept 6 h) answers it before the event's.
+    expect(h.logs.filter((entry) => entry.fields.reason === "duplicate_message")).toHaveLength(1);
     expect(h.claimedEvents()).toEqual(["Ev0000000001"]);
   });
 

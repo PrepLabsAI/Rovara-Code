@@ -36,10 +36,12 @@ function signedInteraction(payload: unknown) {
   return { rawPath: "/v1/slack/interactions", body: raw, headers: { "X-Slack-Request-Timestamp": timestamp, "X-Slack-Signature": `v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${raw}`).digest("hex")}` } };
 }
 
+// B6: the ingress handles one Slack message (team, channel, ts) once, so each mention is a message of its own in the thread.
+let mentionNumber = 0;
 const mention = (text: string, options: { user?: string; eventId?: string } = {}) => ({
   type: "event_callback", team_id: team, event_id: options.eventId ?? `Ev${Math.random().toString(36).slice(2, 12)}`,
   authorizations: [{ team_id: team, user_id: bot, is_bot: true }],
-  event: { type: "app_mention", user: options.user ?? maya, team, channel, ts: threadTs, text: `<@${bot}> ${text}` },
+  event: { type: "app_mention", user: options.user ?? maya, team, channel, ts: `1695600000.${String((mentionNumber += 1)).padStart(6, "0")}`, thread_ts: threadTs, text: `<@${bot}> ${text}` },
 });
 
 

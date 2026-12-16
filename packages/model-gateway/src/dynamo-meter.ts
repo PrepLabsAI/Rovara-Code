@@ -1,4 +1,4 @@
-import { CUSTOMER_SOURCE_SLOTS, dormantStop, firstLiveStop, stopItemOf, legacyAgentRowParts, sideRouteClass, stopRefusalOf, openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, sourceSlotsFull, sourceSlotsUsed, stoppedBy, readSourceStop, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
+import { CUSTOMER_SOURCE_SLOTS, adminContinues, continueActor, keptCeiling, firstLiveStop, stopItemOf, validContinue, type ContinueSourceStop, type ContinueOutcome, legacyAgentRowParts, sideRouteClass, stopRefusalOf, openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, sourceSlotsFull, sourceSlotsUsed, stoppedBy, readSourceStop, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -76,7 +76,7 @@ export const HOLD_SWEEP_MAX = 100;
 
 /** `combined`: the agent meter's company row (DynamoMeterOptions.combinedCompany), in the agent meter table. */
 interface Target { sk: string; item: MeterItem | SplitItem; cap?: number; combined?: true }
-interface Hold { perProject?: true; slotted?: true; fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; provisional?: ProvisionalContext; cutoffAt?: number; charge?: ReserveInput["charge"]; scope: MeterScope; month: string; estimate: number; targets: Target[]; status: string; line?: BillLine; review?: string }
+interface Hold { perProject?: true; slotted?: true; fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; ceiling?: number; provisional?: ProvisionalContext; cutoffAt?: number; charge?: ReserveInput["charge"]; scope: MeterScope; month: string; estimate: number; targets: Target[]; status: string; line?: BillLine; review?: string }
 
 function validScope(value: unknown): value is MeterScope {
   const s = record(value);
@@ -141,6 +141,10 @@ function splitTargets(input: ReserveInput, month: string): Target[] {
 }
 /** How a hold took its source slot: on the project's row (`perProject`), and counted (`slotted`, BYO-SLOTS-1209) rather than as one `inFlight` id. */
 const holdFlags = (item: Item): Pick<Hold, "perProject" | "slotted"> => ({ ...(item.perProject === true ? { perProject: true as const } : {}), ...(item.slotted === true ? { slotted: true as const } : {}) });
+/** B5-HOLDS: the call's provable worst case, kept on its hold and its CALL item only when it is above the hold (equal or absent: the hold is the ceiling). */
+const ceilingField = (ceiling: number | undefined, estimate: number): { ceilingMicros?: number } => { const kept = keptCeiling(ceiling, estimate); return kept === undefined ? {} : { ceilingMicros: kept }; };
+/** A stored hold's ceiling (`Hold.ceiling`); a malformed one keeps the hold open (fail closed). */
+const ceilingOfHold = (item: Item): { ceiling?: number } => { const kept = keptCeiling(item.ceilingMicros, whole(item.estimateMicros) ? item.estimateMicros : 0); return kept === undefined ? {} : { ceiling: kept }; };
 /** The jittered pause before a call re-reads after a refused transaction: only a customer-source call, which now races up to CUSTOMER_SOURCE_SLOTS others for the same rows. */
 const retryPause = (source: CustomerSource | undefined, attempt: number): Promise<void> => source === undefined ? Promise.resolve() : backoff(attempt);
 /** What gives back one in-flight slot of a project's source row (nothing when `release` is false): a counted hold takes one off `slots`, an older hold removes its own `inFlight` id. */
@@ -159,7 +163,7 @@ function readHold(item: Item | undefined, combined: boolean): Hold | undefined {
   if (item.routeClass !== undefined && !validRouteClass(item.routeClass)) throw new Error("settlement unavailable");
   if (item.fit !== undefined && item.fit !== "spend-first") throw new Error("settlement unavailable");
   if (item.customerSource !== undefined && !validCustomerSource(item.customerSource)) throw new Error("settlement unavailable");
-  return { ...holdFlags(item), ...(item.fit === "spend-first" ? { fit: item.fit } : {}), ...(item.routeClass === undefined ? {} : { routeClass: item.routeClass }), ...(item.customerSource === undefined ? {} : { customerSource: item.customerSource }), ...(item.provisional === undefined ? {} : { provisional: item.provisional as unknown as ProvisionalContext }), ...(whole(item.cutoffAt) ? { cutoffAt: item.cutoffAt } : {}), ...(item.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(item.charge)) as NonNullable<ReserveInput["charge"]> }), scope, month: item.month, estimate: item.estimateMicros, targets, status: item.status, ...(item.review === undefined ? {} : { review: item.review }), ...(item.line === undefined ? {} : { line: { source: item.line.source, charge: item.line.charge, model: item.line.model } }) };
+  return { ...holdFlags(item), ...ceilingOfHold(item), ...(item.fit === "spend-first" ? { fit: item.fit } : {}), ...(item.routeClass === undefined ? {} : { routeClass: item.routeClass }), ...(item.customerSource === undefined ? {} : { customerSource: item.customerSource }), ...(item.provisional === undefined ? {} : { provisional: item.provisional as unknown as ProvisionalContext }), ...(whole(item.cutoffAt) ? { cutoffAt: item.cutoffAt } : {}), ...(item.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(item.charge)) as NonNullable<ReserveInput["charge"]> }), scope, month: item.month, estimate: item.estimateMicros, targets, status: item.status, ...(item.review === undefined ? {} : { review: item.review }), ...(item.line === undefined ? {} : { line: { source: item.line.source, charge: item.line.charge, model: item.line.model } }) };
 }
 function rowOf(item: Item | undefined, target: Target, company: string): MeterRow {
   if (item === undefined) return { item: target.item, company, spentMicros: 0, estimatedMicros: 0, reservedMicros: 0, committed: 0, overrun: false };
@@ -280,6 +284,37 @@ export class DynamoMeter implements Meter {
     } catch (error) { if (error instanceof TransactionRefused) return false; throw error; }
   }
   /**
+   * B5-HOLDS: a company owner's or admin's Continue past one project's stop (company-records-route.ts `sourcestop.continue`; the broker checked the role). The same transaction as the operator clear: the row
+   * is cleared only while it still carries the stop the person saw (`expectedStopId`) and no call of it is in flight, and the Ledger audit row is written under the same key an operator clear uses, so a stop
+   * id is cleared once, by one of them. A new overage after it latches a new stop (a new stop id) at once. Only an own-Bedrock overage stop (`adminContinues`): any other answers `held`, and the
+   * transaction is fenced on the cause too, so an operator-only stop is never cleared here.
+   */
+  async continueSourceStop(input: ContinueSourceStop): Promise<ContinueOutcome> {
+    if (!validContinue(input)) throw new Error("continue refused");
+    const pk = companyPartition(input.iss, input.cid), at = this.#now(), actor = continueActor(input.by);
+    const key = { pk, sk: sourceStopKey(input.source, input.routeClass, input.pid) };
+    const audit = { pk, sk: `SOURCESTOPCLEAR#${input.source}#${input.routeClass}#${input.pid}#${input.expectedStopId}` };
+    const row = await this.sourceStop(input.iss, input.cid, input.source, input.routeClass, input.pid);
+    const outcomeOf = async (): Promise<ContinueOutcome> => {
+      const done = await this.#db.get(this.#t.ledger, audit);
+      if (done !== undefined) return done.requestId === input.requestId && done.actor === actor ? "duplicate" : "changed";
+      const now = await this.sourceStop(input.iss, input.cid, input.source, input.routeClass, input.pid);
+      return now?.stopped === true && now.stopId === input.expectedStopId && sourceSlotsUsed(now) ? "busy" : "changed";
+    };
+    if (row?.stopped === true && row.stopId === input.expectedStopId && !adminContinues(row)) return "held";
+    if (row?.stopped !== true || row.stopId !== input.expectedStopId || sourceSlotsUsed(row)) return outcomeOf();
+    const figures: Record<string, Plain> = {};
+    for (const name of ["callId", "costMicros", "heldMicros", "ceilingMicros", "cause", "stoppedAt"] as const) if (row[name] !== undefined) figures[name] = row[name];
+    try {
+      await this.#db.transact([
+        { kind: "Update", table: this.#sourceTable, key,
+          condition: e => `${e.name("stopped")} = ${e.value(true)} AND ${e.name("stopId")} = ${e.value(input.expectedStopId)} AND attribute_not_exists(${e.name("inFlight")}) AND (attribute_not_exists(${e.name("slots")}) OR ${e.name("slots")} = ${e.value(0)}) AND (attribute_not_exists(${e.name("cause")}) OR ${e.name("cause")} <> ${e.value("unexpected_write")})`,
+          update: e => `SET ${e.name("stopped")} = ${e.value(false)}, ${e.name("clearedBy")} = ${e.value(actor)}, ${e.name("clearedAt")} = ${e.value(at)}, ${e.name("clearReason")} = ${e.value("admin_continue")}` },
+        { kind: "Put", table: this.#t.ledger, item: { ...audit, source: input.source, routeClass: input.routeClass, pid: input.pid, stopId: input.expectedStopId, actor, at, reason: "admin_continue", via: "admin_continue", requestId: input.requestId, stop: figures }, condition: e => `attribute_not_exists(${e.name("pk")})` },
+      ], randomUUID()); return "continued";
+    } catch (error) { if (error instanceof TransactionRefused) return outcomeOf(); throw error; }
+  }
+  /**
    * Rollback step (operator CLI only): copies one project's live stop to the old company-wide class row, which gateways from before per-project stops read.
    * An old row that is already stopped is left alone (refused). The project row is fenced by a no-op update on its stop id.
    */
@@ -304,9 +339,9 @@ export class DynamoMeter implements Meter {
    * still does; its latch (and every correction's) is written under the project key all the same. A hold that took one of the project's counted slots (`slotted`, BYO-SLOTS-1209) gives that
    * one back (`slots - 1`, only while the count is above zero), in the same transaction that closes the hold, so a hold closes once and gives its slot back once (settle, failure and the expiry sweep all close through here).
    */
-  #sourceSettlement(actions: TransactAction[], pk: string, receipt?: ChargeReceiptV1, source?: CustomerSource, owner?: string, routeClass?: RouteClass, noWriteRoute = false, project?: string, perProject = false, slotted = false): void {
+  #sourceSettlement(actions: TransactAction[], pk: string, receipt?: ChargeReceiptV1, source?: CustomerSource, owner?: string, routeClass?: RouteClass, noWriteRoute = false, project?: string, perProject = false, slotted = false, ceiling?: number): void {
     const pid = routeClass === undefined ? undefined : project; // a class-less (legacy) record has no project
-    const stop = stoppedBy(receipt, this.#now(), routeClass, noWriteRoute, pid);
+    const stop = stoppedBy(receipt, this.#now(), routeClass, noWriteRoute, pid, ceiling);
     const customerSource = source ?? stop?.source;
     if (customerSource === undefined) return;
     const projectRow = routeClass !== undefined && pid !== undefined;
@@ -319,35 +354,32 @@ export class DynamoMeter implements Meter {
     if (releaseOld || legacyLatch) actions.push({ kind: "Update", table: this.#sourceTable, key: { pk, sk: sourceStopKey(customerSource) },
       ...(releaseOld ? { condition: (e: Expr) => `${e.name("inFlight")} = ${e.value(owner)}` } : {}), update: fields(releaseOld, legacyLatch ? stop : undefined) });
   }
-  /** The source gate of a reserve: a refusal now (`refused`), a live stop set aside until the cap rows are read (`stopped`), or the dormant stop id the hold is fenced on. */
-  async #sourceGate(scope: MeterScope, source: CustomerSource | undefined, input: ReserveInput): Promise<{ refused?: ReserveResult; stopped?: ReserveResult; dormant?: string }> {
+  /** The source gate of a reserve: a refusal now (`refused`), or a live stop set aside until the cap rows are read (`stopped`). */
+  async #sourceGate(scope: MeterScope, source: CustomerSource | undefined, input: ReserveInput): Promise<{ refused?: ReserveResult; stopped?: ReserveResult }> {
     if (source === undefined) return {};
     const gate = await this.#stopGate(scope, source, input);
-    if (gate === undefined || !("ok" in gate)) return { ...(gate?.dormant === undefined ? {} : { dormant: gate.dormant }) };
+    if (gate === undefined) return {};
     return isSourceStopRefusal(gate) ? { stopped: gate } : { refused: gate };
   }
   /** Why a project's call on a customer's own source is refused before any hold: a stop, a call in flight, or an unreadable record (fail closed). Reads the project's row and the company-wide rows of the versions before. */
-  async #stopGate(scope: MeterScope, source: CustomerSource, input: ReserveInput): Promise<ReserveResult | { dormant?: string } | undefined> {
+  async #stopGate(scope: MeterScope, source: CustomerSource, input: ReserveInput): Promise<ReserveResult | undefined> {
     let legacy, legacyClass, mine, agent: Array<SourceStop | undefined>;
     // The company-wide rows are read-only here: a stop there still stops every project, a slot there is still taken. A side call (answers, learning) also reads the project's agent row and
     // the old company-wide agent row (GATEWAY-LIMIT-1215: it was class `agent` before, so it is refused wherever it was refused then).
     const side = sideRouteClass(input.routeClass);
     try { [legacy, legacyClass, mine, ...agent] = await Promise.all([this.sourceStop(scope.iss, scope.cid, source), this.sourceStop(scope.iss, scope.cid, source, input.routeClass), this.sourceStop(scope.iss, scope.cid, source, input.routeClass, scope.pid), ...(side ? [this.sourceStop(scope.iss, scope.cid, source, "agent", scope.pid), this.sourceStop(scope.iss, scope.cid, source, "agent")] : [])]); } catch { return { ok: false, reason: "busy" }; }
-    // A row latched by an overage within the tolerance, or one past its expiry, no longer refuses (source-stop.ts `dormantStop`); nothing is written to it here.
-    const stop = firstLiveStop([mine, ...agent, legacyClass, legacy], this.#now());
+    // B5-HOLDS: a stop refuses until it is cleared (an admin's Continue or an operator's clear): no tolerance and no expiry.
+    const stop = firstLiveStop([mine, ...agent, legacyClass, legacy]);
     if (stop !== undefined) return { ok: false, reason: "overrun", item: stopItemOf(stop), held: false, stop: stopRefusalOf(stop) };
     // The project's row has CUSTOMER_SOURCE_SLOTS slots; an old company-wide row's one slot (and an older gateway's `inFlight` on the project row) still blocks.
     if (sourceSlotsFull(legacy) || sourceSlotsFull(mine)) return { ok: false, reason: "busy", overrunInFlight: true };
-    // The project's own row still reads `stopped` but no longer refuses: the hold's slot update is fenced on that stop id (a new stop since this read changes it).
-    const dormant = mine?.stopped === true && dormantStop(mine, this.#now()) !== undefined ? mine.stopId : undefined;
-    const pass = dormant === undefined ? undefined : { dormant };
-    if (input.routeClass === "product" || input.charge?.receipt.model.provider !== "openrouter") return pass;
+    if (input.routeClass === "product" || input.charge?.receipt.model.provider !== "openrouter") return undefined;
     // The company-wide agent sentinel row of the versions before.
     const sk = `ROW#${JSON.stringify(legacyAgentRowParts(input.charge.receipt.source.id))}`;
     let old: Item | undefined; try { old = await this.#db.get(this.#t.meter, { pk: companyPartition(scope.iss, scope.cid), sk }); } catch { return { ok: false, reason: "busy" }; }
-    if (old === undefined) return pass;
+    if (old === undefined) return undefined;
     let row: MeterRow; try { row = rowOf(old, { sk, item: "task" }, scope.cid); } catch { return { ok: false, reason: "busy" }; }
-    return row.overrun ? { ok: false, reason: "overrun", item: "task", held: false } : pass;
+    return row.overrun ? { ok: false, reason: "overrun", item: "task", held: false } : undefined;
   }
   /** The project's one estimated-price call in flight: its own marker and the company-wide marker of the versions before. Expiry frees only the marker; an unreadable marker counts as live. */
   async #markerGate(pk: string, pid: string, clock: number): Promise<ReserveResult | undefined> {
@@ -396,7 +428,6 @@ export class DynamoMeter implements Meter {
       try { stored = await this.#rows(pk, items); } catch { return { ok: false, reason: "busy" }; }
       const gate = await this.#sourceGate(scope, customerSource, input);
       if (gate.refused !== undefined) return gate.refused;
-      const dormant = gate.dormant;
       const failures: CapFailure[] = [];
       for (const [i, target] of items.entries()) {
         let row: MeterRow;
@@ -428,7 +459,7 @@ export class DynamoMeter implements Meter {
         ...(input.provisional === undefined ? {} : { provisional: JSON.parse(JSON.stringify(input.provisional)) as Plain }),
         ...(input.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(input.charge)) as Plain }),
         perProject: true, ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(customerSource === undefined ? {} : { customerSource, slotted: true }), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }),
-        pk, sk: `HOLD#${id}`, status: "open", ...scopeFields(scope), month, estimateMicros, ...storedTargets(items), createdAt: now,
+        pk, sk: `HOLD#${id}`, status: "open", ...scopeFields(scope), month, estimateMicros, ...ceilingField(input.ceilingMicros, estimateMicros), ...storedTargets(items), createdAt: now,
         // In the open-holds index until settled, so the sweep can close a hold whose settle failed.
         openAll: GATEWAY_OPEN_PARTITION, openAt: openAt(openFrom, pk, id), ...(openFrom === now ? {} : { openFrom }),
         ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }),
@@ -447,10 +478,9 @@ export class DynamoMeter implements Meter {
         // The project's stop and its slots are one row, so this fences a stop raced in since the read above. The count goes up by one only while it is under CUSTOMER_SOURCE_SLOTS (one conditional
         // write, so two calls racing for the last slot cannot both have it), and never while an older gateway's single `inFlight` id is on the row.
         actions.push({ kind: "Update", table: this.#sourceTable, key: { pk, sk: sourceStopKey(customerSource, input.routeClass, scope.pid) },
-          // GATEWAY-LIMIT-1215: `stopped` is kept as it is (a dormant stop, tolerated or expired, stays on the row as its record; only a clear or a new stop changes it), and the update passes only
-          // while the row is not stopped, or still carries the dormant stop this call's read let through: a stop latched since then has another id and refuses the hold.
+          // The update passes only while the row is not stopped: a stop latched since the read above refuses the hold.
           update: e => `SET ${e.name("source")} = ${e.value(customerSource)}, ${e.name("routeClass")} = ${e.value(input.routeClass!)}, ${e.name("pid")} = ${e.value(scope.pid)}, ${e.name("stopped")} = if_not_exists(${e.name("stopped")}, ${e.value(false)}), ${e.name("slots")} = if_not_exists(${e.name("slots")}, ${e.value(0)}) + ${e.value(1)}`,
-          condition: e => `attribute_not_exists(${e.name("pk")}) OR ((${e.name("stopped")} = ${e.value(false)}${dormant === undefined ? "" : ` OR ${e.name("stopId")} = ${e.value(dormant)}`}) AND attribute_not_exists(${e.name("inFlight")}) AND (attribute_not_exists(${e.name("slots")}) OR ${e.name("slots")} < ${e.value(CUSTOMER_SOURCE_SLOTS)}))` });
+          condition: e => `attribute_not_exists(${e.name("pk")}) OR (${e.name("stopped")} = ${e.value(false)} AND attribute_not_exists(${e.name("inFlight")}) AND (attribute_not_exists(${e.name("slots")}) OR ${e.name("slots")} < ${e.value(CUSTOMER_SOURCE_SLOTS)}))` });
       }
       try { await this.#db.transact(actions, randomUUID()); }
       catch (error) {
@@ -563,7 +593,7 @@ export class DynamoMeter implements Meter {
       ...(provisional === undefined ? {} : { ...provisional, estimateStatus: "estimated", provisionalHeld: true, cutoffAt: now }),
       ...(receipt === undefined ? { chargeStatus: estimated === undefined && !swept ? "legacy_unknown" : "estimated", reason: "legacy_unknown" } : { receipt: JSON.parse(JSON.stringify(receipt)) as Plain, kind: hold.charge?.kind ?? estimated?.kind ?? "chat", revision: receipt.revision, chargeStatus: receipt.status, reason: receipt.reason }),
       ...(hold.charge === undefined ? {} : { requestFingerprint: hold.charge.requestFingerprint }),
-      ...(hold.fit === "spend-first" ? { fit: hold.fit } : {}), ...(hold.routeClass === undefined ? {} : { routeClass: hold.routeClass }), pk, sk: `CALL#${id}`, callKey, ...scopeFields(hold.scope), month: hold.month, settledMicros: actualMicros, estimated: estimated !== undefined || swept, ...storedTargets(hold.targets),
+      ...(hold.fit === "spend-first" ? { fit: hold.fit } : {}), ...(hold.routeClass === undefined ? {} : { routeClass: hold.routeClass }), ...ceilingField(hold.ceiling, hold.estimate), pk, sk: `CALL#${id}`, callKey, ...scopeFields(hold.scope), month: hold.month, settledMicros: actualMicros, estimated: estimated !== undefined || swept, ...storedTargets(hold.targets),
       ...(swept ? { swept: true } : {}),
       // An estimate settled without usage (failed-call.ts) is never re-priced by a correction: it stays what it was settled at.
       ...(receipt?.neverConfirmed === true ? { neverConfirmed: true } : {}),
@@ -605,7 +635,7 @@ export class DynamoMeter implements Meter {
         update: (e) => `SET ${e.name("status")} = ${e.value(held ? "cut_off" : "settled")}, ${e.name("actualMicros")} = ${e.value(actualMicros)}, ${e.name("closedAt")} = ${e.value(now)}${held ? `, ${e.name("cutoffAt")} = ${e.value(now)}` : ""}${swept ? `, ${e.name("swept")} = ${e.value(true)}` : ""} ${held ? "" : `REMOVE ${e.name("openAll")}, ${e.name("openAt")}`}`,
         condition: (e) => `${e.name("status")} = ${e.value("open")}` });
       actions.push({ kind: "Put", table: this.#t.ledger, item: ledger, condition: (e) => `attribute_not_exists(${e.name("pk")})` });
-      this.#sourceSettlement(actions, pk, receipt, hold.customerSource, hold.customerSource === undefined ? undefined : id, hold.routeClass, noWriteRoute, hold.scope.pid, hold.perProject === true, hold.slotted === true);
+      this.#sourceSettlement(actions, pk, receipt, hold.customerSource, hold.customerSource === undefined ? undefined : id, hold.routeClass, noWriteRoute, hold.scope.pid, hold.perProject === true, hold.slotted === true, hold.ceiling);
       if (receipt !== undefined) actions.push({ kind: "Put", table: this.#t.ledger, item: { pk, sk: `ADJUST#${id}#${receipt.revision}`, receipt: JSON.parse(JSON.stringify(receipt)) as Plain, deltaMicros: actualMicros }, condition: e => `attribute_not_exists(${e.name("pk")})` });
       try { await this.#db.transact(actions, randomUUID()); }
       catch (error) {
@@ -683,7 +713,7 @@ export class DynamoMeter implements Meter {
           update: e => `SET ${e.name("spentMicros")} = ${e.value(row.spentMicros + spendDelta)}, ${e.name("estimatedMicros")} = ${e.value(row.estimatedMicros + estimatedDelta)}, ${e.name("reservedMicros")} = ${e.value(row.reservedMicros - release)}, ${e.name("committed")} = ${e.value(row.committed + delta)},${t.item === "company" && stored.estimateBasis !== undefined ? ` ${e.name("provisionalMicros")} = ${e.value((row.provisionalMicros ?? 0) + provisionalDelta)},` : ""} ${e.name("overrun")} = ${e.value(row.overrun || latched)}${latched ? `, ${e.name("overrunOwner")} = ${e.value("")}` : ""}` };
       });
       if ((stored.routeClass !== undefined && !validRouteClass(stored.routeClass)) || (stored.routeClass !== undefined && !(typeof stored.pid === "string" && PROJECT.test(stored.pid)))) throw new Error("charge class unreadable");
-      this.#sourceSettlement(actions, pk, r, undefined, undefined, stored.routeClass, false, typeof stored.pid === "string" ? stored.pid : undefined);
+      this.#sourceSettlement(actions, pk, r, undefined, undefined, stored.routeClass, false, typeof stored.pid === "string" ? stored.pid : undefined, false, false, ceilingOfHold(stored).ceiling);
       if (held) actions.push({ kind: "Update", table: this.#t.meter, key: { pk, sk: `HOLD#${r.callId}` }, condition: e => `${e.name("status")} = ${e.value("cut_off")}`, update: e => `SET ${e.name("status")} = ${e.value("settled")}, ${e.name("actualMicros")} = ${e.value(amount)}, ${e.name("closedAt")} = ${e.value(this.#now())} REMOVE ${e.name("openAll")}, ${e.name("openAt")}` });
       const pending = estimatedReceipt(r, stored.kind === "embedding" ? "embedding" : "chat");
       const pendingFields: Item = pending === undefined ? {} : { provider: pending.provider, model: pending.model, kind: pending.kind, usage: usagePlain(pending.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), settledAt: Date.parse(r.occurredAt), pendingAll: GATEWAY_PENDING_PARTITION, pendingKeyAt: pendingKeyAt(priceKey(pending), Date.parse(r.occurredAt), JSON.stringify([r.issuer, r.companyId, r.callId])), pendingAt: pendingAt(Date.parse(r.occurredAt), JSON.stringify([r.issuer, r.companyId, r.callId])) };

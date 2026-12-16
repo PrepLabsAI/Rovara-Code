@@ -37,8 +37,10 @@ function ingress(w = world()) {
     stopTask: vi.fn(), chatgpt: vi.fn(async () => ({ ok: true as const, value: {} })), threadContinuation: async () => ({ assistant: true }) };
   // Optional company dependencies are deliberately present even before implementation.
   const handler = createSlackIngressHandler(deps as Parameters<typeof createSlackIngressHandler>[0]);
+  // B6: the ingress handles one Slack message (team, channel, ts) once, so each send is a message of its own in the thread.
+  let sent = 0;
   const send = (text = "hello", team = TEAM, kind = "app_mention") => handler(signed({ type: "event_callback", event_id: "EvCOMPANYPATH", team_id: team,
-    event: { type: kind, channel: CHANNEL, user: USER, ts: TS, thread_ts: TS, text } }));
+    event: { type: kind, channel: CHANNEL, user: USER, ts: `1695600000.${String((sent += 1)).padStart(6, "0")}`, thread_ts: TS, text } }));
   return { ...w, deps, claim, queue, pending, notice, post, send };
 }
 

@@ -48,15 +48,19 @@ function slackMention(event: Record<string, unknown>, options: { signWith?: stri
 
 function front(rovaraThreads: string[] = []) {
   const handedOff: InboundMessage[] = [];
+  let arrived: () => void = () => undefined;
+  const twinArrived = new Promise<void>((resolve) => { arrived = () => { resolve(); }; });
   const handler = createSlackAdapterFront({
     ...company(),
     secrets: async () => ({ signingSecret: SIGNING }),
     getBinding: async () => binding,
     isRovaraThread: async (where) => rovaraThreads.includes(where.threadTs),
     handOff: async (message) => { handedOff.push(message); },
+    // A plain copy that names the bot waits for its mention-event twin; the test lets it go when the twin has arrived (slack-message-dedupe-1216.test.ts has the orders).
+    sleep: () => twinArrived,
     now: () => NOW,
   });
-  return { handler, handedOff };
+  return { handler, handedOff, twinHasArrived: () => { arrived(); } };
 }
 
 describe("the Slack adapter's front", () => {
@@ -80,10 +84,13 @@ describe("the Slack adapter's front", () => {
   });
 
   it("E2E-1215c: hands on the mention event of an @Rovara reply and never its plain copy (the channel API could not tell the copy from a plain reply, and answered `@Rovara 1. a` with \"Mention @Rovara to answer\")", async () => {
-    const { handler, handedOff } = front([THREAD]);
+    const { handler, handedOff, twinHasArrived } = front([THREAD]);
     const text = "<@U0AGENTX01> 1. a\n2. a";
-    await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
+    // The plain copy arrives first and waits; Slack sends the mention copy while it does.
+    const plainCopy = handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
     await handler(slackMention({ channel: CHANNEL, user: "U0123456789", text, ts: "1695500000.000011", thread_ts: THREAD }));
+    twinHasArrived();
+    await plainCopy;
     expect(handedOff.map((message) => [message.addressed, message.text])).toEqual([[undefined, "1. a\n2. a"]]);
     // A plain reply that mentions someone else is still a plain reply.
     await handler(slackEvent({ type: "message", channel: CHANNEL, user: "U0123456789", text: "<@U0SOMEONE1> can you look", ts: "1695500000.000012", thread_ts: THREAD }));

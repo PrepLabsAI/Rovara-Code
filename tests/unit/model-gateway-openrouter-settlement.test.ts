@@ -27,6 +27,8 @@ it.each([
  await call(w.deps, { ...requestBody, model }, mint({ mdl: [model], runPrice: (quote.body as { runPrice: RunPrice }).runPrice }));
  const held = reserve.mock.calls[0]![0].estimateMicros; const tokenCost = 2 + 4 + 2 * output; const expected = Math.max(held, floor ?? 0, tokenCost);
  expect(held).toBeGreaterThan(10_000);
+ // B5-HOLDS: an OpenRouter hold already counts input per byte, so it names no ceiling: any bill over the hold stops.
+ expect(reserve.mock.calls[0]![0].ceilingMicros).toBeUndefined();
  expect(settle.mock.calls[0]?.[0].receipt).toMatchObject({ status: expected > held ? "estimated" : "awaiting_usage", reason: expected > held ? "derived_rate" : "missing_usage", amountMicros: { state: "available", value: expected } });
  expect((await w.meter.read(scope)).every(r => r.spentMicros === expected && r.estimatedMicros === expected)).toBe(true);
  expect(settle.mock.calls[0]?.[0].receipt.usage).toMatchObject({ state: "available", value: { input: 2, output } });
@@ -131,5 +133,5 @@ it.each([false, true].flatMap(stream => [false, true].flatMap(durable => [
  expect(settle.mock.calls[0]?.[0].receipt).toMatchObject({ status: 'final', amountMicros: { value: expected }, providerCostMicros: { value: Math.ceil(debit * 1_000_000) }, usage: { value: { input: 10, output: 5 } } });
  expect((await meter.read(scope)).every(row => row.spentMicros === expected && row.estimatedMicros === 0)).toBe(true);
  expect((await meter.sourceStop(claims.iss, claims.cid, 'openrouter', 'agent', claims.pid))?.stopped ?? false).toBe(false);
- expect(w.logs).toContainEqual({ event: 'settled', estimated: false, costMicros: expected, appliedMaxOutputTokens: 1280 });
+ expect(w.logs).toContainEqual(expect.objectContaining({ event: 'settled', estimated: false, costMicros: expected, appliedMaxOutputTokens: 1280, payer: 'openrouter' }));
 });

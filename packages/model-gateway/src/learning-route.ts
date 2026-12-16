@@ -337,7 +337,7 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
           // AI-ALLOWANCE 1214: the one-time Rovara AI allowance row refused it: its own words, never "monthly limit".
           if (refused.item === "allowance") return paused("allowance_used");
           // GATEWAY-LIMIT-1215: a stop on the company's own provider account (a bill over its hold), never a monthly limit. Learning has no own-account stop (it never runs on own Bedrock); it reads as `no_provider`.
-          // `source_held`: a stop that waits for the operator (OpenRouter, an unexpected write): its words promise no time.
+          // `source_stopped`: a project's stop (an owner or admin may Continue); `source_held`: an old company-wide row, only the operator clears it. Neither promises a time.
           if (refused.item === "customer_source") return paused("source_stopped");
           if (refused.item === "customer_source_held") return paused("source_held");
           const month = caps.companyMonth ?? 0;
