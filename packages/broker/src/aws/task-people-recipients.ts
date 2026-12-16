@@ -36,3 +36,12 @@ export function taskPeopleRecipients(store: Pick<DocumentStore, "get">): PeopleO
     return { owners, commenters };
   };
 }
+
+/**
+ * The ids of the people who hold a project's administrator grant, as the notices name people (`developerIdOf`, with the deployment's own identity provider). The grant rows carry the sign-in person id, the raw
+ * value; a notice, an inbox row and a follower row all use the hashed id, so mapping here is what makes an owner who is also a project administrator ONE place, not an owner place and an admin ghost.
+ * Nothing is stored in this form (no migration): a row that was written under the raw id is simply never read.
+ */
+export function projectApproverRecipients(administrators: (project: string) => Promise<ReadonlyArray<{ developerId: string; role: string }>>): (project: string) => Promise<string[]> {
+  return async (project) => (await administrators(project)).filter((member) => member.role === "administrator").map((member) => developerIdOf({ provider: HOSTED_IDENTITY_PROVIDER, personId: member.developerId }));
+}

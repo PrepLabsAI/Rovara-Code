@@ -145,6 +145,9 @@ export const SessionQueuedSchema = z.object({
 export type SessionQueued = z.infer<typeof SessionQueuedSchema>;
 
 /** The ONE read of a run (`GET .../environment/session`). `status: "none"` when the project has never had one. A run that waits in line reads `running` with `queued` set: the page says where it stands instead of its progress. */
+// A project with no run may also carry `getReady` (an extra member, read untyped: the schema is `.passthrough()`, so the contract surface and its version are unchanged): `{ state: "waiting" | "not_started", reason?: string, words?: string, since: string }`.
+// `waiting`: its Get ready was owed by a create and will start by itself (a few at a time, in the order the projects were made); `not_started`: it will not, with a typed `reason` (`no_access`, `project_gone`, `not_a_member`, `revoked`,
+// `refused`, `gave_up`, `expired`, `not_recorded`), the fixed `words` for it and `since` (an ISO time). Never present when the project has a run. A person's own press of Get ready still works and clears it.
 export const EnvironmentRunViewSchema = z.object({
   status: z.enum(SESSION_STATUSES).catch("failed"),
   sessionId: z.string().optional(),
