@@ -352,6 +352,8 @@ export function isBuildFile(path: string): boolean {
 /**
  * Test support the change's tests may need that is not on the test-path list: pytest's `conftest.py`, mock and fixture folders, test utilities and the runners' setup files. Laid over the original code with the test files (B and BH),
  * so a new test never reads "fails without the change" only because a helper it imports is missing there. Laying more of the change over B can only make B pass more often: never a credit it would not otherwise get.
+ * Combine review (pre-existing false Proven): a stored expected output (a Jest/Vitest `__snapshots__` file, an insta `.snap`, a `.golden` or `.approved.*` file) is the test's own expectation, never the change's code. Counted as code
+ * and left off B, a new snapshot test under `--ci` failed on B only because its snapshot was missing there, whatever the old code did, and could read failed_on_old.
  */
-const TEST_SUPPORT = /(?:^|\/)(?:conftest\.py$|__mocks__\/|__fixtures__\/|fixtures\/|testdata\/|testing\/|test[-_]?utils?\/|test[-_]?helpers?\/|test[-_]?support\/|(?:setupTests|jest\.setup|vitest\.setup)\.[cm]?[jt]sx?$)/u;
+const TEST_SUPPORT = /(?:^|\/)(?:conftest\.py$|__mocks__\/|__fixtures__\/|fixtures\/|testdata\/|testing\/|test[-_]?utils?\/|test[-_]?helpers?\/|test[-_]?support\/|(?:setupTests|jest\.setup|vitest\.setup)\.[cm]?[jt]sx?$)|(?:^|\/)__snapshots__\/|\.(?:snap|golden)$|\.approved\.[^./]+$/u;
 export const isTestSupportPath = (path: string): boolean => TEST_SUPPORT.test(path);
