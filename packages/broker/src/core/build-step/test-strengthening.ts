@@ -175,6 +175,7 @@ export const TEST_STRENGTH_ENDED_WORDS = {
   reviews: "The test-strengthening round did not pass its review, so the pull request is unchanged and the tests stay as the review found them.",
   run: "The test-strengthening round could not finish, so the pull request is unchanged and the tests stay as the review found them.",
   nothing: "The test-strengthening round changed nothing, so the pull request is unchanged and the tests stay as the review found them.",
+  existingTests: "The test-strengthening round changed an existing test instead of only adding to the tests, so the pull request is unchanged and the tests stay as the review found them.",
 } as const;
 
 /**

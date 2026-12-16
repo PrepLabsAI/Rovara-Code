@@ -412,7 +412,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   } catch (error) {
     log(deps, { event: "build_step.verification_blocked", taskId: task.taskId, operationId: operation.id, errorName: error instanceof Error ? error.name : "unknown", reason: failure, ...(detail === undefined ? {} : { detail }) });
     // P6 (C9): a strengthening round whose code could not be recorded as checked (it changed nothing, the checks could not be read, ...) ends where it began instead of blocking the task on an extra.
-    if (await endTestsRound(deps, task, workflow, failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? "nothing" : "checks", now, e2eFences)) return;
+    if (await endTestsRound(deps, task, workflow, failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? "nothing" : failure === WORKFLOW_BLOCK_REASONS.unplannedTestChanges ? "existingTests" : "checks", now, e2eFences)) return;
     if (failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing && workflow.fixSource === "ci") {
       // A round for failing CI that left the code as the pull request holds it: the failure is not this change's, so a person is asked to look (the round stays counted).
       next = endWorkflowCiFixUnrelated(workflow, now);

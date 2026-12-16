@@ -10,6 +10,9 @@ import {
 } from "@agentx/contracts";
 import { runAutofix } from "../../packages/broker/src/core/build-step/autofix.js";
 import { endTestsRound } from "../../packages/broker/src/core/build-step/results.js";
+import { builtTestChanges, type TestChangeFacts } from "../../packages/broker/src/core/build-step/test-change-gate.js";
+import type { ChangedFileEntry } from "../../packages/broker/src/core/proof/verification-report.js";
+import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { requirementTextDigest, testReviewsKey } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { TEST_STRENGTH_ENDED_WORDS, strengthenNeedsOf, strengthenTestsAfterReview, startTestStrengthening } from "../../packages/broker/src/core/build-step/test-strengthening.js";
 import {
@@ -323,7 +326,7 @@ describe("a strengthening round that cannot go on", () => {
   });
 
   it("is ended where it began when its coding run failed or changed nothing, in the same commit as its milestone", async () => {
-    for (const why of ["run", "nothing", "checks"] as const) {
+    for (const why of ["run", "nothing", "checks", "existingTests"] as const) {
       const w = await midway("IMPLEMENT", "RUNNING");
       expect(await endTestsRound(w.h.deps, await w.read(), w.moved, why, NOW)).toBe(true);
       const task = await w.read();
@@ -337,6 +340,50 @@ describe("a strengthening round that cannot go on", () => {
     const task = await w.read();
     expect(await endTestsRound(w.h.deps, task, task.workflow!, "run", NOW)).toBe(false);
     expect((await w.read()).workflow).toMatchObject({ fixSource: "ci", state: "RUNNING" });
+  });
+});
+
+describe("the round may only add to tests (hard guard: the test-change gate judges the round and ends it on any other change)", () => {
+  const file = (path: string, more: Partial<ChangedFileEntry> = {}): ChangedFileEntry => ({ repository: "app", path, ...more });
+  const factsOf = (files: ChangedFileEntry[] | undefined, expected: Array<{ test: string; change: "update" | "remove" | "skip"; reason: string }> = []): TestChangeFacts => ({
+    plan: async () => ({ sha256: planSha, expectedTestChanges: expected, plannedFiles: ["test/duration.test.js"] }),
+    files: async () => (files === undefined ? undefined : { files, complete: true }),
+    pack: async () => undefined,
+  });
+  const deps = { companyId: COMPANY, log: () => undefined } as unknown as TaskFlowDeps;
+  const task = { taskId: TASK } as unknown as TaskRecord;
+  const inRound = (testChanges?: Record<string, unknown>): WorkflowSnapshot => WorkflowSnapshotSchema.parse({
+    ...startWorkflowFix(waiting(testChanges === undefined ? {} : { testChanges }), { source: "tests", problems: ["1: parse(\"1h30m\") returns 5400"], now: NOW }), state: "RUNNING",
+  });
+  const NEW_CODE = OTHER_CODE.digest;
+
+  it("lets the round add to the task's own new tests, or only add to a planned test file", async () => {
+    const own = file("test/new-duration.test.js", { added: 12, removed: 0 });
+    const planned = file("test/duration.test.js", { added: 6, removed: 1, removedOnlyImports: true });
+    expect(await builtTestChanges(deps, task, inRound(), NEW_CODE, {}, factsOf([own, planned]))).toMatchObject({ turn: false });
+  });
+
+  it("ends the round on an unplanned edit, removal or skip of an existing test, even after the build's one extra turn was used and with no reviewer asked", async () => {
+    const edited = file("test/existing.test.js", { added: 2, removed: 2 });
+    const removed = file("test/existing.test.js", { added: 0, removed: 20, testsRemoved: true });
+    const skipped = file("test/existing.test.js", { added: 1, removed: 1, testsSkipped: true });
+    for (const changed of [edited, removed, skipped]) {
+      expect((await builtTestChanges(deps, task, inRound(), NEW_CODE, {}, factsOf([changed])))?.turn).toBe(true);
+      expect((await builtTestChanges(deps, task, inRound({ turnGiven: true, candidateDigest: CODE.digest, basis: "plan" }), NEW_CODE, {}, factsOf([changed])))?.turn).toBe(true);
+    }
+  });
+
+  it("fails closed: a diff it cannot read, or a judgement it cannot make, ends the round", async () => {
+    expect((await builtTestChanges(deps, task, inRound(), NEW_CODE, {}, factsOf(undefined)))?.turn).toBe(true);
+    const cut: TestChangeFacts = { ...factsOf([]), files: async () => ({ files: [], complete: false }) };
+    expect((await builtTestChanges(deps, task, inRound(), NEW_CODE, {}, cut))?.turn).toBe(true);
+  });
+
+  it("keeps a change to an existing test the plan named, and leaves every other fix round unjudged as before", async () => {
+    const planned = [{ test: "test/existing.test.js", change: "update" as const, reason: "The parser now accepts hours." }];
+    expect(await builtTestChanges(deps, task, inRound(), NEW_CODE, {}, factsOf([file("test/existing.test.js", { added: 2, removed: 2 })], planned))).toMatchObject({ turn: false });
+    const ci = WorkflowSnapshotSchema.parse({ ...startWorkflowFix(waiting(), { source: "ci", problems: ["test"], now: NOW }), state: "RUNNING" });
+    expect(await builtTestChanges(deps, task, ci, NEW_CODE, {}, factsOf([file("test/existing.test.js", { added: 2, removed: 2 })]))).toBeUndefined();
   });
 });
 
