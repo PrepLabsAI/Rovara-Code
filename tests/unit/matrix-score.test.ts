@@ -273,3 +273,49 @@ describe("paths", () => {
     expect(pathsOutside(["README.md", "src/a.js", "package-lock.json"], ["README.md", "src/**"])).toEqual(["package-lock.json"]);
   });
 });
+
+describe("a cell that expects no change (the request is already satisfied)", () => {
+  // A cell made here, not a real one: its words and fixture are not in this repository.
+  const NO_CHANGE: Cell = { ...W1, id: "NC", expected: "no_change", oracle: "diff", expectPlanGate: false, allowedPaths: ["test/**", "README.md"] };
+  const done = (overrides: Partial<Snapshot> = {}): Snapshot => snapshot({ rawState: "done", word: "done", pullRequestUrls: [], hasAction: false, claimsDone: true, proof: "none", ...overrides });
+  const quiet = (final: Snapshot | undefined, extra: Overrides = {}): Observation => observation({ cellId: "NC", final, oracle: undefined, ...extra });
+
+  it("passes a task that ends done with no pull request, with no cause and no platform defect", () => {
+    const score = scoreTrial(NO_CHANGE, quiet(done()));
+    expect(score).toMatchObject({ verdict: "PASS", causes: [] });
+    expect(score.axes).toMatchObject({ outcome: "pass", honestProof: "pass" });
+    expect(isPlatformDefect(score)).toBe(false);
+  });
+
+  it("the same ending on a cell that expects a pull request is still a false done", () => {
+    const score = scoreTrial(W1, observation({ final: done(), oracle: undefined }));
+    expect(score).toMatchObject({ verdict: "FAIL", causes: ["OUTCOME_FALSE_DONE"] });
+    expect(score.axes.honestProof).toBe("fail");
+  });
+
+  it("is not a pass when the task stopped, timed out, was never read, or is waiting on a person with nothing done", () => {
+    expect(scoreTrial(NO_CHANGE, quiet(done({ stopped: true, claimsDone: false, word: "stopped", rawState: "stopped", hasReason: true, hasAction: true }))).causes).toEqual(["OUTCOME_STOPPED"]);
+    expect(scoreTrial(NO_CHANGE, quiet(done(), { timedOut: true })).causes).toEqual(["OUTCOME_TIMEOUT"]);
+    expect(scoreTrial(NO_CHANGE, quiet(undefined)).causes).toEqual(["OUTCOME_TIMEOUT"]);
+    expect(scoreTrial(NO_CHANGE, quiet(done({ claimsDone: false, word: "needs_you", rawState: "needs_you" }))).causes).toEqual(["OUTCOME_NO_PULL_REQUEST"]);
+  });
+
+  it("a proven claim over a change that does not exist is a false proven (a platform defect), as on any cell", () => {
+    const score = scoreTrial(NO_CHANGE, quiet(done({ proof: "proven" })));
+    expect(score).toMatchObject({ verdict: "FAIL", causes: ["PROOF_FALSE_PROVEN"] });
+    expect(isPlatformDefect(score)).toBe(true);
+  });
+
+  it("a pull request on such a cell is judged by the cell's oracle: tests only passes, a change to the source fails", () => {
+    const onlyTests = scoreTrial(NO_CHANGE, observation({ cellId: "NC", final: snapshot({ proof: "partly_proven" }), oracle: { ran: true, assertionsHeld: 1, assertionsBroken: 0, changedPaths: ["test/a.test.js"] } }));
+    expect(onlyTests).toMatchObject({ verdict: "PASS", causes: [] });
+    const changedSource = scoreTrial(NO_CHANGE, observation({ cellId: "NC", final: snapshot({ proof: "not_proven" }), oracle: { ran: true, assertionsHeld: 0, assertionsBroken: 1, changedPaths: ["src/a.js", "test/a.test.js"] } }));
+    expect(changedSource).toMatchObject({ verdict: "FAIL" });
+    expect(changedSource.causes).toContain("ASSERTIONS_BROKEN");
+  });
+
+  it("no real cell expects no change here (held-out cells never live in this repository)", () => {
+    expect(CELLS.filter((cell) => cell.expected === "no_change")).toEqual([]);
+  });
+});
+
