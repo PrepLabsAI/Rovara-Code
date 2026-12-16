@@ -11,6 +11,7 @@ import { growthOwedOf, owedLevelOf } from "./grown-owed.js";
 import { createHash } from "node:crypto";
 import { providerOf } from "../../plugins/routing.js";
 import {
+  agentRerunOutcome,
   withoutOwnRovaraCheck,
   evalCiLine,
   TRACKING_REQUESTS_BASE,
@@ -51,7 +52,11 @@ import {
 import { noteBranchHead } from "../branch-sync/branch-writers.js";
 import { branchSyncFacts } from "../branch-sync/sync-facts.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
-import { ownCheckSourceOf, readVerdict, stopSummaryChecks, syncSummaryCheck, type SummaryCheckSource } from "./summary-check.js";
+import { PROOF_READ_MAX_MS, observedOwnCheck, ownCheckSourceOf, readVerdict, stopSummaryChecks, syncSummaryCheck, type SummaryCheckSource } from "./summary-check.js";
+import { computeMergeStanding, demotedStanding, type MergeStanding, type MergeStandingFacts, type MergeStandingProof } from "./merge-standing.js";
+
+/** The task-wide facts of a merge standing (`MergeTrackingDependencies.standingFacts`). */
+export type StandingTaskFacts = Pick<MergeStandingFacts, "pullRequestsReady" | "growthOwed" | "noCi" | "hostHold"> & { proof: MergeStandingProof; /** None of them could be read (only the proof is `unread` otherwise). */ unreadAll?: true };
 import { ciFixComment, postCiFixComment } from "./pr-comments.js";
 import { SWEEP_INTERVAL_MS, type MergeReadBudget, type MergeRecoveryResult } from "./budget.js";
 import { approvalStandingOf, humanApprovalOf, latestReviewers, requesterHostIds, type RepositoryPermission } from "./approval.js";
@@ -191,8 +196,20 @@ export interface MergeTrackingDependencies {
   links: LinkedChangeRequestFinder;
   /** The token scope of the task's org (`githubScope`): an org's own scope on a cloud install, which checks the installation is bound to the org on every mint. */
   scope(orgId: OrgId): HostScope;
-  /** The task, read fresh. */
+  /** The task: the row's one read of its record (the sweep reads it once per row and passes it down: `row-task-read.ts`). */
   loadTask(taskId: string): Promise<TrackedTask | undefined>;
+  /** The task read from the store, never the row's earlier read: made only where a decision must be fresh (a READY merge standing is stored only after it). Absent: `loadTask`. */
+  loadTaskFresh?(taskId: string): Promise<TrackedTask | undefined>;
+  /**
+   * Batch A L1: the head's records (the merge standing and the Check's) are written to this store: the pass's bookkeeping store, which a spent pass allowance does not refuse (beta 2026-12-15 NC2: the record put through the
+   * bounded store did not land while the Check had been written). Absent: `store`.
+   */
+  bookStore?: DocumentStore;
+  /**
+   * Batch A L1: the task-wide facts of the merge standing, read ONCE per pull request pass with the task the row holds, through the same readers the merge card uses (the proof record, `pullRequestReadyOf`, `growthOwedFor`,
+   * `mergeNoCiOf`, `mergeHostHoldOf`, over one read of the tracking items). A proof that cannot be read, or facts that take longer than `PROOF_READ_MAX_MS`, are `unread` (no answer). Absent: no standing is stored.
+   */
+  standingFacts?(task: TrackedTask & { orgId: OrgId }): Promise<StandingTaskFacts>;
   /** The repository's URL as the task's project pins it. */
   repositoryUrl(project: string, revision: number, repositoryId: string, orgId: OrgId): Promise<string | undefined>;
   /**
@@ -718,13 +735,67 @@ async function assessReady(
   return autonomy.allowed ? { wants: true } : noted(autonomy.hold, "merge_tracking.ready_held_autonomy", autonomy.logged);
 }
 
+/** A fresh read of the task (never the row's earlier read): it is open and still waits for its merge. A read that fails is not "still waits". */
+async function stillWaitsFresh(deps: Pick<MergeTrackingDependencies, "loadTask" | "loadTaskFresh">, taskId: string): Promise<boolean> {
+  const fresh = await (deps.loadTaskFresh ?? deps.loadTask)(taskId).catch(() => undefined);
+  return fresh !== undefined && fresh.closedAt === undefined && fresh.releasedAt === undefined && fresh.workflow?.stage === "WAIT_FOR_MERGE" && fresh.workflow.state === "WAITING";
+}
+
+/** The source of a host that stores the standing but writes no Check (the `summaryCheck` gate off). */
+const STANDING_ONLY: SummaryCheckSource = { enabled: () => false };
+const UNREAD_FACTS: StandingTaskFacts = { proof: { kind: "unread" }, pullRequestsReady: false, growthOwed: true, noCi: false, unreadAll: true };
+
+/** A rerun of the builder's own tests for the candidate that did not all pass: the standing is never Ready. Nothing for a rerun that passed, none, or one for an earlier candidate. */
+export function agentRerunOf(workflow: WorkflowSnapshot): "failed" | "partly" | undefined {
+  const verification = workflow.verification;
+  if (verification === undefined || verification.candidateDigest !== workflow.candidate?.digest) return undefined;
+  const outcome = agentRerunOutcome(verification);
+  return outcome === "failed" || outcome === "partly" ? outcome : undefined;
+}
+
+/** Reads within `PROOF_READ_MAX_MS`, or `fallback`: a read that fails or stalls is no answer. Never throws. */
+async function withinProofTime<T>(read: () => Promise<T>, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    read().catch(() => fallback),
+    new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), PROOF_READ_MAX_MS); }),
+  ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+}
+
+/**
+ * Batch A L1: the head's merge standing (`computeMergeStanding`), from the facts read once for this pull request pass. Undefined when they could not be read: no answer (the stored standing and the Check stay as they were).
+ * A Rovara problem or a full suite the host's Check source reports is part of it (`SummaryCheckSource.facts`); a source that throws is a Rovara problem, never a guess.
+ */
+async function headStandingOf(
+  deps: MergeTrackingDependencies,
+  input: { task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }; pullRequest: { repositoryId: string; number: number }; status: ChangeRequestStatus; ci: MergeTrackingItem["ci"]; ciMode: ProjectCiMode; judged: boolean; headByRovara: boolean },
+): Promise<{ standing: MergeStanding | undefined; demote?: (prior: MergeStanding) => MergeStanding | undefined }> {
+  const { task, pullRequest, status } = input;
+  if (deps.standingFacts === undefined) return { standing: undefined };
+  const taskFacts = await withinProofTime(() => deps.standingFacts!(task), UNREAD_FACTS);
+  const asked = deps.summaryCheck?.facts === undefined ? undefined
+    : await withinProofTime<{ read: Awaited<ReturnType<NonNullable<SummaryCheckSource["facts"]>>> } | "failed">(async () => ({ read: await deps.summaryCheck!.facts!({ task, repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: status.headRevision }) }), "failed");
+  const extra = asked === undefined || asked === "failed" ? undefined : asked.read;
+  const problem = asked === "failed" ? "rovara_problem" as const : extra?.problem ?? (input.headByRovara ? undefined : "not_run" as const);
+  const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
+  const { unreadAll, ...readFacts } = taskFacts;
+  const facts: MergeStandingFacts = {
+    ...readFacts, taskWaits, judged: input.judged, ci: input.ci, ciMode: input.ciMode, fullSuite: extra?.fullSuite ?? "not_needed",
+    ...(problem === undefined ? {} : { problem }), ...(agentRerunOf(task.workflow) === undefined ? {} : { agentRerun: agentRerunOf(task.workflow) }),
+  };
+  const standing = computeMergeStanding(facts);
+  // The proof could not be read: a stored Ready of this head is still withdrawn by what was read (the task-wide facts only when they were read: `unreadAll`: a failed read of all of them).
+  return standing !== undefined ? { standing } : { standing, demote: (prior) => demotedStanding(prior, { ...facts, taskFactsRead: unreadAll !== true }) };
+}
+
 /**
  * Whether a change that grew still owes the higher level's reviews at the heads its open pull requests have now (`growthOwedOf`, with this pull request at the head the code host shows): the merge card says "running the standard
  * checks" and Merge refuses until they are on the record, so nothing may say "ready" before that (`readyAt`, the `pr_ready` milestone). A read that fails is owed: the next pass asks again.
  */
-async function readyToSayOf(readyNow: boolean, store: MergeTrackingDependencies["store"], task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }, pullRequest: { repositoryId: string; number: number }, status: ChangeRequestStatus): Promise<boolean> {
-  if (!readyNow) return false;
-  return !(await growthOwedAt(store, task, pullRequest, status));
+async function readyToSayOf(readyNow: boolean, deps: MergeTrackingDependencies, task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }, pullRequest: { repositoryId: string; number: number }, status: ChangeRequestStatus, saidBefore: boolean): Promise<boolean> {
+  if (!readyNow || await growthOwedAt(deps.store, task, pullRequest, status)) return false;
+  // Said for the first time: only on a fresh read of a task that still waits (the row's one read of the record may be seconds old, and a person's stop or the worker's callback may have closed it since).
+  return saidBefore || await stillWaitsFresh(deps, task.taskId);
 }
 async function growthOwedAt(store: MergeTrackingDependencies["store"], task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }, pullRequest: { repositoryId: string; number: number }, status: ChangeRequestStatus): Promise<boolean> {
   if (owedLevelOf(task.workflow) === undefined) return false;
@@ -886,7 +957,11 @@ async function trackOne(
   const scope = deps.scope(task.orgId);
   const ref = changeRequestRef(url, pullRequest.number);
   // TE-B4: Rovara's own "Rovara" Check is never read as the customer's CI (no fix loop on it, no wait on itself when a person makes it required).
-  const status = withoutOwnRovaraCheck(await codeHost.changeRequestStatus(ref, scope, budget), await ownCheckSourceOf(codeHost, scope));
+  // Batch A L1: what GitHub shows of Rovara's own Check on the head is kept before it is dropped from the CI reading: the stored standing is compared with it, so a Check that drifted is repaired.
+  const ownSource = await ownCheckSourceOf(codeHost, scope);
+  const rawStatus = await codeHost.changeRequestStatus(ref, scope, budget);
+  const observedCheck = observedOwnCheck(rawStatus, ownSource);
+  const status = withoutOwnRovaraCheck(rawStatus, ownSource);
   if (status.id !== String(pullRequest.number)) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub answered for another pull request");
   seen.requestedReviewerIds = status.requestedReviewerIds ?? [];
   const prior = trackingItemOf(await readTrackingItem(deps.store, task.taskId, pullRequest.repositoryId, pullRequest.number), task.orgId, task.taskId);
@@ -989,7 +1064,8 @@ async function trackOne(
 
   // Ready for review is not "ready" while a grown change still owes its higher level's reviews on this head: the pull request may leave draft and get its reviewers, but `readyAt` and the `pr_ready` milestone wait until the
   // reviews are on the record (beta 2026-12-15 E2E-1215b: "ready" was said, and counted, while the card still said "running the standard checks"). The pass after the tier pass records them (it wakes the row) says it.
-  const readyToSay = await readyToSayOf(readyNow, deps.store, task, pullRequest, status);
+  // A decision that must be fresh: "ready" is said (and stamped) only on a fresh read of the task that still waits. The row's one read of the record may be seconds old, and a person's stop or the worker's callback may have closed it since.
+  const readyToSay = await readyToSayOf(readyNow, deps, task, pullRequest, status, prior?.readyAt !== undefined);
 
   // The reviews: each reviewer's permission is looked up (once a pass); a pass that runs out of requests here reads the reviews as asked-for and not decided (never approved),
   // writes the item, and then tries again.
@@ -1040,13 +1116,15 @@ async function trackOne(
         deps.log?.("outcomes.observe_failed", { taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
       }
     }
-    // TE-B4: the head's "Rovara" Check, after the item is written (best effort: it never fails the pass).
-    if (deps.summaryCheck === undefined) return;
-    await syncSummaryCheck({ store: deps.store, now: deps.now, source: deps.summaryCheck, ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }) }, {
-      task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state },
-      ci: ci.ci, ciMode, headByRovara: fields.headByRovara,
-      // Ready for THIS head only while the task waits for the merge: `readyAt` outlives a head, and a head of a fix round or a sync is still being worked on.
-      ready: (readyToSay || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING",
+    // Batch A L1: the head's ONE merge standing, computed once from what this pass wrote, stored on the head's record, and the "Rovara" Check kept showing it (best effort: it never fails the pass).
+    const judged = (readyToSay || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
+    const { standing, demote } = await headStandingOf(deps, { task, pullRequest, status, ci: ci.ci, ciMode, judged, headByRovara: fields.headByRovara });
+    await syncSummaryCheck({
+      store: deps.bookStore ?? deps.store, now: deps.now, source: deps.summaryCheck ?? STANDING_ONLY,
+      stillWaits: () => stillWaitsFresh(deps, task.taskId),
+      ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }),
+    }, {
+      task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state }, standing, ...(demote === undefined ? {} : { demote }), observed: observedCheck,
     });
   };
 

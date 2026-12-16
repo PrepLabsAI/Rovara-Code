@@ -221,7 +221,7 @@
     "packages/broker/src/core/merge/merge-tracking.ts": 276,
     "packages/broker/src/core/merge/merge.ts": 124,
     "packages/broker/src/core/merge/merged.ts": 36,
-    "packages/broker/src/core/merge/summary-check.ts": 14,
+    "packages/broker/src/core/merge/summary-check.ts": 3,
     "packages/broker/src/core/milestones/milestones.ts": 5,
     "packages/broker/src/core/model-gateway/describer.ts": 1,
     "packages/broker/src/core/model-gateway/health.ts": 4,

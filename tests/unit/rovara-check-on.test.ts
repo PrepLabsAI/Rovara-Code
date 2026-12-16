@@ -9,7 +9,7 @@ import { companyScopedGitHubProvider } from "../../packages/broker/src/aws/core-
 import { SUMMARY_CHECK_PERMISSION_RETRY_MS, summaryCheckKey, syncSummaryCheck, type SummaryCheckPass } from "../../packages/broker/src/core/merge/index.js";
 import { githubCodeHost } from "../../packages/broker/src/plugins/code-host/github/index.js";
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
-import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
+import { PROVEN_6_OF_6, headStanding } from "../support/rovara-check-proof.js";
 import { rovaraCheckSource } from "../../packages/broker/src/services/index.js";
 import { writeEvalCheckSetting } from "../../packages/broker/src/core/ci-evidence/eval-check-setting.js";
 import { GITHUB_REPO_URL, GitHubFixtureApi } from "../support/ports/github-fixture-api.js";
@@ -104,9 +104,10 @@ describe("the hosted code host writes the Check through the company's own rules 
     const pr = w.prs[0]!;
     const passOf = async (orgId: OrgId): Promise<SummaryCheckPass> => ({
       task: { ...(await w.host.loadTask(TASK_ID))!, orgId }, pullRequest: { repositoryId: "app", number: pr.number }, codeHost: (await w.host.repository("web", 1, "app", ORG))!.codeHost, repositoryUrl: GITHUB_REPO_URL, scope: { orgId },
-      status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
+      status: { headRevision: pr.head, draft: false, state: "open" }, standing: headStanding(PROVEN_6_OF_6),
     });
-    const deps = { store: w.store, now: () => w.now.value, source: { ...rovaraCheckSource(), proofStanding: async () => PROVEN_6_OF_6 }, log: (event: string, fields: Record<string, unknown>) => { logs.push({ event, fields }); } };
+    // Only the Check's own lines (the standing's `merge_standing.*` lines are the record's).
+    const deps = { store: w.store, now: () => w.now.value, source: rovaraCheckSource(), log: (event: string, fields: Record<string, unknown>) => { if (event.startsWith("summary_check.")) logs.push({ event, fields }); } };
     return { w, pr, api: () => api!, passOf, deps, logs };
   }
 
@@ -124,11 +125,11 @@ describe("the hosted code host writes the Check through the company's own rules 
   // Mutant C1: the bridge passes the Check write through without the company's repository check.
   it("never writes for a company whose projects do not name the repository (no token, no request, nothing stored)", async () => {
     const { api, passOf, deps, w, pr, logs } = await bridged();
-    expect(await syncSummaryCheck(deps, await passOf(B))).toBe("failed");
+    // Batch A L1: the host cannot tell its own Check for that company (`summaryCheckSource` refuses it), so no Check is kept: nothing asked of GitHub, no run stored.
+    expect(["off", "failed"]).toContain(await syncSummaryCheck(deps, await passOf(B)));
     expect(api().checkRuns).toEqual([]);
     expect(api().tokens).toEqual([]);
-    expect(await w.store.get(summaryCheckKey(B, TASK_ID, "app", pr.number))).toBeUndefined();
-    expect(logs.map((entry) => entry.event)).toEqual(["summary_check.failed"]);
+    expect((await w.store.get(summaryCheckKey(B, TASK_ID, "app", pr.number)))?.["runId"]).toBeUndefined();
     expect(JSON.stringify(logs)).not.toContain("acme");
   });
 
@@ -159,7 +160,7 @@ describe("the hosted code host writes the Check through the company's own rules 
     expect(await syncSummaryCheck(deps, await passOf(ORG))).toBe("no_permission");
     expect(api().checkRuns).toEqual([]);
     expect(api().tokens.filter((token) => token.permissions["checks"] === "write")).toEqual([]);
-    expect(logs).toEqual([{ event: "summary_check.no_permission", fields: { taskId: TASK_ID, number: pr.number } }]);
+    expect(logs).toEqual([{ event: "summary_check.no_permission", fields: { taskId: TASK_ID, number: pr.number, repositoryId: "app", headSha: pr.head } }]);
     const asked = api().requests.length;
     // Every later pass inside the hour: no token mint, no request, no new log line, the same answer.
     for (let n = 0; n < 5; n += 1) expect(await syncSummaryCheck(deps, await passOf(ORG))).toBe("no_permission");

@@ -12,7 +12,7 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask, readTaskFresh } from "../../packages/broker/src/core/task-flow/reads.js";
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
-import { memoTaskRecords, TASK_RECORD_MEMO_MS } from "../../packages/broker/src/aws/task-record-memo.js";
+import { inRowRead, rowTaskReads } from "../../packages/broker/src/core/merge/row-task-read.js";
 import { forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
 
 beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
@@ -63,48 +63,64 @@ it("a three-lane pass over nine due rows with task records of beta's size reads 
   }
 });
 
-it("the pass reads each task record from the store once per row, not about fourteen times", async () => {
+it("the pass reads each task record from the store once per row, not about fourteen times (Batch A L1: the row is the read's lifetime)", async () => {
   const w = await world(1);
   let reads = 0;
   const get = w.h.store.get.bind(w.h.store);
   w.h.store.get = async (key: DocumentKey) => { if (key.pk === `DEVTASK#${TASK_ID}` && key.sk === "META") reads += 1; return await get(key); };
   await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
   expect(w.lines.find((line) => line["event"] === "sweep.pass")).toMatchObject({ attempted: 1 });
-  // The pick, the read after the verify phase's write, and the reconcile's reads it decides from (the task, each pull request, the replies), which always ask the store (`readTaskFresh`). About fourteen before the memo.
+  // The pick's read, the read after a write of the row's own (the verify phase, the tracking commit), and the fresh read before "ready" is said or stored. About fourteen before #2223; at most six with its memo.
   expect(reads).toBeGreaterThan(0);
-  expect(reads).toBeLessThanOrEqual(6);
+  expect(reads).toBeLessThanOrEqual(4);
+  const cost = w.lines.find((line) => line["event"] === "sweep.row_reads")!;
+  expect(cost["storeReads"]).toBe(reads);
+  expect(cost["keptReads"] as number).toBeGreaterThan(reads);
 });
 
-it("the memo never answers with a record older than a write the pass made, nor longer than its time, and a changed answer never changes the next one", async () => {
+it("a row's read is never answered from another row, is dropped by the row's own write (applied or not), and a fresh read asks the store and answers the reads after it", async () => {
   const w = await host();
-  let at = 1_000;
-  const store = memoTaskRecords(w.h.store, () => at);
+  const store = rowTaskReads(w.h.store);
   const key = taskKey(TASK_ID);
-  const first = (await store.get(key))!;
-  first["title"] = "changed by a caller";
-  expect((await store.get(key))!["title"]).not.toBe("changed by a caller");
-  await store.update({ key, ops: [change.set("title", "written")] });
-  expect((await store.get(key))!["title"]).toBe("written");
-  // A write by someone else is seen once the memo's time is over.
-  await w.h.store.update({ key, ops: [change.set("title", "elsewhere")] });
-  expect((await store.get(key))!["title"]).toBe("written");
-  at += TASK_RECORD_MEMO_MS;
-  expect((await store.get(key))!["title"]).toBe("elsewhere");
-  // A write that failed its condition drops it too: a retry reads the store.
-  await w.h.store.update({ key, ops: [change.set("title", "raced")] });
-  await store.update({ key, ops: [change.set("title", "x")], condition: when.eq("title", "nope") }).catch(() => undefined);
-  expect((await store.get(key))!["title"]).toBe("raced");
+  // Outside a row nothing is kept.
+  await store.get(key);
+  await w.h.store.update({ key, ops: [change.set("title", "outside")] });
+  expect((await store.get(key))!["title"]).toBe("outside");
+  await inRowRead(async () => {
+    const first = (await store.get(key))!;
+    first["title"] = "changed by a caller";
+    expect((await store.get(key))!["title"]).toBe("outside");
+    // Another writer's change is not seen by the row's plain reads (its writes are compare-and-set) ...
+    await w.h.store.update({ key, ops: [change.set("title", "elsewhere")] });
+    expect((await readTask({ store }, TASK_ID))?.title).toBe("outside");
+    // ... but a fresh read asks the store, and its answer is what the next reads get.
+    expect((await readTaskFresh({ store }, TASK_ID))?.title).toBe("elsewhere");
+    expect((await store.get(key))!["title"]).toBe("elsewhere");
+    // The row's own write drops it, and so does one that failed its condition.
+    await store.update({ key, ops: [change.set("title", "written")] });
+    expect((await store.get(key))!["title"]).toBe("written");
+    await w.h.store.update({ key, ops: [change.set("title", "raced")] });
+    await store.update({ key, ops: [change.set("title", "x")], condition: when.eq("title", "nope") }).catch(() => undefined);
+    expect((await store.get(key))!["title"]).toBe("raced");
+  });
+  // A second row reads the store again.
+  await w.h.store.update({ key, ops: [change.set("title", "next row")] });
+  const { value, cost } = await inRowRead(async () => (await store.get(key))!["title"]);
+  expect(value).toBe("next row");
+  expect(cost).toMatchObject({ storeReads: 1, keptReads: 0 });
   // Other keys are never kept.
-  const other = recoveryRowKey(TASK_ID);
-  await store.get(other);
-  await w.h.store.update({ key: other, ops: [change.set("attempts", 7)] });
-  expect((await store.get(other))!["attempts"]).toBe(7);
+  await inRowRead(async () => {
+    const other = recoveryRowKey(TASK_ID);
+    await store.get(other);
+    await w.h.store.update({ key: other, ops: [change.set("attempts", 7)] });
+    expect((await store.get(other))!["attempts"]).toBe(7);
+  });
 });
 
-it("a task another writer closes in the middle of its row is read from the store for the decision: the pull request is not called ready on the memo's earlier answer", async () => {
+it("a task another writer closes in the middle of its row is read from the store for the decision: the pull request is not called ready on the row's earlier read", async () => {
   const w = await world(1);
   // The worker callback or a person's stop closes the task while the row is being read: here when the reconcile reads the row's tracking cursor, after it read the task once and before it decides on the pull request
-  // (`trackTask`), well inside the memo's time and after the row's last write to the record.
+  // (`trackTask`), after the row's one read of the record and after its last write to it.
   const update = w.h.store.update.bind(w.h.store);
   const get = w.h.store.get.bind(w.h.store);
   let verified = false;
@@ -116,17 +132,7 @@ it("a task another writer closes in the middle of its row is read from the store
   };
   await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
   expect(closed).toBe(true);
-  // Read on the memo's answer from before the close, the reconcile marked the closed task's pull request ready and said so (a `pr_ready` milestone).
+  // "Ready" is said only on a fresh read of a task that still waits: the row's earlier read of the record is never what a closed task is called ready on.
   const said = await w.h.store.query({ pk: `DEVTASK#${TASK_ID}`, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#pr_ready" } });
   expect(said.items).toEqual([]);
-});
-
-it("a fresh read through the memo asks the store, and its answer is what the next reads get", async () => {
-  const w = await host();
-  const store = memoTaskRecords(w.h.store, () => 1_000);
-  await store.get(taskKey(TASK_ID));
-  await w.h.store.update({ key: taskKey(TASK_ID), ops: [change.set("closedAt", "2026-12-15T00:00:00.000Z")] });
-  expect((await readTask({ store }, TASK_ID))?.closedAt).toBeUndefined();
-  expect((await readTaskFresh({ store }, TASK_ID))?.closedAt).toBe("2026-12-15T00:00:00.000Z");
-  expect((await readTask({ store }, TASK_ID))?.closedAt).toBe("2026-12-15T00:00:00.000Z");
 });

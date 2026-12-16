@@ -5,6 +5,7 @@ import {
   MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type MergeHostHold, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, mergeAskOf, withMergeAsk,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
+import { mergeAskForPerson, type TaskStandings } from "../merge/merge-standing.js";
 import { isFindingAccept, type OverrideRow } from "../task-flow/overrides.js";
 import type { PlanDeciderBasis } from "../task-flow/plan-decider-basis.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -52,12 +53,13 @@ export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: Proof
 }
 
 /**
- * A work-list row that waits to be merged: its core with the merge ask table's words for how much of the pull request is proven (`mergeAskOf`), and the proof's counts for the row's chips. The proof is the one read the row paid for (`undefined`: it could not
- * be read, and the row then asks for a review, never a merge). A row that does not wait to be merged is returned as it is.
+ * A work-list row that waits to be merged (Home and the task lists): its core with the merge ask, and the proof's counts for the row's chips. Batch A L1: the ask and its one-press Merge are the task card's own
+ * (`mergeAskForPerson` over the stored merge standing, `stored`), so Home and the card can never disagree; before a standing is stored for every open pull request, the proof's words without the one press. The proof
+ * is the one read the row paid for (`undefined`: it could not be read, and the row then asks for a review, never a merge). A row that does not wait to be merged is returned as it is.
  */
-export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, options: { noCi?: boolean; hostHold?: MergeHostHold | undefined; pullRequestUrl?: string | undefined } = {}): { view: TaskViewCore; rowProof?: TaskRowProof } {
+export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, options: { noCi?: boolean; hostHold?: MergeHostHold | undefined; pullRequestUrl?: string | undefined; stored?: TaskStandings | undefined } = {}): { view: TaskViewCore; rowProof?: TaskRowProof } {
   if (core.wait?.code !== "READY_TO_MERGE") return { view: core };
-  const view = withMergeAsk(core, mergeAskOf(proof, options));
+  const view = withMergeAsk(core, mergeAskForPerson(options.stored, mergeAskOf(proof, options), options.pullRequestUrl));
   return { view, ...(proof?.summary === undefined ? {} : { rowProof: { level: proof.level, counts: proof.summary.counts } }) };
 }
 
