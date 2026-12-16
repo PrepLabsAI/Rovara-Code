@@ -51,6 +51,11 @@ export function parseArguments(argv: readonly string[]): Options | string {
     values[flag.slice(2)] = value;
     index += 1;
   }
+  return optionsOf(values, apply);
+}
+
+/** The parsed flags as options, or the reason they are not. */
+function optionsOf(values: Record<string, string>, apply: boolean): Options | string {
   const { table, company, task, run, "expect-micros": micros, "gateway-charges": chargesFile, "expect-account": expectAccount, region, profile } = values;
   if (table === undefined || company === undefined || task === undefined || run === undefined || micros === undefined || chargesFile === undefined || expectAccount === undefined) return `every option but --region, --profile and --apply is required. ${USAGE}`;
   if (!OrgIdSchema.safeParse(company).success) return "--company is not a company id";

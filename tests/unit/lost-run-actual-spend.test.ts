@@ -279,17 +279,17 @@ describe("when no actual figure can be had", () => {
     expect(await w.hold()).toMatchObject({ state: "open" });
   });
 
-  it("ESTIMATE-PENDING: a second and a third unknown run add nothing to spend (never brought to the cap) and, with no hold room, pend $0", async () => {
+  it("ESTIMATE-PENDING + ADMISSION-SAFETY: unknown runs add nothing to spend; with no hold room the first pends what the task has left under its limit, and later ones nothing more", async () => {
     const w = await world({ hold: 0 });
     const first = await w.addRun();
     await w.book("seed", 1_000_000, "x", "usage");
     expect(await w.read()).toBe(1);
-    expect(await w.entry(unreportedSettleEntryId(first))).toMatchObject({ estimatePending: true, estimateMicros: 0 });
+    expect(await w.entry(unreportedSettleEntryId(first))).toMatchObject({ estimatePending: true, estimateMicros: SETTINGS.taskCapMicros - 1_000_000 });
     await w.addRun();
     expect(await w.read()).toBe(1);
     await w.addRun();
     expect(await w.read()).toBe(1);
-    expect(await w.pending()).toBe(0);
+    expect(await w.pending()).toBe(SETTINGS.taskCapMicros - 1_000_000);
   });
 });
 

@@ -45,6 +45,8 @@ export interface TaskCost {
   /** Of `unpricedEntries`, the calls counted at the unknown-call hold (PRICING-REVIEW-1202 B4), and what they were counted at. Present only when there are some; `micros` stays the priced floor. */
   heldUnknownEntries?: number;
   heldUnknownMicros?: number;
+  /** ESTIMATE-PENDING: what the task's pending broker estimates hold (`recordPendingEstimate`), never spend and never shown as spent. Present only when above zero. ADMISSION-SAFETY: counted by `admittedTaskSpend` only. */
+  estimateMicros?: number;
   updatedAt?: string;
 }
 
@@ -55,6 +57,18 @@ export interface TaskCost {
 export function estimatedTaskSpend(cost: Pick<TaskCost, "micros" | "currency" | "unpricedEntries" | "heldUnknownEntries" | "heldUnknownMicros">): { micros: number; unknown: boolean; estimated: boolean } {
   const held = cost.heldUnknownEntries ?? 0;
   return { micros: cost.micros + (cost.heldUnknownMicros ?? 0), unknown: cost.unpricedEntries > held || (cost.currency !== undefined && cost.currency !== "USD"), estimated: held > 0 };
+}
+
+/**
+ * ADMISSION-SAFETY (fresh money review of ESTIMATE-PENDING): what a task has spent as the decision whether MORE may be spent reads it: `estimatedTaskSpend` plus what is pending as a broker estimate (`pendingMicros`). A run whose
+ * usage never arrived may have spent up to its estimate, so admission, the run-start check, the per-run stop and the reviewers' room hold it against the task's limit until its real figure is known. NEVER shown as spent:
+ * every figure a person reads (`spentMicros` on a stop, the page, Admin, `costUsd`) stays `estimatedTaskSpend` (owner decision 4). Without this, each unknown run gave its hold back and the next run was admitted with the
+ * whole room again, so repeated unreported runs were bounded only by the gateway (which holds a task to its own limit only while it is confirmed to read `tlim`).
+ */
+export function admittedTaskSpend(cost: Pick<TaskCost, "micros" | "currency" | "unpricedEntries" | "heldUnknownEntries" | "heldUnknownMicros" | "estimateMicros">): { micros: number; unknown: boolean; pendingMicros: number } {
+  const spent = estimatedTaskSpend(cost);
+  const pendingMicros = typeof cost.estimateMicros === "number" && natural(cost.estimateMicros) ? cost.estimateMicros : 0;
+  return { micros: spent.micros + pendingMicros, unknown: spent.unknown, pendingMicros };
 }
 
 /** Explicit provisional accounting for engine fallbacks and calls with no recoverable usage. */
@@ -302,7 +316,7 @@ export function taskCostFromTotal(taskId: string, total: StoredDocument | undefi
     ...(typeof total["provisionalCalls"] === "number" ? { provisionalCalls: number("provisionalCalls") } : {}),
     taskId, currency: typeof total["currency"] === "string" ? total["currency"] : undefined, micros: number("micros"),
     tokens: { input: number("tokensInput"), output: number("tokensOutput"), cacheRead: number("tokensCacheRead"), cacheWrite: number("tokensCacheWrite") },
-    entries: number("entries"), unpricedEntries: number("unpricedEntries"), ...(number("heldUnknownEntries") > 0 ? { heldUnknownEntries: number("heldUnknownEntries"), heldUnknownMicros: number("heldUnknownMicros") } : {}), ...(typeof total["updatedAt"] === "string" ? { updatedAt: total["updatedAt"] } : {}),
+    entries: number("entries"), unpricedEntries: number("unpricedEntries"), ...(number("heldUnknownEntries") > 0 ? { heldUnknownEntries: number("heldUnknownEntries"), heldUnknownMicros: number("heldUnknownMicros") } : {}), ...(estimatePendingMicrosOf(total) > 0 ? { estimateMicros: estimatePendingMicrosOf(total) } : {}), ...(typeof total["updatedAt"] === "string" ? { updatedAt: total["updatedAt"] } : {}),
   };
 }
 

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, spentOfLimitWords, spendWarningWords, withFigureWords, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
+import { admittedTaskSpend, companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
 import {
   COMPANY_DAY_CAP_REACHED, CORE_OUTBOX_STREAM_RELAY_VARIABLE, RUN_STOP_NOT_WIRED, SPEND_UNKNOWN, TASK_CAP_REACHED, createHostedAdmission, createHostedLedger, createHostedMoneyStop, hostedSecurityModules,
@@ -213,7 +213,7 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
   };
 
   // ESTIMATE-PENDING (owner decision 4): an estimate is never spend and never counts against the task's limit. The #2227-era rule that a second estimate brings the task to its cap is gone.
-  it("keepHoldAsEstimate books the hold's room only, as a PENDING estimate (never spend), and releases the hold; a run with no hold room pends $0; never topped up to the cap", async () => {
+  it("keepHoldAsEstimate books the hold's room, as a PENDING estimate (never spend), and releases the hold; a run with no hold room pends what the task has left under its limit (ADMISSION-SAFETY); spend never moves", async () => {
     const w = setup();
     const task = randomUUID();
     const hold = await w.start(A, task);
@@ -233,10 +233,11 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     const [firstUnknown, second, third] = [randomUUID(), randomUUID(), randomUUID()];
     await seedRuns(w2, t2, [firstUnknown, second, third]);
     const stop2 = stopOf(w2);
-    for (const run of [firstUnknown, second, third]) {
+    for (const [run, pends] of [[firstUnknown, SETTINGS.taskCapMicros - 1_000_000], [second, 0], [third, 0]] as const) {
       await stop2.keepHoldAsEstimate!(undefined, { operationId: run, taskId: t2 });
-      expect(await entryOf(w2, t2, unreportedSettleEntryId(run))).toMatchObject({ estimatePending: true, estimateMicros: 0 });
-      expect(estimatedTaskSpend(await w2.ledger.taskCost(A, t2)).micros, "never brought to the cap").toBe(1_000_000);
+      expect(await entryOf(w2, t2, unreportedSettleEntryId(run))).toMatchObject({ estimatePending: true, estimateMicros: pends });
+      expect(estimatedTaskSpend(await w2.ledger.taskCost(A, t2)).micros, "spend never moves").toBe(1_000_000);
+      expect(admittedTaskSpend(await w2.ledger.taskCost(A, t2)).micros, "admission holds the task at its limit").toBe(SETTINGS.taskCapMicros);
     }
   });
 

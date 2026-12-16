@@ -1,6 +1,6 @@
 import { OfferedAgentModelsSchema, type DocumentStore, type Metering, type OrgId } from "@agentx/contracts";
 import { createHostedLedger, taskCapOf, type HostedAdmissionSettings, type ProjectTaskCap } from "./hosted-modules.js";
-import { costUsdOf } from "../core/cost/ledger.js";
+import { admittedTaskSpend, costUsdOf } from "../core/cost/ledger.js";
 import { readGuardrailsWithRevision } from "../core/agents/guardrails.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 
@@ -32,8 +32,10 @@ export async function reviewerRoomUsd(input: { store: DocumentStore; metering: M
   try {
     const ledger = createHostedLedger(input);
     const cap = await taskCapOf({ ...input, settings: input.settings }, input.companyId, task.taskId, task.project);
-    const spent = costUsdOf(await ledger.taskCost(input.companyId, task.taskId));
-    return spent === undefined ? 0 : Math.max(0, cap.micros / 1_000_000 - spent);
+    const cost = await ledger.taskCost(input.companyId, task.taskId);
+    const spent = costUsdOf(cost);
+    // ADMISSION-SAFETY: a pending broker estimate (a run whose usage never arrived) is held against the room too, never shown as spent.
+    return spent === undefined ? 0 : Math.max(0, cap.micros / 1_000_000 - spent - admittedTaskSpend(cost).pendingMicros / 1_000_000);
   } catch { return 0; }
 }
 

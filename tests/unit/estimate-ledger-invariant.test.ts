@@ -10,7 +10,7 @@
 // then re-settled 1 to 3 times. After every read of the task's spend, ALL of these hold:
 //   1. billed = real usage where it is known: the task's spend is exactly the sum of what the runs really spent that is known (reported, or the gateway's record), never a run counted twice (a late report over a
 //      gateway figure, a re-settle), and never an estimate;
-//   2. an estimate is never in "spent", and what is pending as an estimate is never more than what was reserved (the task's hold);
+//   2. an estimate is never in "spent", and what is pending as an estimate is never more than the task's limit (the hold's room, or what the task had left once the hold was given back);
 //   3. ONE number: the spend read (Approve, automatic fixing, the owner's round, Admin's per-task cost), the caps' reading of the total, and the page's money record (`readTaskMoney`) all say the same spend;
 //   4. once every run's real figure is known, nothing is pending.
 // And Retry works after an estimate: the run-start check of the next run is allowed (UAT-22: "Retry coding did nothing").
@@ -139,7 +139,8 @@ async function play(seed: number): Promise<void> {
     expect(cap.micros, `${trace} @${moment}: the caps read the same spend`).toBe(spent);
     expect(page.money.spentMicros, `${trace} @${moment}: the page reads the same spend`).toEqual({ state: "available", value: spent });
     expect(page.estimatePendingMicros, `${trace} @${moment}: the page's pending estimate is the total's`).toBe(pending);
-    expect(pending, `${trace} @${moment}: an estimate is never more than what was reserved`).toBeLessThanOrEqual(HOLD);
+    // ADMISSION-SAFETY: the first unknown run pends the hold's room; a later one (the hold given back) pends what the task had left under its limit, so pending never passes the limit.
+    expect(pending, `${trace} @${moment}: an estimate is never more than the task's limit`).toBeLessThanOrEqual(SETTINGS.taskCapMicros);
     expect(pending, `${trace} @${moment}: never negative`).toBeGreaterThanOrEqual(0);
     return pending;
   };
@@ -163,7 +164,7 @@ async function play(seed: number): Promise<void> {
 }
 
 describe("the ledger invariant over generated run lifecycles", () => {
-  it("holds for 300 seeded lifecycles (billed = real usage, never more than reserved as an estimate, never twice, never an estimate as spent, one number everywhere)", async () => {
+  it("holds for 300 seeded lifecycles (billed = real usage, never more than the limit as an estimate, never twice, never an estimate as spent, one number everywhere)", async () => {
     for (let seed = 1; seed <= 300; seed += 1) await play(seed);
   }, 120_000);
 

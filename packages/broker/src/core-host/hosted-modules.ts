@@ -31,7 +31,7 @@ import {
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
-import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, recordPendingEstimate, resolvePendingEstimate, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
+import { admittedTaskSpend, companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, recordPendingEstimate, resolvePendingEstimate, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, type HoldRequest, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import type { NextCallReader } from "./next-call-bound.js";
 import { isReadFailure } from "./gateway-read-retry.js";
@@ -270,10 +270,13 @@ export function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefin
  * The condition a task's total must still meet at commit: room for what is asked above its priced floor AND the part of its spend counted at the unknown-call hold, with nothing unpriced added since it was read
  * (no held calls: no unpriced entry at all, exactly as before). No total yet is under any cap.
  */
-function taskTotalUnderCap(task: Pick<TaskCost, "unpricedEntries" | "heldUnknownMicros">, capMicros: number, asked: number) {
-  const held = task.heldUnknownMicros ?? 0, room = capMicros - held;
+function taskTotalUnderCap(task: Pick<TaskCost, "unpricedEntries" | "heldUnknownMicros" | "estimateMicros">, capMicros: number, asked: number) {
+  // ADMISSION-SAFETY: a pending broker estimate is held against the cap too (`admittedTaskSpend`), and must be what it was when read (an estimate booked meanwhile is decided again).
+  const pending = admittedTaskSpend({ micros: 0, currency: undefined, ...task }).pendingMicros;
+  const held = task.heldUnknownMicros ?? 0, room = capMicros - held - pending;
   const floor = asked === 0 ? when.lt("micros", room) : when.lte("micros", room - asked);
-  return when.or(when.absent(), when.and(floor, held === 0 ? when.eq("unpricedEntries", 0) : when.and(when.eq("heldUnknownMicros", held), when.eq("unpricedEntries", task.unpricedEntries))));
+  const samePending = pending === 0 ? when.or(when.notExists("estimateMicros"), when.eq("estimateMicros", 0)) : when.eq("estimateMicros", pending);
+  return when.or(when.absent(), when.and(floor, samePending, held === 0 ? when.eq("unpricedEntries", 0) : when.and(when.eq("heldUnknownMicros", held), when.eq("unpricedEntries", task.unpricedEntries))));
 }
 
 /**
@@ -335,9 +338,10 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
     if (taskId !== undefined) {
       const task = await ledger.taskCost(companyId, taskId);
       // The task's spend as a cap reads it: its priced floor plus its unpriced calls counted at the unknown-call hold (an estimate). Only an unpriced entry no hold covers makes it unknown.
-      const spent = estimatedTaskSpend(task);
+      // ADMISSION-SAFETY: a pending broker estimate (a run whose usage never arrived) is held against the cap as well, never shown as spent: the refusal's figures say only what was really spent.
+      const spent = admittedTaskSpend(task);
       if (spent.unknown) return { decision: refuse("spend_unknown", SPEND_UNKNOWN), items: [] };
-      if (!fits(spent.micros, taskCap.micros)) return { decision: taskCapRefusal(taskCap.project, { spentMicros: spent.micros, limitMicros: taskCap.micros }), items: [] };
+      if (!fits(spent.micros, taskCap.micros)) return { decision: taskCapRefusal(taskCap.project, shownFigures(spent, taskCap.micros)), items: [] };
       const totalKey = { pk: costPartition(companyId, taskId), sk: "TOTAL" };
       const underCap = taskTotalUnderCap(task, taskCap.micros, asked);
       items.push(ownsHold
@@ -448,13 +452,15 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
   const state = (value: RunSpendState): RunSpendReading => ({ state: value });
   try {
     const task = await deps.ledger.taskCost(companyId, taskId);
-    const spent = estimatedTaskSpend(task);
+    // ADMISSION-SAFETY: the run-start check and the per-run stop hold a pending broker estimate against the limit (`admittedTaskSpend`); every figure shown is the real spend only (`shownFigures`).
+    const spent = admittedTaskSpend(task);
     if (spent.unknown) return state("spend_unknown");
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
     // `nextMicros`: the pre-call check made the stop (the estimate of the next call, before anything more was spent), so the words say "before starting", never "reached".
-    const reached = (nextMicros?: number): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros, ...(nextMicros === undefined || nextMicros <= 0 ? {} : { nextMicros }) } });
-    const within = (): RunSpendReading => ({ state: "within", taskFigures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
+    const shown = shownFigures(spent, taskCap.micros);
+    const reached = (nextMicros?: number): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", ...(shown === undefined ? {} : { figures: { ...shown, ...(nextMicros === undefined || nextMicros <= 0 ? {} : { nextMicros }) } }) });
+    const within = (): RunSpendReading => ({ state: "within", taskFigures: { spentMicros: spent.micros - spent.pendingMicros, limitMicros: taskCap.micros } });
     // The backstop: the booked spend is already at or past the limit.
     if (spent.micros >= taskCap.micros) return reached();
     // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had is unknown spend and fails closed.
@@ -475,6 +481,15 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
   } catch (error) {
     return isReadFailure(error) ? { state: "spend_unknown", readFailed: true } : state("spend_unknown");
   }
+}
+
+/**
+ * ADMISSION-SAFETY: the figures a task-limit stop may SHOW: the real spend and the limit, and only when the real spend alone explains the stop. A stop that a pending broker estimate helped bring carries no figures (it reads
+ * "reached this task's spending limit"; the page shows the estimate apart as "estimate pending"), so an estimate is never shown as spent and a stop never says "spent $0.29" against a $10 limit it calls reached.
+ */
+function shownFigures(spent: { micros: number; pendingMicros: number }, limitMicros: number): SpendFigures | undefined {
+  const real = spent.micros - spent.pendingMicros;
+  return spent.pendingMicros === 0 || real >= limitMicros ? { spentMicros: real, limitMicros } : undefined;
 }
 
 /** The run-start check (the per-run stop's gate): holds nothing, and refuses a model run the stop would stop at once. */
@@ -565,6 +580,13 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
     store: deps.store, now: deps.now, holds: createLedgerHolds(deps.store),
     metering: { async price() { return null; }, async record(entry) { return { cost: entry.usage.provider === UNFLUSHED_ESTIMATE_PROVIDER || entry.usage.provider === UNREPORTED_SETTLE_PROVIDER ? entry.reportedCost ?? null : null, source: "unknown" }; } },
   });
+  /** ADMISSION-SAFETY: what the task has left under its limit now, its real spend and its pending estimates counted (0 when at or past it). A cap or spend that cannot be read throws (the settle is tried again later). */
+  const roomUnderCap = async (taskId: string): Promise<number> => {
+    const cap = (await taskCapOf({ store: deps.store, settings: deps.settings!, projectTaskCap: deps.projectTaskCap }, deps.companyId, taskId)).micros;
+    const spent = admittedTaskSpend(await estimates.taskCost(deps.companyId, taskId));
+    if (spent.unknown) throw new Error("the task's spend is unavailable");
+    return Math.max(0, cap - spent.micros);
+  };
   return {
     ...timing,
     async settleUnreported(mark, how, reservationId) {
@@ -612,7 +634,11 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
       // limit, never on the company's day, drawn from no hold. The hold is then given back. It stays pending until the run's real figures arrive or the run is proven to have had no key (`resolveEstimate`).
       const ours = companyOfReservation(reservationId) === deps.companyId;
       const room = ours ? await openHoldRoom(deps.store, reservationId) : 0;
-      await recordPendingEstimate(deps.store, { companyId: deps.companyId, taskId: mark.taskId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: "hold-estimate", micros: room });
+      // ADMISSION-SAFETY: the hold is given back below, so a LATER unknown run of the task finds no room to estimate. Pending $0 for it would let the task start run after run while each one's spend stays unknown (admission
+      // counts pending estimates, `admittedTaskSpend`). A run with no hold room left is therefore estimated at what the task has left under its limit now (its real spend and the estimates already pending counted): the task
+      // is then held at its limit until a real figure is known, or a person raises the limit. Pending, never spend (owner decision 4). An install with no caps (`settings` undefined) estimates the hold's room only.
+      const micros = room > 0 || deps.settings === undefined ? room : await roomUnderCap(mark.taskId);
+      await recordPendingEstimate(deps.store, { companyId: deps.companyId, taskId: mark.taskId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: "hold-estimate", micros });
       if (ours) await closeHold(deps.store, reservationId, { kind: "release" }, deps.now);
     },
     async resolveEstimate(mark, resolution) {

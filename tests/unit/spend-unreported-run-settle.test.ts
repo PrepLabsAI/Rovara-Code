@@ -225,23 +225,24 @@ describe("case (iii): nothing is knowable, only the hold's room, as a PENDING es
     expect(await w.pending()).toBe(2_000_000);
   });
 
-  it("a task with no hold of its own books a marked $0 (the run still counts as booked, the figure reads)", async () => {
+  it("a task with no hold of its own pends what it has left under its limit (ADMISSION-SAFETY), never spend (the run still counts as booked, the figure reads)", async () => {
     const w = await world({ hold: 0 });
     const id = await w.addRun({ status: "FAILED" });
     expect(await read(w.spend, w.taskId)).toBe(0);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: 0, chargeStatus: "estimated" });
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: SETTINGS.taskCapMicros, chargeStatus: "estimated" });
   });
 
-  it("a SECOND and a third unreported run add nothing pending (the hold's room was the first's): never two estimates of one hold, never topped up to the cap, never spend", async () => {
+  it("ADMISSION-SAFETY: a SECOND unreported run (the hold given back) pends what the task has left under its limit, and a third nothing more: pending reaches the limit, never passes it, and is never spend", async () => {
     const w = await world();
     await w.addRun({ status: "FAILED" });
     expect(await read(w.spend, w.taskId)).toBe(0);
     expect(await w.pending()).toBe(3_000_000);
     await w.addRun({ status: "FAILED" });
     expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(SETTINGS.taskCapMicros);
     await w.addRun({ status: "FAILED" });
     expect(await read(w.spend, w.taskId)).toBe(0);
-    expect(await w.pending()).toBe(3_000_000);
+    expect(await w.pending()).toBe(SETTINGS.taskCapMicros);
   });
 
   it("the estimate alone never reaches a $5 or $6 cap: a hold of $2 under a $5 cap leaves room, where the fixed estimate used to end the task at its limit", async () => {
