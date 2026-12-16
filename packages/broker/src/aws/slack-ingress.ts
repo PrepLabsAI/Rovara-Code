@@ -1,7 +1,7 @@
 import { NOT_LINKED_SENTENCE } from "../core/notifier/words.js";
 import { answeredOrThrow, slackBindingCompany, slackBindingInCompany, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
-import { asHandedOn, handOnSlackMessageOnce, slackMessageClaims, slackMessageTurnDependencies, type SlackMessageClaims } from "./slack-message-claims.js";
+import { asHandedOn, handOnSlackMessageOnce, routeSlackMessageOnce, slackMessageClaims, slackMessageTurnDependencies, type SlackMessageClaims } from "./slack-message-claims.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
@@ -150,6 +150,14 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
   getBinding: (teamId: string, channelId: string) => Promise<SlackBindingRead | undefined>;
   claimEvent: (eventId: string, expiresAtSeconds: number) => Promise<boolean>;
   releaseEvent: (eventId: string) => Promise<void>;
+  /**
+   * B6: the one record per Slack message (team, channel, ts) that makes the app_mention and the plain copy of one message, and Slack's retries of either, one message routed (slack-message-claims.ts), as in the adapter front.
+   * Absent: kept in this process only (a test); the deployed ingress always has the threads table's.
+   */
+  messageClaims?: SlackMessageClaims;
+  /** How long a plain copy that may have an app_mention twin waits for it (default 1.5 s); `sleep` is the wait. For tests. */
+  messageHoldMilliseconds?: number;
+  sleep?: (milliseconds: number) => Promise<void>;
   changePending: (threadSubject: string, delta: 1 | -1) => Promise<number>;
   /** `queuedBehind` is how many earlier requests in the thread this one waits behind (spec 014 FR-026). */
   enqueue: (message: SlackRequestMessage, messageGroupId: string, queuedBehind: number) => Promise<void>;
@@ -409,6 +417,7 @@ export function createSlackIngressHandler(dependencies: SlackIngressDependencies
   const now = dependencies.now ?? Date.now;
   const log: SlackIngressLog = dependencies.log ?? (() => undefined);
   const route = createSlackMentionRouter(dependencies);
+  const turnDependencies = slackMessageTurnDependencies(dependencies, now);
   return async (event: HttpApiV2Event, ack?: SlackEventAck): Promise<HttpResponse> => {
     const rawBody = event.body === undefined
       ? ""
@@ -438,7 +447,9 @@ export function createSlackIngressHandler(dependencies: SlackIngressDependencies
     if ("reason" in mention) return refusedMention(dependencies, mention, log);
     const held = await unnamedSpeakerHold(dependencies, mention, log);
     if (held !== undefined) return held;
-    return route(mention);
+    // B6: one Slack message is routed once, by its identity (team, channel, ts), as in the adapter front: the app_mention and the plain copy, and Slack's retries, share it. The router reads a plain copy that names
+    // the bot as the mention it is (`asHandedOn`), so both copies meet the same checks and either one routed is answered as the mention.
+    return routeSlackMessageOnce(turnDependencies, mention, route, (answer) => respond(answer.statusCode, answer.body), log, headers["x-slack-retry-num"]);
   };
 }
 
@@ -650,9 +661,8 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
       }
       const taskThread = shared?.workflowThread === true && !shared.closed && dependencies.recordThreadNote !== undefined;
       if (!taskThread) {
-        // Only a person's own plain reply in a thread, never an app's post, and never the plain copy of an @mention (its app_mention copy is the one handled).
-        const mentionCopy = mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`);
-        if (!mention.isThreadReply || mention.appPosted || mentionCopy || dependencies.threadContinuation === undefined) return ignore(log, "not_task_thread");
+        // Only a person's own plain reply in a thread, never an app's post. (A plain copy of an @mention never comes here: the ingress routes it as the mention it is, B6 `routeSlackMessageOnce`.)
+        if (!mention.isThreadReply || mention.appPosted || dependencies.threadContinuation === undefined) return ignore(log, "not_task_thread");
         let addressed: { assistant: boolean } | undefined;
         try {
           addressed = await dependencies.threadContinuation(thread, mention.userId, Math.floor(now() / 1_000));
@@ -961,20 +971,12 @@ async function workflowThreadReply(
       await tellStopOutcome(dependencies, log, mention, outcome, pageUrl);
       return respond(200, { ok: true });
     }
-    // Slack also delivers an @AgentX stop as a plain message; its app_mention copy is the one that stops.
-    if (isPlainMentionCopy(mention)) {
-      return ignore(log, "stop_mention_copy", { eventId });
-    }
   }
   if (replyText.length === 0) return ignore(log, "empty_thread_reply", { eventId });
   // Smart intake: "thanks", "great", "ok" in a task's thread is small talk, unless the task is waiting on this person (a
   // plan to approve, a question, a blocked step), when a short reply is their answer. The broker decides which, from the
   // task; small talk gets the fixed reply, with no model call, and is never saved as a task note.
   const smallTalk = smallTalkOf(replyText, { acknowledgements: true });
-  // Slack also delivers an @AgentX reply as a plain message; its app_mention copy is the one handled.
-  if (smallTalk !== undefined && isPlainMentionCopy(mention)) {
-    return ignore(log, "small_talk_mention_copy", { eventId });
-  }
   if (dependencies.recordThreadNote === undefined) {
     // Never an ordinary coding request: the task moves on only through its owner's buttons.
     log("workflow_thread.reply_not_run", { eventId });
@@ -982,8 +984,6 @@ async function workflowThreadReply(
   }
   // SLACK-UX-1207: `start`, `quick`, `full` or `answer` in a task's own thread is a word of a card whose choice is already taken. It is never input for the task and starts nothing: the person it runs for is told once.
   const choiceWord = parseWorkflowChoiceReply(replyText) !== undefined;
-  // Slack also delivers an @AgentX reply as a plain message; its app_mention copy is the one handled.
-  if (choiceWord && isPlainMentionCopy(mention)) return ignore(log, "choice_word_mention_copy", { eventId });
   let outcome: ThreadNoteOutcome;
   let answer: ThreadNoteAnswer;
   try {
@@ -1002,15 +1002,14 @@ async function workflowThreadReply(
     else await ephemeral(dependencies, log, thread, mention.userId, smallTalkReply(smallTalk, "task"));
     return respond(200, { ok: true });
   }
-  // A plain reply while the task waits for answers is not an answer: told once per thread how to answer (the mention's own plain copy is the mention's, never a hint).
+  // A plain reply while the task waits for answers is not an answer: told once per thread how to answer (a plain copy of a mention is routed as the mention, B6, so it is never hinted).
   const hinted = await coreHint(dependencies, log, mention, taskId, answer);
   if (hinted !== undefined) return hinted;
   // Never the reply's text.
   log("thread_note.recorded", { eventId, taskId, outcome, kind: mention.kind });
   // BETA FIX 1: "approve" or "reject" typed in a plan's thread decides nothing in a chat (the core saved nothing): the person is told, privately, where the decision is made. Slack delivers an @mention twice (a plain copy and the
-  // mention): the mention's copy is the one that says it.
-  // Only a mention asked AgentX something, so only a mention is answered, and only its sender sees it. A
-  // duplicate here is the plain-message copy of this same mention, saved first.
+  // mention): they are one message, routed once (B6 `routeSlackMessageOnce`).
+  // Only a mention asked AgentX something, so only a mention is answered, and only its sender sees it.
   if (mention.kind === "mention") {
     // L4-U5d: a task the core owns says its own fixed words, privately, and is never sent on as a question: the question reader answers from the old task records, which a core task does not have.
     if (answer.core === true) {
@@ -1027,18 +1026,16 @@ async function workflowThreadReply(
 
 /**
  * The core's notices that are said and nothing more is done with the reply: a plain reply while the task waits for answers (told once per thread how to answer); BETA FIX 1: a typed "approve" or "reject", which decides nothing in a chat (with
- * a plan waiting, or with none); and answers that were taken. Each is said in the thread by the mention's own copy, never by the plain copy Slack also sends of a mention. Undefined for any other answer.
+ * a plan waiting, or with none); and answers that were taken. Each is said in the thread once: the two copies Slack sends of a mention are one message, routed once (B6). Undefined for any other answer.
  */
 async function coreHint(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string, answer: ThreadNoteAnswer): Promise<HttpResponse | undefined> {
   if (answer.core !== true) return undefined;
   if (answer.notice === "mention_to_answer") return await answerHint(dependencies, log, mention, taskId);
   if (!SAID_IN_THREAD.has(answer.notice) || answer.notice === undefined) return undefined;
   // Said IN the thread, where the owner who typed the word and everyone reading it can see it (a private note was invisible to the person's own check, and a typed word that gets no visible answer reads as ignored). The broker answers
-  // these only to the person the task runs for, so they are never said to a stranger; the mention's plain copy stays quiet (one answer). Answers that were taken are said only once (a repeat is `duplicate`, never here).
-  if (!isPlainMentionCopy(mention)) {
-    log(`thread_note.${answer.notice}`, { eventId: mention.eventId, taskId });
-    await post(dependencies, log, mention.thread, threadInputWordsOf(answer.notice, answer.link), `${answer.notice}.reply_failed`);
-  }
+  // these only to the person the task runs for, so they are never said to a stranger; the two copies of a mention are routed once (one answer). Answers that were taken are said only once (a repeat is `duplicate`, never here).
+  log(`thread_note.${answer.notice}`, { eventId: mention.eventId, taskId });
+  await post(dependencies, log, mention.thread, threadInputWordsOf(answer.notice, answer.link), `${answer.notice}.reply_failed`);
   return respond(200, { ok: true });
 }
 
@@ -1046,11 +1043,6 @@ async function coreHint(dependencies: SlackRouterDependencies, log: SlackIngress
 async function tellCoreAnswer(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: ThreadNoteOutcome, answer: ThreadNoteAnswer): Promise<void> {
   if (answer.notice === "status_answer" && answer.words !== undefined) await ephemeral(dependencies, log, mention.thread, mention.userId, answer.words);
   else if (outcome !== "duplicate") await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
-}
-
-/** Slack also delivers an @AgentX reply as a plain message: this is that plain copy (its app_mention copy is the one handled). */
-function isPlainMentionCopy(mention: SlackMention): boolean {
-  return mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`);
 }
 
 /** SLACK-UX-1207: the reply was a card word and the broker said the core task already started (an answer it gives only to the person the task runs for). */
@@ -1071,7 +1063,7 @@ function threadNoteInput(mention: SlackMention, taskId: string, text: string, sm
  */
 async function answerHint(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string): Promise<HttpResponse> {
   const { thread, eventId } = mention;
-  if (mention.kind !== "message" || isPlainMentionCopy(mention)) return ignore(log, "answer_hint_not_for_this_copy", { eventId });
+  if (mention.kind !== "message") return ignore(log, "answer_hint_not_for_this_copy", { eventId });
   let notify = false;
   try {
     notify = dependencies.sharedTask?.claimAnswerHint === undefined ? false : await dependencies.sharedTask.claimAnswerHint(slackThreadSubject(thread), taskId, Math.floor((dependencies.now ?? Date.now)() / 1_000));
@@ -1149,11 +1141,10 @@ async function threadsOff(dependencies: SlackRouterDependencies, log: SlackIngre
 /**
  * Gap 3: whether a plain message (no mention) is its sender's Quick or Full answer in a thread waiting for their
  * choice. Checked before the event is claimed, so no other channel message is claimed or stored. The plain copy of an
- * @AgentX answer is not: its app_mention copy answers.
+ * @AgentX answer never comes here: it is routed as the mention it is (B6 `routeSlackMessageOnce`).
  */
 async function isChoiceAnswer(dependencies: SlackRouterDependencies, mention: SlackMention): Promise<boolean> {
   if (dependencies.pendingWorkflowChoice === undefined || dependencies.chooseWorkflowPath === undefined) return false;
-  if (mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`)) return false;
   if (choiceReply(dependencies, slackRequestText(mention.text, mention.botUserId)) === undefined) return false;
   const reply = choiceReply(dependencies, slackRequestText(mention.text, mention.botUserId))!;
   const pending = await dependencies.pendingWorkflowChoice(mention.thread);
@@ -1949,7 +1940,8 @@ export function brokerChannelShared(lambda?: Pick<LambdaClient, "send">): { chan
 
 export function createAwsSlackIngressHandler(company: SlackCompanyDependencies = {}) {
   const secrets = cachedSlackSecrets(process.env);
-  return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved), ...brokerChannelShared() });
+  const messageClaims = slackMessageClaims(DynamoDBDocumentClient.from(new DynamoDBClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })), requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
+  return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved), ...brokerChannelShared(), messageClaims });
 }
 
 /** Slack's interactivity request URL path (spec 014): button presses, and 14d's Details view. */

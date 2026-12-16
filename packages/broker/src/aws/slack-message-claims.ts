@@ -34,8 +34,11 @@ export interface SlackMessageClaims {
 export const SLACK_MESSAGE_CLAIM_SECONDS = 6 * 60 * 60;
 /** How long a plain copy waits for its app_mention twin. Slack sends the two within a moment of each other. */
 export const SLACK_MESSAGE_HOLD_MILLISECONDS = 1_500;
-/** A plain copy's wait that is older than this was cut off (its run died): the next copy of the message may take it. */
-const STALE_HOLD_SECONDS = 60;
+/**
+ * A plain copy's wait that is older than this was cut off (its run died): the next copy of the message may take it. Above the Slack Lambda's 10 s timeout (infra/lib/control-plane.ts SlackIngress), so a wait
+ * that is still running is never taken, and below Lambda's first retry of a failed asynchronous invoke (about a minute), so that retry of a dead wait finds the message free.
+ */
+export const STALE_HOLD_SECONDS = 30;
 
 const isConditionFailure = (error: unknown): boolean => error instanceof Error && error.name === "ConditionalCheckFailedException";
 
@@ -181,6 +184,26 @@ export async function takeSlackMessageOnce(dependencies: SlackMessageTurnDepende
   }
 }
 
+type SlackAnswer = { statusCode: number; body: unknown };
+
+/** This copy's turn, or the answer to give Slack when it has none: a duplicate (200), or a claim that could not be made (500, nothing taken, so the retry is handled as new). */
+async function turnOrAnswer(
+  dependencies: SlackMessageTurnDependencies, mention: SlackMention, log: (event: string, fields: Record<string, string>) => void, retryNum?: string,
+): Promise<{ turn: SlackMessageTurn & { take: true } } | { answer: SlackAnswer }> {
+  let turn: SlackMessageTurn;
+  try {
+    turn = await takeSlackMessageOnce(dependencies, mention);
+  } catch (error) {
+    log("adapter.message_claim_failed", { eventId: mention.eventId, errorName: error instanceof Error ? error.name : "Error" });
+    return { answer: { statusCode: 500, body: { error: "message could not be claimed" } } };
+  }
+  if (!turn.take) {
+    log("event.ignored", { reason: "duplicate_message", eventId: mention.eventId, copy: turn.copy, ...(retryNum === undefined ? {} : { retryNum }) });
+    return { answer: { statusCode: 200, body: { ok: true } } };
+  }
+  return { turn };
+}
+
 /**
  * Hands the message on if this copy is the one to hand on. Returns the answer to give Slack when the message was not handed on here (a duplicate: 200; a claim or hand-off that failed: 500, with the message freed so Slack's
  * retry is handled as new), or undefined when it was handed on and the caller answers. `retryNum` is Slack's X-Slack-Retry-Num, for the log only.
@@ -188,26 +211,41 @@ export async function takeSlackMessageOnce(dependencies: SlackMessageTurnDepende
 export async function handOnSlackMessageOnce(
   dependencies: SlackMessageTurnDependencies, mention: SlackMention, handOff: () => Promise<void>,
   log: (event: string, fields: Record<string, string>) => void, retryNum?: string,
-): Promise<{ statusCode: number; body: unknown } | undefined> {
-  let turn: SlackMessageTurn;
-  try {
-    turn = await takeSlackMessageOnce(dependencies, mention);
-  } catch (error) {
-    log("adapter.message_claim_failed", { eventId: mention.eventId, errorName: error instanceof Error ? error.name : "Error" });
-    return { statusCode: 500, body: { error: "message could not be claimed" } };
-  }
-  if (!turn.take) {
-    log("event.ignored", { reason: "duplicate_message", eventId: mention.eventId, copy: turn.copy, ...(retryNum === undefined ? {} : { retryNum }) });
-    return { statusCode: 200, body: { ok: true } };
-  }
+): Promise<SlackAnswer | undefined> {
+  const taken = await turnOrAnswer(dependencies, mention, log, retryNum);
+  if ("answer" in taken) return taken.answer;
   try {
     await handOff();
   } catch (error) {
-    await dependencies.claims.release(turn.key, turn.copy).catch(() => undefined);
+    await dependencies.claims.release(taken.turn.key, taken.turn.copy).catch(() => undefined);
     log("adapter.hand_off_failed", { eventId: mention.eventId, errorName: error instanceof Error ? error.name : "Error" });
     return { statusCode: 500, body: { error: "request could not be handed on" } };
   }
   return undefined;
+}
+
+/**
+ * The ingress's own router (SlackViaChannel off): routes a message that names the bot (an app_mention, or a plain copy that may be its twin) if this copy is the one to route, with the same claim as the adapter front. The router reads it as `asHandedOn` makes it, so both copies of a
+ * message are the same mention to every check the router makes. An answer of 5xx (the router's "Slack, try again"), or a throw, frees the message, so the retry is routed as new.
+ */
+export async function routeSlackMessageOnce<Answer extends { statusCode: number }>(
+  dependencies: SlackMessageTurnDependencies, mention: SlackMention, route: (mention: SlackMention) => Promise<Answer>, answerOf: (answer: SlackAnswer) => Answer,
+  log: (event: string, fields: Record<string, string>) => void, retryNum?: string,
+): Promise<Answer> {
+  // A plain reply that does not name the bot has no twin: it is routed as before, and a retry of it is the router's own claim by event id (`claimEvent`), so no record is written for every thread reply.
+  if (mention.kind === "message" && !mayHaveMentionTwin(mention)) return route(mention);
+  const taken = await turnOrAnswer(dependencies, mention, log, retryNum);
+  if ("answer" in taken) return answerOf(taken.answer);
+  const free = () => dependencies.claims.release(taken.turn.key, taken.turn.copy).catch(() => undefined);
+  let answer: Answer;
+  try {
+    answer = await route(asHandedOn(mention));
+  } catch (error) {
+    await free();
+    throw error;
+  }
+  if (answer.statusCode >= 500) await free();
+  return answer;
 }
 
 const sleepFor = (milliseconds: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, milliseconds); });

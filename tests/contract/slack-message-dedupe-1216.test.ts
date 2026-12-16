@@ -1,10 +1,10 @@
-// B6 (Slack duplicate events): the adapter front hands on one Slack message once, by its identity (team, channel, ts), not by what its text says.
-// Slack sends a thread reply that mentions the bot as an app_mention AND as a plain message (two event ids), in either order, and retries either.
+// B6 (Slack duplicate events): one Slack message is handled once, by its identity (team, channel, ts), not by what its text says, on both paths: the adapter front (SlackViaChannel on) hands it on once, and the
+// ingress's own router (SlackViaChannel off, the default) routes it once. Slack sends a thread reply that mentions the bot as an app_mention AND as a plain message (two event ids), in either order, and retries either.
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { InboundMessage } from "../../packages/contracts/src/index.js";
-import { createSlackAdapterFront } from "../../packages/broker/src/aws/slack-ingress.js";
-import { inMemorySlackMessageClaims, slackMessageClaims, type SlackMessageClaims } from "../../packages/broker/src/aws/slack-message-claims.js";
+import { createSlackAdapterFront, createSlackIngressHandler } from "../../packages/broker/src/aws/slack-ingress.js";
+import { inMemorySlackMessageClaims, slackMessageClaims, STALE_HOLD_SECONDS, type SlackMessageClaims } from "../../packages/broker/src/aws/slack-message-claims.js";
 import { slackCompanyFake, TEST_COMPANY } from "../support/slack-company-fake.js";
 
 const NOW = Date.parse("2026-12-16T10:00:00.000Z");
@@ -28,33 +28,66 @@ function slackEvent(event: Record<string, unknown>, options: { eventId?: string;
 const reply = (type: "message" | "app_mention", fields: Record<string, unknown> = {}) =>
   ({ type, channel: CHANNEL, user: PERSON, text: `<@${BOT}> 1. a`, ts: "1695500000.000011", thread_ts: THREAD, ...fields });
 
-function front(options: { claims?: SlackMessageClaims; handOff?: (message: InboundMessage) => Promise<void> } = {}) {
-  const handedOff: InboundMessage[] = [];
+type Path = "adapter front" | "router";
+interface WorldOptions { claims?: SlackMessageClaims; failHandOffs?: number; clock?: { now: number } }
+
+/**
+ * One of the two paths, with what it handled written the same way: `ts:mention|plain:text`. The front: what it handed on (a plain copy is `addressed: false`). The router: the task-thread notes it saved for the task
+ * (THREAD is a Rovara task's thread), with the note's mention flag. `failHandOffs`: that many hand-offs (front) or note saves (router) fail first.
+ */
+function world(path: Path, options: WorldOptions = {}) {
+  const handled: string[] = [];
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const waits: Array<() => void> = [];
   let sleeps = 0;
-  const handler = createSlackAdapterFront({
+  let failures = options.failHandOffs ?? 0;
+  // Each world has its own claims unless it is given some (a second Lambda run of the same table).
+  const claims = options.claims ?? inMemorySlackMessageClaims();
+  const shared = {
     ...slackCompanyFake({ teams: [TEAM] }),
-    secrets: async () => ({ signingSecret: SIGNING }),
-    getBinding: async (_team, channelId) => binding(channelId),
-    isRovaraThread: async (where) => where.threadTs === THREAD,
-    ...(options.claims === undefined ? {} : { messageClaims: options.claims }),
+    getBinding: async (_team: string, channelId: string) => binding(channelId),
+    messageClaims: claims,
     // A plain copy's wait ends when the test says so, so the order of arrival is the test's.
     sleep: () => { sleeps += 1; return new Promise<void>((resolve) => { waits.push(resolve); }); },
-    handOff: options.handOff ?? (async (message) => { handedOff.push(message); }),
-    now: () => NOW,
-    log: (event, fields) => { logs.push({ event, fields: fields ?? {} }); },
-  });
+    now: () => options.clock?.now ?? NOW,
+    log: (event: string, fields?: Record<string, unknown>) => { logs.push({ event, fields: fields ?? {} }); },
+  };
+  const fail = () => { if (failures > 0) { failures -= 1; throw new Error("lambda throttled"); } };
+  let handler: (event: ReturnType<typeof slackEvent>) => Promise<{ statusCode: number }>;
+  if (path === "adapter front") {
+    handler = createSlackAdapterFront({
+      ...shared,
+      secrets: async () => ({ signingSecret: SIGNING }),
+      isRovaraThread: async (where) => where.threadTs === THREAD,
+      handOff: async (message: InboundMessage) => { fail(); handled.push(`${message.messageId}:${message.addressed === false ? "plain" : "mention"}:${message.text}`); },
+    });
+  } else {
+    const claimed = new Set<string>();
+    handler = createSlackIngressHandler({
+      ...shared,
+      secrets: async () => ({ signingSecret: SIGNING, botToken: "xoxb-test" }),
+      claimEvent: async (eventId) => { if (claimed.has(eventId)) return false; claimed.add(eventId); return true; },
+      releaseEvent: async (eventId) => { claimed.delete(eventId); },
+      changePending: async () => 1,
+      enqueue: async () => { throw new Error("a task-thread reply is never queued"); },
+      postMessage: async () => undefined,
+      sharedTask: {
+        lookup: async (where) => (where.threadTs === THREAD ? { mode: "continue", closed: false, taskId: "task_b6", workflowThread: true } : undefined),
+        claimNotice: async () => false,
+      },
+      recordThreadNote: async (input) => { fail(); handled.push(`${input.messageTs}:${input.mention === true ? "mention" : "plain"}:${input.text}`); return { outcome: "captured", core: true }; },
+    });
+  }
   const endWaits = () => { for (const wake of waits.splice(0)) wake(); };
-  return { handler, handedOff, logs, endWaits, sleeps: () => sleeps };
+  return { handler, handled, logs, endWaits, sleeps: () => sleeps, claims };
 }
-type Front = ReturnType<typeof front>;
+type Front = ReturnType<typeof world>;
 const waitingPlain = async (world: Front) => { while (world.sleeps() === 0) await new Promise((resolve) => { setTimeout(resolve, 0); }); };
-const summary = (handedOff: InboundMessage[]) => handedOff.map((message) => `${message.messageId}:${message.addressed === false ? "plain" : "mention"}:${message.text}`);
 
-describe("one Slack message is handed on once, by its identity", () => {
+describe.each<Path>(["adapter front", "router"])("one Slack message is handled once, by its identity: %s", (path) => {
   const ts = "1695500000.000011";
   const both = `${ts}:mention:1. a`;
+  const worldOf = (options: WorldOptions = {}) => world(path, options);
 
   const table: Array<{ name: string; run: (world: Front) => Promise<void>; expected: string[] }> = [
     { name: "app_mention first, then its plain copy", expected: [both], run: async (world) => {
@@ -124,25 +157,34 @@ describe("one Slack message is handed on once, by its identity", () => {
 
   for (const row of table) {
     it(row.name, async () => {
-      const world = front();
+      const world = worldOf();
       await row.run(world);
-      expect(summary(world.handedOff)).toEqual(row.expected);
+      expect(world.handled).toEqual(row.expected);
     });
   }
 
-  it("a plain copy whose run died during its wait is taken over after 60 s, so Lambda's retry of it is not lost", async () => {
-    const claims = inMemorySlackMessageClaims();
-    const key = { teamId: TEAM, channelId: CHANNEL, messageTs: ts };
-    expect(await claims.claim(key, "plain", true, 1_000)).toBe("held");
-    // The run died in its wait: nothing settles. Its retry within the minute is a duplicate (the wait may still be running), after it the message is taken.
-    expect(await claims.claim(key, "plain", true, 1_030)).toBe("duplicate");
-    expect(await claims.claim(key, "plain", true, 1_060)).toBe("held");
-    expect(await claims.settle(key)).toBe(true);
-    expect(await claims.claim(key, "mention", false, 1_200)).toBe("duplicate");
+  it("a plain copy whose run died during its wait is taken over after 30 s, so Lambda's retry of it is handled, once", async () => {
+    const clock = { now: NOW };
+    const dead = worldOf({ clock });
+    // The run dies in its wait: its sleep never ends, nothing settles.
+    void dead.handler(slackEvent(reply("message"), { eventId: "EvDead" }));
+    await waitingPlain(dead);
+    const retry = world(path, { clock, claims: dead.claims });
+    // Lambda's retry inside 30 s is a duplicate (the wait may still be running) ...
+    clock.now = NOW + 29_000;
+    expect((await retry.handler(slackEvent(reply("message"), { eventId: "EvDead" }))).statusCode).toBe(200);
+    expect(retry.sleeps()).toBe(0);
+    // ... and from 30 s it takes the message over.
+    clock.now = NOW + 30_000;
+    const taken = retry.handler(slackEvent(reply("message"), { eventId: "EvDead" }));
+    await waitingPlain(retry);
+    retry.endWaits();
+    expect((await taken).statusCode).toBe(200);
+    expect([...dead.handled, ...retry.handled]).toEqual([both]);
   });
 
   it("logs a repeated copy as a duplicate with the retry number, never its text", async () => {
-    const world = front();
+    const world = worldOf();
     await world.handler(slackEvent(reply("app_mention"), { eventId: "EvLog" }));
     await world.handler(slackEvent(reply("app_mention"), { eventId: "EvLog", retryNum: "1" }));
     const duplicate = world.logs.find((entry) => entry.fields.reason === "duplicate_message");
@@ -150,35 +192,69 @@ describe("one Slack message is handed on once, by its identity", () => {
     expect(JSON.stringify(world.logs)).not.toContain("1. a");
   });
 
-  it("applies the speaker and thread refusals first: a refused copy claims nothing", async () => {
+  it("applies the speaker refusal first: a refused copy claims nothing", async () => {
     const calls: string[] = [];
     const base = inMemorySlackMessageClaims();
     const claims: SlackMessageClaims = { claim: (...args) => { calls.push("claim"); return base.claim(...args); }, settle: (key) => base.settle(key), release: (...args) => base.release(...args) };
-    const world = front({ claims });
-    // Another workspace's speaker; a plain reply in a thread Rovara never posted in.
+    const world = worldOf({ claims });
+    // Another workspace's speaker, as either copy.
     await world.handler(slackEvent(reply("app_mention", { user_team: "T0OTHER0001" })));
-    await world.handler(slackEvent(reply("message", { thread_ts: "1695500000.000777", ts: "1695500000.000778" })));
+    await world.handler(slackEvent(reply("message", { user_team: "T0OTHER0001" })));
     expect(calls).toEqual([]);
-    expect(world.handedOff).toEqual([]);
-    expect(world.logs.map((entry) => entry.fields.reason)).toContain("not_rovara_thread");
+    expect(world.handled).toEqual([]);
+    expect(world.logs.map((entry) => entry.fields.reason)).toContain("external_organization_user");
   });
 
-  it("frees the message when the hand-off fails, so Slack's retry is handled as new", async () => {
-    let fail = true;
-    const handedOff: InboundMessage[] = [];
-    const world = front({ handOff: async (message) => { if (fail) throw new Error("lambda throttled"); handedOff.push(message); } });
+  it("frees the message when the hand-off fails, so the retry is handled as new", async () => {
+    const world = worldOf({ failHandOffs: 1 });
     expect((await world.handler(slackEvent(reply("app_mention"), { eventId: "EvFail" }))).statusCode).toBe(500);
-    fail = false;
     expect((await world.handler(slackEvent(reply("app_mention"), { eventId: "EvFail", retryNum: "1" }))).statusCode).toBe(200);
-    expect(handedOff).toHaveLength(1);
+    expect(world.handled).toEqual([both]);
   });
 
-  it("answers 500 and hands nothing on when the claim cannot be made", async () => {
+  it("answers 500 and handles nothing when the claim cannot be made", async () => {
     const claims: SlackMessageClaims = { claim: async () => { throw Object.assign(new Error("throttled"), { name: "ProvisionedThroughputExceededException" }); }, settle: async () => true, release: async () => undefined };
-    const world = front({ claims });
+    const world = worldOf({ claims });
     expect((await world.handler(slackEvent(reply("app_mention")))).statusCode).toBe(500);
-    expect(world.handedOff).toEqual([]);
+    expect(world.handled).toEqual([]);
     expect(world.logs.map((entry) => entry.event)).toContain("adapter.message_claim_failed");
+  });
+});
+
+describe("the adapter front's thread refusal", () => {
+  it("comes first: a plain reply in a thread Rovara never posted in claims nothing", async () => {
+    const calls: string[] = [];
+    const base = inMemorySlackMessageClaims();
+    const claims: SlackMessageClaims = { claim: (...args) => { calls.push("claim"); return base.claim(...args); }, settle: (key) => base.settle(key), release: (...args) => base.release(...args) };
+    const front = world("adapter front", { claims });
+    await front.handler(slackEvent(reply("message", { thread_ts: "1695500000.000777", ts: "1695500000.000778" })));
+    expect(calls).toEqual([]);
+    expect(front.logs.map((entry) => entry.fields.reason)).toContain("not_rovara_thread");
+  });
+});
+
+describe("the router's text checks are gone", () => {
+  it("a plain copy that names the bot in a thread that is not a task's is routed as the mention it is (it was dropped by its text, and lost when it came alone)", async () => {
+    const queued: string[] = [];
+    const logs: string[] = [];
+    const claimed = new Set<string>();
+    const handler = createSlackIngressHandler({
+      ...slackCompanyFake({ teams: [TEAM] }),
+      secrets: async () => ({ signingSecret: SIGNING, botToken: "xoxb-test" }),
+      getBinding: async (_team, channelId) => binding(channelId),
+      claimEvent: async (eventId) => { if (claimed.has(eventId)) return false; claimed.add(eventId); return true; },
+      releaseEvent: async (eventId) => { claimed.delete(eventId); },
+      changePending: async () => 1,
+      enqueue: async (message) => { queued.push(JSON.stringify(message)); },
+      postMessage: async () => undefined,
+      sleep: async () => undefined,
+      now: () => NOW,
+      log: (event, fields) => { logs.push(`${event}:${JSON.stringify(fields ?? {})}`); },
+    });
+    expect((await handler(slackEvent(reply("message", { thread_ts: "1695500000.000777", ts: "1695500000.000778", text: `<@${BOT}> fix the login page` }), { eventId: "Ev0B6PLAIN0001" }))).statusCode).toBe(200);
+    expect((await handler(slackEvent(reply("app_mention", { thread_ts: "1695500000.000777", ts: "1695500000.000778", text: `<@${BOT}> fix the login page` }), { eventId: "Ev0B6MENTION01" }))).statusCode).toBe(200);
+    expect(queued, logs.join("\n")).toHaveLength(1);
+    expect(queued[0]).toContain("fix the login page");
   });
 });
 
@@ -225,6 +301,18 @@ describe("the record in the threads table", () => {
     const freed = table(new Set(["DeleteCommand"]));
     await expect(freed.claims.release(key, "plain")).resolves.toBeUndefined();
     expect(freed.sent[0]?.input.ConditionExpression).toContain(":holding");
+  });
+
+  it("lets a wait older than 30 s be taken over (above the Slack Lambda's 10 s timeout), and nothing younger", async () => {
+    const { claims, sent } = table();
+    await claims.claim(key, "plain", true, 1_000);
+    expect(sent[0]?.input.ConditionExpression).toContain("heldAt <= :stale");
+    expect(sent[0]?.input.ExpressionAttributeValues).toMatchObject({ ":stale": 970 });
+    expect(STALE_HOLD_SECONDS).toBe(30);
+    const memory = inMemorySlackMessageClaims();
+    expect(await memory.claim(key, "plain", true, 1_000)).toBe("held");
+    expect(await memory.claim(key, "plain", true, 1_029)).toBe("duplicate");
+    expect(await memory.claim(key, "mention", false, 1_030)).toBe("won");
   });
 
   it("throws a store failure that is not a lost race", async () => {
