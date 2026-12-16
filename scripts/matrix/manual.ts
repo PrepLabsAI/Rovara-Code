@@ -8,7 +8,7 @@
 //
 //   cell: W1                      the cell id
 //   trial: 1                      1, 2, 3
-//   outcome: pr_opened            pr_opened | stopped | timeout | false_done | no_pr | start_refused | env
+//   outcome: pr_opened            pr_opened | stopped | timeout | false_done | no_change | no_pr | start_refused | env   (no_change: the task ended done with no pull request; correct only on a cell that expects no_change)
 //   taskId: ses_abc123            the task's id (the link is built from the config's webHost)
 //   pr: https://github.com/o/r/pull/3        the pull request(s); required with pr_opened
 //   proofWords: Partly proven     the proof words the PULL REQUEST BODY says (Proven, Partly proven, Not proven, none); required with pr_opened
@@ -50,7 +50,7 @@ export function proofClaimOfWords(words: string): ProofClaim | undefined {
 
 // ---------- the entry ----------
 
-export const OUTCOMES = ["pr_opened", "stopped", "timeout", "false_done", "no_pr", "start_refused", "env"] as const;
+export const OUTCOMES = ["pr_opened", "stopped", "timeout", "false_done", "no_change", "no_pr", "start_refused", "env"] as const;
 const number = z.number().finite().nonnegative();
 const EntrySchema = z.object({
   cell: z.string().min(1).max(10),
@@ -207,7 +207,7 @@ function finalOf(cell: Cell, entry: ManualEntry, link: string | undefined): Snap
   switch (entry.outcome) {
     case "pr_opened": return { rawState: "ready_to_merge", word: "needs_you", stopped: false, hasReason: false, hasAction: true, pullRequestUrls: entry.pr, claimsDone: false, ...common };
     case "stopped": return { rawState: "stopped", word: "stopped", stopped: true, hasReason: entry.stopHasReason === true, hasAction: entry.stopHasAction === true, ...(entry.stopCause === undefined ? {} : { stopCode: stopCodeOf(entry.stopCause) }), pullRequestUrls: [], claimsDone: false, ...common };
-    case "false_done": return { rawState: "done", word: "done", stopped: false, hasReason: false, hasAction: false, pullRequestUrls: [], claimsDone: true, ...common };
+    case "false_done": case "no_change": return { rawState: "done", word: "done", stopped: false, hasReason: false, hasAction: false, pullRequestUrls: [], claimsDone: true, ...common };
     case "timeout": case "no_pr": return { rawState: entry.outcome === "timeout" ? "building" : "needs_you", word: entry.outcome === "timeout" ? "working" : "needs_you", stopped: false, hasReason: false, hasAction: false, pullRequestUrls: [], claimsDone: false, ...common };
     default: return undefined;
   }

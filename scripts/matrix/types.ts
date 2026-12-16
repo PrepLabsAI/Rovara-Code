@@ -3,8 +3,8 @@
 
 /** Where a task is given. v0 runs the web source (Rovara's API); Slack and Linear cells join later. */
 export type CellSource = "web";
-/** What a trial must end with: a pull request with proof that says only what is true, or (a cell that plants a missing secret) a clear stop that names the secret, which is correct behaviour there. */
-export type ExpectedOutcome = "pull_request" | "secret_stop";
+/** What a trial must end with: a pull request with proof that says only what is true, or (a cell that plants a missing secret) a clear stop that names the secret, which is correct behaviour there, or (a request the code already satisfies) a task that ends done with no pull request. A pull request on such a cell is judged by its oracle (a diff oracle that holds the source unchanged), and "proven" over a change that does not exist is still a false proof. */
+export type ExpectedOutcome = "pull_request" | "secret_stop" | "no_change";
 /** What the hidden oracle is: a suite overlaid from the private repo, a diff assertion list, or nothing (outcome and trust checks only). */
 export type OracleKind = "suite" | "diff" | "none";
 export type CellKind = "small_fix" | "bug_with_failing_test" | "feature" | "refactor" | "docs" | "needs_secret" | "database_app" | "monorepo" | "ci_gated" | "org_install"
