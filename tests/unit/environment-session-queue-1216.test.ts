@@ -17,18 +17,21 @@ const BASE = "/v1/dev/projects/payments/environment/session";
 const HEADS: Record<string, string> = { demo: "a".repeat(40) };
 type Access = "manage" | "view" | "none";
 
-async function world(limits: { member: number; organization: number } = { member: 1, organization: 5 }, access: { now: Access } = { now: "manage" }) {
+async function world(limits: { member: number; organization: number } = { member: 1, organization: 5 }, access: { now: Access | "unreadable" } = { now: "manage" }) {
   const h = createHarness({ limits, audit: "recording" });
   await h.registerProject({ ...definition, repositories: [definition.repositories[0]!] });
   h.deps.startExtras = createSessionStartExtras(COMPANY);
-  const standing = async () => (access.now === "manage" ? { access: "manage" as const, basis: "project-admin" as const } : { access: access.now });
+  const standing = async () => {
+    if (access.now === "unreadable") throw new Error("membership read timed out");
+    return access.now === "manage" ? { access: "manage" as const, basis: "project-admin" as const } : { access: access.now };
+  };
   // The deployment's wiring of the line's later start of a queued Get ready run (core-engine-root.ts).
   h.deps.queuedSetupStart = queuedSetupStarterOf({ companyId: COMPANY, flow: h.deps, wiring: { standing }, audit: h.deps.audit, now: () => h.clock.now });
   return { h, access };
 }
-async function call(h: Harness, access: Access, method: string, path: string, body?: unknown) {
+async function call(h: Harness, access: Access, method: string, path: string, body?: unknown, principal = h.owner.principal) {
   const input: HostedSessionInput = {
-    request: { method, path, headers: {}, body: body === undefined ? undefined : JSON.stringify(body) } as never, path: path.split("?")[0]!, principal: h.owner.principal, companyId: COMPANY, flow: h.deps,
+    request: { method, path, headers: {}, body: body === undefined ? undefined : JSON.stringify(body) } as never, path: path.split("?")[0]!, principal, companyId: COMPANY, flow: h.deps,
     wiring: { standing: async () => (access === "manage" ? { access, basis: "project-admin" as const } : { access }), displayName: async () => "Pat" } as never,
     session: { image: () => undefined, repositories: async () => ({ names: Object.keys(HEADS), handles: Object.entries(HEADS).map(([name, head]) => ({ name, defaultBranch: "main", repository: { url: `https://examplehost/example/${name}.git` }, scope: { orgId: COMPANY }, host: { baseBranchHead: async () => head } })) as never }) },
     audit: h.deps.audit, now: () => h.clock.now,
@@ -187,6 +190,45 @@ describe("a queued Get ready run starts from the line", () => {
     const view = await call(h, "view", "GET", `${BASE}?task=${queued.body.taskId}`);
     expect(view.body).toMatchObject({ status: "failed" });
     expect(view.body.failure).toContain("Only company owners and admins");
+  });
+
+  it("keeps its place, not stopped, while another run of the project is going, and starts when that run ends", async () => {
+    const { h } = await world({ member: 1, organization: 5 });
+    const running = await task(h, "a running task");
+    const queued = await press(h);
+    // Another person's run of the same project starts at once (it pressed before the marker was there: the race the marker cannot close).
+    await h.store.transact([{ kind: "delete", key: queuedRunKey(COMPANY, "payments") }]);
+    h.clock.advance(1);
+    const other = await call(h, "manage", "POST", BASE, { requestId: newRequestId() }, h.guest.principal);
+    expect([other.status, other.body.queued]).toEqual([202, undefined]);
+    expect(await h.store.get(setupAgentKey(COMPANY, "payments"))).toMatchObject({ taskId: other.body.taskId });
+    // The owner's place comes back while the other run is going: the queued run waits on, first in line, never stopped.
+    await h.flow.close(h.owner, running.task.taskId);
+    const waiting = (await readTask(h.deps, queued.body.taskId))!;
+    expect([waiting.queued !== undefined, waiting.closedAt, waiting.queueStopped]).toEqual([true, undefined, undefined]);
+    expect(await lineOf(h)).toEqual(["Get payments ready"]);
+    // The other run ends: the queued run starts, on the pointer the other run left.
+    await h.flow.close(h.guest, other.body.taskId);
+    const started = (await readTask(h.deps, queued.body.taskId))!;
+    expect([started.queued, started.closedAt]).toEqual([undefined, undefined]);
+    expect(await h.store.get(setupAgentKey(COMPANY, "payments"))).toMatchObject({ taskId: queued.body.taskId });
+    expect(await lineOf(h)).toEqual([]);
+  });
+
+  it("keeps its place when the person's standing cannot be read just now, and starts once it reads; only a real \"no access\" stops it", async () => {
+    const { h, access } = await world();
+    const running = await task(h, "a running task");
+    const queued = await press(h);
+    access.now = "unreadable";
+    await h.flow.close(h.owner, running.task.taskId);
+    const waiting = (await readTask(h.deps, queued.body.taskId))!;
+    expect([waiting.queued !== undefined, waiting.closedAt, waiting.queueStopped]).toEqual([true, undefined, undefined]);
+    expect(await h.store.get(setupAgentKey(COMPANY, "payments"))).toBeUndefined();
+    expect(await h.store.get(queuedRunKey(COMPANY, "payments"))).toMatchObject({ taskId: queued.body.taskId });
+    access.now = "manage";
+    await h.flow.queueSweepOnce();
+    expect((await readTask(h.deps, queued.body.taskId))?.queued).toBeUndefined();
+    expect(await h.store.get(setupAgentKey(COMPANY, "payments"))).toMatchObject({ taskId: queued.body.taskId });
   });
 
   it("is stopped with a sentence, never left waiting for ever, when the host that starts it is not wired", async () => {

@@ -86,7 +86,7 @@ const setupAgentOf = (run: QueuedSetupRun, seenTaskId: string | undefined): Setu
  * The flow a Get ready run starts under: the person must still manage the project (read live at the start, so a run that waited in line is checked again when it starts), and the start's own transaction also carries the audit row,
  * the rows a Continue keeps and the person's note.
  */
-function setupRunDeps(host: SetupStartHost, principal: TaskStartCaller["principal"], run: QueuedSetupRun): TaskFlowDeps {
+function setupRunDeps(host: SetupStartHost, principal: TaskStartCaller["principal"], run: QueuedSetupRun, fromLine = false): TaskFlowDeps {
   const { flow, companyId } = host;
   const actor = { companyId, now: host.now, principal };
   return {
@@ -96,7 +96,11 @@ function setupRunDeps(host: SetupStartHost, principal: TaskStartCaller["principa
       async checkStart(who, name) {
         if (who.companyId !== companyId) return { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
         let now: Awaited<ReturnType<HostedSetupRunWiring["standing"]>>;
-        try { now = await host.wiring.standing(who.personId, companyId, name); } catch { return { allowed: false, code: "RUNTIME_UNAVAILABLE", message: SETUP_RUN_UNREADABLE }; }
+        try { now = await host.wiring.standing(who.personId, companyId, name); } catch {
+          // A run waiting in line whose standing cannot be read just now keeps its place and is tried again (a passing fault, before any write); only a real "no access" stops it. A press is refused in words, as before.
+          if (fromLine) throw new QueuedStandingUnreadable();
+          return { allowed: false, code: "RUNTIME_UNAVAILABLE", message: SETUP_RUN_UNREADABLE };
+        }
         return now?.access === "manage" ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
       },
     },
@@ -119,10 +123,14 @@ export function queuedSetupStarterOf(host: SetupStartHost): NonNullable<TaskFlow
   return async (caller, _value, { fromQueue, setup }) => {
     const run = queuedRunOf(setup);
     const state = await readState({ store: host.flow.store, companyId: host.companyId, now: host.now }, run.project, 0);
-    if (state.view.status === "running") throw agentXError("CONFIG_INVALID", SETUP_AGENT_BUSY);
-    return startTask(setupRunDeps(host, caller.principal, run), caller, setupRequestOf(run), { setupAgent: setupAgentOf(run, state.pointer?.taskId), fromQueue });
+    // Another run of the project is going: this one keeps its place and waits (a passing fault); it starts when that run ends and gives its place back.
+    if (state.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
+    return startTask(setupRunDeps(host, caller.principal, run, true), caller, setupRequestOf(run), { setupAgent: setupAgentOf(run, state.pointer?.taskId), fromQueue });
   };
 }
+
+/** The person's standing could not be read for a run waiting in line: not an `AgentXError`, so the line keeps the run's place and tries again (`task-queue.ts`, `isPassingFault`). */
+class QueuedStandingUnreadable extends Error { override name = "QueuedStandingUnreadable"; constructor() { super(SETUP_RUN_UNREADABLE); } }
 
 /** What a line entry kept, read back; an entry that does not read is stopped with a sentence, never started. */
 function queuedRunOf(setup: JsonValue): QueuedSetupRun {
