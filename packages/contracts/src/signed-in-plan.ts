@@ -15,6 +15,7 @@ import { isBrowserEvidenceRoute } from "./browser-evidence.js";
 import { E2E_SIGNED_IN_ROLES } from "./e2e-node.js";
 import { LEDGER_VERDICT_WORDS, isLedgerVerdictReason, type LedgerVerdictReason } from "./proof-ledger.js";
 import { PAGE_EXPECTATIONS_MAX, PageExpectationSchema, isPositivePageExpectation, type PageAssertion } from "./page-checks.js";
+import { pageMeasureCheckFields } from "./page-measures.js";
 import { AuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
@@ -41,6 +42,18 @@ export type SignedInCheck = z.infer<typeof SignedInCheckSchema>;
 export const SignedInChecksSchema = z.array(SignedInCheckSchema).min(1).max(SIGNED_IN_CHECKS_MAX).superRefine((checks, context) => {
   if (new Set(checks.map((check) => check.id)).size !== checks.length) context.addIssue({ code: "custom", message: "each signed-in check id is used once" });
   if (checks.reduce((sum, check) => sum + check.expect.length, 0) > SIGNED_IN_ASSERTIONS_MAX) context.addIssue({ code: "custom", message: `signed-in checks hold at most ${String(SIGNED_IN_ASSERTIONS_MAX)} expectations in all` });
+});
+
+/**
+ * BV1 (shape only): a signed-in MEASURE check, the signed-in twin of a plan's `pageMeasures` (`page-measures.ts`): one page as one role, at one screen size, with typed steps before the reads. Not yet a member of the plan, the
+ * dispatch or a unit: lane BV6 wires it (steps after sign-in, more than one positive per role). Until then nothing reads it, so it cannot carry a proof.
+ */
+export const SIGNED_IN_MEASURE_CHECK_ID = /^sm[1-9]$/u;
+export const SignedInMeasureCheckSchema = z.object({ id: z.string().regex(SIGNED_IN_MEASURE_CHECK_ID, "should be sm1, sm2 and so on"), role: z.enum(SIGNED_IN_ROLE_NAMES), ...pageMeasureCheckFields }).strict();
+export type SignedInMeasureCheck = z.infer<typeof SignedInMeasureCheckSchema>;
+export const SignedInMeasureChecksSchema = z.array(SignedInMeasureCheckSchema).min(1).max(SIGNED_IN_CHECKS_MAX).superRefine((checks, context) => {
+  if (new Set(checks.map((check) => check.id)).size !== checks.length) context.addIssue({ code: "custom", message: "each signed-in measure check id is used once" });
+  if (checks.reduce((sum, check) => sum + check.expect.length, 0) > SIGNED_IN_ASSERTIONS_MAX) context.addIssue({ code: "custom", message: `signed-in measure checks hold at most ${String(SIGNED_IN_ASSERTIONS_MAX)} expectations in all` });
 });
 
 // ---- units
