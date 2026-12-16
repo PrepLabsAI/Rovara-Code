@@ -1,8 +1,7 @@
 import { readTask } from "../core/task-flow/reads.js";
 import { propagatePrFeedbackDecisions } from "../core-host/pr-feedback-routes.js";
-import { AsyncLocalStorage } from "node:async_hooks";
 // Deployed job composition. No provider or policy store lives here.
-import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentSessionKey, orgScoped, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentSessionKey, orgScoped, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource } from "@agentx/contracts";
 import { CI_MODE_UNREADABLE_WORDS, checkedCiReporting, type CiReporting } from "../core-host/core-wiring-guard.js";
 
 import type { CoreService } from "../core-host/core-runtime.js";
@@ -14,7 +13,7 @@ import { createSessionService } from "../services/sessions.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
 import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
 import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
-import { createMergeTrackingService, createMilestoneService, SWEEP_ROW_LANES } from "../services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, MERGE_JOBS_AT_ONCE, MERGE_JOB_PHASES } from "../services/merge-tracking.js";
 import { rovaraCheckSource } from "../services/rovara-check.js";
 import type { MergePeople } from "../core/merge/people.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
@@ -27,9 +26,8 @@ import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
 import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
 import type { WebDrainDeps } from "../core/notifier/index.js";
-import { boundedCorePass } from "./core-job-pass.js";
+import { boundedCorePass, CORE_PASS_MAX_MS, mergeJobBounds, type MergeJobLimits } from "./core-job-pass.js";
 import { rowTaskReads } from "../core/merge/row-task-read.js";
-import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { evalCheckEvidencePort } from "../core/ci-evidence/eval-check-setting.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
@@ -38,56 +36,12 @@ import { installBranchSyncDeciders } from "../core/branch-sync/branch-sync.js";
 import { registerMergeActionDecider } from "../core/merge/merge-tracking.js";
 import { withGithubRequestContext } from "../plugins/code-host/github/request-context.js";
 
-// One invocation shares recovery pages and ownership reads across all company passes. No cache survives a scheduled run.
-const recoveryPass = new AsyncLocalStorage<{
-  pages: Map<string, Promise<Awaited<ReturnType<DocumentStore["query"]>>>>;
-  owners: Map<string, Promise<string | undefined>>;
-}>();
-export function withSharedMergeRecovery<T>(work: () => Promise<T>): Promise<T> {
-  return recoveryPass.run({ pages: new Map(), owners: new Map() }, work);
-}
 /**
- * The company of each task of a page of the shared recovery index, from the core's mark on the task (`coreTaskMarkItem`: a small item that names the company), in ONE batch read per hundred tasks. Never the task's own record:
- * on beta (2026-12-13) a task record is 30 to 50 KB, and one read per row of the page spent most of the merge pass's 4 MiB allowance before any pull request was read (the pass read one row a minute, often running out inside
- * it). A task with no mark is the retired workflow's: no company here (the merge service never touches it). A mark that names no company (no release writes one) is decided by the task record.
+ * Batch C lane C2: the merge sweep no longer reads the shared recovery index (each company reads its own due index, `core/merge/merge-due.ts`), so a scheduled run has nothing to share between company passes. Kept as a
+ * pass-through for the engine root's call until that call is removed.
  */
-function readOwners(target: DocumentStore, owners: Map<string, Promise<string | undefined>>, taskIds: readonly string[]): void {
-  const unknown = [...new Set(taskIds)].filter((taskId) => !owners.has(taskId));
-  for (let at = 0; at < unknown.length; at += 100) {
-    const ids = unknown.slice(at, at + 100);
-    const marks = target.getMany(ids.map(coreTaskMarkKey));
-    ids.forEach((taskId, index) => {
-      const owner = marks.then(async (found) => {
-        const mark = found[index];
-        if (mark === undefined) return undefined;
-        if (typeof mark["orgId"] === "string") return mark["orgId"];
-        const task = await target.get({ pk: `DEVTASK#${taskId}`, sk: "META" });
-        return typeof task?.["companyId"] === "string" ? task["companyId"] : undefined;
-      });
-      // A read that failed (the pass that made it ran out, the store refused) fails the query that awaits it, and is not kept: the next pass, or another company's, reads it again. Never an unhandled rejection.
-      owner.catch(() => { if (owners.get(taskId) === owner) owners.delete(taskId); });
-      owners.set(taskId, owner);
-    });
-  }
-}
-function recoveryStore(store: DocumentStore, companyId: string): DocumentStore {
-  return new Proxy(store, { get(target, property) {
-    if (property === "query") return async (query: Parameters<DocumentStore["query"]>[0]) => {
-      const pass = recoveryPass.getStore();
-      if (pass === undefined || query.pk !== "WORKFLOW_MERGE_RECOVERY") return await target.query(query);
-      const key = JSON.stringify(query);
-      let pending = pass.pages.get(key);
-      if (pending === undefined) { pending = target.query(query); pass.pages.set(key, pending); }
-      const page = await pending;
-      readOwners(target, pass.owners, page.items.flatMap((row) => typeof row["taskId"] === "string" ? [row["taskId"]] : []));
-      const rows = page.items.map((row) => ({ row, owner: typeof row["taskId"] === "string" ? pass.owners.get(row["taskId"]) : undefined }));
-      const items: StoredDocument[] = [];
-      for (const { row, owner } of rows) if (owner !== undefined && await owner === companyId) items.push(row);
-      return { ...page, items };
-    };
-    const value = Reflect.get(target, property, target) as unknown;
-    return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) as unknown : value;
-  } });
+export function withSharedMergeRecovery<T>(work: () => Promise<T>): Promise<T> {
+  return work();
 }
 
 /** PolicySource scopes are adapter-issued, unambiguous company/project pairs. No cache: policy is read live. */
@@ -142,6 +96,8 @@ export interface BrokerCoreServicesOptions {
    */
   notifier?: { notify(taskId: string): Promise<unknown> } | undefined;
   now?: () => Date;
+  /** C2: each merge job's store safety cap (`MERGE_JOB_MAX`); a test passes a smaller one to cut a job at every step. */
+  mergeJobLimits?: Readonly<MergeJobLimits>;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -232,9 +188,24 @@ const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_trac
  * standing that could not be read. They were dropped from the deployed logs, so NC2 (record success, GitHub neutral) could not be proven from them. Each names the task, the pull request and the head.
  */
 const STANDING_LOG_EVENTS = ["merge_standing.stored", "merge_standing.unread", "merge_standing.demoted", "merge_standing.moved_on", "merge_standing.record_conflict", "merge_standing.record_refused", "summary_check.written", "summary_check.drift_repaired", "summary_check.left_unread", "summary_check.no_permission", "summary_check.failed", "summary_check.stop_failed"] as const;
-const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.allowance_spent", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS]);
+/** C2: one line per merge job, with its costs per phase (the E2E checker reads it: "merge job cost"), and the one-time enrolment of a company's old rows in its due index. */
+export const MERGE_JOB_COST_EVENT = "merge job cost";
+const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", MERGE_JOB_COST_EVENT, "merge_due.enrolled", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS]);
 const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted",
-  "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied"] as const;
+  "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied",
+  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed"] as const;
+/** A job's costs per phase, kept only as numbers under fixed phase names (`MERGE_JOB_PHASES`). */
+function phasesOf(value: unknown): Record<string, { operations: number; items: number; bytes: number }> | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const kept: Record<string, { operations: number; items: number; bytes: number }> = {};
+  for (const name of MERGE_JOB_PHASES) {
+    const phase = (value as Record<string, unknown>)[name] as Record<string, unknown> | undefined;
+    if (phase === undefined || phase === null || typeof phase !== "object") continue;
+    const number = (field: string): number => (typeof phase[field] === "number" && Number.isFinite(phase[field]) ? phase[field] : 0);
+    kept[name] = { operations: number("operations"), items: number("items"), bytes: number("bytes") };
+  }
+  return kept;
+}
 export function sweepLogEntryOf(entry: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!SWEEP_LOG_EVENTS.has(String(entry["event"]))) return undefined;
   const kept: Record<string, unknown> = {};
@@ -242,6 +213,7 @@ export function sweepLogEntryOf(entry: Record<string, unknown>): Record<string, 
     const value = entry[name];
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") kept[name] = value;
   }
+  if (entry["event"] === MERGE_JOB_COST_EVENT) { const phases = phasesOf(entry["phases"]); if (phases !== undefined) kept["phases"] = phases; }
   return kept;
 }
 
@@ -263,7 +235,6 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   const settings = options.settings ?? fixedCodeSettings(DEFAULT_CODE_SETTINGS);
   const pass = (work: Parameters<typeof boundedCorePass>[2]) => boundedCorePass(flow.deps.store, now, work);
   const depsFor = (store: TaskFlow["deps"]["store"]): TaskFlow["deps"] => ({ ...flow.deps, store, projects: createStoreProjectSource(store, companyId) });
-  const mergeScan = { cursor: undefined as string | undefined, complete: false };
   // L4-HW7: the merge's milestones (`merged`, `stuck`, the order warning) are the COMPANY's own milestone service, the one that has the handlers registered on it (the chat thread, the ticket write-back, the lessons
   // and team-record capture, as on the laptop's one `milestones`), so each is told once and a handler that failed is told again by the lessons pass's `deliverDue`. Read at pass time: the company's lessons attach it to the
   // flow before the first pass. A company whose lessons are not built has no milestone handler anywhere (nothing could be registered), so the rows and session lines are written as before and there is nobody to tell.
@@ -288,8 +259,9 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     };
     return createSessionService({ store, ...summary, afterRefresh, onChange: moments, now: clock, log });
   };
-  // The merge-tracking service over one pass's store: the sweep and the tier checks are two passes of their own, built the same way. `failed()` counts the sweep's failure lines.
-  const trackingIn = (store: TaskFlow["deps"]["store"]) => {
+  // The merge-tracking service over one pass's store: the sweep and the tier checks are two passes of their own, built the same way. `failed()` counts the sweep's failure lines. The sweep's jobs (`jobs`) each have their own
+  // store cap: its store and its paid store are the jobs' (`mergeJobBounds`), so a store call a job makes counts against that job only.
+  const trackingIn = (store: TaskFlow["deps"]["store"], jobs?: { paidStore: TaskFlow["deps"]["store"]; scope: NonNullable<Parameters<typeof createMergeTrackingService>[0]["jobScope"]> }) => {
     let failedCount = 0;
     const trackingLog = (entry: Record<string, unknown>) => {
       if (SWEEP_FAILURE_EVENTS.has(String(entry["event"]))) failedCount += 1;
@@ -297,13 +269,14 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       const fixed = sweepLogEntryOf(entry);
       if (fixed === undefined) log(); else options.log?.({ ...fixed, companyId });
     };
-    const trackingDeps = depsFor(recoveryStore(store, companyId));
+    const trackingDeps = depsFor(store);
     propagatePrFeedbackDecisions(flow.deps, trackingDeps);
-    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, scan: mergeScan, paidStore: flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext, rowLanes: SWEEP_ROW_LANES,
+    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, paidStore: jobs?.paidStore ?? flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
+      ...(jobs === undefined ? {} : { jobScope: jobs.scope, jobsAtOnce: MERGE_JOBS_AT_ONCE }),
       ciMode: ci.ciMode,
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
       ciEvidence: evalCheckEvidencePort({ store, companyId }),
-      repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(recoveryStore(store, companyId)), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
+      repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(store), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
       // The merge wait ("Ready to merge", CI settled) is read from the tracking items, which change no task record: the one notifier is told of the task the moment its tracking changed, the same event the web page reads.
       ...(options.notifier === undefined ? {} : { onChanged: (taskId: string) => tellNotifier(options.notifier!, store, companyId, taskId, now) }),
       ...(options.repository === undefined ? {} : { repository: options.repository }), ...(options.summaryCheck === undefined ? {} : { summaryCheck: options.summaryCheck }), ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
@@ -340,14 +313,16 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       const owedTold = options.notifier === undefined ? 0 : await redeliverOwed(options.notifier, store, companyId).catch(() => 0);
       return report === undefined ? (owedTold > 0 ? { skipped: "no_notification_transport", owedTold } : { skipped: "no_notification_transport" }) : { ...report, ...(owedTold > 0 ? { owedTold } : {}) };
     }),
-    "merge-tracking": pass(async (store, deadlineMs, hasRoom) => {
-      // Task records are read once per row and passed down (`rowTaskReads`: the row is the read's lifetime, not a clock), not about fourteen times: the reads of six rows in flight no longer run the pass's allowance out mid-read.
-      const { tracking, failed: failedOf } = trackingIn(rowTaskReads(store));
-      // `hasRoom`: rows past the planned ones are read only while the pass's store allowance has room for a whole row.
-      const report = await tracking.sweep({ budgetMs: Math.max(0, deadlineMs - now()), hasRoom });
+    // C2: the job runner. No shared pass allowance: the pass reads its company's due index and runs each due row as its own job (`mergeJobBounds`: one job's store cap, never another's), within the pass's time.
+    // Task records are read once per job and passed down (`rowTaskReads`).
+    "merge-tracking": { async pass({ budgetMs }) {
+      if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { complete: false, reason: "budget" };
+      const jobs = mergeJobBounds(flow.deps.store, options.mergeJobLimits);
+      const { tracking, failed: failedOf } = trackingIn(rowTaskReads(jobs.store), jobs);
+      const report = await tracking.sweep({ budgetMs: Math.min(budgetMs, CORE_PASS_MAX_MS) });
       const failed = failedOf();
-      return { ...report, complete: mergeScan.complete && failed === 0, failed };
-    }),
+      return { ...report, complete: report.complete && failed === 0, failed };
+    } },
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
     "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(rowTaskReads(store)).tracking.tierChecks({ endsAt: deadlineMs }) })),
   };

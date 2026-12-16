@@ -137,7 +137,7 @@ describe("merge tracking tells the notifier the moment a pass changed the task's
   it("the first read of a pull request writes its tracking and tells the task; a quiet read that writes nothing tells nothing; a throw of the told side never fails the row", async () => {
     const told: string[] = [];
     const w = await world(told);
-    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 1 });
+    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toMatchObject({ attempted: 1 });
     expect(await w.h.store.get(mergeTrackingKey(TASK_ID, "app", 1))).toBeDefined();
     expect(told).toEqual([TASK_ID]);
     // Nothing changes on the next read.

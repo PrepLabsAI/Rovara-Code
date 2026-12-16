@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { COMMIT_RESERVE_REQUESTS, SWEEP_MAX_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import { HostRateLimitError, change, mergeTrackingKey, type CodeHost, type WorkflowSnapshot } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
@@ -80,11 +81,13 @@ it("reserves reads for reconcile and another due task when the first verifier sp
     readsAtReconcile.push(reads);
     return statusRead(...args);
   });
-  expect(await w.tracking.sweep()).toEqual({ attempted: 2 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 2 });
   expect(status).toHaveBeenCalledTimes(2);
-  // Each verifier gets 64 requests, including its initial head check. Its own reconcile retains the rest.
-  expect(readsAtReconcile[0]).toBeLessThanOrEqual(63);
-  expect(readsAtReconcile[1]! - readsAtReconcile[0]!).toBeLessThanOrEqual(63);
+  // C2: each row is its own job with its own requests. Its verifier gets half of what the job may read (its commit's reserve kept apart), including its initial head check; its own reconcile retains the rest, and the
+  // other job's verifier starts from its own allowance, whatever the first spent.
+  const verifyShare = Math.floor((SWEEP_MAX_REQUESTS - COMMIT_RESERVE_REQUESTS) / 2);
+  expect(readsAtReconcile[0]).toBeLessThanOrEqual(verifyShare - 1);
+  expect(readsAtReconcile[1]! - readsAtReconcile[0]!).toBeLessThanOrEqual(verifyShare - 1);
   expect(await w.h.store.get(mergeTrackingKey(other, "app", Number(cr.id)))).toMatchObject({ headSha: head });
   expect((await w.h.store.get(recoveryRowKey(other)))?.["attempts"]).toBe(1);
 });
@@ -107,10 +110,10 @@ it("still pauses the whole service on a host rate limit during verification", as
   const w = await world();
   const until = w.clock.ms + 10 * 60_000;
   const read = vi.spyOn(w.codeHost, "getChangeRequest").mockRejectedValue(new HostRateLimitError(until));
-  expect(await w.tracking.sweep()).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 1 });
   expect(w.tracking.pausedUntil()).toBe(until);
   read.mockClear();
-  expect(await w.tracking.sweep()).toEqual({ attempted: 0 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 0 });
   expect(read).not.toHaveBeenCalled();
 });
 
@@ -166,7 +169,7 @@ it("makes only the two head checks on a second sweep over the same verified head
   const status = vi.spyOn(w.codeHost, "changeRequestStatus");
   const observation = vi.spyOn(w.codeHost, "mergeObservation");
   w.clock.ms += 300_000;
-  expect(await w.tracking.sweep()).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 1 });
   expect(status).toHaveBeenCalledTimes(1);
   expect(observation).toHaveBeenCalledTimes(1);
   expect(listed).not.toHaveBeenCalled();
@@ -224,7 +227,7 @@ it("retries failed immutable reads instead of memoising an unknown fact", async 
   expect(next.instructionImports).toContain("app\u0000docs/intro.md");
 });
 
-it("bounds reconcile reads on ten due rows so the last row still gets its share", async () => {
+it("bounds reconcile reads on ten due rows: each row's job has the same allowance of its own, so the last row gets what the first got", async () => {
   const w = await world();
   // Verification is unavailable before spending more than its initial head request.
   w.codeHost.getChangeRequest = async () => { throw new Error("temporarily unavailable"); };
@@ -250,9 +253,11 @@ it("bounds reconcile reads on ten due rows so the last row still gets its share"
     for (let n = 0; n < 40; n++) { budget?.beforeRequest(); reads[index]!++; }
     throw new Error("unreachable: task allowance must stop the host");
   };
-  expect(await w.tracking.sweep()).toEqual({ attempted: 10 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 10 });
   expect(reads).toHaveLength(10);
-  expect(reads).toEqual(Array(10).fill(24)); // 25 per row minus verification's one request.
+  // C2: each row is its own job: every row's reconcile has the same allowance of its own, never a share another row's reads shrank (it was 24 a row when ten rows shared one pass's requests).
+  expect(new Set(reads).size).toBe(1);
+  expect(reads[0]!).toBeGreaterThanOrEqual(24);
 });
 
 
@@ -307,7 +312,7 @@ it("reuses the memo through a second fresh verification after the verified marke
   const kind = vi.spyOn(w.codeHost, "pathKind");
   const heads = vi.spyOn(w.codeHost, "getChangeRequest");
   w.clock.ms += 300_000;
-  expect(await w.tracking.sweep()).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 1 });
   expect(listed).toHaveBeenCalledTimes(1); // PR diffs stay fresh even on an unchanged head.
   expect(heads).toHaveBeenCalledTimes(2);
   expect(body).not.toHaveBeenCalled();

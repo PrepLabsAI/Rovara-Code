@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { touchHumanActivity } from "../core/branch-sync/human-activity.js";
 import { readFeedbackReport } from "../core/pr-feedback/validate.js";
@@ -24,7 +25,7 @@ import { collectTrackedFeedback } from "../core/pr-feedback/service.js";
 // Nothing here names a provider; the code host is whatever the repository's record names, and a host that cannot read a merge (`mergeObservation`) is simply never seen merged.
 import {
   OrgIdSchema, agentXError, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, queryAll, when,
-  type Autonomy, type Condition, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
+  type Autonomy, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SWEEP_INTERVAL_MS, type MergeRecoveryResult } from "../core/merge/budget.js";
 import { failureClassOf } from "../core/merge/failure-class.js";
@@ -44,6 +45,8 @@ import type { CodeMilestones, CodeSettingsReader, HumanEditSink, MergeTask, Sess
 import { readMergeTracking, recoveryRowKey, workflowUpdateItem } from "../core/merge/store.js";
 import { inRowRead } from "../core/merge/row-task-read.js";
 import { mergeStandingPk } from "../core/merge/merge-standing.js";
+import { mergeDueEndItems, mergeDueEntryOf, mergeDueMoveItems, mergeDuePk, mergeDueUpTo, type MergeDueBand, type MergeDueEntry } from "../core/merge/merge-due.js";
+import { PassBudgetExhausted } from "../core/sessions/sweep.js";
 import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { sessionEventItem } from "../core/sessions/store.js";
@@ -94,76 +97,60 @@ export const idleWaitMs = (idleMs: number): number => TRACKING_IDLE_TIERS.find((
  * `lastHintAt`). The collection is nine requests and about two seconds of a row's time, repeated every pass of a busy row for nothing. A row woken since, or never collected in this process, collects at once.
  */
 export const FEEDBACK_REUSE_MS = 5 * 60_000;
-/** The most finished rows (their task closed or merged: nothing to read from the code host) one pass settles on top of its read slots. */
-export const FINISHED_ROWS_PER_PASS = 10;
-/** What one finished row may spend: a few requests (a Check still open is finished as neutral) and a few seconds. */
-export const FINISHED_ROW_REQUESTS = 12;
-export const FINISHED_ROW_MS = 3_000;
-/** The task's work is over: closed, released, merged or closed on the code host, or with no workflow (the observation ends such a row: `TERMINAL`). */
-const taskIsOver = (task: MergeTask): boolean => task.closedAt !== undefined || task.releasedAt !== undefined || task.workflow === undefined || task.workflow.stage === "MERGED" || task.workflow.stage === "CLOSED";
 /** What a failing pass waits: its failures times one gate, up to the heartbeat. */
 export const TRACKING_FAILURE_MAX_MS = TRACKING_HEARTBEAT_MINUTES * 60_000;
-/** One sweep: at most this many rows, this many requests to the code host and this long. */
-export const SWEEP_MAX_ROWS = 10;
+/**
+ * Batch C lane C2 (DEEP-CHECK-E2E-AB 2.4, owner decision 1a): the merge sweep runs PER-PR JOBS. One job is one task's tracking row (its pull requests), woken by GitHub's events (pull request, review, comment, check suite,
+ * check run, status, a push's `synchronize`), by a person's press, or by its company's due index (`core/merge/merge-due.ts`: the slow safety net). A pass of the minute schedule is only the job runner: it reads the
+ * due entries of ITS company (two bounded queries, whatever any other company has open) and runs them, several at once. Each job has its own allowance (`SWEEP_MAX_REQUESTS` GitHub requests, the host's store cap,
+ * the pass's time), never shared, so one row cannot cut another off. A job computes first and commits last, in a fixed order: the head's standing, then its Check, then the notice. A job cut off before its commit
+ * leaves nothing a person sees changed (see `runJob`).
+ */
+/** One job: at most this many requests to the code host (a warm row is about 17, a cold one about 35), and a pass at most this long. */
 export const SWEEP_MAX_REQUESTS = 256;
 export const SWEEP_MAX_MS = 20_000;
 /**
- * How many rows a sweep reads AT THE SAME TIME on the deployed host (`rowLanes`). Rows read one after the other until beta 2026-12-15 (E2E-1215b): a 17 s reads window gave two planned rows 6 s each at least, a row takes 6 to 9 s of GitHub
- * round trips (waiting on the network, not on the CPU), so a pass read two to four rows (`candidates 10, slots 2, attempted 2-4, deferred 6-8`), about three pull requests a minute, and a burst of 37 pull requests (each read five times
- * before its card) was queued for up to 48 minutes. Each lane reads its rows one after the other on its own share of the window, so a row has the time it had; the pass's window, its request cap per lane and the code host's
- * own limits (`RATE_THROTTLE_SHARE`, `RATE_RESERVE_SHARE`) are what bound it. A host that does not pass `rowLanes` reads one row at a time, as before.
+ * How many jobs a pass runs at the same time. A row takes 6 to 9 s of GitHub round trips (waiting on the network, not the CPU), so a pass that read one row at a time read two or three a minute. Jobs have nothing to share but
+ * the code host's limits (`RATE_THROTTLE_SHARE`, `RATE_RESERVE_SHARE`), so one that hits its own cap stops alone.
  */
-export const SWEEP_ROW_LANES = 3;
-/** What every lane past the first adds to the sweep's request cap. Three lanes of two planned rows share 384: 64 a planned row (one lane's two rows had 128 each), the same as a row past the planned ones (`EXTRA_ROW_REQUESTS`). */
-export const SWEEP_LANE_REQUESTS = 64;
-/** The sweep's request cap for this many lanes (a cap, not a use: a warm row is about 17 requests and most of them answer 304, which GitHub does not count against its limit). */
-export const sweepRequestCap = (lanes: number): number => SWEEP_MAX_REQUESTS + Math.max(0, lanes - 1) * SWEEP_LANE_REQUESTS;
-/** How many rows one sweep picks its candidates from: the usual ten, and four for every lane (the planned rows of two per lane, and room for the rows that finish early). */
-export const sweepMaxRows = (lanes: number): number => Math.max(SWEEP_MAX_ROWS, lanes * 4);
+export const MERGE_JOBS_AT_ONCE = 4;
 /**
- * While less than this share of GitHub's rate limit is left (and the window has not reset), the sweep reads one row at a time again, long before the reserve (`RATE_RESERVE_SHARE`) stops it altogether: more rows at once never
- * spend the quota people's own actions need. The mark is kept in the process, by company, so the next pass of a warm host starts one lane too.
+ * While less than this share of GitHub's rate limit is left (and the window has not reset), a pass runs one job at a time again, long before the reserve (`RATE_RESERVE_SHARE`) stops it altogether: more jobs at once never
+ * spend the quota people's own actions need. The mark is kept in the process, by company, so the next pass of a warm host starts with one job too.
  */
 export const RATE_THROTTLE_SHARE = 0.25;
 const rateThrottledUntil = new Map<string, number>();
 /** Forgets the rate-limit mark (a test, or a host that starts again with a new installation token). */
 export const forgetRateThrottle = (): void => { rateThrottledUntil.clear(); };
 /**
- * The least time one row needs to read its pull request (changed files, feedback, checks and reviews are three phases of GitHub calls). A sweep reads only as many due rows as fit its reads window at this time each: more
- * rows only shrink every row's slice below what a read needs, and then every row spends its whole slice, times out and fails (beta 2026-12-08: five rows of 3.4 s each all failed, for days; rows with 6 s or more finished).
- * The rows left over wait for the next pass, the fewest failed attempts first and then the one tried longest ago.
+ * The least time one job needs to read its pull request (changed files, feedback, checks and reviews are three phases of GitHub calls). A job is started only while this much of the pass's window is left: one that began on
+ * less could only time out (beta 2026-12-08: rows of 3.4 s all failed, for days; rows with 6 s or more finished). It stays due and is read first by the next pass.
  */
 export const ROW_MIN_MS = 6_000;
-/**
- * A pass whose planned rows finished early reads further rows, one at a time, while a whole `ROW_MIN_MS` of its reads window is left and the sweep still has this many of its requests: each such row reads on at most this
- * many (a warm row is about 17, a cold one about 35), so the pass's total stays `SWEEP_MAX_REQUESTS`. Beta 2026-12-14: a pass planned two rows, read them in 9 to 10 s of its 17 s window with about 35 of its 256 requests,
- * and left the rest unused while 10 rows were due; a quiet row behind the fresh ones then waited 35+ minutes.
- */
-export const EXTRA_ROW_REQUESTS = 64;
-/** The sweep's reads end this long before the pass deadline (a smaller share of a short pass), so its settle writes always fit. */
+/** The pass's jobs end this long before the pass deadline (a smaller share of a short pass), so their settle writes always fit. */
 export const SETTLE_RESERVE_MS = 3_000;
 export const SETTLE_RESERVE_SHARE = 0.15;
-/** One row's time is split in phases that never take each other's time: verify takes this share of it, feedback takes `FEEDBACK_SHARE` of what is left, reconcile takes the rest. */
+/**
+ * What a job keeps for its commit: this many of its GitHub requests (the Check's source, its write, its read back) and this much of its time. A job begins its commit only while both are left, and from then on its store cap
+ * no longer cuts it (`MergeJobControl.openCommit`): a commit is never left half done by a cap. A job that has not this much left when it reaches its commit writes nothing and is read again after one poll.
+ */
+export const COMMIT_RESERVE_REQUESTS = 8;
+/** How long after its enrolment finished a company reads the old index again (a page a pass) for rows written with no entry, by an older release during a rolling deploy. */
+export const ENROL_RESCAN_MS = 60 * 60_000;
+/** The most due entries a pass reads of each band (one page of its company's due index). */
+export const DUE_PAGE_MAX = 100;
+export const COMMIT_RESERVE_MS = 3_000;
+/** One job's time is split in phases that never take each other's time: verify takes this share of it, feedback takes `FEEDBACK_SHARE` of what is left, reconcile takes the rest. */
 export const VERIFY_SHARE = 0.45;
 /**
- * A row whose changed files are still owed (its last verify did not finish) reads them on an allowance of its own: this many requests (a tier read is the files, the head's facts about each document and instruction
- * file, and the head check twice: more than the half of a row's share a sweep of many rows leaves; they come on top of the row's own share) and this share of the row's time. The requests still count against the sweep's total, and the first rows of the pass
- * are the owed ones, so the total is whole when they read.
+ * A row whose changed files are still owed (its last verify did not finish) reads them on an allowance of its own: this many requests and this share of the job's time. The requests still count against the job's total.
  */
 export const VERIFY_OWED_REQUESTS = 64;
 export const VERIFY_OWED_SHARE = 0.7;
-/** The most owed rows a pass reads before the others (the rest of the pass is the fairness order's). */
-export const VERIFY_OWED_FIRST_MAX = 1;
 export const FEEDBACK_SHARE = 0.4;
 /** The sweep owns the GitHub requests of a background pass only: it stops while less than this share of the rate limit (and never fewer than the minimum) is left, so a person's own action has requests to use. */
 export const RATE_RESERVE_SHARE = 0.05;
 export const RATE_RESERVE_MIN = 200;
-/**
- * Rows of the recovery index one sweep reads before the fairness order picks `SWEEP_MAX_ROWS` of the owned due ones: every row of an install with up to this many open pull requests, so the best due row is picked from all of them,
- * wherever its key sorts. Ownership is one batch read of the tasks' small marks per page (`ownedByMark`), so a page costs two store operations and about 200 items of a pass's 1000. A larger index is read this many rows a pass,
- * from where the last pass stopped. (It read one page and stopped at 30 owned due rows: with more than a page of rows always due, the rows on the later pages were never candidates.)
- */
-export const DUE_SCAN_MAX = 200;
 /** One task's lighter-flow checks: their own allowance of requests, and at most this much of a pass's time (the reviewer calls are bounded on their own). */
 export const TIER_CHECKS_MAX_REQUESTS = 256;
 export const TIER_CHECKS_MAX_MS = 4 * 60_000;
@@ -189,65 +176,15 @@ type Log = (entry: Record<string, unknown>) => void;
 
 /** What a row's last pass could not finish, kept on its recovery row for whoever looks: the pull request's files were not all read from the code host, or its feedback was not collected. Cleared by a pass that finished. */
 type ReadState = "github_read_incomplete" | "feedback_incomplete";
-/** A due row of the recovery index, as one sweep reads it. */
-interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** A webhook has woken the row (`lastHintKind`): its install delivers events, so polling is only the safety net. */ hookWoken: boolean; /** Why the last pass failed (`PassFailureClass`), while the row has not been read since: a pass that timed out is given the whole window next. */ lastFailure?: string; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean; /** The time the last read said the answer changes by itself (the end of the wait that settles "is there CI here"): the row is fresh once it has come. */ recheckAt?: number ; /** Since when nothing happened to the row: the later of its last change, its last wake and its creation (0: unknown). Old rows wait longer (`TRACKING_IDLE_TIERS`). */ idleSince: number }
+/** A tracking row as one job reads it (fields of the row only; its task's company is checked before anything is read for it). */
+interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** A webhook has woken the row (`lastHintKind`): its install delivers events, so polling is only the safety net. */ hookWoken: boolean; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean; /** Since when nothing happened to the row: the later of its last change, its last wake and its creation (0: unknown). Old rows wait longer (`TRACKING_IDLE_TIERS`). */ idleSince: number; /** The entry of the company's due index the row names (`merge-due.ts`). */ dueSk?: string }
 /** `recheckAt`: the time the reconcile named for the answer to change by itself (the end of the "is there CI here" wait), kept apart from the result's `nextAt`, which an unfinished feedback read shortens to one poll. */
 interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; recheckAt?: number }
-/**
- * The failed attempts that count against a row in the order. A row whose last read was cut off by the pass's own allowance (`pass_allowance`: the claim `claimRow` writes before a read, left in place when the pass ran out)
- * did not fail on its own: the rows before it in the same pass spent the pass (beta 2026-12-13: 56 of 94 rows held that mark, among them every new pull request, and sorted behind 38 old quiet rows, so a new pull request was read
- * once and then not again for 30 to 75 minutes). Such a row keeps its count for its wait and for "read alone" (`sweepBatchSize`), but is ordered as a healthy row.
- */
-const penaltyOf = (row: DueRow): number => (row.lastFailure === "pass_allowance" || spentRetry(row) ? 0 : row.attempts);
-// A row cut off by the pass's allowance is also owed the prompt retry (`spentRetry`) for its first `SPENT_RETRIES_MAX` cut-offs: it is fresh and read in the pass after its wait, oldest due first.
-/**
- * The failures that only say a share was used up, not that the pull request's read failed: the row's own share of a pass (its time, or its requests: the same classes `ROW_SPENT` names in the merge core), or the pass's
- * own store allowance, spent inside the row's read (`pass_allowance`: the claim `claimRow` wrote before the read, left in place). The last was missing (beta 2026-12-15, E2E 15c R1): a new pull request fresh at the end
- * of its "is there CI here" wait was cut off by the pass's allowance; the claim moved its last attempt past its recheck and its due time to a minute later, so it was neither fresh nor first of the overdue rows, and with
- * six fresh rows a pass and three to five read it waited 19 minutes for its next read (45 rows were cut off by the pass's allowance in 40 passes that half hour).
- */
-const SPENT_FAILURES: ReadonlySet<string> = new Set(["budget_exhausted", "timeout", "pass_allowance"]);
-/**
- * How many failed passes in a row a row whose share was spent is still owed a prompt retry for. A row that fails this way is not at fault, so it is read again at the pass after its failure wait, first (`isFresh`), and alone when its own share ran out or the pass's
- * allowance cut it off twice (`readsAlone`), not after every row due before it (beta 2026-12-15: three new pull requests whose first read ran out of time sat at "checking" for 25 to 47 minutes behind 60 rows that were due, three passes' reads a minute
- * for all of them). A row that keeps running out of time (its own size) is past this and goes back to the fairness order, so it cannot take a pass every wait.
- */
-export const SPENT_RETRIES_MAX = 3;
-/** Whether the row's last pass failed only because its share was spent, for the first `SPENT_RETRIES_MAX` times. */
-const spentRetry = (row: DueRow): boolean => row.lastFailure !== undefined && SPENT_FAILURES.has(row.lastFailure) && row.attempts >= 1 && row.attempts <= SPENT_RETRIES_MAX;
-/**
- * Fairness: the fewest failed attempts first (`penaltyOf`), then the rows that changed on their last read (`quiet` 0: a new pull request settling "is there CI here", a draft being taken out of draft) before the rows that have been quiet for
- * passes (a pull request that waits for a person to merge), then the longest since the last attempt (round robin), then the earliest due. Without the `quiet` step a row that had just changed went to the back of the round robin after
- * every read, and a no-CI pull request, which needs four or five reads in a row to reach "Ready to merge", waited a whole round (about five minutes with ten rows due) between each: 25 to 36 minutes in all (beta 2026-12-13). A quiet
- * row is not starved: the longest overdue row still goes first in one slot of each pass (`orderDue`).
- */
-const dueOrder = (left: DueRow, right: DueRow): number => penaltyOf(left) - penaltyOf(right) || left.quiet - right.quiet || left.lastAttemptAt - right.lastAttemptAt || left.nextAttemptAt - right.nextAttemptAt || (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0);
-/**
- * How long past its due time a row may wait before aging beats the attempts penalty. Healthy rows come due every poll, so a row that has waited more than a few polls unread is being starved by them (prod 2026-12-10: a new
- * pull request whose first pass timed out, attempts 1, sorted behind ten healthy rows that were due again every minute and was never read again).
- */
-export const OVERDUE_FIRST_MS = 3 * TRACKING_POLL_MS;
-/** The most fresh rows (`isFresh`) a pass puts before every other row. */
-export const FRESH_FIRST_MAX = 2;
-/** The most overdue rows (due for more than `OVERDUE_FIRST_MS`) a pass moves ahead of the fairness order, the longest overdue first, at most every other place (`orderDue`). */
-export const OVERDUE_FIRST_MAX = 2;
-/** Every this many polls a healthy overdue row gives its slot (the second of the pass) to a second fresh row, while two or more rows are fresh (`orderDue`). */
-export const AGED_YIELD_EVERY = 2;
-/**
- * A row with something new to read, not failing on its own: never read yet (a pull request just opened); woken after its last read (a webhook: CI finished, a push, a review; a person's Merge); or due at the time its last
- * read named (`recheckAt`: the end of the wait that settles "is there CI here"). A pass reads only two or three rows (`ROW_MIN_MS`) and an install has many more open pull requests that wait for a person (beta 2026-12-13: 89 due
- * rows), so these go first, ahead of the overdue slot too: a new pull request's "is there CI here" and a finished CI's "ready to merge" are read in the next pass, not after a round of rows where nothing happened. Each is fresh for
- * one read (the read moves `lastAttemptAt` past the event), and at most `FRESH_FIRST_MAX` go first a pass. A row that merely changed on its last read is not fresh: busy rows due every minute would then take every slot and starve
- * the overdue one (prod 2026-12-10).
- */
-const recheckDue = (row: DueRow, at: number): boolean => row.recheckAt !== undefined && row.recheckAt > row.lastAttemptAt && row.recheckAt <= at;
-const isFresh = (row: DueRow, at: number): boolean => penaltyOf(row) === 0 && (row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheckDue(row, at) || spentRetry(row));
 /** The time a reconcile named for its answer to change by itself, as a row outcome's field. */
 const namedRecheck = (reconciled: MergeRecoveryResult): { recheckAt?: number } => (reconciled.kind === "OBSERVED" && reconciled.nextAt !== undefined ? { recheckAt: reconciled.nextAt } : {});
 /**
  * A row's outcome from its reconcile and what its other phases left. Feedback that did not finish asks for another look in one poll (`soonest`); it is not a failure of the pull request's tracking (no growing wait). A review of
- * Rovara's own test that waits for a later pass does too, and names its own recheck, so the row is fresh then (`isFresh`) and is read first, with the most of a pass's time: a row read last in every pass would never have the
- * time to start it.
+ * Rovara's own test that waits for a later job does too, and names its own recheck, so the row is due in the woken band then.
  */
 function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boolean; unfinished: boolean; reviewWaiting: boolean }, soonest: number): RowOutcome {
   const readState = read.unverified ? { readState: "github_read_incomplete" as const } : read.unfinished ? { readState: "feedback_incomplete" as const } : {};
@@ -257,55 +194,6 @@ function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boole
 }
 /** The end of a wait the reconcile named (`named`), kept on the row: never before the row's own next poll. Undefined when none was named or it has passed. */
 const recheckOf = (named: number | undefined, at: number, pollMs: number): number | undefined => (named !== undefined && named > at ? Math.max(at + pollMs, named) : undefined);
-/**
- * Since when a fresh row has had something new to read: the earliest of its wake (after its last read) and the end of its wait (`recheckAt`, once come), or, never read, the time it was made due. Fresh rows are read
- * in this order, first come first read (web 2026-12-14). They were ordered by the time of their LAST read, so a row whose "is there CI here" wait had ended went behind every row woken later whose last read was older (old
- * pull requests woken by CI events), and with one fresh row read a pass under load it waited until no row was fresh at all: 22 to 25 minutes on beta.
- */
-const freshSince = (row: DueRow, at: number): number => {
-  if (row.lastAttemptAt === 0) return row.nextAttemptAt;
-  // A row whose share was spent keeps the place in line it had when its read was cut off (it was being read, so it was at the front): never behind the rows that became fresh during its failure wait. Ordered by the end
-  // of that wait, a row cut off in every pass went behind each burst of new pull requests and the rows cut off after it, and was never read while more rows came fresh a pass than were read (beta 2026-12-15, E2E 15c R1).
-  if (spentRetry(row)) return row.lastAttemptAt;
-  const woken = row.lastHintAt > row.lastAttemptAt ? row.lastHintAt : at;
-  return recheckDue(row, at) ? Math.min(woken, row.recheckAt!) : woken;
-};
-/**
- * The order a pass reads its rows in. First a row whose changed files were not read from the code host (its tier is owed: the description says "not tested" until it is read), at most `VERIFY_OWED_FIRST_MAX` of them, however
- * many failed attempts it has (beta 2026-12-08: a failed read sorted behind every row with fewer attempts and eight rows were deferred every pass, so it was never read again). Then the fresh rows (`isFresh`), at most
- * `FRESH_FIRST_MAX` of them, with the overdue rows between them: the rows that have waited longest past their due time, when that is more than `OVERDUE_FIRST_MS` and whatever their attempts, at most `OVERDUE_FIRST_MAX`,
- * the longest overdue first (aging beats the attempts penalty, so every row is read within a bounded wait). The rest follow in fairness order (the fewest failed attempts, then the longest since the last attempt), so the
- * owed, the fresh and the overdue rows cannot take the whole pass either. A sweep with several lanes (`SWEEP_ROW_LANES`) plans that many times the rows, so it puts that many times the fresh and the overdue rows first.
- */
-const orderDue = (rows: readonly DueRow[], at: number, lanes = 1): DueRow[] => {
-  const ordered = [...rows].sort(dueOrder);
-  const owed = ordered.filter((row) => row.verifyOwed).slice(0, VERIFY_OWED_FIRST_MAX);
-  const fresh = ordered.filter((row) => isFresh(row, at) && !owed.includes(row)).sort((left, right) => freshSince(left, at) - freshSince(right, at) || dueOrder(left, right)).slice(0, FRESH_FIRST_MAX * lanes);
-  const first = [...owed, ...fresh];
-  // The longest overdue of the others (the first in fairness order among equals), only those past the bound. One overdue row was not enough (beta 2026-12-14): a quiet row with no time named to look again waited behind
-  // older overdue rows for 35+ minutes, so the overdue rows now take every other place of the pass, oldest due first.
-  const aged = ordered.filter((row) => !first.includes(row) && at - row.nextAttemptAt > OVERDUE_FIRST_MS)
-    .sort((left, right) => left.nextAttemptAt - right.nextAttemptAt).slice(0, OVERDUE_FIRST_MAX * lanes);
-  // The first overdue row is SECOND (after one owed or fresh row), never behind all of them: rows woken after every read (a busy repository's CI events) or a feedback read that keeps asking for one more poll are fresh every
-  // pass, so behind two fresh rows the overdue one would never be read (prod 2026-12-10). A failing overdue row keeps that place every pass. A healthy one (a pull request that waits for a person: a webhook wakes it when
-  // anything happens) gives it to the second fresh row every other poll while two or more are fresh, so a burst of new pull requests and finished CI is read at two rows a pass, not one (web 2026-12-14).
-  const lead = agedGoesSecond(aged[0], first.length, at) ? 1 : first.length;
-  // The order without the other overdue rows' places: the first overdue row, then the others in fairness order (the other overdue rows among them, where that order puts them).
-  const order = [...first.slice(0, lead), ...aged.slice(0, 1), ...first.slice(lead), ...ordered.filter((row) => !first.includes(row) && row !== aged[0])];
-  // Each further overdue row is moved up to two places after the one before it, never later than its own place: the overdue rows take at most every other place, so the rows merely due are read too.
-  let last = order.indexOf(aged[0]!);
-  for (const row of aged.slice(1)) {
-    const from = order.indexOf(row);
-    const to = Math.min(from, last + 2);
-    order.splice(from, 1);
-    order.splice(to, 0, row);
-    last = to;
-  }
-  return order;
-};
-/** Whether the overdue row takes the second place of the pass: always when it is failing or fewer than two rows go first; a healthy one gives it away every `AGED_YIELD_EVERY` polls. */
-const agedGoesSecond = (aged: DueRow | undefined, firstCount: number, at: number): boolean =>
-  aged !== undefined && (aged.attempts > 0 || firstCount < 2 || Math.floor(at / TRACKING_POLL_MS) % AGED_YIELD_EVERY !== 0);
 
 // ---- the session timeline and the milestone hook
 
@@ -339,50 +227,49 @@ export function mergeTaskOf(record: TaskRecord, companyId: OrgId): (MergeTask & 
   };
 }
 
-/** The number a recovery row holds in `name`, or `fallback`. */
-/**
- * How many due rows a sweep reads: one alone when the first (best) of them failed its last pass by running out of time or of its share of the requests, or ran out of the pass's allowance twice in a row (once can be the rows before it in the same pass; twice
- * is its own size), else as many as the reads window gives `rowMinMs` to (at least one).
- */
-function sweepBatchSize(first: DueRow, left: number, rowMinMs: number): number {
-  return readsAlone(first) ? 1 : Math.max(1, Math.floor(left / rowMinMs));
-}
-/** A row whose last pass ran out of time or requests (or of the pass's allowance twice) is read with the whole window: alone in a one-lane sweep, in a lane of its own with the window to itself in a sweep of several. */
-const readsAlone = (row: DueRow): boolean => row.lastFailure === "timeout" || row.lastFailure === "budget_exhausted" || (row.lastFailure === "pass_allowance" && row.attempts >= 2);
-
-type RowShare = { owedFirst: boolean; requests: number; rowRequests: number };
-/** One row's bounded share of the sweep's requests, and whether it is the first row owing its changed files (it has the allowance of its own on top of its share; the others' shares are taken from what is left of the sweep's). */
-function rowShareOf(batch: readonly DueRow[], row: DueRow, cap: number = SWEEP_MAX_REQUESTS, sharedBy: number = batch.length): { owedFirst: boolean; requests: number; rowRequests: number } {
-  const owedFirst = batch[0]?.verifyOwed === true && row === batch[0];
-  const requests = Math.floor((cap - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / sharedBy);
-  return { owedFirst, requests, rowRequests: requests + (owedFirst ? VERIFY_OWED_REQUESTS : 0) };
-}
-
 const numberOf = (row: Record<string, unknown> | undefined, name: string, fallback = 0): number => typeof row?.[name] === "number" ? row[name] : fallback;
 
+/** The company of a tracking row: the one it names, or the core's mark on its task (a row written before the due index). Undefined: neither says (a retired task's row). */
+async function rowCompanyOf(store: Pick<TaskFlowDeps["store"], "get">, row: Record<string, unknown>, taskId: string): Promise<string | undefined> {
+  if (typeof row["companyId"] === "string") return row["companyId"];
+  const mark = await store.get(coreTaskMarkKey(taskId));
+  return typeof mark?.["orgId"] === "string" ? mark["orgId"] : undefined;
+}
+
 /**
- * Makes a tracking row due sooner (the service's `wake`), for a caller that has no service at hand: the hosted Merge button, right after a merge, so the next sweep records the merge in the task's workflow (MERGED,
+ * Makes a tracking row's job due sooner (the service's `wake`), for a caller that has no service at hand: the hosted Merge button, right after a merge, so the next job records the merge in the task's workflow (MERGED,
  * with its milestone), and when the merge core asks for a branch to be brought up to date; and a webhook, which only nudges. Does nothing for a task with no tracking row. Best effort.
  *
- * A wake records WHEN it came (`lastHintAt`, never moved back), so a sweep that is reading the row right now cannot overwrite it. It only LOWERS `nextAttemptAt`, and a row that is failing (`attempts` above 0) is never made due
- * before its failure wait is over (its last attempt plus the failures times one gate, up to the heartbeat): a busy pull request's events cannot make a stalling read run every few seconds. A caller that acts for a person (a
- * Merge press) passes `bypassBackoff`.
+ * A wake records WHEN it came (`lastHintAt`, never moved back), so a job that is reading the row right now cannot overwrite it, and moves the row's entry of its company's due index to the woken band (`merge-due.ts`), due
+ * then: the next pass runs it among the first. It never makes a row due later, and a row that is failing (`attempts` above 0) is never made due before its failure wait is over (its last attempt plus the failures times one gate,
+ * up to the heartbeat): a busy pull request's events cannot make a stalling read run every few seconds. A caller that acts for a person (a Merge press) passes `bypassBackoff`.
  */
-export async function wakeMergeTracking(store: Pick<TaskFlowDeps["store"], "get" | "update">, taskId: string, now: number, options: { pollMs?: number; bypassBackoff?: boolean } = {}): Promise<void> {
+export async function wakeMergeTracking(store: Pick<TaskFlowDeps["store"], "get" | "update" | "transact">, taskId: string, now: number, options: { pollMs?: number; bypassBackoff?: boolean } = {}): Promise<void> {
   const key = recoveryRowKey(taskId);
   try {
-    const row = await store.get(key);
-    if (row === undefined || row["kind"] !== "tracking") return;
-    const attempts = numberOf(row, "attempts");
-    const lastAttemptAt = numberOf(row, "lastAttemptAt", typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) || 0 : 0);
-    const failureWait = attempts > 0 && options.bypassBackoff !== true ? lastAttemptAt + Math.min((options.pollMs ?? TRACKING_POLL_MS) * attempts, TRACKING_FAILURE_MAX_MS) : 0;
-    const nextAttemptAt = Math.min(numberOf(row, "nextAttemptAt", Number.MAX_SAFE_INTEGER), Math.max(now, failureWait));
-    await store.update({ key, ops: [change.set("nextAttemptAt", nextAttemptAt), change.set("quiet", 0), change.set("lastHintAt", Math.max(numberOf(row, "lastHintAt"), now))], condition: when.and(when.present(), when.eq("kind", "tracking")) });
-  } catch { /* best effort: the sweep finds the row on its own time */ }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const row = await store.get(key);
+      if (row === undefined || row["kind"] !== "tracking") return;
+      const attempts = numberOf(row, "attempts");
+      const lastAttemptAt = numberOf(row, "lastAttemptAt", typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) || 0 : 0);
+      const failureWait = attempts > 0 && options.bypassBackoff !== true ? lastAttemptAt + Math.min((options.pollMs ?? TRACKING_POLL_MS) * attempts, TRACKING_FAILURE_MAX_MS) : 0;
+      const dueAt = Math.max(now, failureWait);
+      const nextAttemptAt = Math.min(numberOf(row, "nextAttemptAt", Number.MAX_SAFE_INTEGER), dueAt);
+      const ops = [change.set("nextAttemptAt", nextAttemptAt), change.set("quiet", 0), change.set("lastHintAt", Math.max(numberOf(row, "lastHintAt"), now))];
+      const condition = when.and(when.present(), when.eq("kind", "tracking"));
+      const companyId = await rowCompanyOf(store, row, taskId);
+      const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
+      const from = mergeDueEntryOf(fromSk);
+      // Never later than the entry it has: an entry already woken and due sooner stays where it is.
+      if (companyId === undefined || (from?.band === "W" && from.atMs <= dueAt)) { await store.update({ key, ops, condition }); return; }
+      const move = mergeDueMoveItems({ companyId, taskId, fromSk, to: { band: "W", atMs: dueAt }, ops, condition });
+      if ((await store.transact(move.items)).applied) return;
+    }
+  } catch { /* best effort: the due index's safety net finds the row on its own time */ }
 }
 
 /** A wake for a person's own action (the Merge press, a branch the press found behind): never delayed by a failing row's wait. Only background wakes (a webhook) respect it. */
-export const wakeMergeTrackingForPerson = async (store: Pick<TaskFlowDeps["store"], "get" | "update">, taskId: string, now: number): Promise<void> => {
+export const wakeMergeTrackingForPerson = async (store: Pick<TaskFlowDeps["store"], "get" | "update" | "transact">, taskId: string, now: number): Promise<void> => {
   // PR-SYNC-1: a person's own action is a touch: it ends the 3-day idle pause of the task's pull requests.
   await touchHumanActivity(store, taskId, now);
   await wakeMergeTracking(store, taskId, now, { bypassBackoff: true });
@@ -411,6 +298,38 @@ export function createReadBudget(now: () => number, limits: { requests: number; 
           throw budgetExhausted();
         }
         requests += 1;
+      },
+    },
+  };
+}
+
+/**
+ * One job's GitHub requests and time: at most `requests`, of which `reserve` are kept for its commit (the Check's source, its write and read back) and given only once the commit is opened (`openCommit`), and at most `ms`.
+ * A request past what the job may use cuts the job (`cut()`: it then never opens its commit) and ends its signal, as the old sweep's budget did. `used()`: what it made (the cost line's `githubRequests`).
+ */
+export function createJobBudget(now: () => number, limits: { requests: number; ms: number; reserve: number }): { budget: ReadBudget; stop: () => void; used: () => number; cut: () => boolean; openCommit: () => boolean; closeCommit: () => void } {
+  const controller = new AbortController();
+  const startedAt = now();
+  let made = 0;
+  let cut = false;
+  let open = false;
+  const timer = setTimeout(() => controller.abort(), Math.max(1, limits.ms));
+  timer.unref();
+  return {
+    stop: () => clearTimeout(timer),
+    used: () => made,
+    cut: () => cut,
+    openCommit: () => { if (cut || controller.signal.aborted || made + limits.reserve > limits.requests) return false; open = true; return true; },
+    closeCommit: () => { open = false; },
+    budget: {
+      signal: controller.signal,
+      beforeRequest: () => {
+        if (controller.signal.aborted || now() >= startedAt + limits.ms || made >= (open ? limits.requests : limits.requests - limits.reserve)) {
+          cut = true;
+          controller.abort();
+          throw budgetExhausted();
+        }
+        made += 1;
       },
     },
   };
@@ -467,9 +386,10 @@ export interface MergeTrackingServiceOptions {
   timeline?: SessionTimeline;
   /** Deployed hosts inject a company-scoped resolver; no provider is constructed here. */
   repository?: RepositoryResolver;
-  /** Retained by a short-lived pass composer, per company; never stored or shared between companies. */
-  scan?: { cursor: string | undefined; complete?: boolean };
-  /** The store a deployed pass is built on, before the pass bounds it to its time: the tier reviews' call count and kept answers are written to it (see `runTierChecks`). Absent where the pass has no time bound. */
+  /**
+   * The store whose writes are always kept (never cut by a job's cap): the tier reviews' call count and kept answers (see `runTierChecks`), each row's claim and settle and its due entry, and the head's standing and
+   * Check records. Absent: the flow's store.
+   */
   paidStore?: TaskFlowDeps["store"];
   ciMode?: MergeTrackingDependencies["ciMode"];
   /** TE-E0 / L4-EVCI: the project's CI evidence settings (the checks the customer marked, and their own eval check), read per pass; the host stores them. Absent: nothing is marked or named and a pass is what it always was. */
@@ -501,25 +421,51 @@ export interface MergeTrackingServiceOptions {
   quietMaxMs?: number;
   /** Overrides `TRACKING_SAFETY_NET_MS` (a test). A test that sets `quietMaxMs` alone keeps one cap for every row. */
   safetyNetMs?: number;
-  /** Overrides `ROW_MIN_MS` (the least time a row is given). */
+  /** Overrides `ROW_MIN_MS` (the least time a job is given). */
   rowMinMs?: number;
+  /** How many jobs a pass runs at the same time (`MERGE_JOBS_AT_ONCE` on the deployed host). Absent: one at a time. */
+  jobsAtOnce?: number;
   /**
-   * Whether a pass reads rows past the planned ones while time and requests are left (`EXTRA_ROW_REQUESTS`). On by default; false only where a test pins a pass's planned rows with a clock that does not move while a row
-   * reads (every row would then look free and the pass would read every candidate).
+   * Runs one job with its own store allowance (the deployed host: `mergeJobBounds` in aws/core-job-pass.ts, whose store the host built `flow` over, so the job's store calls count against that job only). Absent: a job
+   * whose store is not counted (a host with no store limit: the laptop, a test of the merge logic).
    */
-  extraRows?: boolean;
-  /**
-   * How many rows a sweep reads at the same time (`SWEEP_ROW_LANES` on the deployed host). Absent: one at a time, as before; a test that pins a pass's planned rows with a clock a row moves leaves it absent.
-   */
-  rowLanes?: number;
+  jobScope?: MergeJobScope;
 }
+
+/** The phases of one merge job, in order: what its store calls are counted under (`merge_job.done`). */
+export const MERGE_JOB_PHASES = ["claim", "read", "verify", "feedback", "reconcile", "commit", "settle", "notify"] as const;
+export type MergeJobPhase = typeof MERGE_JOB_PHASES[number];
+/** What one job spent of the store, in all and per phase, and whether its safety cap was reached. */
+export interface MergeJobCost { capHit: boolean; /** A store call failed while the job computed: it never commits. */ faulted: boolean; operations: number; items: number; bytes: number; phases: Record<MergeJobPhase, { operations: number; items: number; bytes: number }> }
+/** One running job's allowance, as the host keeps it. */
+export interface MergeJobControl {
+  /** Names the phase the job's next store calls are counted under. */
+  phase(name: MergeJobPhase): void;
+  /**
+   * Whether the job may begin its commit (the head's standing, then its Check): its store cap was never reached and the commit's reserve is left. From a true answer on, the job's store calls are counted but never cut,
+   * so a commit is never left half done. False: the job writes nothing a person sees and is read again.
+   */
+  openCommit(): boolean;
+  /** Ends the commit of one pull request: the job's next pull request computes under its cap again, and opens a commit of its own only if it is clean (`openCommit`). */
+  closeCommit(): void;
+  cost(): MergeJobCost;
+}
+/** Runs one job inside its own allowance. */
+export type MergeJobScope = <T>(work: (job: MergeJobControl) => Promise<T>) => Promise<T>;
+/** A job with no store limit (the laptop, a test): it counts nothing and may always commit. */
+const UNCOUNTED_JOBS: MergeJobScope = async (work) => await work({
+  phase: () => undefined, openCommit: () => true, closeCommit: () => undefined,
+  cost: () => ({ capHit: false, faulted: false, operations: 0, items: 0, bytes: 0, phases: Object.fromEntries(MERGE_JOB_PHASES.map((name) => [name, { operations: 0, items: 0, bytes: 0 }])) as MergeJobCost["phases"] }),
+});
 
 export interface MergeTrackingService {
   /** The dependencies of one tracking pass (the same a test may call `trackPullRequest` with). */
   readonly deps: TrackingReconcileDependencies;
-  /** One sweep: the due tracking rows, at most `SWEEP_MAX_ROWS`, each reconciled once. Never throws; one sweep at a time. */
-  /** `hasRoom(rows)`: whether the pass's store allowance (operations, items, bytes) still has room for that many whole rows (one when not said); a row past the planned ones starts only while it has (`EXTRA_ROW_REQUESTS`), and with several lanes a row after the first only while it has room for it and every row still reading. */
-  sweep(options?: { budgetMs: number; hasRoom?: (rows?: number) => boolean }): Promise<{ attempted: number }>;
+  /**
+   * One pass of the job runner: the company's due jobs (woken and timed, in turn, oldest due first), each run once as its own job, several at once, while the pass has time. Never throws; one pass at a time. `complete`:
+   * every job that was due when the pass began was run, and none failed to start.
+   */
+  sweep(options?: { budgetMs: number }): Promise<{ attempted: number; complete: boolean }>;
   /** Makes a task's tracking row due now (a push of Rovara's, the owner's Retry). Does nothing for a task with no row. */
   wake(taskId: string): Promise<void>;
   /** When every row is paused until, if the code host asked Rovara to slow down (milliseconds since the epoch). */
@@ -627,6 +573,91 @@ async function coreTaskOf(flow: TaskFlowDeps, companyId: OrgId, taskId: string, 
   return record === undefined ? undefined : mergeTaskOf(record, companyId);
 }
 
+/**
+ * C2: what the running job knows about its commit. A job computes everything first (the reads, the CI and review facts, the proof, the standing) and commits last, in ONE order: the head's standing record, then its
+ * Check, then (after its settle) the notice. The standing and Check FUNCTIONS are the merge core's (`syncSummaryCheck`, Batch C lane C1); this service decides when they may run and stops the order where a step failed:
+ *   - the commit begins at the first write or read of the head's records (core's `bookStore`): only while the job was never cut (its store cap, its GitHub requests) and its reserve is left (`commitRoom`,
+ *     `MergeJobControl.openCommit`); otherwise nothing is written, the job counts as cut off and is read again after one poll;
+ *   - a standing record the store refused (a write error, or another writer's newer version) stops the Check's write in the same job (`commitOrderedHome`), so GitHub never shows what the record does not hold;
+ *   - the notice is told only by a job that finished with nothing refused.
+ */
+interface RunningJob {
+  control: MergeJobControl;
+  /** Whether a commit may begin now: the job's time and GitHub requests have the commit's reserve (and that reserve is then given to it). */
+  commitRoom: () => boolean;
+  /** Ends one pull request's commit (the request reserve is kept back again). */
+  endCommit: () => void;
+  /** A pull request's commit is open now. */
+  committing: boolean;
+  /** At least one pull request's commit was begun in this job. */
+  committedAny: boolean;
+  /** How many pull requests' commits were begun in this job. */
+  commits: number;
+  /** Whether the job's allowance was cut (its store cap, its failed store call, its GitHub requests, its refused commit): the rest of the job's pull requests write nothing. */
+  cutNow: () => boolean;
+  refused: boolean;
+  standingRefused: boolean;
+  /** A step of the commit failed (a store call of the head's records, the Check's write): no notice, and the row is read again. */
+  commitFailed: boolean;
+}
+const runningJobs = new AsyncLocalStorage<RunningJob>();
+
+function commitGate(target: TaskFlowDeps["store"]): TaskFlowDeps["store"] {
+  return new Proxy(target, {
+    get(on, property) {
+      const value = Reflect.get(on, property, on) as unknown;
+      if (typeof value !== "function") return value;
+      return async (...args: unknown[]) => {
+        const job = runningJobs.getStore();
+        if (job === undefined) return await Reflect.apply(value, on, args) as unknown;
+        if (!job.committing) {
+          // A pull request's commit begins: only when nothing of the job was cut or failed, and its reserve is left. Once refused, no later pull request of the job commits either.
+          if (job.refused || !job.commitRoom() || !job.control.openCommit()) { job.refused = true; throw new PassBudgetExhausted(); }
+          job.committing = true;
+          job.committedAny = true;
+          job.commits += 1;
+        }
+        try {
+          const written = await Reflect.apply(value, on, args) as { applied?: boolean } | undefined;
+          if (property === "put" && written?.applied === false) job.standingRefused = true;
+          return written;
+        } catch (error) {
+          job.commitFailed = true;
+          if (property === "put") job.standingRefused = true;
+          throw error;
+        }
+      };
+    },
+  });
+}
+
+/** Ends the running job's open commit, if any. */
+function endRunningCommit(): void {
+  const job = runningJobs.getStore();
+  if (job === undefined || !job.committing) return;
+  job.committing = false;
+  job.endCommit();
+}
+
+/** The code host of a repository, with the Check's write held back in a job whose standing record was refused (the order: standing, then Check). */
+function commitOrderedHome<T extends { codeHost: object } | undefined>(home: T): T {
+  if (home === undefined) return home;
+  const upsert = (home.codeHost as { upsertSummaryCheck?: unknown }).upsertSummaryCheck;
+  if (typeof upsert !== "function") return home;
+  // A child of the code host (never a proxy: a host's own read-only members stay exactly what they are), with only the Check's write in front.
+  const codeHost = Object.create(home.codeHost, { upsertSummaryCheck: { value: async function (this: unknown, ...args: unknown[]) {
+    const job = runningJobs.getStore();
+    if (job?.standingRefused === true) throw new PassBudgetExhausted();
+    try {
+      return await Reflect.apply(upsert, this, args) as unknown;
+    } catch (error) {
+      if (job !== undefined) job.commitFailed = true;
+      throw error;
+    }
+  } } }) as object;
+  return { ...home, codeHost };
+}
+
 export function createMergeTrackingService(options: MergeTrackingServiceOptions): MergeTrackingService {
   const { flow, registry, companyId, milestones, now, people, settings } = options;
   if (!OrgIdSchema.safeParse(companyId).success) throw new Error("the merge tracking company is invalid");
@@ -637,22 +668,27 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const quietMaxMs = options.quietMaxMs ?? TRACKING_QUIET_MAX_MS;
   const safetyNetMs = safetyNetOf(options);
   /**
-   * The store a row's own bookkeeping is written to: its claim, its settle, the mark that its tier checks are owed, and the head's merge standing and Check record (Batch A L1). These are a few small writes per row, made AFTER
-   * the row's read, and the pass's bounded store refused them once the read had used the pass's allowance (beta 1214, X7; beta 1215d NC2: the Check record). The store the pass is built on (`paidStore`), where there is one.
+   * The store a row's own bookkeeping is written to: its claim, its settle and its due entry, the mark that its tier checks are owed, and the head's merge standing and Check record. A job's cap never cuts these
+   * (`paidStore`, where the host gives one): a claim or a settle left half written would leave a row that names no due entry.
    */
   const bookStore = options.paidStore ?? store;
   const rowMinMs = options.rowMinMs ?? ROW_MIN_MS;
+  const jobScope = options.jobScope ?? UNCOUNTED_JOBS;
 
   // D1-2 (ruling g): a task with no core mark is the retired old workflow's: it reads as absent here, so the sweep, the observation and the hooks never touch its row.
   // `loadTask` is the row's one read of the record (`row-task-read.ts`: read once per row, passed down; a write by the row drops it). A decision that must be fresh asks `loadTaskFresh`.
-  const loadTask = (taskId: string) => coreTaskOf(flow, companyId, taskId, readTask);
+  /**
+   * The merge core reads the task at the start of each pull request of a pass, and before the steps after them (the replies, the merge observation): that read ends the commit of the pull request before it (C2: a
+   * commit is opened and closed per pull request, so the next one computes under the job's cap and commits only if it is clean).
+   */
+  const loadTask = (taskId: string) => { endRunningCommit(); return coreTaskOf(flow, companyId, taskId, readTask); };
   /** The task read from the store, never the row's earlier read: at the pick (the row's own read), and before "ready" is said or a READY merge standing is stored. */
   const loadTaskFresh = (taskId: string) => coreTaskOf(flow, companyId, taskId, readTaskFresh);
 
   const givenResolver = options.repository ?? createRepositoryResolver(flow, registry);
-  const resolver: RepositoryResolver = (project, revision, repositoryId, orgId) => {
-    if (orgId !== companyId) return Promise.resolve(undefined);
-    return givenResolver(project, revision, repositoryId, companyId);
+  const resolver: RepositoryResolver = async (project, revision, repositoryId, orgId) => {
+    if (orgId !== companyId) return undefined;
+    return commitOrderedHome(await givenResolver(project, revision, repositoryId, companyId));
   };
 
   installFeedbackDecider(registerMergeActionDecider);
@@ -691,7 +727,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // Batch A L1: the head's ONE merge standing is computed by the pass from these facts (the card's own readers) and stored; the Check, the card and the notice read it.
     standingFacts: createStandingFactsSource(flow),
     loadTaskFresh,
-    bookStore,
+    // C2: the head's records go through the commit gate: a job begins its commit (standing, then Check) only with its reserve, or writes nothing (`commitGate`).
+    bookStore: commitGate(bookStore),
+    // C2: what the running job has used up (cut or not, and how many pull requests it committed), for the cursor of a task of several pull requests (`trackTask`).
+    jobProgress: () => { const job = runningJobs.getStore(); return job === undefined ? undefined : { cut: job.cutNow(), commits: job.commits }; },
+    // C2: the row's cursor (the pull request a cut job resumes at) is written to the store a job's cap never cuts, and outside a commit.
+    cursorStore: bookStore,
     ...(options.summaryCheck === undefined ? {} : { summaryCheck: summaryCheckOf(options.summaryCheck, verdictSource) }),
     ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     log: (event, fields) => log({ component: "merge_tracking", event, ...fields }),
@@ -772,123 +813,102 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     await (until === undefined ? store.delete({ key: COOLDOWN_KEY }) : store.put({ item: { ...COOLDOWN_KEY, entityType: "WORKFLOW_MERGE_SWEEP", until, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(until / 1000) + 86_400 } })).catch(() => undefined);
   };
   let cooldownRead = false;
-  let sweeping: Promise<{ attempted: number }> | undefined;
-  /** When the running sweep's pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS`). */
+  let sweeping: Promise<{ attempted: number; complete: boolean }> | undefined;
+  /** When the running pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS`). */
   let passEndsAt: number | undefined;
-  const scan = options.scan ?? { cursor: undefined as string | undefined, complete: false };
-  /** A due row as the sweep reads it from the recovery index (fields of the row only; its task's ownership is checked before it is counted). */
+  /** A tracking row as a job reads it (fields of the row only; its task's company is checked before anything is read for it). */
   const dueRowOf = (row: Record<string, unknown>): DueRow | undefined => {
-    if (row["kind"] !== "tracking" || typeof row["taskId"] !== "string" || typeof row["nextAttemptAt"] !== "number" || row["nextAttemptAt"] > now()) return undefined;
-    return { taskId: row["taskId"], attempts: numberOf(row, "attempts"), quiet: numberOf(row, "quiet"), nextAttemptAt: row["nextAttemptAt"], lastAttemptAt: numberOf(row, "lastAttemptAt"), lastHintAt: numberOf(row, "lastHintAt"), hookWoken: typeof row["lastHintKind"] === "string", ...(typeof row["lastFailure"] === "string" ? { lastFailure: row["lastFailure"] } : {}), verifyOwed: row["readState"] === "github_read_incomplete", ...(typeof row["recheckAt"] === "number" ? { recheckAt: row["recheckAt"] } : {}),
-      idleSince: Math.max(numberOf(row, "changedAt"), numberOf(row, "lastHintAt"), typeof row["createdAt"] === "string" ? Date.parse(row["createdAt"]) || 0 : 0) };
+    if (row["kind"] !== "tracking" || typeof row["taskId"] !== "string") return undefined;
+    return { taskId: row["taskId"], attempts: numberOf(row, "attempts"), quiet: numberOf(row, "quiet"), nextAttemptAt: numberOf(row, "nextAttemptAt"), lastAttemptAt: numberOf(row, "lastAttemptAt"), lastHintAt: numberOf(row, "lastHintAt"), hookWoken: typeof row["lastHintKind"] === "string", verifyOwed: row["readState"] === "github_read_incomplete",
+      idleSince: Math.max(numberOf(row, "changedAt"), numberOf(row, "lastHintAt"), typeof row["createdAt"] === "string" ? Date.parse(row["createdAt"]) || 0 : 0), ...(typeof row["dueSk"] === "string" ? { dueSk: row["dueSk"] } : {}) };
   };
-  /**
-   * The candidates this company owns, by the core's mark on each task: a small item that names the company (`coreTaskMarkItem`), read for the whole page in ONE batch. Never the task's own record for this: on beta (2026-12-13) a
-   * task record is 30 to 50 KB, and reading one per candidate spent most of a pass's 4 MiB allowance before any pull request was read, so a pass read one row and often ran out inside it. A task with no mark is the retired
-   * workflow's and is never touched (D1-2). A mark that names no company (no release writes one) is decided by the task record.
-   */
-  const ownedByMark = async (candidates: readonly DueRow[]): Promise<DueRow[]> => {
-    if (candidates.length === 0) return [];
-    const marks = await store.getMany(candidates.map((row) => coreTaskMarkKey(row.taskId)));
-    const owned: DueRow[] = [];
-    for (const [index, row] of candidates.entries()) {
-      const mark = marks[index];
-      if (mark === undefined) continue;
-      if (typeof mark["orgId"] === "string" ? mark["orgId"] === companyId : await loadTask(row.taskId) !== undefined) owned.push(row);
-    }
-    return owned;
-  };
-
-  /**
-   * The due rows of this pass: the owned due rows of the index (up to `DUE_SCAN_MAX` rows read, from where the last pass stopped), in the order `orderDue` gives, and of those the first `SWEEP_MAX_ROWS`. A pull request that keeps
-   * failing waits behind every healthy one until it is overdue (`OVERDUE_FIRST_MS`), and a lower key never decides who is read.
-   */
-  const dueRows = async (deadline: number, lanes: number): Promise<DueRow[]> => {
-    const due: DueRow[] = [];
-    const seen = new Set<string>();
-    let read = 0;
-    // A pass that started part-way (where the last one stopped) and reached the end of the index goes on from its start with what is left of its reads: with more rows than one pass reads, a pass that stopped at the
-    // end read only the last few rows and every row was a candidate only every other pass (beta 2026-12-14: 200+ open rows).
-    let wrapped = scan.cursor === undefined;
-    for (;;) {
-      if (now() >= deadline || read >= DUE_SCAN_MAX) break;
-      const limit = Math.min(100, DUE_SCAN_MAX - read);
-      const page = await store.query({ pk: "WORKFLOW_MERGE_RECOVERY", sk: { op: "beginsWith", prefix: "TASK#" }, limit, ...(scan.cursor === undefined ? {} : { cursor: scan.cursor }) });
-      // The rows the page READ, not the ones it returned: the hosted index is shared by every company and its store hands back this company's rows only, so counting those let a company with few rows read the whole index
-      // in one pass (each page about 200 items of the pass's 1000) and run the pass out before any pull request was read.
-      // The last page of the index read only what it returned (a wrapped pass goes on with the rest of its reads).
-      read += page.cursor === undefined ? Math.min(limit, page.items.length) : limit;
-      // Shared recovery index: establish ownership BEFORE reading tracking state, calling a host, or settling/deleting a row (the pass checks the task record itself before it reads a row: `loadTask`).
-      const candidates = page.items.flatMap((row) => { const candidate = dueRowOf(row); return candidate === undefined || seen.has(candidate.taskId) ? [] : [candidate]; });
-      for (const candidate of candidates) seen.add(candidate.taskId);
-      due.push(...await ownedByMark(candidates));
-      scan.cursor = page.cursor;
-      if (scan.cursor !== undefined) continue;
-      if (wrapped) break;
-      wrapped = true;
-    }
-    scan.complete = scan.cursor === undefined && due.length < sweepMaxRows(lanes) && now() < deadline;
-    return orderDue(due, now(), lanes).slice(0, sweepMaxRows(lanes));
-  };
-
-  /** One write to a row of the recovery index: true when it applied, false when its condition failed, undefined when it threw (logged, never swallowed). */
-  const writeRow = async (taskId: string, ops: UpdateOp[], condition: Condition): Promise<boolean | undefined> => {
+  /** One transaction of the row's bookkeeping and its due entry: true when it applied, false when its condition failed, undefined when it threw (logged, never swallowed). */
+  const writeRow = async (taskId: string, items: Parameters<TaskFlowDeps["store"]["transact"]>[0]): Promise<boolean | undefined> => {
     try {
-      return (await bookStore.update({ key: recoveryRowKey(taskId), ops, condition })).applied;
+      return (await bookStore.transact(items)).applied;
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.settle_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
       return undefined;
     }
   };
+  const deleteEntry = async (sk: string): Promise<void> => { await bookStore.delete({ key: { pk: mergeDuePk(companyId), sk } }).catch(() => undefined); };
+  /**
+   * A row whose task is not this company's core task (gone, or another company's): its entry in this company's index goes, and the row stops naming it, in one transaction (only while it still names it), so the row is never
+   * left naming an entry that is not there. Nothing else of the row is written.
+   */
+  const releaseEntry = async (taskId: string, sk: string): Promise<void> => {
+    await writeRow(taskId, [{ kind: "update", key: recoveryRowKey(taskId), ops: [change.remove("dueSk")], condition: when.and(when.present(), when.eq("dueSk", sk)) }, { kind: "delete", key: { pk: mergeDuePk(companyId), sk } }]);
+  };
 
-  /** What a finished row writes back: the wait for the next pass and the row's read state. Every outcome moves `lastAttemptAt`; a failed pass advances `attempts`. */
+  /** What a finished row writes back: the wait for the next job and the row's read state. Every outcome moves `lastAttemptAt`; a failed job advances `attempts`. */
   const settleFields = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number, named?: number): Record<string, number | string> => {
     if (result.kind === "OBSERVED") {
-      // Quiet rows wait longer (60 s, doubling to the cap); anything that changed, or a hint of the pass that says when the answer will, starts again.
+      // Quiet rows wait longer (60 s, doubling to the cap); anything that changed, or a hint of the job that says when the answer will, starts again.
       const quiet = changed ? 0 : row.quiet + 1;
       // A row nothing has happened to for a day or more waits an hour or more (`TRACKING_IDLE_TIERS`), whatever its quiet count.
       const wait = waitAfterQuiet(Math.min(quietCapOf(row, quietMaxMs, safetyNetMs), pollMs * 2 ** Math.min(quiet, 10)), changed ? 0 : idleWaitMs(at - row.idleSince), row.idleSince);
       const hinted = result.nextAt === undefined ? at + wait : Math.min(at + wait, Math.max(at + pollMs, result.nextAt));
-      // The read named when the answer changes by itself, and that time is kept, so the row is read first then (`isFresh`). Kept too when it is later than the row's own next poll (web 2026-12-14): a new pull request's first read
-      // CHANGES the row (quiet 0, due again in one poll), and its "is there CI here" wait (five minutes) was dropped, so at the end of the wait the row was not fresh and, with fresh rows in every pass, was not read for 22 minutes.
+      // The read named when the answer changes by itself, and that time is kept, so the row is due in the woken band then. Kept too when it is later than the row's own next poll (web 2026-12-14: a new pull request's
+      // "is there CI here" wait was dropped by its first read's change, and the row was not read at the end of the wait for 22 minutes).
       const recheckAt = recheckOf(named, at, pollMs) ?? (result.nextAt !== undefined && hinted < at + wait ? hinted : undefined);
       return { nextAttemptAt: hinted, attempts: 0, quiet, updatedAt: new Date(at).toISOString(), lastObservedAt: at, lastAttemptAt: at, ...(changed ? { changedAt: at } : {}), ...(recheckAt === undefined ? {} : { recheckAt }) };
     }
     const attempts = row.attempts + 1;
     return { nextAttemptAt: Math.max(result.retryAt, at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at };
   };
+  /**
+   * Where a settled row is due next. A row whose read named a time for its answer to change by itself (the end of "is there CI here") is in the woken band, at that time or its next poll, whichever comes first: a
+   * no-CI pull request is read again in the first pass after each such wait, ahead of the timed rows, and a sooner poll (feedback that did not finish) is not skipped. Any other row is in the timed band at its next poll.
+   * A webhook wakes it sooner either way.
+   */
+  const nextDueOf = (fields: Record<string, number | string>): { band: MergeDueBand; atMs: number } => {
+    const next = Number(fields["nextAttemptAt"]);
+    const recheck = typeof fields["recheckAt"] === "number" ? fields["recheckAt"] : undefined;
+    return recheck !== undefined ? { band: "W", atMs: Math.min(next, recheck) } : { band: "T", atMs: next };
+  };
 
   /**
-   * Notes on the row, before its read, that this attempt happened and has not finished: one more failed attempt, the wait a failure gets, and `pass_allowance` as the reason (so a row left like this is read alone next time, as
-   * a row that timed out is). A finished read writes its own answer over it (`settle`). Best effort: a store that refuses the write (the pass is spent) leaves the row as it was, and says so (a row that can never be claimed is never silent).
+   * Claims the row for this job, in ONE transaction with its due entry: one more attempt, the wait a failure gets, `job_cut` as the reason, and the entry moved to the timed band at the end of that wait. So a job that is
+   * cut off, or whose function ends, leaves a row that is due again after its wait, and a second runner that picked the same entry finds it moved (its claim's condition fails): one job per row at a time. A finished job writes
+   * its own answer over it (`settle`). Answers the entry the row now names, or undefined when the row was not claimed.
    */
-  const claimRow = async (row: DueRow, at: number): Promise<void> => {
+  const claim = async (entry: MergeDueEntry, row: DueRow, at: number): Promise<string | undefined> => {
     const attempts = row.attempts + 1;
+    const wait = at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS);
+    const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: entry.sk, to: { band: "T", atMs: wait }, ops: [change.set("lastAttemptAt", at), change.set("attempts", attempts), change.set("nextAttemptAt", wait), change.set("lastFailure", "job_cut")], condition: when.eq("kind", "tracking") });
     try {
-      await bookStore.update({ key: recoveryRowKey(row.taskId), ops: [change.set("lastAttemptAt", at), change.set("attempts", attempts), change.set("nextAttemptAt", at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), change.set("lastFailure", "pass_allowance")], condition: when.present() });
+      return (await bookStore.transact(move.items)).applied ? move.sk : undefined;
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.claim_failed", taskId: row.taskId, attempts, error: error instanceof Error ? error.name : "unknown" });
+      return undefined;
     }
   };
 
-  const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number): Promise<void> => {
-    const key = recoveryRowKey(row.taskId);
+  const settle = async (row: DueRow, claimSk: string, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number): Promise<void> => {
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
-      // The task is over (merged, closed, gone): no more passes. The row goes; the task's history stays on the task.
-      try { await bookStore.delete({ key, condition: when.present() }); } catch (error) { log({ component: "merge_tracking", event: "sweep.settle_failed", taskId: row.taskId, error: error instanceof Error ? error.name : "unknown" }); }
+      // The task is over (merged, closed, gone): no more jobs. The row and its entry go; the task's history stays on the task.
+      // A refused condition is a row already gone: only its entry is left to go. A write that threw changed nothing: the row keeps its claim and its entry, and the job ends it next time.
+      if (await writeRow(row.taskId, mergeDueEndItems(companyId, row.taskId, claimSk)) === false) await deleteEntry(claimSk);
       return;
     }
     const at = now();
-    // A failed pass says so, in fixed words: its class (never the error's own text), how many passes in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
+    // A failed job says so, in fixed words: its class (never the error's own text), how many jobs in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
     if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
     const fields = settleFields(row, result, changed, at, recheckAt);
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...("recheckAt" in values ? [] : [change.remove("recheckAt")]), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
-    // A hint (a wake) that came after the pass chose this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the pass saw.
-    const applied = await writeRow(row.taskId, ops(fields), when.and(when.present(), when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt))));
+    // A hint (a wake) that came after the job claimed this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the job saw and it still names the claim's entry.
+    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to: nextDueOf(fields), ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
     if (applied !== false) return;
-    // Hinted during the pass: keep the hint's due time (a pass that saw no change is due again now; a failing one keeps its wait), and the failure facts.
-    await writeRow(row.taskId, ops(result.kind === "OBSERVED" ? { ...fields, nextAttemptAt: at, quiet: 0 } : fields), when.present());
+    // Hinted during the job: the hint moved the entry to the woken band. A job that saw no change keeps it there, due now; a failing one keeps its wait and the failure facts, and the entry where the hint put it.
+    const current = await bookStore.get(recoveryRowKey(row.taskId)).catch(() => undefined);
+    const fromSk = typeof current?.["dueSk"] === "string" ? current["dueSk"] : undefined;
+    const woken = mergeDueEntryOf(fromSk);
+    if (result.kind === "OBSERVED" && fromSk !== undefined && !(woken?.band === "W" && woken.atMs <= at)) {
+      await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk, to: { band: "W", atMs: at }, ops: ops({ ...fields, nextAttemptAt: at, quiet: 0 }) }).items);
+      return;
+    }
+    await writeRow(row.taskId, [{ kind: "update", key: recoveryRowKey(row.taskId), ops: ops(result.kind === "OBSERVED" ? { ...fields, nextAttemptAt: at, quiet: 0 } : fields), condition: when.present() }]);
   };
 
   /**
@@ -980,8 +1000,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // Well before the reserve: a quarter of the limit left is the sweep's cue to read one row at a time until the window resets.
     if (state.remaining < Math.ceil(state.limit * RATE_THROTTLE_SHARE) && state.resetAt > now()) rateThrottledUntil.set(companyId, Math.max(rateThrottledUntil.get(companyId) ?? 0, state.resetAt));
   };
-  /** The rows a sweep may read at once: the host's lanes, one while the rate limit is low. */
-  const lanesNow = (): number => Math.max(1, Math.floor(options.rowLanes ?? 1)) > 1 && (rateThrottledUntil.get(companyId) ?? 0) > now() ? 1 : Math.max(1, Math.floor(options.rowLanes ?? 1));
+  /** The jobs a pass may run at once: the host's number, one while the rate limit is low. */
+  const jobsAtOnceNow = (): number => ((rateThrottledUntil.get(companyId) ?? 0) > now() ? 1 : Math.max(1, Math.floor(options.jobsAtOnce ?? 1)));
+  /** Names the running job's phase (its store calls are counted under it). Nothing outside a job. */
+  const jobPhase = (name: MergeJobPhase): void => { runningJobs.getStore()?.control.phase(name); };
 
   /** Runs one phase of a row on its own budget: a share of the row's time left, its own signal, the host's request scope around it. */
   const inPhase = async <T>(parent: ReadBudget, rowEnd: number, share: number, work: (budget: ReadBudget) => Promise<T>, rowReads?: Map<string, unknown>): Promise<T> => {
@@ -1022,10 +1044,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const rowReads = new Map<string, unknown>();
     // The changed files are read from the code host once for the code the pull requests hold (review H3): until then the risk is high. A host that cannot answer now is asked again soon. A row that already failed to read them
     // has an allowance of its own for it (`VERIFY_OWED_REQUESTS`, `VERIFY_OWED_SHARE`), never the leftovers of a share the other rows' reads shrank.
-    const verifyBudget = rowBudget(taskBudget, verifyOwed ? VERIFY_OWED_REQUESTS : Math.floor(requests / 2));
+    const verifyBudget = rowBudget(taskBudget, verifyOwed ? Math.max(VERIFY_OWED_REQUESTS, Math.floor(requests / 2)) : Math.floor(requests / 2));
     // A review of Rovara's own test writes to the store the pass is built on (a paid answer is kept) and is not started too close to the pass's end; one that waits for a later pass has the row read again in one poll, first.
     let reviewWaiting = false;
     const pass = { paidStore: options.paidStore, endsAt: passEndsAt, onReviewWaiting: () => { reviewWaiting = true; } };
+    jobPhase("verify");
     const verified = task === undefined ? undefined : await inPhase(verifyBudget, rowEnd, verifyOwed ? VERIFY_OWED_SHARE : VERIFY_SHARE, (budget) => verifyPublishedChanges(flow, task, budget.beforeRequest, pass), rowReads);
     const unverified = verified === "unavailable";
     // A task whose planning steps were skipped owes the lighter flow's checks on its current head. They take model calls, so they run in a pass of their own with an allowance of their own (`tierChecks`), never inside this sweep.
@@ -1033,7 +1056,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // Only when it is due: the task is read again only when the verify phase wrote (it is what records growth), and a grown task is scheduled only while the reviews are still owed or can run again.
     const checked = task === undefined ? undefined : verified === "verified" ? await readTask(flow, taskId).catch(() => task) : task;
     if (checked?.workflow !== undefined && (skippedPlanning(checked.workflow.flow) || await growthReviewsDue(checked))) await markTierDue(taskId);
+    jobPhase("feedback");
     const unfinished = await inPhase(taskBudget, rowEnd, FEEDBACK_SHARE, (budget) => feedbackUnfinished(taskId, budget, lastHintAt), rowReads);
+    // The reconcile computes, then commits (the head's standing, then its Check: `commitGate` begins the commit phase).
+    jobPhase("reconcile");
     const reconciled = verificationResult(unverified, await inPhase(taskBudget, rowEnd, 1, (budget) => reconcileTrackingTask(deps, taskId, budget), rowReads));
     return rowOutcomeOf(reconciled, { unverified, unfinished, reviewWaiting }, now() + pollMs);
   };
@@ -1066,197 +1092,196 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (typeof kept?.["until"] === "number") cooldownUntil = Math.max(cooldownUntil ?? 0, kept["until"]);
   };
 
-  /** A row whose task is over: a few requests and seconds (the observation ends the row; a Check still open is finished as neutral), no slot. True when the code host asked the sweep to stop. */
-  const settleFinished = async (row: DueRow, budget: ReadBudget): Promise<boolean> => {
-    const startedAt = now();
-    const outcome = await attemptRow(row, rowBudget(budget, FINISHED_ROW_REQUESTS), FINISHED_ROW_REQUESTS, startedAt + FINISHED_ROW_MS);
-    await settle(row, outcome.result, false, outcome.readState, { ms: now() - startedAt, sliceMs: FINISHED_ROW_MS }, outcome.recheckAt);
-    return outcome.result.kind === "RETRY" && outcome.result.scope === "github-global";
-  };
-
-  /** One row that takes a slot: claimed, read on its share of the requests and the time left, settled. True when the sweep must stop here (the pass's allowance is spent, the code host said "slow down", or the rate reserve was used). */
-  const readRow = async (row: DueRow, pass: { slots: number; attempted: number; readsEnd: number; budget: ReadBudget; lanes: number; share: RowShare }): Promise<boolean> => {
-    await claimRow(row, now());
-    const versionBefore = await trackingVersions(row.taskId);
-    const { owedFirst, requests, rowRequests } = pass.share;
-    // A row owns an equal share of the time left (a row that stalls cannot take the time of the rows after it). Several lanes: a row that must read alone has the lane (and the window) to itself.
-    const alone = pass.lanes > 1 && readsAlone(row);
-    const startedAt = now();
-    const rowEnd = alone ? pass.readsEnd : startedAt + Math.floor((pass.readsEnd - startedAt) / Math.max(1, pass.slots - pass.attempted + 1));
-    const outcome = await attemptRow(row, rowBudget(pass.budget, rowRequests), requests, rowEnd, owedFirst);
-    // The pass's own allowance is spent: nothing more can be read or written in it (the claim above is what keeps this row from being first again). Say so once and leave the rest to the next pass.
-    if (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance") {
-      log({ component: "merge_tracking", event: "sweep.allowance_spent", taskId: row.taskId, attempts: row.attempts + 1, ms: now() - startedAt, sliceMs: rowEnd - startedAt });
-      scan.complete = false;
-      return true;
+  /** The company's due jobs at `at`: the oldest due of each band, at most `most` of each, taken in turn (woken, timed, woken, ...), so neither band starves the other. Two queries of this company's partition only. */
+  const dueEntries = async (at: number, most: number): Promise<MergeDueEntry[]> => {
+    const band = async (name: MergeDueBand): Promise<MergeDueEntry[]> => {
+      const page = await bookStore.query({ pk: mergeDuePk(companyId), sk: { op: "between", low: `${name}#`, high: mergeDueUpTo(name, at) }, limit: most });
+      return page.items.flatMap((item) => { const entry = mergeDueEntryOf(item["sk"]); return entry === undefined || entry.band !== name || item["companyId"] !== companyId ? [] : [entry]; });
+    };
+    const [woken, timed] = await Promise.all([band("W"), band("T")]);
+    const order: MergeDueEntry[] = [];
+    for (let index = 0; index < Math.max(woken.length, timed.length); index += 1) {
+      if (index < woken.length) order.push(woken[index]!);
+      if (index < timed.length) order.push(timed[index]!);
     }
-    // Did the pass change anything? Its tracking item's version moves whenever it wrote.
-    const changed = await trackingVersions(row.taskId) !== versionBefore;
-    await settle(row, outcome.result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt }, outcome.recheckAt);
-    await tellChanged(row.taskId, changed, pass.readsEnd);
-    if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") return true;
-    if (await pauseForRateReserve()) { scan.complete = false; return true; }
-    return false;
+    return order.slice(0, most);
   };
-
-  /** Whether the pass reads no further row: it settled its most finished rows, or read its planned rows and one more does not fit (`extraRowFits`). */
-  const passIsFull = (pass: { attempted: number; slots: number; finished: number; readsEnd: number; used: number; requestCap: number; hasRoom: (() => boolean) | undefined }): boolean =>
-    pass.finished >= FINISHED_ROWS_PER_PASS || (pass.attempted >= pass.slots && !extraRowFits(pass.readsEnd, pass.used, pass.requestCap, pass.hasRoom));
-  /** Whether one more row fits past the planned ones: a whole row's minimum time left of the reads window, `EXTRA_ROW_REQUESTS` left of the sweep's requests, and room in the pass's store allowance. */
-  const extraRowFits = (readsEnd: number, used: number, requestCap: number, hasRoom: (() => boolean) | undefined): boolean =>
-    options.extraRows !== false && readsEnd - now() >= Math.max(rowMinMs, 1) && requestCap - used >= EXTRA_ROW_REQUESTS && hasRoom?.() !== false;
 
   /**
-   * A row after the first starts only while a whole row's minimum time is left: a row that began on what an overrun left (beta 2026-12-15: 1.3 s after the row before it took 15 s of its 8 s slice) could only time out, and then
-   * counted as a failed attempt. It stays due, unclaimed, and is read first in the next pass.
+   * Rows written before the due index have no entry. Each company enrols its own once, a page of the old shared index a pass (the company of each row from the core's small mark on its task, as before), and marks itself
+   * done at the end: from then on its passes never read the shared index again. New rows are enrolled by the publish step (`mergeDueEnrolment`), a webhook or a wake.
    */
-  const tooLateForAnotherRow = (attempted: number, readsEnd: number): boolean => attempted > 0 && readsEnd - now() < rowMinMs;
+  const ENROL_KEY = { pk: companyScoped(companyId, "MERGE_DUE_ENROL"), sk: "STATE" };
+  const enrolLegacyRows = async (): Promise<void> => {
+    const state = await bookStore.get(ENROL_KEY);
+    // Done: read again from the start once `ENROL_RESCAN_MS` has passed, a page a pass, for a row an older release wrote with no entry during a rolling deploy (a webhook or a wake enrols one sooner).
+    const rescan = state?.["done"] === true && now() - numberOf(state, "at") >= ENROL_RESCAN_MS;
+    if (state?.["done"] === true && !rescan) return;
+    const cursor = !rescan && typeof state?.["cursor"] === "string" ? state["cursor"] : undefined;
+    const page = await bookStore.query({ pk: "WORKFLOW_MERGE_RECOVERY", sk: { op: "beginsWith", prefix: "TASK#" }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+    const rows = page.items.flatMap((item) => { const row = dueRowOf(item); return row === undefined || row.dueSk !== undefined ? [] : [{ row, item }]; });
+    const marks = rows.length === 0 ? [] : await bookStore.getMany(rows.map(({ row }) => coreTaskMarkKey(row.taskId)));
+    let enrolled = 0;
+    let failed = 0;
+    for (const [index, { row, item }] of rows.entries()) {
+      const mark = marks[index];
+      if (mark === undefined || (typeof mark["orgId"] === "string" ? mark["orgId"] !== companyId : await loadTask(row.taskId).catch(() => undefined) === undefined)) continue;
+      const recheck = numberOf(item, "recheckAt");
+      const woken = row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheck > row.lastAttemptAt;
+      const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: undefined, to: { band: woken ? "W" : "T", atMs: row.nextAttemptAt }, condition: when.eq("kind", "tracking") });
+      // A refused condition is a row another writer enrolled (a wake) or ended; a store call that THREW enrolled nothing, so the page is read again next pass (its enrolled rows are skipped then), never passed over.
+      const applied = await bookStore.transact(move.items).then((result) => result.applied, () => undefined);
+      if (applied === true) enrolled += 1; else if (applied === undefined) failed += 1;
+    }
+    if (failed > 0) {
+      log({ component: "merge_tracking", event: "merge_due.enrolled", outcome: "retry", attempted: enrolled });
+      return;
+    }
+    await bookStore.put({ item: { ...ENROL_KEY, entityType: "MERGE_DUE_ENROL", companyId, at: now(), ...(page.cursor === undefined ? { done: true } : { cursor: page.cursor }) } });
+    log({ component: "merge_tracking", event: "merge_due.enrolled", outcome: page.cursor === undefined ? "done" : "page", attempted: enrolled });
+  };
 
-  const runSweep = async (budgetMs: number, hasRoom?: (rows?: number) => boolean): Promise<{ attempted: number }> => {
-    if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0 };
+  /**
+   * ONE job: one task's tracking row, from its due entry. It runs inside its own allowance (`jobScope`: the host's store cap; its own GitHub requests and time), so nothing it spends is another job's.
+   *   claim    the row is claimed with its entry (`claim`): one job per row at a time, and a row whose job dies is due again after its wait;
+   *   read     the task is read once (`loadTaskFresh`, then from the row's read);
+   *   verify, feedback, reconcile   the pull request's reads and the merge core's computing;
+   *   commit   the head's standing, then its Check, begun only with the commit's reserve (`commitGate`);
+   *   settle   the row's next due time and entry;
+   *   notify   the notifier is told, only by a job that finished with nothing cut or refused.
+   * A job cut off before its commit (its store cap, its GitHub requests, no reserve left) writes nothing a person sees: the stored standing, the Check and the notices are as they were, and the claim brings it back.
+   * Every job logs ONE "merge job cost" line: per phase the store operations, items and bytes, and its GitHub requests, with its outcome. Answers whether the pass must stop (the code host said "slow down", or the rate reserve).
+   */
+  /**
+   * `jobEnd`: the pass's deadline. A job is started only while a whole job's least time is left before the pass stops starting jobs (`runJobs`), and may then read and commit up to the deadline: its commit, begun
+   * only while `COMMIT_RESERVE_MS` of it is left, is never left half done by the time a later start was not given.
+   */
+  const runJob = async (entry: MergeDueEntry, jobEnd: number): Promise<"ran" | "skipped" | "halt"> => {
+    const startedAt = now();
+    const jobsEnd = jobEnd;
+    const requests = createJobBudget(now, { requests: SWEEP_MAX_REQUESTS, ms: Math.max(1, jobsEnd - startedAt), reserve: COMMIT_RESERVE_REQUESTS });
+    // The commit's time: `COMMIT_RESERVE_MS`, or the same share of a job shorter than that as a pass keeps for its settle.
+    const commitMs = Math.min(COMMIT_RESERVE_MS, Math.floor((jobsEnd - startedAt) * SETTLE_RESERVE_SHARE));
+    const costLine = (control: MergeJobControl, outcome: string, extra: Record<string, unknown> = {}): void => {
+      const cost = control.cost();
+      log({ component: "merge_tracking", event: "merge job cost", companyId, taskId: entry.taskId, outcome, ms: now() - startedAt, githubRequests: requests.used(), capHit: cost.capHit, faulted: cost.faulted, operations: cost.operations, items: cost.items, bytes: cost.bytes, phases: cost.phases, ...extra });
+    };
+    const cutReason = (job: RunningJob): string => (job.control.cost().capHit ? "store_cap" : job.control.cost().faulted ? "store_failed" : requests.cut() ? "request_cap" : job.refused ? "commit_reserve" : "pass_allowance");
+    /** The job's steps, inside its allowance. */
+    const work = async (job: RunningJob): Promise<"ran" | "skipped" | "halt"> => {
+      const { control } = job;
+      control.phase("claim");
+      const stored = await bookStore.get(recoveryRowKey(entry.taskId));
+      const row = stored === undefined ? undefined : dueRowOf(stored);
+      // An entry its row no longer names (the row ended, or a wake moved it after this pass read the index) is a stray: it goes, and the row's own entry is its job.
+      if (row === undefined || row.dueSk !== entry.sk) { await deleteEntry(entry.sk); return "skipped"; }
+      // The task is read BEFORE anything is written to its row: a task that is not this company's core task (or is gone) is never touched; only this company's own stray entry goes.
+      control.phase("read");
+      const task = await loadTaskFresh(row.taskId);
+      if (task === undefined) { await releaseEntry(row.taskId, entry.sk); return "skipped"; }
+      control.phase("claim");
+      const claimSk = await claim(entry, row, now());
+      if (claimSk === undefined) return "skipped";
+      control.phase("read");
+      const versionBefore = await trackingVersions(row.taskId);
+      const outcome = await attemptRow(row, requests.budget, SWEEP_MAX_REQUESTS - COMMIT_RESERVE_REQUESTS, jobsEnd, row.verifyOwed);
+      endRunningCommit();
+      const cut = job.refused || control.cost().capHit || control.cost().faulted || requests.cut() || (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance");
+      control.phase("settle");
+      if (cut && !job.committedAny) {
+        // Cut off before its commit: nothing a person sees was written. The claim stays (one more attempt, due after its wait, in the timed band), so the row is read again.
+        costLine(control, "cut_before_commit", { reason: cutReason(job) });
+        return "ran";
+      }
+      if (job.commitFailed) {
+        // A step of the commit failed: what it wrote stands in order (a Check is written only after its standing), no notice is told, and the claim brings the row back after its wait to finish it.
+        costLine(control, "commit_failed");
+        return "ran";
+      }
+      const changed = await trackingVersions(row.taskId) !== versionBefore;
+      // Cut after some of its pull requests committed (each whole: standing, then Check): those stand, the rest wrote nothing; the row is read again in one poll for the rest.
+      const result: MergeRecoveryResult = cut ? { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: "pass_allowance" } : outcome.result;
+      await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt);
+      control.phase("notify");
+      if (!job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);
+      costLine(control, job.standingRefused ? "standing_refused" : cut ? "partly_committed" : job.committedAny ? "committed" : "no_commit", { changed, ...(cut ? { reason: cutReason(job) } : {}) });
+      if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") return "halt";
+      return await pauseForRateReserve() ? "halt" : "ran";
+    };
+    try {
+      const { value, cost: reads } = await inRowRead(() => jobScope(async (control) => {
+        const job: RunningJob = { control, committing: false, committedAny: false, commits: 0, cutNow: () => job.refused || control.cost().capHit || control.cost().faulted || requests.cut(), refused: false, standingRefused: false, commitFailed: false, commitRoom: () => jobsEnd - now() >= commitMs && requests.openCommit(),
+          endCommit: () => { control.closeCommit(); requests.closeCommit(); } };
+        return await runningJobs.run(job, async () => {
+          try {
+            return await work(job);
+          } catch (error) {
+            // A step that threw (its cap, a failed store call): nothing a person sees was written past what its commit, if begun, wrote in order; the claim, if made, brings the row back.
+            log({ component: "merge_tracking", event: "sweep.row_failed", taskId: entry.taskId, error: error instanceof Error ? error.name : "unknown" });
+            costLine(control, job.committedAny ? "commit_failed" : "cut_before_commit", { reason: cutReason(job) });
+            return "ran" as const;
+          }
+        });
+      }));
+      if (reads.storeReads + reads.keptReads > 0) log({ component: "merge_tracking", event: "sweep.row_reads", taskId: entry.taskId, ...reads });
+      return value;
+    } finally {
+      requests.stop();
+    }
+  };
+
+  const runJobs = async (budgetMs: number): Promise<{ attempted: number; complete: boolean }> => {
+    if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0, complete: false };
     const total = Math.min(budgetMs, SWEEP_MAX_MS);
     const deadline = now() + total;
     passEndsAt = deadline;
-    scan.complete = false;
     await readCooldown();
-    if (cooldownUntil !== undefined && now() < cooldownUntil) return { attempted: 0 };
+    if (cooldownUntil !== undefined && now() < cooldownUntil) return { attempted: 0, complete: false };
     if (cooldownUntil !== undefined) await remember(undefined);
     cooldownUntil = undefined;
     rateWatch.resetAt = undefined;
-    // The rows this sweep reads at once (one while the rate limit is low, or on a host that gives no lanes).
-    const lanes = lanesNow();
-    let rows: DueRow[];
-    let passAt = now();
+    // Jobs end before the pass does: their settle writes always have time.
+    const jobsEnd = deadline - Math.min(SETTLE_RESERVE_MS, Math.floor(total * SETTLE_RESERVE_SHARE));
     try {
-      rows = await dueRows(deadline, lanes);
-      passAt = now();
+      await enrolLegacyRows();
+    } catch (error) {
+      log({ component: "merge_tracking", event: "sweep.read_failed", step: "enrol", error: error instanceof Error ? error.name : "unknown" });
+      return { attempted: 0, complete: false };
+    }
+    const atOnce = jobsAtOnceNow();
+    // The most jobs the pass plans: each of its job slots, one after another, a whole job's least time each (at least one).
+    const most = Math.min(DUE_PAGE_MAX, atOnce * Math.max(1, Math.floor((jobsEnd - now()) / Math.max(1, rowMinMs))));
+    let due: MergeDueEntry[];
+    const passAt = now();
+    try {
+      due = await dueEntries(passAt, most);
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.read_failed", error: error instanceof Error ? error.name : "unknown" });
-      return { attempted: 0 };
+      return { attempted: 0, complete: false };
     }
-    if (rows.length === 0) return { attempted: 0 };
-    // Reads end before the pass does: the settle writes (the row's attempts, wait and read state) always have time.
-    const readsEnd = deadline - Math.min(SETTLE_RESERVE_MS, Math.floor(total * SETTLE_RESERVE_SHARE));
-    const left = readsEnd - now();
-    if (left <= 0) return { attempted: 0 };
-    const requestCap = sweepRequestCap(lanes);
-    const { budget: passBudget, stop } = createReadBudget(now, { requests: requestCap, ms: left });
-    // The requests the pass has made so far: a row beyond the planned ones starts only while enough are left for it (`EXTRA_ROW_REQUESTS`).
-    let used = 0;
-    const budget: ReadBudget = { signal: passBudget.signal, beforeRequest: () => { passBudget.beforeRequest(); used += 1; } };
-    // Only as many rows as the reads window gives their minimum time to (at least one): the rest are due again at the next pass, in the same fairness order.
-    // A row whose last pass timed out is the best of those due only when no healthy row is due (the order puts failing rows behind them): it is read alone with the whole window. Shared with a second row it had half of it, and a row that
-    // needs more than half (about thirty requests of 250 ms each on beta 2026-12-09) timed out at its slice's end again and again. Rows that fail at once (no pull request, a refusal) keep the shared window: they cost no time.
-    // Several lanes: each reads its rows one after the other, so the planned rows are what the window gives every lane (a row that must read alone has a lane and the window to itself: `readRow`).
-    const perLane = Math.max(1, Math.floor(left / rowMinMs));
-    const slots = Math.min(rows.length, lanes === 1 ? sweepBatchSize(rows[0]!, left, rowMinMs) : lanes * perLane);
-    // The rows the pass plans to read, for their shares of the requests (`rowShareOf`).
-    const batch = rows.slice(0, slots);
-    let attempted = 0;
-    let reached = 0;
-    let finished = 0;
     let next = 0;
-    // A lane stops the whole pass (the code host said "slow down", the pass's allowance or the rate reserve is spent).
+    let attempted = 0;
     let halted = false;
-    // Picking the next row is one step at a time (a row's task is read, and the counts move, before another lane picks): the planned rows are never more than planned.
-    let picking: Promise<unknown> = Promise.resolve();
-    // Several lanes: the rows being read right now, and the requests their shares hold that they have not made yet (`held`). A row past the first starts only while the store allowance has room for every row in flight AND it
-    // (`hasRoom(rows)`: room for one row was not room for three reading at once), and its share is never more than the requests no other row holds, so one lane's row never runs the pass's cap out under another lane's read
-    // (the cap aborts the pass's signal, and with it every lane's read: a row that must read alone has a lane's share, more than a planned row's, so the shares alone could add up to more than the cap).
-    let inFlight = 0;
-    let held = 0;
-    const free = (): number => requestCap - used - held;
-    /** The row's share of the requests: what `rowShareOf` gives (a row past the planned ones `EXTRA_ROW_REQUESTS`), with several lanes never more than is free. Held until the row ends (`holding`). */
-    const shareOf = (row: DueRow, extra: boolean): RowShare => {
-      const alone = lanes > 1 && readsAlone(row);
-      const share = extra ? { owedFirst: false, requests: EXTRA_ROW_REQUESTS, rowRequests: EXTRA_ROW_REQUESTS } : rowShareOf(batch, row, requestCap, alone ? lanes : batch.length);
-      if (lanes === 1) return share;
-      const rowRequests = Math.max(0, Math.min(share.rowRequests, free()));
-      return { owedFirst: share.owedFirst, requests: Math.min(share.requests, rowRequests), rowRequests };
-    };
-    /** A row's requests counted against what it holds: each request it makes is no longer held, and what it did not make is freed when it ends. */
-    const holding = (granted: number): { budget: ReadBudget; release: () => void } => {
-      held += granted;
-      let made = 0;
-      const own = rowBudget(budget, granted);
-      return {
-        budget: { signal: own.signal, beforeRequest: () => { own.beforeRequest(); made += 1; held -= 1; } },
-        release: () => { held -= granted - made; made = granted; },
-      };
-    };
-    type Pick = { kind: "stop" } | { kind: "finished"; row: DueRow; hold: ReturnType<typeof holding> } | { kind: "read"; row: DueRow; laneAttempted: number; share: RowShare; hold: ReturnType<typeof holding> };
-    /** Whether this lane may take another row now. */
-    const mayPick = (lane: number): boolean => {
-      // The rate limit ran low while the lanes were reading: every lane but the first reads no further row.
-      if (lane > 0 && (rateThrottledUntil.get(companyId) ?? 0) > now()) return false;
-      // A row whose task is over (closed, merged: it costs the code host next to nothing) is settled at once and takes no slot, so it never waits behind the rows that can be read.
-      // Past the planned rows, one more only while a whole row's minimum time and its requests are left (`EXTRA_ROW_REQUESTS`): the time and requests a pass's quick rows did not use go to the rows that wait.
-      if (halted || next >= rows.length || passIsFull({ attempted, slots, finished, readsEnd, used, requestCap, hasRoom })) return false;
-      // A code host that said "slow down" in this sweep pauses the rest of it.
-      if (cooldownUntil !== undefined || budget.signal.aborted || now() >= readsEnd || tooLateForAnotherRow(attempted, readsEnd)) return false;
-      // Several rows at once spend the pass's store allowance (and its requests) several times as fast: a row after the first starts only while there is room for it and every row still reading.
-      return !(lanes > 1 && attempted > 0 && (hasRoom?.(inFlight + 1) === false || free() < EXTRA_ROW_REQUESTS));
-    };
-    const pickNext = (lane: number, laneAttempted: number): Promise<Pick> => {
-      const work = async (): Promise<Pick> => {
-        for (;;) {
-          if (!mayPick(lane)) return { kind: "stop" };
-          const row = rows[next]!;
-          next += 1;
-          // A row whose task is gone, or is not this company's, takes no slot: the next row in the order takes it (it never stands in front of the rows that can be read).
-          // The row's ONE read of its task record: from the store, and every phase of the row reads it from here on (`inRowRead`).
-          const task = await loadTaskFresh(row.taskId);
-          if (task === undefined) { reached += 1; continue; }
-          if (taskIsOver(task)) { reached += 1; finished += 1; inFlight += 1; return { kind: "finished", row, hold: holding(lanes === 1 ? FINISHED_ROW_REQUESTS : Math.max(0, Math.min(FINISHED_ROW_REQUESTS, free()))) }; }
-          reached += 1;
-          attempted += 1;
-          inFlight += 1;
-          const share = shareOf(row, attempted > slots);
-          return { kind: "read", row, laneAttempted: laneAttempted + 1, share, hold: holding(share.rowRequests) };
-        }
-      };
-      const run = picking.then(work, work);
-      picking = run.catch(() => undefined);
-      return run;
-    };
-    /** One row of a lane: picked, then read or settled, inside its own read of the task record (`inRowRead`: read once at the pick, passed down to every phase). Answers whether the lane goes on. */
-    const laneRow = async (lane: number, laneAttempted: number): Promise<{ go: boolean; laneAttempted: number }> => {
-      const picked = await pickNext(lane, laneAttempted);
-      if (picked.kind === "stop") return { go: false, laneAttempted };
-      let stopped: boolean;
-      let next = laneAttempted;
-      try {
-        if (picked.kind === "finished") stopped = await settleFinished(picked.row, picked.hold.budget);
-        else {
-          next = picked.laneAttempted;
-          // The lane's own count of its rows is what its time is shared by (with one lane it is the pass's).
-          stopped = await readRow(picked.row, { slots: lanes === 1 ? slots : perLane, attempted: lanes === 1 ? attempted : next, readsEnd, budget: picked.hold.budget, lanes, share: picked.share });
-        }
-      } finally { inFlight -= 1; picked.hold.release(); }
-      if (stopped) halted = true;
-      return { go: !stopped, laneAttempted: next };
-    };
-    const readLane = async (lane: number): Promise<void> => {
-      let laneAttempted = 0;
+    const slot = async (index: number): Promise<void> => {
       for (;;) {
-        const { value, cost } = await inRowRead(() => laneRow(lane, laneAttempted));
-        if (cost.storeReads + cost.keptReads > 0) log({ component: "merge_tracking", event: "sweep.row_reads", ...cost });
-        laneAttempted = value.laneAttempted;
-        if (!value.go) return;
+        // The rate limit ran low while the jobs were running: every slot but the first starts no further job.
+        if (index > 0 && (rateThrottledUntil.get(companyId) ?? 0) > now()) return;
+        // The pass's first job always starts (a short pass still reads one row); a later one only while a whole job's least time is left.
+        if (halted || next >= due.length || cooldownUntil !== undefined || now() >= jobsEnd || (next > 0 && jobsEnd - now() < rowMinMs)) return;
+        const entry = due[next]!;
+        next += 1;
+        const ran = await runJob(entry, deadline);
+        if (ran !== "skipped") attempted += 1;
+        if (ran === "halt") halted = true;
       }
     };
-    try {
-      // `allSettled`: a lane that throws never leaves the others reading after the sweep has ended.
-      const lanesRun = await Promise.allSettled(Array.from({ length: Math.min(lanes, rows.length) }, (_, lane) => readLane(lane)));
-      const failed = lanesRun.find((lane): lane is PromiseRejectedResult => lane.status === "rejected");
-      if (failed !== undefined) throw failed.reason;
-    } finally {
-      stop();
-    }
-    if (reached < rows.length) { scan.complete = false; log({ component: "merge_tracking", event: "sweep.rows_deferred", deferred: rows.length - reached }); }
-    // What the pass had and what it read, in counts only: a pass that reads one row of ten (beta 2026-12-13) shows as that, not only as "deferred".
-    log({ component: "merge_tracking", event: "sweep.pass", candidates: rows.length, fresh: rows.filter((row) => isFresh(row, passAt)).length, slots, lanes, attempted, deferred: rows.length - reached });
-    return { attempted };
+    // `allSettled`: a slot never leaves the others running after the pass has ended (`runJob` catches its own failures).
+    await Promise.allSettled(Array.from({ length: Math.min(atOnce, due.length) }, (_, index) => slot(index)));
+    const deferred = due.length - next;
+    if (deferred > 0) log({ component: "merge_tracking", event: "sweep.rows_deferred", deferred });
+    // What the pass had and what it ran, in counts only.
+    log({ component: "merge_tracking", event: "sweep.pass", candidates: due.length, fresh: due.filter((entry) => entry.band === "W").length, slots: atOnce, attempted, deferred });
+    return { attempted, complete: !halted && deferred === 0 && due.length < most };
   };
 
   /** The host is told a row's tracking changed (never a failed row: a throw is logged). */
@@ -1278,8 +1303,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   return {
     deps,
     sweep(sweepOptions) {
-      // One sweep at a time: a second call while one runs is the same sweep.
-      sweeping ??= runSweep(sweepOptions?.budgetMs ?? SWEEP_MAX_MS, sweepOptions?.hasRoom).finally(() => { sweeping = undefined; });
+      // One pass at a time: a second call while one runs is the same pass.
+      sweeping ??= runJobs(sweepOptions?.budgetMs ?? SWEEP_MAX_MS).finally(() => { sweeping = undefined; });
       return sweeping;
     },
     wake: (taskId) => wakeMergeTracking(store, taskId, now(), { pollMs }),

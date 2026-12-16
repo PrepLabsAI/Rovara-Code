@@ -27,7 +27,7 @@ it("MT1: unread feedback no longer holds tracking: the pull request is still rea
   const host = w.registry.get("code-host", "github") as CodeHost;
   const status = vi.spyOn(host, "changeRequestStatus");
   const observe = vi.spyOn(host, "mergeObservation");
-  expect(await w.tracking.sweep()).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 1 });
   expect(w.read).toHaveBeenCalledTimes(1);
   expect(observe).toHaveBeenCalledTimes(1);
   // Merge tracking finished its own read: the item Merge reads exists, whatever feedback did.
@@ -48,7 +48,7 @@ it("MT2: unread feedback still observes a merged PR and removes its terminal rec
   const observe = vi.spyOn(host, "mergeObservation").mockImplementation(async (...args) => ({
     ...await readObservation(...args), state: "merged", headRevision: w.task.workflow!.pullRequests![0]!.headSha!,
   }));
-  expect(await w.tracking.sweep()).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep()).toMatchObject({ attempted: 1 });
   expect(w.read).toHaveBeenCalledTimes(1);
   expect(observe).toHaveBeenCalledTimes(1);
   expect((await readTask(w.h.deps, w.task.taskId))!.workflow).toMatchObject({ stage: "MERGED", pullRequests: [{ state: "MERGED" }] });

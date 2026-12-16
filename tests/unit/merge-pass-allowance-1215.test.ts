@@ -47,15 +47,21 @@ async function world(tasks: number) {
   return { ...w, ids, lines, services };
 }
 
-it("a three-lane pass over nine due rows with task records of beta's size reads all nine to the end: none deferred, none cut off by the pass's allowance", async () => {
+it("a pass over nine due rows with task records of beta's size runs every job it plans to the end, none cut off by its job's cap (C2: each job has its own), and the next pass the rest", async () => {
   const w = await world(9);
   const report = await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
-  expect(w.lines.filter((line) => line["event"] === "sweep.allowance_spent")).toEqual([]);
+  const jobs = w.lines.filter((line) => line["event"] === "merge job cost");
+  expect(jobs.filter((line) => line["outcome"] === "cut_before_commit")).toEqual([]);
+  expect(jobs.every((line) => line["capHit"] === false)).toBe(true);
   const pass = w.lines.find((line) => line["event"] === "sweep.pass")!;
-  // Measured before: the nine rows' reads of their records alone were 3.98 MB of the 4.03 MB the pass read; the pass stopped one row short (`hasRoom`) and, on beta's larger reads, cut rows off mid-read.
-  expect(pass).toMatchObject({ lanes: 3, candidates: 9, attempted: 9, deferred: 0 });
-  expect(report).toMatchObject({ attempted: pass["attempted"] });
-  expect(pass["attempted"] as number).toBeGreaterThanOrEqual(6);
+  // Measured before C2: the nine rows' reads of their records alone were 3.98 MB of the 4.03 MB the shared pass allowance had. Each job now has a cap of its own, and the largest job used a small part of it.
+  // Four job slots, two jobs of at least ROW_MIN_MS each in the 17 s window: eight planned; the ninth is the next pass's first.
+  expect(pass).toMatchObject({ slots: 4, candidates: 8, attempted: 8, deferred: 0 });
+  expect(report).toMatchObject({ attempted: 8 });
+  w.clock.ms += 60_000;
+  await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
+  for (const id of w.ids) expect((await w.h.store.get(recoveryRowKey(id)))!["lastAttemptAt"]).toBeGreaterThan(0);
+  expect(Math.max(...jobs.map((line) => line["bytes"] as number))).toBeLessThan(1024 * 1024);
   // Every row read was settled as a finished read (no claim left on it).
   for (const id of w.ids) {
     const row = (await w.h.store.get(recoveryRowKey(id)))!;
