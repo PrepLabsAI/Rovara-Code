@@ -184,13 +184,16 @@ describe("journey 13b: resilience, the code host, the state table and the owner'
     const failedId = w.harness.db.find((row) => row.entityType === "OPERATION" && row.workflowMode === "PLAN" && row.status === "FAILED")[0]!.id;
     const entries = w.harness.db.find((row) => row.entityType === "COST_ENTRY");
     const settled = entries.filter((row) => String(row.entryId).startsWith(`usage:${String(failedId)}:`));
-    // This failed run reached a machine, so it is the marked estimate (not the $0 of a run that never reached one); the task has no hold room left in this journey, so the estimate books $0 and says it is an estimate.
-    expect(settled.map((row) => ({ entryId: row.entryId, provider: row.provider, modelId: row.modelId, chargeStatus: row.chargeStatus, micros: row.micros })), "the failed run is settled once, as a marked $0 estimate").toEqual([{ entryId: `usage:${String(failedId)}:settled`, provider: "rovara-unflushed-estimate", modelId: "hold-estimate", chargeStatus: "estimated", micros: 0 }]);
+    // This failed run reached a machine, so it is the marked estimate (not the $0 of a run that never reached one). ESTIMATE-PENDING + ADMISSION-SAFETY (#2232, owner decision 4): the task has no hold room left in this
+    // journey, so the run is estimated at what the task has left under its limit now, booked as a PENDING estimate (`estimateMicros`, never `micros`: never spend, never shown as spent).
+    expect(settled.map((row) => ({ entryId: row.entryId, provider: row.provider, modelId: row.modelId, chargeStatus: row.chargeStatus, micros: row.micros, estimatePending: row.estimatePending, estimateMicros: row.estimateMicros })), "the failed run is settled once, as a marked pending estimate").toEqual([{ entryId: `usage:${String(failedId)}:settled`, provider: "rovara-unflushed-estimate", modelId: "hold-estimate", chargeStatus: "estimated", micros: undefined, estimatePending: true, estimateMicros: expect.any(Number) }]);
+    expect(Number(settled[0]!.estimateMicros), "the pending estimate is the room the task had left: above zero").toBeGreaterThan(0);
     const money = ((await w.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { money: { state: string; finality: string; spentMicros: { state: string; value: number }; estimatedMicros: { state: string; value: number }; coverage: { estimatedCalls: number } } }).money;
-    const booked = entries.reduce((sum, row) => sum + Number(row.micros), 0);
+    const booked = entries.reduce((sum, row) => sum + Number(row.micros ?? 0), 0);
     expect({ state: money.state, finality: money.finality, spent: money.spentMicros, estimated: money.estimatedMicros }, "the spend now reads, and every figure of it is marked as an estimate").toEqual({ state: "partial", finality: "provisional", spent: { state: "available", value: booked }, estimated: { state: "available", value: booked } });
     expect(booked, "the settle added nothing beyond the runs' own estimated usage").toBeGreaterThan(0);
-    expect(money.coverage.estimatedCalls, "the marker is counted as an estimated call with the others").toBe(entries.length);
+    // ESTIMATE-PENDING: the pending estimate is no call's usage: it is counted apart, never with the estimated calls, and never in "spent".
+    expect(money.coverage.estimatedCalls, "the runs' own estimated calls are counted; the pending estimate is not one of them").toBe(entries.filter((row) => row.estimatePending !== true).length);
     w.proof.assertAllCore();
   }, 240_000);
 
