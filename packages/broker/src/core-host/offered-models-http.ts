@@ -14,6 +14,7 @@ import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayModelAccess, readGatewayUrl } from "./gateway-model-access.js";
 import type { OfferedModelsReader } from "./gateway-model-selection.js";
 import type { SourcePinReader } from "../core/model-gateway/token.js";
+import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 export const OFFERED_MODELS_AUDIENCE = "rovara-model-gateway-offered-models";
 export const SERVICE_TOKEN_TYP = "rovara-service+jwt";
@@ -55,6 +56,8 @@ export interface OfferedModelsHttpInputs {
   timeoutMs?: number;
   /** The pause before the one quick retry of a gateway read that failed in a transient way (`gateway-read-retry.ts`); tests shorten it. */
   retryPauseMs?: number;
+  /** MONEY-READ: where a read's fixed-words lines go (`money_read.failed`, `money_read.recovered`); default the broker's structured log. */
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
 /**
@@ -99,32 +102,25 @@ export async function boundedText(response: Response, limit: number): Promise<st
 }
 
 export function offeredModelsReader(input: OfferedModelsHttpInputs): OfferedModelsReader {
-  const origin = input.gatewayUrl.replace(/\/+$/u, "");
   return {
     async offered(companyId) {
       // The company is checked before anything is signed or sent: the path and the token can only ever name a well-formed company id.
       const checked = OrgIdSchema.safeParse(companyId);
       if (!checked.success) throw failed();
       const company: string = checked.data;
-      const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      // The whole read (the signature, the request and the body) is held to one time; a fetch that ignores the abort is still given up on.
-      const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(failed()); }, input.timeoutMs ?? OFFERED_MODELS_HTTP_TIMEOUT_MS); });
-      const read = async (): Promise<unknown> => {
-        const token = await signServiceToken(input, company);
-        const response = await (input.fetch ?? fetch)(`${origin}/v1/service/companies/${company}/offered-models`, {
-          method: "GET", redirect: "error", signal: controller.signal, headers: { accept: "application/json", authorization: `Bearer ${token}`, [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE, [OFFERED_GROUPS_HEADER]: OFFERED_GROUPS_HEADER_VALUE },
+      // MONEY-READ: the shared client (one try held to its time as a whole, one quick retry of a read that FAILED, a logged reason); every way of not getting the list is the one fixed sentence.
+      try {
+        return await readMoney("offered_models", { timeoutMs: input.timeoutMs ?? OFFERED_MODELS_HTTP_TIMEOUT_MS, pauseMs: input.retryPauseMs, log: input.log, words: OFFERED_MODELS_READ_FAILED }, async ({ signal }) => {
+          const answer = await gatewayRequest({ inputs: input, companyId: company, audience: OFFERED_MODELS_AUDIENCE, path: `/v1/service/companies/${company}/offered-models`, maxBytes: OFFERED_MODELS_BODY_MAX_BYTES, words: OFFERED_MODELS_READ_FAILED, headers: { [OFFERED_FACTS_HEADER]: OFFERED_FACTS_HEADER_VALUE, [OFFERED_GROUPS_HEADER]: OFFERED_GROUPS_HEADER_VALUE } }, signal);
+          if (answer.status !== 200) throw unusableStatus(OFFERED_MODELS_READ_FAILED, answer);
+          const parsed = OfferedAgentModelsSchema.safeParse(answer.body);
+          if (!parsed.success) throw new GatewayAnswerUnusableError(OFFERED_MODELS_READ_FAILED, { reason: "bad_body", status: 200 });
+          // This reader asked for the facts (OFFERED_FACTS_HEADER) and for the source groups (OFFERED_GROUPS_HEADER); a gateway older than them ignores the headers and sends none (the stop-gap rows, and the flat list alone, then answer).
+          // The ratings the gateway sent are what the review gate and the classifier read (contracts rating-book.ts): Code keeps no model table of its own.
+          rememberOfferedRatings(parsed.data.models);
+          return parsed.data;
         });
-        if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw failed(); }
-        const parsed = OfferedAgentModelsSchema.safeParse(JSON.parse(await boundedText(response, OFFERED_MODELS_BODY_MAX_BYTES)));
-        if (!parsed.success) throw failed();
-        // This reader asked for the facts (OFFERED_FACTS_HEADER) and for the source groups (OFFERED_GROUPS_HEADER); a gateway older than them ignores the headers and sends none (the stop-gap rows, and the flat list alone, then answer).
-        // The ratings the gateway sent are what the review gate and the classifier read (contracts rating-book.ts): Code keeps no model table of its own.
-        rememberOfferedRatings(parsed.data.models);
-        return parsed.data;
-      };
-      try { return await Promise.race([read(), deadline]); } catch { throw failed(); }
-      finally { clearTimeout(timer); deadline.catch(() => undefined); }
+      } catch { throw failed(); }
     },
   };
 }

@@ -81,11 +81,15 @@ export interface MoneyStop {
    */
   settleUnreported?(mark: { operationId: string; taskId: string }, how: UnreportedSettlement, reservationId?: string): Promise<void>;
   /**
-   * SPEND-UNREPORTED-RUN, case (iii) (arch ruling): nothing about the run's spend is knowable, so the task's hold ROOM, and only that, is booked on the task as an ESTIMATE marked as such (entry
-   * `usage:<run>:unflushed`, drawn from the hold so the day counts it once), and the hold is then closed. NOT topped up to a fixed estimate: what admission judged enough for the run is what is counted, so the
-   * estimate alone can never turn "unknown" into "at the cap". A task with no hold of its own books a marked $0. Once per run. Marked for LOST-RUN-ACTUAL-SPEND to replace with the gateway's figure.
+   * SPEND-UNREPORTED-RUN, case (iii): nothing about the run's spend is knowable, so the task's hold ROOM, and only that, is booked as a PENDING ESTIMATE (ESTIMATE-PENDING, owner decision 4: never spend, never against the
+   * task's limit, never on the company's day; core/cost/ledger.ts `recordPendingEstimate`) under the run's settlement id, and the hold is given back. A task with no hold of its own books a pending $0. Once per run.
    */
   keepHoldAsEstimate?(reservationId: string | undefined, mark: { operationId: string; taskId: string }): Promise<void>;
+  /**
+   * ESTIMATE-PENDING: takes a run's pending estimate out once its real figures are known: `reported` (the worker's report arrived; it is in the total already), `gateway_actual` (the gateway's own record: what the worker's
+   * bookings do not hold is booked as spend, once), `no_key` (the run's key record proves it never had a model key, and the gateway has no record of it).
+   */
+  resolveEstimate?(mark: { operationId: string; taskId: string }, resolution: { kind: "reported" | "no_key" } | { kind: "gateway_actual"; actualMicros: number; final: boolean }): Promise<void>;
   /**
    * LOST-RUN-ACTUAL-SPEND: books the ACTUAL spend of an ended run from the model gateway's own record of its calls (`actualMicros`: the sum of the gateway's per-call amounts; `final`: every call is settled, none
    * is the gateway's own estimate). Only what the worker's own bookings for the run (its end report and checkpoints) do not already hold is added, so a call is never counted twice; a worker figure above the

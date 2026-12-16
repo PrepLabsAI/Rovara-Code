@@ -32,9 +32,13 @@ it("tells a model the gateway has no price for (200 unavailable, missing_price) 
  const signer = taskKeySigner(localSigner());
  const answer = (response: () => Promise<Response>, timeoutMs?: number) => previewRateQuoteReader({ gatewayUrl: "https://gateway.example", issuer, signer, now: () => now, fetch: vi.fn(response), ...(timeoutMs === undefined ? {} : { timeoutMs }) })(companyId, "claude-sonnet-4-6");
  expect(await answer(async () => new Response(JSON.stringify({ state: "unavailable", reason: "missing_price" })))).toEqual({ state: "not_priced" });
- for (const failure of [() => new Response(JSON.stringify({ error: { type: "busy" } }), { status: 429 }), () => new Response("down", { status: 503 }), () => new Response("{}", { status: 401 }), () => new Response(JSON.stringify({ state: "unavailable", reason: "other" })), () => new Response("not json")]) {
+ // MONEY-READ: a read that got NO answer (429, 5xx, a dropped connection, a timeout) is a failed read marked `transient` (the run-start gate may ask again); an answer that cannot be used is a failed read, not transient.
+ for (const failure of [() => new Response(JSON.stringify({ error: { type: "busy" } }), { status: 429 }), () => new Response("down", { status: 503 })]) {
+  expect(await answer(async () => failure())).toEqual({ state: "read_failed", transient: true });
+ }
+ for (const failure of [() => new Response("{}", { status: 401 }), () => new Response(JSON.stringify({ state: "unavailable", reason: "other" })), () => new Response("not json")]) {
   expect(await answer(async () => failure())).toEqual({ state: "read_failed" });
  }
- expect(await answer(async () => { throw new Error("network"); })).toEqual({ state: "read_failed" });
- expect(await answer(() => new Promise<Response>(() => undefined), 20)).toEqual({ state: "read_failed" });
+ expect(await answer(async () => { throw new Error("network"); })).toEqual({ state: "read_failed", transient: true });
+ expect(await answer(() => new Promise<Response>(() => undefined), 20)).toEqual({ state: "read_failed", transient: true });
 });

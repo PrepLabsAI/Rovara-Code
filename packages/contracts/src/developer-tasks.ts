@@ -135,6 +135,8 @@ export const DeveloperTaskViewSchema = z.object({
   modelFallbacks:ModelFallbacksSchema.optional(),
   taskId: z.string().uuid(),
   money: TaskMoneyV1Schema.optional(),
+  /** ESTIMATE-PENDING (owner decision 4): a broker estimate of a run that never reported, in dollars, still waiting for the run's real figures. NEVER part of `money.spentMicros` and never counted against the task's limit: a client shows it on its own line ("Estimate pending: $X, not counted as spent"), never adds it to "spent". Absent when there is none (and from older servers). */
+  estimatePending: z.object({ usd: z.number().nonnegative() }).strict().optional(),
   feature: z.object({ id: z.string().min(1), name: z.string().max(320), source: z.enum(["moved", "chosen", "tracker", "inherited", "confirmed_at_plan"]) }).strict().nullable().optional(),
   title: z.string(),
   project: z.string(),

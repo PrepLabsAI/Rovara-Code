@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, spentOfLimitWords, spendWarningWords, withFigureWords, type MeterEntry, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
+import { admittedTaskSpend, companyDayKey, costPartition, estimatedTaskSpend } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
 import {
   COMPANY_DAY_CAP_REACHED, CORE_OUTBOX_STREAM_RELAY_VARIABLE, RUN_STOP_NOT_WIRED, SPEND_UNKNOWN, TASK_CAP_REACHED, createHostedAdmission, createHostedLedger, createHostedMoneyStop, hostedSecurityModules,
@@ -212,7 +212,8 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     for (const id of ids) await w.store.put({ item: { ...operationKey(A, workspaceId, id), entityType: "OPERATION", id, workspaceId, companyId: A, kind: "task", status: "INTERRUPTED", fence: 1, eventSequence: 0, usageUnflushed: true, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() } });
   };
 
-  it("keepHoldAsEstimate counts the hold's room only, for the first run, and brings the task to its cap for a second (two runs at most)", async () => {
+  // ESTIMATE-PENDING (owner decision 4): an estimate is never spend and never counts against the task's limit. The #2227-era rule that a second estimate brings the task to its cap is gone.
+  it("keepHoldAsEstimate books the hold's room, as a PENDING estimate (never spend), and releases the hold; a run with no hold room pends what the task has left under its limit (ADMISSION-SAFETY); spend never moves", async () => {
     const w = setup();
     const task = randomUUID();
     const hold = await w.start(A, task);
@@ -221,55 +222,40 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     await seedRuns(w, task, [first]);
     const stop = stopOf(w);
     await stop.keepHoldAsEstimate!(hold, { operationId: first, taskId: task });
-    // The hold's $3.50 room, nothing topped up; the figure is $5 only because the hold was $5 and untouched room is what admission judged enough.
-    expect(await entryOf(w, task, unreportedSettleEntryId(first))).toMatchObject({ micros: 3_500_000, chargeStatus: "estimated", provider: "rovara-unflushed-estimate" });
+    expect(await entryOf(w, task, unreportedSettleEntryId(first))).toMatchObject({ estimatePending: true, estimateMicros: 3_500_000, chargeStatus: "estimated", provider: "rovara-unflushed-estimate" });
+    expect(await entryOf(w, task, unreportedSettleEntryId(first))).not.toHaveProperty("micros");
+    expect((await w.ledger.taskCost(A, task)).micros, "spend is what was actually spent").toBe(1_500_000);
+    expect(await w.store.get({ pk: costPartition(A, task), sk: "TOTAL" })).toMatchObject({ estimateMicros: 3_500_000, estimateEntries: 1 });
     expect(await w.store.get(holdKey(A, hold))).toMatchObject({ state: "released" });
-    // No room left (no hold of its own): the first unknown run books a marked $0, the second brings the task to its cap, the third adds nothing (two runs at most).
     const w2 = setup();
     const t2 = randomUUID();
     await w2.book(A, t2, 1_000_000);
     const [firstUnknown, second, third] = [randomUUID(), randomUUID(), randomUUID()];
     await seedRuns(w2, t2, [firstUnknown, second, third]);
     const stop2 = stopOf(w2);
-    await stop2.keepHoldAsEstimate!(undefined, { operationId: firstUnknown, taskId: t2 });
-    expect(await entryOf(w2, t2, unreportedSettleEntryId(firstUnknown))).toMatchObject({ micros: 0, chargeStatus: "estimated" });
-    expect((await w2.ledger.taskCost(A, t2)).micros).toBe(1_000_000);
-    await stop2.keepHoldAsEstimate!(undefined, { operationId: second, taskId: t2 });
-    expect((await w2.ledger.taskCost(A, t2)).micros).toBe(5_000_000);
-    await stop2.keepHoldAsEstimate!(undefined, { operationId: third, taskId: t2 });
-    expect((await w2.ledger.taskCost(A, t2)).micros).toBe(5_000_000);
+    for (const [run, pends] of [[firstUnknown, SETTINGS.taskCapMicros - 1_000_000], [second, 0], [third, 0]] as const) {
+      await stop2.keepHoldAsEstimate!(undefined, { operationId: run, taskId: t2 });
+      expect(await entryOf(w2, t2, unreportedSettleEntryId(run))).toMatchObject({ estimatePending: true, estimateMicros: pends });
+      expect(estimatedTaskSpend(await w2.ledger.taskCost(A, t2)).micros, "spend never moves").toBe(1_000_000);
+      expect(admittedTaskSpend(await w2.ledger.taskCost(A, t2)).micros, "admission holds the task at its limit").toBe(SETTINGS.taskCapMicros);
+    }
   });
 
-  it("the second kept-hold estimate brings the task to its cap counting its unpriced calls at the hold, so the estimated total does not end above the cap", async () => {
+  it("an estimate never changes what the caps read: the priced floor and the unpriced calls at the hold, nothing more", async () => {
     const w = setup();
     const task = randomUUID();
+    const hold = await w.start(A, task);
     await w.book(A, task, 1_000_000);
     await w.book(A, task, 10, "unpriced");
-    await w.book(A, task, 10, "unpriced");
+    const before = estimatedTaskSpend(await w.ledger.taskCost(A, task)).micros;
     const [first, second] = [randomUUID(), randomUUID()];
     await seedRuns(w, task, [first, second]);
-    const stop = stopOf(w);
-    await stop.keepHoldAsEstimate!(undefined, { operationId: first, taskId: task });
-    await stop.keepHoldAsEstimate!(undefined, { operationId: second, taskId: task });
-    // Priced 1.0 + two calls at the hold 2.0 + the estimate that brings it to the $5 cap (2.0) = the cap, not $7.
-    expect(estimatedTaskSpend(await w.ledger.taskCost(A, task)).micros).toBe(5_000_000);
+    await stopOf(w).keepHoldAsEstimate!(hold, { operationId: first, taskId: task });
+    await stopOf(w).keepHoldAsEstimate!(undefined, { operationId: second, taskId: task });
+    expect(estimatedTaskSpend(await w.ledger.taskCost(A, task)).micros).toBe(before);
   });
 
-  it("an estimate whose run is found by the earlier-estimate read stays found however many usage entries the task holds (it reads the runs' two marker ids, never a scan that can run out)", async () => {
-    const w = setup();
-    const task = randomUUID();
-    const [first, second] = [randomUUID(), randomUUID()];
-    await seedRuns(w, task, [first, second]);
-    const stop = stopOf(w);
-    await stop.keepHoldAsEstimate!(undefined, { operationId: first, taskId: task });
-    // 2,100 usage entries of other runs: a scan of the task's entries would run past its page bound and refuse.
-    for (let index = 0; index < 2_100; index += 1) await w.store.put({ item: { pk: costPartition(A, task), sk: `ENTRY#usage:filler-${String(index).padStart(5, "0")}:x`, entityType: "COST_ENTRY", companyId: A, taskId: task } });
-    await w.book(A, task, 1_000_000);
-    await stop.keepHoldAsEstimate!(undefined, { operationId: second, taskId: task });
-    expect((await w.ledger.taskCost(A, task)).micros).toBe(5_000_000);
-  });
-
-  it("the actual and the estimate of one run exclude each other: whichever is booked first is the figure, in either order, and the second books nothing", async () => {
+  it("the actual and the estimate of one run exclude each other: whichever is booked first is the run's settlement, in either order, and the second books nothing", async () => {
     for (const order of ["actual first", "estimate first"] as const) {
       const w = setup();
       const task = randomUUID();
@@ -280,10 +266,12 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
       const actual = () => stop.settleFromGateway!(hold, { operationId: run, taskId: task }, { actualMicros: 700_000, final: true });
       const estimate = () => stop.keepHoldAsEstimate!(hold, { operationId: run, taskId: task });
       if (order === "actual first") { await actual(); await estimate(); } else { await estimate(); await actual(); }
-      expect((await w.ledger.taskCost(A, task)).micros, order).toBe(order === "actual first" ? 700_000 : 5_000_000);
-      expect((await w.ledger.taskCost(A, task)).entries, order).toBe(1);
+      const total = await w.store.get({ pk: costPartition(A, task), sk: "TOTAL" });
+      expect((await w.ledger.taskCost(A, task)).micros, order).toBe(order === "actual first" ? 700_000 : 0);
+      expect(total?.["estimateMicros"] ?? 0, order).toBe(order === "actual first" ? 0 : 5_000_000);
+      expect(((total?.["entries"] as number | undefined) ?? 0) + ((total?.["estimateEntries"] as number | undefined) ?? 0), order).toBe(1);
     }
-    // Both at once: one figure.
+    // Both at once: one settlement.
     const w = setup();
     const task = randomUUID();
     const hold = await w.start(A, task);
@@ -291,33 +279,11 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     await seedRuns(w, task, [run]);
     const stop = stopOf(w);
     await Promise.allSettled([stop.settleFromGateway!(hold, { operationId: run, taskId: task }, { actualMicros: 700_000, final: true }), stop.keepHoldAsEstimate!(hold, { operationId: run, taskId: task })]);
-    expect((await w.ledger.taskCost(A, task)).entries).toBe(1);
+    const total = await w.store.get({ pk: costPartition(A, task), sk: "TOTAL" });
+    expect(((total?.["entries"] as number | undefined) ?? 0) + ((total?.["estimateEntries"] as number | undefined) ?? 0)).toBe(1);
   });
 
-  it("the second estimate is bounded by the project's own lower cap, and a cap that cannot be read refuses (fails closed)", async () => {
-    const w = setup();
-    const task = randomUUID();
-    const [one, two, three] = [randomUUID(), randomUUID(), randomUUID()];
-    await seedRuns(w, task, [one, two, three]);
-    const hold = await w.start(A, task);
-    await w.book(A, task, 500_000);
-    const stop = stopOf(w, { projectTaskCap: async () => 2_000_000 });
-    await stop.keepHoldAsEstimate!(hold, { operationId: one, taskId: task });
-    const total = (await w.ledger.taskCost(A, task)).micros;
-    await stop.keepHoldAsEstimate!(undefined, { operationId: two, taskId: task });
-    expect((await w.ledger.taskCost(A, task)).micros).toBe(Math.max(total, 2_000_000));
-    const broken = stopOf(w, { projectTaskCap: async () => { throw new Error("unreadable"); } });
-    await expect(broken.keepHoldAsEstimate!(undefined, { operationId: three, taskId: task })).rejects.toThrow();
-  });
-
-  it("a task whose runs cannot be read books no estimate (fails closed, never a bound skipped)", async () => {
-    const w = setup();
-    const task = randomUUID();
-    await expect(stopOf(w).keepHoldAsEstimate!(undefined, { operationId: randomUUID(), taskId: task })).rejects.toThrow();
-    expect((await w.ledger.taskCost(A, task)).micros).toBe(0);
-  });
-
-  it("a close's plan keeps the hold as spent and tops nothing up; its run is booked UNKNOWN (awaiting usage, no dollar figure), never a marked $0, and the run still owes its settlement", async () => {
+  it("a close's plan keeps the hold and tops nothing up; its run is booked UNKNOWN (awaiting usage, no dollar figure), never a marked $0, and the run still owes its settlement", async () => {
     const w = setup();
     const task = randomUUID();
     const hold = await w.start(A, task);
@@ -337,7 +303,8 @@ describe("a stopped run's usage that never arrived: counted at the gateway's act
     // A plan an earlier release stored with a dollar figure books it as it said.
     const old = randomUUID();
     await stop.applyUnflushed!({ schemaVersion: 1, at: NOW.toISOString(), restMicros: 2_000_000, covered: false }, { operationId: old, taskId: task });
-    expect(await entryOf(w, task, unflushedEntryId(old))).toMatchObject({ micros: 2_000_000, chargeStatus: "estimated" });
+    // ESTIMATE-PENDING: as a PENDING estimate (never spend).
+    expect(await entryOf(w, task, unflushedEntryId(old))).toMatchObject({ estimatePending: true, estimateMicros: 2_000_000, chargeStatus: "estimated" });
   });
 
   it("a run taken as unflushed is owed until its estimate is booked (closing the task then keeps the hold); checkpoints alone never make a run booked", async () => {

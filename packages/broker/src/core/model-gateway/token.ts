@@ -3,7 +3,7 @@ import type { TokenSigner } from "../../developer/tokens.js";
 import type { TaskTokenRecords } from "./records.js";
 import type { TaskTokenDeadline } from "./deadline.js";
 import { invalidModelAccess } from "./cx-a/access-error.js";
-import { taskRunPrice } from "./cx-a/run-price.js";
+import { taskRunPrice, type RunPriceMiss } from "./cx-a/run-price.js";
 import { signTaskToken } from "./cx-a/sign-token.js";
 import type { ModelKeyIssueRecorder } from "./key-issues.js";
 
@@ -24,8 +24,8 @@ export interface TaskTokenDescriber {
  */
 export type SourcePinReader = (companyId: string) => Promise<readonly string[] | undefined>;
 export interface TaskTokenDeps {
-  signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: (model: string) => Promise<RunPrice | undefined>; sourcePin?: SourcePinReader | undefined;
-  /** NO-KEY-RUN-SETTLE: records, before the key is signed, that the run got a key (`key-issues.ts`). A throw refuses the key. Absent: nothing is recorded (an install whose runs are never settled at $0 for want of a key). */
+  signer: TaskTokenSigner; issuer: string; describer: TaskTokenDescriber; now?: () => number; runPrice?: ((model: string) => Promise<RunPrice | RunPriceMiss | undefined>) | undefined; sourcePin?: SourcePinReader | undefined;
+  /** RUN-KEY-RECORD: flips the run's key record (written "no key yet" when the run was created) to "issued", before the key is signed (`key-issues.ts`). A throw refuses the key. Absent: nothing is recorded (an install whose runs are never settled at $0 for want of a key). */
   recordKeyIssued?: ModelKeyIssueRecorder | undefined;
 }
 export { MODEL_ACCESS_INVALID, invalidModelAccess } from "./cx-a/access-error.js";
@@ -43,7 +43,7 @@ export async function mintTaskToken(deps: TaskTokenDeps, operation: TaskTokenOpe
   // The pin is read for the company the description was checked to bind (above), never from the request; a read that fails refuses the token.
   const pin = await deps.sourcePin?.(description.companyId);
   deadline?.check();
-  // NO-KEY-RUN-SETTLE: the mark goes first, so a key never exists without it (a mark left by a key that was then not signed only keeps the run's conservative settlement).
+  // RUN-KEY-RECORD: the flip goes first, so a key never exists while its run reads "no key" (a flip left by a key that was then not signed only keeps the run's conservative settlement).
   await deps.recordKeyIssued?.({ companyId: description.companyId, taskId: description.taskId, operationId: operation.operationId });
   deadline?.check();
   return signTaskToken(deps, operation, description, runPrice, deadline, pin);

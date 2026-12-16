@@ -85,8 +85,8 @@ describe("journey 13b's gap: every model call failed with no HTTP status", () =>
     expect(w.reasons).toEqual(["run_unreported"]);
     w.clock.now += UNREPORTED_SETTLE_GRACE_MS + 1_000;
     expect(await w.approve()).toBeUndefined();
-    // Nothing was knowable, so only the hold's room ($2) is booked, as a marked estimate: never zero here, and far under the cap.
-    expect(await w.spend(w.taskId)).toBe(2);
+    // Nothing was knowable, so only the hold's room ($2) is kept, as a PENDING estimate (ESTIMATE-PENDING, owner decision 4): never spend, so the spend read says what was actually spent.
+    expect(await w.spend(w.taskId)).toBe(0);
   });
 });
 
@@ -97,7 +97,7 @@ describe("an estimate alone never ends a task at its limit (arch ruling on case 
       await w.failRun(4, false);
       w.clock.now += UNREPORTED_SETTLE_GRACE_MS + 1_000;
       expect(await w.approve(), `cap ${String(cap)}`).toBeUndefined();
-      expect(await w.spend(w.taskId)).toBe(2);
+      expect(await w.spend(w.taskId)).toBe(0);
     }
   });
 });

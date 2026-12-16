@@ -616,6 +616,7 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
     ...(spent === undefined ? {} : { costUsd: spent }),
     ...(money?.money === undefined ? {} : { money: money.money }),
     ...(money === undefined ? {} : { runLimitUsd: money.runLimitUsd }),
+    ...(money?.estimatePendingUsd === undefined ? {} : { estimatePendingUsd: money.estimatePendingUsd }),
     ...(round === undefined ? {} : { round }),
     ...(workflow?.outcome === undefined ? {} : { outcome: workflow.outcome }),
     // The lowered-limit line of a task that started from the queue under a limit lowered while it waited: with its amount only where the caller's money read was allowed, else without any.

@@ -16,7 +16,7 @@ import { startManualPublication } from "../core/task-flow/manual-publication.js"
 import { shareTask } from "../core/task-flow/share.js";
 import { parsePreviewRequestV2, restrictPreviewV2 } from "@agentx/contracts";
 import { startEstimates, type PreviewContext } from "../core/cost/start-estimates.js";
-import { readTaskMoney } from "../core/cost/task-money.js";
+import { readTaskMoneyFigures } from "../core/cost/task-money.js";
 import type { TaskMoneyV1 } from "@agentx/contracts";
 // Engine host (lane E2): the core's own handlers, mounted on the deployed developer API (every new task of a member company starts on the core: #1275).
 //
@@ -611,13 +611,19 @@ export const shownLimitUsd = (task: TaskRecord, capUsd: number): number => {
   const planned = task.runEstimate?.runLimitUsd;
   return typeof planned === "number" && Number.isFinite(planned) && planned >= 0 ? Math.min(capUsd, planned) : capUsd;
 };
-async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd: number }): Promise<TaskMoneyV1> {
+/** ESTIMATE-PENDING: the task's money (what was actually spent) and, apart, what is pending as a broker estimate: one read for the task page, the lists and Admin's per-task row (`readTaskMoneyFigures`). */
+async function moneyFiguresOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd: number }): Promise<{ money: TaskMoneyV1; estimatePendingMicros: number }> {
   // Only the limit is used here (the spend is `readTaskMoney`'s own cost-row read), so the limit is asked for alone: a running task then shows its limit, and no run is read to get a spend this never shows.
   const actions = target.wiring.taskActions;
   const cap = knownCap ?? await (actions?.roundLimit ?? actions?.roundCap)?.(task).catch(() => undefined);
   const maximum = cap === undefined ? undefined : Math.round(shownLimitUsd(task, cap.limitUsd) * 1_000_000);
-  return readTaskMoney({ store: target.runtime.flow.deps.store, companyId: target.runtime.companyId, task, hosted: true, revealPayer: true, ...(maximum === undefined ? {} : { taskMaximumMicros: maximum }) });
+  return readTaskMoneyFigures({ store: target.runtime.flow.deps.store, companyId: target.runtime.companyId, task, hosted: true, revealPayer: true, ...(maximum === undefined ? {} : { taskMaximumMicros: maximum }) });
 }
+async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd: number }): Promise<TaskMoneyV1> {
+  return (await moneyFiguresOf(target, task, knownCap)).money;
+}
+/** The task view's own line for a pending broker estimate (never part of `money.spentMicros`): present only when there is one. */
+const estimatePendingMember = (micros: number): { estimatePending?: { usd: number } } => (micros > 0 ? { estimatePending: { usd: micros / 1_000_000 } } : {});
 /**
  * The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. The reads that do not depend on one another
  * (the task's own view, the co-owner proof, the money, the standing) run together; each is a round trip or more to the store, and a read that waited for them in turn paid them all.
@@ -628,16 +634,18 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
   const [view, coOwner, ownerMoney, standing, messages, viewer] = await allInOrder([
     timed(timer, "task_view_of", () => taskViewOf(target.runtime.flow.deps, record)),
     owner ? Promise.resolve(false) : timed(timer, "co_owner", () => isLiveCoOwner(target, record, caller, membership)),
-    owner ? timed(timer, "money", () => moneyOf(target, record)) : Promise.resolve(undefined),
+    owner ? timed(timer, "money", () => moneyFiguresOf(target, record)) : Promise.resolve(undefined),
     timed(timer, "standing", () => standingRead(target, record, caller, membership)),
     timed(timer, "messages", () => messageMembers(target, record, caller)),
     timed(timer, "viewer_flags", () => viewerFlagMembers(target, record, caller)),
   ]);
   const shown = owner
-    ? await withDecidedByYou(await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, ownerMoney, true, ownQueue)), target, record, caller, membership)
+    ? { ...await withDecidedByYou(await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, ownerMoney?.money, true, ownQueue)), target, record, caller, membership), ...estimatePendingMember(ownerMoney?.estimatePendingMicros ?? 0) }
     : await (async () => {
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
-      return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
+      if (!coOwner) return withDecidedByYou(base, target, record, caller, membership);
+      const figures = await timed(timer, "money", () => moneyFiguresOf(target, record));
+      return withDecidedByYou({ ...base, money: figures.money, ...estimatePendingMember(figures.estimatePendingMicros) }, target, record, caller, membership);
     })();
   const card = await timed(timer, "plan_card", () => taskPlanCard(target, record, standing, parseTaskMoneyV1(shown["money"]), sourceCode, { membership, caller }));
   const more = await timed(timer, "view_more", () => taskViewMore(target, record, standing, caller, membership));
@@ -830,7 +838,7 @@ export interface CoreDevRoutes {
    * live membership's, the task must be one this caller may act on (the owner moves' rule), and the money is the owner round's own read (`taskActions.roundCap`). `undefined` for anything else (no member
    * company, another company's task, not theirs, no money wiring, a read that fails): the row then carries no money, never a guess.
    */
-  taskMoney(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1 } | undefined>;
+  taskMoney(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1; /** ESTIMATE-PENDING: a broker estimate still pending (never in `costUsd` or `money.spentMicros`); absent when none. */ estimatePendingUsd?: number } | undefined>;
   /**
    * Understand's round on the task list (`GET /v1/dev/tasks?detail=1`, `round`), in process: whether the core's own task read (`GET /v1/dev/tasks/{id}`: the owner, a co-owner, or a reader of its People list) would show this
    * caller the task. The company is the caller's live membership's; the task must be one of that company's. `false` for anything else (no member company, another company's task, a script token, a malformed or
@@ -1728,8 +1736,8 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
         const cap = await roundCap(record);
         if (cap === undefined || typeof cap.limitUsd !== "number" || !Number.isFinite(cap.limitUsd) || cap.limitUsd < 0) return undefined;
         const spent = cap.spentUsd;
-        const money = await moneyOf(target, record, cap);
-        return { money, runLimitUsd: shownLimitUsd(record, cap.limitUsd), ...(typeof spent === "number" && Number.isFinite(spent) && spent >= 0 ? { costUsd: spent } : {}) };
+        const { money, estimatePendingMicros } = await moneyFiguresOf(target, record, cap);
+        return { money, runLimitUsd: shownLimitUsd(record, cap.limitUsd), ...(typeof spent === "number" && Number.isFinite(spent) && spent >= 0 ? { costUsd: spent } : {}), ...(estimatePendingMicros > 0 ? { estimatePendingUsd: estimatePendingMicros / 1_000_000 } : {}) };
       } catch (error) {
         rethrowMembershipReadFailure(error);
         return undefined;
