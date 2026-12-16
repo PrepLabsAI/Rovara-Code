@@ -125,7 +125,7 @@ function optionalChecks(task: TaskRecord): ApprovalInput | undefined {
   const policy = task.workflow?.checkPolicy;
   if (policy === undefined || policy.optional.length === 0 || currentDocumentType(task.workflow!) !== "plan") return undefined;
   return { id: "checks", kind: "pick_many", label: "Optional checks to run", required: false, max: Math.min(100, policy.optional.length),
-    options: policy.optional.map((check) => ({ value: check.id, label: inert(check.label, 100), selected: policy.selectedOptionalIds.includes(check.id) })) };
+    options: policy.optional.map((check) => ({ value: check.id, label: inert(check.label, 100) || inert(check.id, 100) || "A check", selected: policy.selectedOptionalIds.includes(check.id) })) };
 }
 /** A `pick_many` input as the registry's form field (the Slack box and any surface that draws the registry's form). */
 const pickManyField = (input: ApprovalInput): InputField => ({ kind: "pick-many", id: input.id, label: input.label, min: 0, max: input.max ?? input.options?.length ?? 0, options: input.options ?? [] });
@@ -137,7 +137,7 @@ function doubtedChecks(task: TaskRecord): ApprovalInput | undefined {
   const doubted = policy?.doubted ?? [];
   if (policy === undefined || doubted.length === 0 || currentDocumentType(task.workflow!) !== "plan") return undefined;
   return { id: TRUST_CHECKS_FIELD, kind: "pick_many", label: "Checks the plan check doubted: trust any of these so they count as proof", required: false, max: doubted.length,
-    options: doubted.map((entry) => ({ value: entry.checkId, label: inert(doubtedCheckSentence(entry, false), 400), selected: false })) };
+    options: doubted.map((entry) => ({ value: entry.checkId, label: inert(doubtedCheckSentence(entry, false), 400) || "A check the plan check doubted", selected: false })) };
 }
 
 /** The words of the question a plan that leaves parts out puts to the person (the Slack box and any surface that draws the registry's form). */

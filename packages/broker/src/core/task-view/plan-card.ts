@@ -7,14 +7,16 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, PlanCardViewSchema, type AlsoApprovingGroup, approvalFieldAsInputField, doubtedCheckSentence, type PlanCardApprovalField, redactText, untrustedDoubtedCheckIds, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, type AlsoApprovingGroup, approvalFieldAsInputField, doubtedCheckSentence, type PlanCardApprovalField, redactText, untrustedDoubtedCheckIds, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
 import { oneLineCut } from "../plan/own-check-points.js";
 import { decidersSentence } from "./view-more.js";
+import { readViewRepairing } from "./plan-card-repair.js";
+import { plainLine } from "../decisions/text.js";
 import { loadWorkflowDocument, type LoadedDocument } from "../../developer/plan-document-reader.js";
-import { PlanCardRulesError, planOneScreenSalvaging, ruleCodeOf } from "../../developer/plan-one-screen.js";
+import { PlanCardRulesError, planOneScreenSalvaging } from "../../developer/plan-one-screen.js";
 import { designCardFactsOf } from "../design-review/card-source.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
 import { designNotRunLine } from "../design-review/not-run.js";
@@ -118,6 +120,9 @@ function alsoGroupsOf(plan: PlanDocument, workflow: WorkflowSnapshot, kind: Plan
   return input.paths ? groups : groupWithoutPaths(groups);
 }
 
+/** What a blocking point says when none of its words can be shown (a point of hidden characters only): Approve is off, and the person is told that and why, never a card that goes quiet on it. */
+export const UNSAID_PROBLEM = "The plan check found a problem it did not put in words.";
+
 /** The card for a loaded structured document, with no read and no clock: the same card whoever asks (the task view, a chat, a ticket, the pull request). `paths`: file names may be shown. `estimate` and `limitUsd`: the dollar figures, left out for a reader who may not see money. `costHighUsd`: the task's high estimate as the approval gate reads it, given to EVERY reader (it grades the risk word, which is the same for all; only the figures are hidden). Undefined when the document is Markdown or its card does not read. */
 export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined; designBase?: PlanDocument | undefined; autoServices?: AutoRecord | undefined }): PlanOneScreen | undefined {
   return planCardResultOfDocument(loaded, workflow, input).card;
@@ -135,7 +140,7 @@ export function planCardResultOfDocument(loaded: LoadedDocument, workflow: Workf
   try {
     const risk = riskOf(kind, loaded, workflow, input.requestText, input.costHighUsd);
     const reason = risk.reason === undefined ? undefined : redactText(input.paths ? risk.reason : withoutPathsIn(risk.reason));
-    const problems = kind === "plan" ? planBlockingProblems(workflow).map((problem) => redactText(input.paths ? problem : withoutPathsIn(problem))) : [];
+    const problems = kind === "plan" ? planBlockingProblems(workflow).map((problem) => plainLine(redactText(input.paths ? problem : withoutPathsIn(problem)), 500) || UNSAID_PROBLEM) : [];
     const kept = planOneScreenSalvaging(plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
     // What approving the plan also approves (its Setup change section, and each lane's group): one builder, shown on the card.
     const also = alsoGroupsOf(plan, workflow, kind, input);
@@ -201,8 +206,8 @@ export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardVie
   const marked = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => {
     const doubt = point.severity === "blocking" ? undefined : doubts.get(oneLineCut(point.text, 500));
     const trusted = doubt !== undefined && !untrusted.has(doubt.checkId);
-    return { blocking: point.severity === "blocking", doubted: doubt !== undefined && !trusted, text: redactText(doubt === undefined ? plainPointOf(point.text, 200).text : doubtedCheckSentence(doubt, trusted, 200)) };
-  }).filter((line) => line.text !== "");
+    return { blocking: point.severity === "blocking", doubted: doubt !== undefined && !trusted, text: plainLine(redactText(doubt === undefined ? plainPointOf(point.text, 200).text : doubtedCheckSentence(doubt, trusted, 200)), 200) };
+  }).map((line) => (line.text === "" && line.blocking ? { ...line, text: UNSAID_PROBLEM } : line)).filter((line) => line.text !== "");
   const lines = marked.map((line) => ({ text: line.text, blocking: line.blocking }));
   return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines, marked.filter((line) => line.doubted).length) };
 }
@@ -241,8 +246,9 @@ export interface PlanCardMore { workflow?: WorkflowSnapshot | undefined; askedBy
 
 /** Whose approval the card waits on, in one sentence ("Waiting on Dana to approve. You can read the plan."): the person, else the role, else the plain "someone". */
 function waitingOnSentence(wait: TaskViewCore["wait"]): string {
-  const who = wait?.who?.name ?? wait?.role;
-  return planCardWaitingOn(who === undefined || who === "" ? "someone" : redactText(who));
+  // A person's name is theirs, not Rovara's: one plain line (no hidden or control character, no address), as the card's own lines are.
+  const who = plainLine(redactText(wait?.who?.name ?? wait?.role ?? ""), 100);
+  return planCardWaitingOn(who === "" ? "someone" : who);
 }
 
 /**
@@ -253,20 +259,33 @@ export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskV
   return planCardViewResultOf(card, core, fields, more).card;
 }
 
-/** The same, with the rule codes when the view of the card does not read (the card itself was fine): never a silent fallback. */
-export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[], more?: PlanCardMore): { card?: PlanCardView; unavailable?: PlanCardUnavailable } {
+/** Where the reader stands on the card: whether they may decide, who may, and whether Approve is offered (not while a blocking plan-check problem stands: the door refuses it too, and "Ask for changes" is). */
+function approvalOf(core: Pick<TaskViewCore, "wait">, mayDecide: boolean, fields: readonly PlanCardApprovalField[] | undefined, more: PlanCardMore | undefined) {
+  const blocked = planBlockingProblems(more?.workflow).length > 0;
+  // Who may decide is said on both states (a reader who may not decide reads who can); a name is one plain line, whatever characters it holds.
+  const asked = more?.askedBy === undefined ? undefined : plainLine(redactText(more.askedBy), 80);
+  return { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields, form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(asked)), ...(blocked ? { approveOffered: false } : {}) };
+}
+
+/** PROMPT-CHECKS: the AI behaviour group's own moves, for a reader who may decide the plan, bound to the plan version this card shows (the binding of the view's plan action); nobody else is served them. */
+function alsoApprovingFor(card: PlanOneScreen, core: Pick<TaskViewCore, "action">, mayDecide: boolean): PlanOneScreen["alsoApproving"] {
+  return card.alsoApproving?.map((group) => {
+    const { actions: _drop, ...plain } = group; void _drop;
+    return group.kind === "prompt_checks" && mayDecide && core.action?.binding !== undefined ? { ...plain, actions: promptCheckGroupActions(core.action.binding) } : plain;
+  });
+}
+
+/**
+ * The same, with the rule codes when the view of the card does not read (the card itself was fine): never a silent fallback. A string of the members this layer adds (the plan check's lines, the reader's inputs, the sentence of who may decide)
+ * that breaks one rule is repaired by that rule's own words and told in `repaired` (rule codes, never a word of the card), so one odd character in a person's name or a check's label never costs the person the whole card (`plan-card-repair.ts`).
+ */
+export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[], more?: PlanCardMore): { card?: PlanCardView; unavailable?: PlanCardUnavailable; repaired?: readonly string[] } {
   if (card === undefined || core.wait?.code !== "PLAN_APPROVAL") return {};
   // A reader who may decide holds the plan's button: "Needs you" (the asker, a co-owner) or "waiting" on the asker, with "You can also decide" (a maintainer, an admin). A reader who may not has no action at all.
   const mayDecide = (core.status === "needs_you" || core.status === "waiting") && core.action?.allowed === true;
   const planCheck = planCheckOf(more?.workflow);
-  // Who may decide is said on both states (a reader who may not decide reads who can); Approve is not offered while a blocking plan-check problem stands (the door refuses it too), and "Ask for changes" is.
-  const blocked = planBlockingProblems(more?.workflow).length > 0;
-  const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields, form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
-  // PROMPT-CHECKS: the AI behaviour group's own moves, for a reader who may decide the plan, bound to the plan version this card shows (the binding of the view's plan action); nobody else is served them.
-  const alsoApproving = card.alsoApproving === undefined ? undefined : card.alsoApproving.map((group) => {
-    const { actions: _drop, ...plain } = group; void _drop;
-    return group.kind === "prompt_checks" && mayDecide && core.action?.binding !== undefined ? { ...plain, actions: promptCheckGroupActions(core.action.binding) } : plain;
-  });
-  const parsed = PlanCardViewSchema.safeParse({ ...card, ...(alsoApproving === undefined ? {} : { alsoApproving }), ...(planCheck === undefined ? {} : { planCheck }), approval });
-  return parsed.success ? { card: parsed.data } : { unavailable: { ...CARD_UNAVAILABLE.view, rules: parsed.error.issues.map(ruleCodeOf) } };
+  const approval = approvalOf(core, mayDecide, fields, more);
+  const alsoApproving = alsoApprovingFor(card, core, mayDecide);
+  const read = readViewRepairing({ ...card, ...(alsoApproving === undefined ? {} : { alsoApproving }), ...(planCheck === undefined ? {} : { planCheck }), approval });
+  return { ...(read.view === undefined ? { unavailable: { ...CARD_UNAVAILABLE.view, rules: read.rules ?? [] } } : { card: read.view }), ...(read.repaired.length === 0 ? {} : { repaired: read.repaired }) };
 }

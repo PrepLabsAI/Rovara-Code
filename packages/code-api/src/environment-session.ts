@@ -134,12 +134,23 @@ export type PromptLocation = z.infer<typeof PromptLocationSchema>;
 export const SessionTodoSchema = z.object({ id: z.string(), label: z.string(), state: z.enum(SESSION_TODO_STATES).catch("todo") }).passthrough();
 export type SessionTodo = z.infer<typeof SessionTodoSchema>;
 
-/** The ONE read of a run (`GET .../environment/session`). `status: "none"` when the project has never had one. */
+/**
+ * A Get ready run that waits in line for an open-workspace place (owner decision 8, 2026-12-15): the same line and words as a queued task ("Queued (2nd in line). ..."). `position` 1 is next. `reason` says why it waits (`waiting`, `all_need_you`,
+ * `some_running`, `company_full`); `holders` are the tasks that hold the person's places now (so a page can offer to open or close one). Absent on a run that is not waiting.
+ */
+export const SessionQueuedSchema = z.object({
+  position: z.number().int().min(1), words: z.string(), reason: z.string().optional(),
+  holders: z.array(z.object({ taskId: z.string(), sessionId: z.string().optional(), title: z.string(), needsPerson: z.boolean() }).passthrough()).default([]),
+}).passthrough();
+export type SessionQueued = z.infer<typeof SessionQueuedSchema>;
+
+/** The ONE read of a run (`GET .../environment/session`). `status: "none"` when the project has never had one. A run that waits in line reads `running` with `queued` set: the page says where it stands instead of its progress. */
 export const EnvironmentRunViewSchema = z.object({
   status: z.enum(SESSION_STATUSES).catch("failed"),
   sessionId: z.string().optional(),
   taskId: z.string().optional(),
   startedAt: z.string().optional(),
+  queued: SessionQueuedSchema.optional().catch(undefined),
   reason: z.enum(["first", "again"]).optional().catch(undefined),
   stop: z.string().optional(),
   failure: z.string().optional(),
@@ -173,6 +184,8 @@ export const EnvironmentSessionStartedSchema = z.object({
   sessionId: z.string(), taskId: z.string(), repos: z.array(z.object({ repo: z.string(), startedFrom: z.enum(SESSION_STARTED_FROM).catch("none") }).passthrough()),
   /** Repositories kept from the earlier run (a Continue): they are not run again. */
   carried: z.array(z.object({ repo: z.string() }).passthrough()).optional(),
+  /** Set when the run waits in line for an open-workspace place instead of starting now (a press at the limit queues, it is not refused). */
+  queued: SessionQueuedSchema.optional().catch(undefined),
 }).passthrough();
 export type EnvironmentSessionStarted = z.infer<typeof EnvironmentSessionStartedSchema>;
 export const EnvironmentSessionStopRequestSchema = z.object({ requestId: z.string().uuid() }).strict();

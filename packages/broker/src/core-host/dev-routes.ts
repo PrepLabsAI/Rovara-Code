@@ -735,6 +735,8 @@ async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskSta
     // Only a reader who may approve is told what the approve door will ask of them.
     const fields = served.view.action?.allowed === true && target.approvalInputs !== undefined ? await target.approvalInputs(reader.membership, reader.caller, record).catch(() => undefined) : undefined;
     const viewed = planCardViewResultOf(card, served.view, fields, { workflow: record.workflow, askedBy: record.developerName });
+    // A string of the view's own members that was mended to read (one odd character in a name or a label): told as rule codes, so it is seen and fixed at its source, never a reason to lose the card.
+    if (viewed.repaired !== undefined) flowLog(target.runtime.flow.deps, { level: "warn", event: "plan_card.line_dropped", taskId: record.taskId, code: CARD_UNAVAILABLE.view.code, rules: viewed.repaired });
     if (viewed.unavailable !== undefined) flowLog(target.runtime.flow.deps, { level: "warn", event: "plan_card.unavailable", taskId: record.taskId, code: viewed.unavailable.code, rules: viewed.unavailable.rules ?? [] });
     return viewed.card !== undefined ? { card: viewed.card } : viewed.unavailable === undefined ? {} : { unavailable: viewed.unavailable.words };
   } catch {

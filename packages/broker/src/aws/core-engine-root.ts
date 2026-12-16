@@ -1,6 +1,7 @@
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
+import { queuedSetupStarterOf } from "../core-host/environment-session-routes.js";
 import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
@@ -1347,6 +1348,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               if (failed !== undefined) throw failed.reason;
             };
           }
+          // A Get ready run that waited in its person's line (owner decision 8, 2026-12-15) is started the way the press starts it: the person's live standing on the project, the audit row and the rows a Continue keeps.
+          flow.deps.queuedSetupStart = queuedSetupStarterOf({ companyId, flow: flow.deps, wiring: { standing: setupRunStanding }, audit: flow.deps.audit, now: () => now().getTime() });
           // A message is "Seen" once Rovara read it (a running step took it live, or a step's prompt held it): the chat it was sent from is told once per message (Slack: a short note in the thread; Linear: a `thought` in the agent
           // session). Best effort: the flow swallows a failure, and each receipt has a deterministic id, so a repeat posts nothing twice.
           const seenIn: Array<NonNullable<typeof flow.deps.onNotesSeen>> = [];

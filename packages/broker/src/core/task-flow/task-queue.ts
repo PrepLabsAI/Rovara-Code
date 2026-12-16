@@ -18,8 +18,12 @@ import { readTask, taskViewOf } from "./reads.js";
 import { toDocument, type QueueRecordFields, type TaskRecord } from "./records.js";
 import { iso, limitsOf, log, newId } from "./support.js";
 import { startFenceItems, withoutStartFence } from "./start-fence.js";
+import { queuedRunLeaveItem } from "../environment/queued-run.js";
+import { SETUP_AGENT_BUSY } from "../environment/run-state.js";
 
 export const QUEUE_FULL_WORDS = `you already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start; cancel one, or wait for a task to finish`;
+/** The same refusal for a Get ready press (a sentence a page shows as it is: capitalised and ended, and it says what to do next). */
+export const QUEUE_FULL_SETUP_WORDS = `You already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start. Cancel one, or wait for a task to finish, then press Get ready again.`;
 /** What a start from the queue needs from the entry: the ids the queued task already has, and the quote it was given. */
 export interface QueuedStart { taskId: string; workspaceId: string; conversationId: string; queuedAt: string; startComparison: TaskRecord["startComparison"] }
 
@@ -41,6 +45,11 @@ export interface QueueFacts {
   charge: WorkspaceCharge;
   quote: () => Promise<TaskRecord["startComparison"]>;
   limitFor: (comparison: TaskRecord["startComparison"]) => Pick<TaskRecord, "taskLimitMicros">;
+  /**
+   * A Get ready run that waits (owner decision 8, 2026-12-15): what the queued run keeps. `run` is its line entry's own facts (`QueuedSetupRun`, plain data), `fields` the task record's setup fields (the same ones the started task has), `items`
+   * the writes that go in the queueing transaction (the project's queued-run marker), and `taken` whether the project already has a Get ready run waiting (a lost transaction then means that, not a full line).
+   */
+  setup?: { run: JsonValue; fields: Pick<TaskRecord, "purpose" | "setupAgentLimits" | "setupAgentCarryOver" | "environmentRun">; items: (taskId: string, at: string) => TransactItem[]; taken: () => Promise<boolean> };
 }
 
 /** An id the queued task already has (a start from the queue), or a new one. */
@@ -88,7 +97,12 @@ const countDown = (companyId: string, developerId: string): TransactItem => ({
 async function refuseQueueFull(deps: TaskFlowDeps, facts: QueueFacts): Promise<never> {
   const developerId = facts.caller.principal.personId;
   await recordAudit(deps, { eventId: `task.start_refused:${facts.taskId}`, actor: { type: "person", id: developerId }, action: "task.start_refused", subject: { type: "task", id: facts.taskId }, details: { project: facts.project, code: "WORKSPACE_LIMIT", queueFull: true } });
-  throw agentXError("WORKSPACE_LIMIT", QUEUE_FULL_WORDS);
+  throw agentXError("WORKSPACE_LIMIT", facts.setup === undefined ? QUEUE_FULL_WORDS : QUEUE_FULL_SETUP_WORDS);
+}
+
+/** A Get ready press that lost its transaction because the project already has a run waiting: the one answer is that it is busy (the marker is there), not a full line. */
+async function refuseIfRunWaiting(facts: QueueFacts): Promise<void> {
+  if (facts.setup !== undefined && await facts.setup.taken()) throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
 }
 
 /** Makes the queued task, its index row, its start-request entry and its idempotency record in one transaction. The most a person may have waiting is held by the transaction itself, not by a read before it. */
@@ -103,12 +117,14 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }),
     ...(comparison === undefined ? {} : { startComparison: comparison }),
     ...facts.limitFor(comparison),
+    ...(facts.setup?.fields ?? {}),
     origin: facts.origin, client: facts.client, project: facts.project, title: facts.title, workspaceId: newId(deps), ownerKey: facts.ownerKey, conversationId: newId(deps), startingRevision: facts.revision,
     charge: facts.charge, shared: facts.share !== undefined, ...(facts.share === undefined ? {} : { share: facts.share }), requestText: facts.requestText, createdAt: at, updatedAt: at, queued: { at },
   };
   const entry: QueueEntry = {
     ...queueEntryKey(deps.companyId, developerId, at, taskId), entityType: "TASK_QUEUE_ENTRY", companyId: deps.companyId, developerId, taskId, title: facts.title, queuedAt: at,
     request: JSON.parse(JSON.stringify(facts.value ?? null)) as JsonValue, caller: callerRecord(caller),
+    ...(facts.setup === undefined ? {} : { setup: facts.setup.run }),
   };
   const items: TransactItem[] = [
     { kind: "put", item: entry, condition: when.absent() },
@@ -116,6 +132,7 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     // The company's list of people with a line, for the sweep that starts what a freed place anywhere makes room for.
     { kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } },
     { kind: "put", item: toDocument(task), condition: when.absent() },
+    ...(facts.setup?.items(taskId, at) ?? []),
     // The caller's fence (a Slack thread's guard row, the checks of the host's view of the company) is part of THIS transaction too: the start from the queue runs later, outside the caller's call, so a fence not written here is never written
     // (a queued Slack task had no guard row, and its thread's replies were taken for new questions; beta 2026-12-15).
     ...startFenceItems({ taskId, workspaceId: task.workspaceId, project: facts.project, title: facts.title, principal: caller.principal, client: facts.client, receivedAt: at, origin: facts.origin, ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) }),
@@ -128,7 +145,9 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
       await notify(deps, { kind: "queued", task });
       return queuedResult(deps, task, false);
     }
-    // Lost: the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count above the line is put right and the start tried once more.
+    // Lost: another Get ready run of the project queued first (its marker is there), the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count
+    // above the line is put right and the start tried once more.
+    await refuseIfRunWaiting(facts);
     const waiting = startsOf(await listQueue(deps, developerId));
     if (waiting.length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
     await deps.store.transact([{ kind: "update", key: queueCountKey(deps.companyId, developerId), ops: [change.set("count", waiting.length)], condition: when.gte("count", QUEUE_PER_PERSON_MAX) }]);
@@ -140,7 +159,7 @@ export interface LimitGateInput {
   charge: WorkspaceCharge;
   limits: { member: number; organization: number };
   fromQueue: QueuedStart | undefined;
-  /** A setup run or a wiki build: never queued. */
+  /** A wiki build is never queued; a Get ready run is, when it brings its own facts (`QueueFacts.setup`). */
   queueable: boolean;
   facts: QueueFacts;
   refuse: (error: AgentXError) => Promise<never>;
@@ -214,6 +233,8 @@ async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "can
       condition: when.and(when.exists("queued"), when.notExists("closedAt")),
     },
     { kind: "update", key: taskIndexKey(task.developerId, task.createdAt, task.taskId), ops: [change.set("status", "CLOSED"), change.set("updatedAt", at)], condition: when.present() },
+    // A Get ready run that leaves the line takes the project's queued-run marker with it, in the same transaction.
+    ...(task.purpose === "setup_agent" ? [queuedRunLeaveItem(deps.companyId, task.project)] : []),
     ...stageAudit(deps, { eventId: `task.queue_${how.kind}:${task.taskId}`, actor: { type: how.kind === "cancelled" ? "person" : "system", id: how.actorId }, action: how.kind === "cancelled" ? "task.queue_cancelled" : "task.queue_stopped", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
   ]);
   if (result.applied && how.kind === "stopped") await notify(deps, { kind: "stopped", task, ...(how.reason === undefined ? {} : { reason: how.reason }) });
@@ -241,7 +262,8 @@ const stopReasonOf = (error: unknown): string => {
   return error.message.replace(`${error.code}: `, "").slice(0, 300);
 };
 
-type QueueStarter = (deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart }) => Promise<unknown>;
+/** `setup`: a Get ready run's own facts (`QueueEntry.setup`); the flow starts such an entry through the host (`TaskFlowDeps.queuedSetupStart`), any other through its own start. */
+export type QueueStarter = (deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart; setup?: JsonValue }) => Promise<unknown>;
 
 /** A fault that says nothing about whether the task may start (a store or network fault, a lost race after every try): the task keeps its place in line rather than being stopped for it. */
 const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXError) || error.code === "WORKSPACE_BUSY";
@@ -253,7 +275,7 @@ const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXErr
 async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean> {
   try {
     // The queued task's own start: never under the fence of the call that set it off (another person's or another thread's start); its own fence was written when it queued.
-    await withoutStartFence(() => start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison } }));
+    await withoutStartFence(() => start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison }, ...(entry.setup === undefined ? {} : { setup: entry.setup }) }));
     const now = await readTask(deps, task.taskId);
     if (now !== undefined && now.queued === undefined && now.closedAt === undefined) await notify(deps, { kind: "started", task: now });
     return true;
