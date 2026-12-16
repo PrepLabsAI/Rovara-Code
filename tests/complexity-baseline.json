@@ -68,7 +68,7 @@
     "packages/broker/src/aws/slack-company-install.ts": 25,
     "packages/broker/src/aws/slack-details.ts": 1,
     "packages/broker/src/aws/slack-directory-channel.ts": 7,
-    "packages/broker/src/aws/slack-ingress.ts": 147,
+    "packages/broker/src/aws/slack-ingress.ts": 146,
     "packages/broker/src/aws/slack-install-identity.ts": 9,
     "packages/broker/src/aws/slack-interactivity.ts": 492,
     "packages/broker/src/aws/slack-members.ts": 3,

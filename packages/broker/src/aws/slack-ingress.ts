@@ -1,6 +1,7 @@
 import { NOT_LINKED_SENTENCE } from "../core/notifier/words.js";
 import { answeredOrThrow, slackBindingCompany, slackBindingInCompany, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
+import { handOnSlackMessageOnce, slackMessageClaims, slackMessageTurnDependencies, type SlackMessageClaims } from "./slack-message-claims.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
@@ -453,6 +454,14 @@ export function createSlackAdapterFront(deps: {
   /** Claims an event for its one answer (the not-connected notice), so Slack's retry and the duplicate ack copy post once. Absent: that notice is not posted. */
   claimEvent?: SlackIngressDependencies["claimEvent"];
   isRovaraThread: (thread: SlackThread) => Promise<boolean>;
+  /**
+   * B6: the one record per Slack message (team, channel, ts) that makes the app_mention and the plain copy of one message, and Slack's retries of either, one message handed on (slack-message-claims.ts).
+   * A claim that cannot be made answers 500, so Slack tries again. Absent: kept in this process only (a test); the deployed front always has the table's.
+   */
+  messageClaims?: SlackMessageClaims;
+  /** How long a plain copy that may have an app_mention twin waits for it (default 1.5 s); `sleep` is the wait. For tests. */
+  messageHoldMilliseconds?: number;
+  sleep?: (milliseconds: number) => Promise<void>;
   /** Hands the message on; it reaches the channel API after this request is answered. Throws when it cannot. */
   handOff: (message: InboundMessage) => Promise<void>;
   now?: () => number;
@@ -467,6 +476,7 @@ export function createSlackAdapterFront(deps: {
 } & SlackCompanyDependencies) {
   const now = deps.now ?? Date.now;
   const log: SlackIngressLog = deps.log ?? (() => undefined);
+  const turnDependencies = slackMessageTurnDependencies(deps, now);
   return async (event: HttpApiV2Event, ack?: SlackEventAck): Promise<HttpResponse> => {
     const rawBody = event.body === undefined ? "" : event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body;
     const headers = Object.fromEntries(Object.entries(event.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
@@ -496,14 +506,9 @@ export function createSlackAdapterFront(deps: {
     if (deps.workspaces === undefined) return ignore(log, "workspace_not_connected");
     const refused = await adapterCompanyRefusal({ ...deps, workspaces: deps.workspaces }, mention, log, now);
     if (refused !== undefined) return refused;
-    // After every refusal of the speaker or the channel (they are said and logged as before), the plain copy of an @Rovara reply is dropped: its app_mention copy is the one handed on (`plainReplyRefusal`).
-    if (isPlainMentionCopy(mention)) return ignore(log, "mention_copy", { eventId: mention.eventId });
-    try {
-      await deps.handOff(inboundOfSlackMention(mention, now()));
-    } catch (error) {
-      log("adapter.hand_off_failed", { eventId: mention.eventId, errorName: errorName(error) });
-      return respond(500, { error: "request could not be handed on" });
-    }
+    // After every refusal of the speaker or the channel (they are said and logged as before), one Slack message is handed on once, by its identity (team, channel, ts): the app_mention and the plain copy, and Slack's retries, share it.
+    const handed = await handOnSlackMessageOnce(turnDependencies, mention, () => deps.handOff(inboundOfSlackMention(mention, now())), log, headers["x-slack-retry-num"]);
+    if (handed !== undefined) return respond(handed.statusCode, handed.body);
     log("adapter.handed_off", { eventId: mention.eventId, kind: mention.kind });
     return respond(200, { ok: true });
   };
@@ -511,8 +516,8 @@ export function createSlackAdapterFront(deps: {
 
 /**
  * What the adapter's front says of a plain thread reply before anything is handed on, or undefined to hand it on (a mention always is): a plain reply is read only in a thread Rovara posted in. Slack also sends an @Rovara reply in a thread twice,
- * as an app_mention and as a plain message: the plain copy is never handed on (dropped after the company's refusals): the channel API gets the text with the mention taken out, so it could not tell the copy from a plain reply, and answered
- * the copy of `@Rovara 1. a / 2. a` with "This task is waiting for answers. Mention @Rovara ..." while the mention copy answered the questions (beta 2026-12-15).
+ * as an app_mention and as a plain message: the two are one message (same team, channel and ts) and only one is handed on, the app_mention when both arrive (`takeSlackMessageOnce`). The channel API gets the text with the mention taken out, so it
+ * could not tell the plain copy from a plain reply, and answered the copy of `@Rovara 1. a / 2. a` with "This task is waiting for answers. Mention @Rovara ..." while the mention copy answered the questions (beta 2026-12-15).
  */
 async function plainReplyRefusal(deps: { isRovaraThread: (thread: SlackThread) => Promise<boolean> }, mention: SlackMention, log: SlackIngressLog): Promise<HttpResponse | undefined> {
   if (mention.kind !== "message") return undefined;
@@ -1961,7 +1966,9 @@ function isHandedOffSlackMessage(event: unknown): event is HandedOffSlackMessage
 export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {}): ReturnType<typeof createSlackAdapterFront> {
   const clientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
   const lambda = new LambdaClient(clientConfiguration);
-  const threads = rovaraThreads(DynamoDBDocumentClient.from(new DynamoDBClient(clientConfiguration)), requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
+  const threadsDocumentClient = DynamoDBDocumentClient.from(new DynamoDBClient(clientConfiguration));
+  const threads = rovaraThreads(threadsDocumentClient, requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
+  const messageClaims = slackMessageClaims(threadsDocumentClient, requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
   const functionName = requiredEnvironment("AWS_LAMBDA_FUNCTION_NAME");
   const secrets = cachedSlackSecrets(process.env);
   const routerDependencies = company.workspaces === undefined ? undefined : awsSlackRouterDependencies(slackDirectTransport(secrets, company), company);
@@ -1975,6 +1982,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
     secrets,
     ...(routerDependencies === undefined ? {} : { getBinding: routerDependencies.getBinding, claimEvent: routerDependencies.claimEvent }),
     isRovaraThread: (thread) => threads.has(thread.channelId, thread.threadTs),
+    messageClaims,
     async handOff(message) {
       const payload: HandedOffSlackMessage = { source: "agentx.slack-adapter", kind: "forward", message };
       const response = await lambda.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "Event", Payload: Buffer.from(JSON.stringify(payload)) }));
