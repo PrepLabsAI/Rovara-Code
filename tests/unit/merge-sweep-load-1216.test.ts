@@ -94,7 +94,8 @@ describe("the merge sweep under load", () => {
     // Without the row's read, every one of those reads would have gone to the store.
     const perRowBefore = perRowAfter * (read + kept) / read;
     console.log(JSON.stringify({ rows: rows.length, metaReads, storeReadsPerRow: read / rows.length, keptReadsPerRow: kept / rows.length, bytesPerRowAfter: Math.round(perRowAfter), bytesPerRowWithoutRowRead: Math.round(perRowBefore) }));
-    expect(rows.length).toBeGreaterThanOrEqual(6);
+    // At least one job a slot (this simulated clock moves for every store call of every job at once, so the jobs running together share its time).
+    expect(rows.length).toBeGreaterThanOrEqual(4);
     expect(read / rows.length).toBeLessThanOrEqual(4);
     expect(perRowAfter).toBeLessThan(200_000);
     expect(w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
@@ -113,7 +114,7 @@ describe("the merge sweep under load", () => {
       const minutes = Math.ceil((UNREAD_MAX_MS[open]! + TRACKING_SAFETY_NET_MS) / MINUTE);
       const result = await run(w, minutes);
       const passes = w.lines.filter((line) => line["event"] === "sweep.pass");
-      console.log(JSON.stringify({ open, minutes, longestUnreadMin: Math.round(result.longestUnreadMs / 600) / 100, attemptedPerPass: passes.map((line) => line["attempted"]), allowanceSpent: w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit").length }));
+      console.log(JSON.stringify({ open, minutes, longestUnreadMin: Math.round(result.longestUnreadMs / 600) / 100, attemptedPerPass: passes.map((line) => line["attempted"]), cutBeforeCommit: w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit").map((line) => [line["reason"], line["ms"], line["githubRequests"]]) }));
       expect(w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
       // No starvation: every row was read, and none waited past X.
       for (const reads of result.readAt.values()) expect(reads.length).toBeGreaterThan(0);

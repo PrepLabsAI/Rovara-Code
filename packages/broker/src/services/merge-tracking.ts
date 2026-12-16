@@ -1089,8 +1089,13 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    * A job cut off before its commit (its store cap, its GitHub requests, no reserve left) writes nothing a person sees: the stored standing, the Check and the notices are as they were, and the claim brings it back.
    * Every job logs ONE "merge job cost" line: per phase the store operations, items and bytes, and its GitHub requests, with its outcome. Answers whether the pass must stop (the code host said "slow down", or the rate reserve).
    */
-  const runJob = async (entry: MergeDueEntry, jobsEnd: number): Promise<"ran" | "skipped" | "halt"> => {
+  /**
+   * `jobEnd`: the pass's deadline. A job is started only while a whole job's least time is left before the pass stops starting jobs (`runJobs`), and may then read and commit up to the deadline: its commit, begun
+   * only while `COMMIT_RESERVE_MS` of it is left, is never left half done by the time a later start was not given.
+   */
+  const runJob = async (entry: MergeDueEntry, jobEnd: number): Promise<"ran" | "skipped" | "halt"> => {
     const startedAt = now();
+    const jobsEnd = jobEnd;
     const requests = createJobBudget(now, { requests: SWEEP_MAX_REQUESTS, ms: Math.max(1, jobsEnd - startedAt), reserve: COMMIT_RESERVE_REQUESTS });
     // The commit's time: `COMMIT_RESERVE_MS`, or the same share of a job shorter than that as a pass keeps for its settle.
     const commitMs = Math.min(COMMIT_RESERVE_MS, Math.floor((jobsEnd - startedAt) * SETTLE_RESERVE_SHARE));
@@ -1198,7 +1203,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         if (halted || next >= due.length || cooldownUntil !== undefined || now() >= jobsEnd || (next > 0 && jobsEnd - now() < rowMinMs)) return;
         const entry = due[next]!;
         next += 1;
-        const ran = await runJob(entry, jobsEnd);
+        const ran = await runJob(entry, deadline);
         if (ran !== "skipped") attempted += 1;
         if (ran === "halt") halted = true;
       }
