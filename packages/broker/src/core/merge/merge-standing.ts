@@ -241,9 +241,10 @@ export function personMergeView(stored: TaskStandings | undefined, options: { pu
     return { ask: { state: "could_not_check", ask: row.ask, oneTap: false, openLabel: row.openLabel, headline: COULD_NOT_FINISH_HEADLINE, primary: false, mergeLabel: row.mergeLabel }, final: true, kind: "review" };
   }
   const ready = task.ready && checks.every((check) => check.conclusion === "success");
-  // The address the host's reason names: the one given, else the held pull request's own (the stored standing says which one holds; the task's record says its address).
+  // The address the host's reason names: the held pull request's own (the stored standing says which one holds, the same one `taskStandingOf` takes the reason from; the task's record says its address). Where the record is given, only
+  // that address: a link read elsewhere may name another held pull request than the one whose reason is said. Without the record, the one given.
   const held = stored.standings.find((entry) => entry.standing.hostHold !== undefined);
-  const url = options.pullRequestUrl ?? (held === undefined ? undefined : options.pullRequests?.find((pullRequest) => pullRequest.repositoryId === held.repositoryId && pullRequest.number === held.number)?.url);
+  const url = held === undefined ? undefined : options.pullRequests !== undefined ? options.pullRequests.find((pullRequest) => pullRequest.repositoryId === held.repositoryId && pullRequest.number === held.number)?.url : options.pullRequestUrl;
   const ask = mergeAskOfStanding(task.proof, { ready, ...(task.hostHold === undefined ? {} : { hostHold: task.hostHold }), ...(url === undefined ? {} : { pullRequestUrl: url }) });
   return { ask, final: true, kind: ready ? "ready" : "review" };
 }

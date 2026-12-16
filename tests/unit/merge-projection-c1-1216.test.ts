@@ -222,8 +222,11 @@ describe("a host-held card and row keep the held pull request's link, with no re
       expect(view.ask.whyNot).toBe(mergeHostWordsOf(hold, URL_OF(1)).whyNot);
       const row = mergeRowOf(core(), summary(), { stored, nowMs: 2, pullRequests }).view;
       expect(row.action).toMatchObject({ allowed: false, kind: "secondary", whyNot: mergeHostWordsOf(hold, URL_OF(1)).whyNot });
-      // A given address wins; no list and no address is the reason alone, never another pull request's link.
-      expect(personMergeView(stored, { nowMs: 2, pullRequests, pullRequestUrl: URL_OF(9) }).ask.whyNot).toBe(mergeHostWordsOf(hold, URL_OF(9)).whyNot);
+      // With the record given, only the held pull request's own address: a link read elsewhere (another held pull request's) never replaces it, and is not used when the record has no address for it.
+      expect(personMergeView(stored, { nowMs: 2, pullRequests, pullRequestUrl: URL_OF(9) }).ask.whyNot).toBe(mergeHostWordsOf(hold, URL_OF(1)).whyNot);
+      expect(personMergeView(stored, { nowMs: 2, pullRequests: [{ repositoryId: "app", number: 7, url: URL_OF(7) }], pullRequestUrl: URL_OF(9) }).ask.whyNot).toBe(mergeHostWordsOf(hold).whyNot);
+      // Without the record, the address given; no list and no address is the reason alone, never another pull request's link.
+      expect(personMergeView(stored, { nowMs: 2, pullRequestUrl: URL_OF(9) }).ask.whyNot).toBe(mergeHostWordsOf(hold, URL_OF(9)).whyNot);
       expect(personMergeView(stored, { nowMs: 2 }).ask.whyNot).toBe(mergeHostWordsOf(hold).whyNot);
       expect(personMergeView(stored, { nowMs: 2, pullRequests: [{ repositoryId: "app", number: 7, url: URL_OF(7) }] }).ask.whyNot).toBe(mergeHostWordsOf(hold).whyNot);
     });

@@ -39,6 +39,17 @@ describe("readUnavailable", () => {
     // A second read does not see the first one's reports.
     expect(await sourcesOf(async () => undefined)).toEqual([]);
   });
+  it("two watched reads running at once (two tasks in one Lambda) each see only their own reports, even through a shared pending read", async () => {
+    let release!: () => void;
+    const shared = new Promise<void>((resolve) => { release = resolve; });
+    const first = sourcesOf(async () => { await shared; readUnavailable("first"); });
+    const second = sourcesOf(async () => { await new Promise((resolve) => setTimeout(resolve, 1)); readUnavailable("second"); await shared; });
+    const outside = (async () => { await shared; readUnavailable("outside"); })();
+    setTimeout(release, 5);
+    const [seenFirst, seenSecond] = await Promise.all([first, second, outside]);
+    expect(seenFirst).toEqual(["first"]);
+    expect(seenSecond).toEqual(["second"]);
+  });
   it("a listener that throws never changes the reader's answer", async () => {
     const answer = await watchUnavailable(() => { throw new Error("listener"); }, async () => { readUnavailable("x"); return 7; });
     expect(answer).toBe(7);
