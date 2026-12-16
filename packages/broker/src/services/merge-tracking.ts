@@ -247,25 +247,34 @@ async function rowCompanyOf(store: Pick<TaskFlowDeps["store"], "get">, row: Reco
 export async function wakeMergeTracking(store: Pick<TaskFlowDeps["store"], "get" | "update" | "transact">, taskId: string, now: number, options: { pollMs?: number; bypassBackoff?: boolean } = {}): Promise<void> {
   const key = recoveryRowKey(taskId);
   try {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const row = await store.get(key);
-      if (row === undefined || row["kind"] !== "tracking") return;
-      const attempts = numberOf(row, "attempts");
-      const lastAttemptAt = numberOf(row, "lastAttemptAt", typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) || 0 : 0);
-      const failureWait = attempts > 0 && options.bypassBackoff !== true ? lastAttemptAt + Math.min((options.pollMs ?? TRACKING_POLL_MS) * attempts, TRACKING_FAILURE_MAX_MS) : 0;
-      const dueAt = Math.max(now, failureWait);
-      const nextAttemptAt = Math.min(numberOf(row, "nextAttemptAt", Number.MAX_SAFE_INTEGER), dueAt);
-      const ops = [change.set("nextAttemptAt", nextAttemptAt), change.set("quiet", 0), change.set("lastHintAt", Math.max(numberOf(row, "lastHintAt"), now))];
-      const condition = when.and(when.present(), when.eq("kind", "tracking"));
-      const companyId = await rowCompanyOf(store, row, taskId);
-      const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
-      const from = mergeDueEntryOf(fromSk);
-      // Never later than the entry it has: an entry already woken and due sooner stays where it is.
-      if (companyId === undefined || (from?.band === "W" && from.atMs <= dueAt)) { await store.update({ key, ops, condition }); return; }
-      const move = mergeDueMoveItems({ companyId, taskId, fromSk, to: { band: "W", atMs: dueAt }, ops, condition });
-      if ((await store.transact(move.items)).applied) return;
-    }
+    for (let attempt = 0; attempt < 3; attempt += 1) if (await wakeOnce(store, { key, taskId, now }, options)) return;
   } catch { /* best effort: the due index's safety net finds the row on its own time */ }
+}
+
+/** When a wake makes a row due: now, or, for a failing row (`attempts` above 0), the end of its failure wait when that is later; a caller acting for a person passes `bypassBackoff`. */
+function wakeDueAt(row: Record<string, unknown>, now: number, options: { pollMs?: number; bypassBackoff?: boolean }): number {
+  const attempts = numberOf(row, "attempts");
+  const lastAttemptAt = numberOf(row, "lastAttemptAt", typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) || 0 : 0);
+  const failureWait = attempts > 0 && options.bypassBackoff !== true ? lastAttemptAt + Math.min((options.pollMs ?? TRACKING_POLL_MS) * attempts, TRACKING_FAILURE_MAX_MS) : 0;
+  return Math.max(now, failureWait);
+}
+
+/** One read and conditional write of a wake. True when the wake is done (no tracking row, or the write applied); false when another writer moved the row's entry first (read it again). A refused update throws. */
+async function wakeOnce(store: Pick<TaskFlowDeps["store"], "get" | "update" | "transact">, at: { key: ReturnType<typeof recoveryRowKey>; taskId: string; now: number }, options: { pollMs?: number; bypassBackoff?: boolean }): Promise<boolean> {
+  const { key, taskId, now } = at;
+  const row = await store.get(key);
+  if (row === undefined || row["kind"] !== "tracking") return true;
+  const dueAt = wakeDueAt(row, now, options);
+  const nextAttemptAt = Math.min(numberOf(row, "nextAttemptAt", Number.MAX_SAFE_INTEGER), dueAt);
+  const ops = [change.set("nextAttemptAt", nextAttemptAt), change.set("quiet", 0), change.set("lastHintAt", Math.max(numberOf(row, "lastHintAt"), now))];
+  const condition = when.and(when.present(), when.eq("kind", "tracking"));
+  const companyId = await rowCompanyOf(store, row, taskId);
+  const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
+  const from = mergeDueEntryOf(fromSk);
+  // Never later than the entry it has: an entry already woken and due sooner stays where it is.
+  if (companyId === undefined || (from?.band === "W" && from.atMs <= dueAt)) { await store.update({ key, ops, condition }); return true; }
+  const move = mergeDueMoveItems({ companyId, taskId, fromSk, to: { band: "W", atMs: dueAt }, ops, condition });
+  return (await store.transact(move.items)).applied;
 }
 
 /** A wake for a person's own action (the Merge press, a branch the press found behind): never delayed by a failing row's wait. Only background wakes (a webhook) respect it. */
@@ -899,16 +908,23 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...("recheckAt" in values ? [] : [change.remove("recheckAt")]), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
     // A hint (a wake) that came after the job claimed this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the job saw and it still names the claim's entry.
     const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to: nextDueOf(fields), ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
-    if (applied !== false) return;
-    // Hinted during the job: the hint moved the entry to the woken band. A job that saw no change keeps it there, due now; a failing one keeps its wait and the failure facts, and the entry where the hint put it.
-    const current = await bookStore.get(recoveryRowKey(row.taskId)).catch(() => undefined);
+    if (applied === false) await settleHinted(row.taskId, { observed: result.kind === "OBSERVED", fields, ops, at });
+  };
+
+  /**
+   * A settle whose write was refused because the row was hinted during the job: the hint moved the entry to the woken band. A job that saw no change keeps it there, due now; a failing one keeps its wait and the failure facts,
+   * and the entry where the hint put it.
+   */
+  const settleHinted = async (taskId: string, settled: { observed: boolean; fields: Record<string, number | string>; ops: (values: Record<string, number | string>) => UpdateOp[]; at: number }): Promise<void> => {
+    const { observed, fields, ops, at } = settled;
+    const current = await bookStore.get(recoveryRowKey(taskId)).catch(() => undefined);
     const fromSk = typeof current?.["dueSk"] === "string" ? current["dueSk"] : undefined;
     const woken = mergeDueEntryOf(fromSk);
-    if (result.kind === "OBSERVED" && fromSk !== undefined && !(woken?.band === "W" && woken.atMs <= at)) {
-      await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk, to: { band: "W", atMs: at }, ops: ops({ ...fields, nextAttemptAt: at, quiet: 0 }) }).items);
+    if (observed && fromSk !== undefined && !(woken?.band === "W" && woken.atMs <= at)) {
+      await writeRow(taskId, mergeDueMoveItems({ companyId, taskId, fromSk, to: { band: "W", atMs: at }, ops: ops({ ...fields, nextAttemptAt: at, quiet: 0 }) }).items);
       return;
     }
-    await writeRow(row.taskId, [{ kind: "update", key: recoveryRowKey(row.taskId), ops: ops(result.kind === "OBSERVED" ? { ...fields, nextAttemptAt: at, quiet: 0 } : fields), condition: when.present() }]);
+    await writeRow(taskId, [{ kind: "update", key: recoveryRowKey(taskId), ops: ops(observed ? { ...fields, nextAttemptAt: at, quiet: 0 } : fields), condition: when.present() }]);
   };
 
   /**
@@ -1112,6 +1128,23 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    * done at the end: from then on its passes never read the shared index again. New rows are enrolled by the publish step (`mergeDueEnrolment`), a webhook or a wake.
    */
   const ENROL_KEY = { pk: companyScoped(companyId, "MERGE_DUE_ENROL"), sk: "STATE" };
+  /** Whether a legacy row's task is this company's: its core mark names this company, or (a mark with no company) the task loads here. No mark: not a core task. */
+  const enrolsHere = async (taskId: string, mark: Record<string, unknown> | undefined): Promise<boolean> => {
+    if (mark === undefined) return false;
+    if (typeof mark["orgId"] === "string") return mark["orgId"] === companyId;
+    return await loadTask(taskId).catch(() => undefined) !== undefined;
+  };
+  /** Enrols one legacy row of this company in its due index: woken when it was never read, or a hint or a recheck came after its last read; timed otherwise, at its next attempt. */
+  const enrolOne = async (row: DueRow, item: Record<string, unknown>, mark: Record<string, unknown> | undefined): Promise<"enrolled" | "skipped" | "failed"> => {
+    if (!(await enrolsHere(row.taskId, mark))) return "skipped";
+    const recheck = numberOf(item, "recheckAt");
+    const woken = row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheck > row.lastAttemptAt;
+    const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: undefined, to: { band: woken ? "W" : "T", atMs: row.nextAttemptAt }, condition: when.eq("kind", "tracking") });
+    // A refused condition is a row another writer enrolled (a wake) or ended; a store call that THREW enrolled nothing, so the page is read again next pass (its enrolled rows are skipped then), never passed over.
+    const applied = await bookStore.transact(move.items).then((result) => result.applied, () => undefined);
+    if (applied === undefined) return "failed";
+    return applied ? "enrolled" : "skipped";
+  };
   const enrolLegacyRows = async (): Promise<void> => {
     const state = await bookStore.get(ENROL_KEY);
     // Done: read again from the start once `ENROL_RESCAN_MS` has passed, a page a pass, for a row an older release wrote with no entry during a rolling deploy (a webhook or a wake enrols one sooner).
@@ -1124,14 +1157,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     let enrolled = 0;
     let failed = 0;
     for (const [index, { row, item }] of rows.entries()) {
-      const mark = marks[index];
-      if (mark === undefined || (typeof mark["orgId"] === "string" ? mark["orgId"] !== companyId : await loadTask(row.taskId).catch(() => undefined) === undefined)) continue;
-      const recheck = numberOf(item, "recheckAt");
-      const woken = row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheck > row.lastAttemptAt;
-      const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: undefined, to: { band: woken ? "W" : "T", atMs: row.nextAttemptAt }, condition: when.eq("kind", "tracking") });
-      // A refused condition is a row another writer enrolled (a wake) or ended; a store call that THREW enrolled nothing, so the page is read again next pass (its enrolled rows are skipped then), never passed over.
-      const applied = await bookStore.transact(move.items).then((result) => result.applied, () => undefined);
-      if (applied === true) enrolled += 1; else if (applied === undefined) failed += 1;
+      const done = await enrolOne(row, item, marks[index]);
+      if (done === "enrolled") enrolled += 1; else if (done === "failed") failed += 1;
     }
     if (failed > 0) {
       log({ component: "merge_tracking", event: "merge_due.enrolled", outcome: "retry", attempted: enrolled });
@@ -1186,7 +1213,22 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const versionBefore = await trackingVersions(row.taskId);
       const outcome = await attemptRow(row, requests.budget, SWEEP_MAX_REQUESTS - COMMIT_RESERVE_REQUESTS, jobsEnd, row.verifyOwed);
       endRunningCommit();
-      const cut = job.refused || control.cost().capHit || control.cost().faulted || requests.cut() || (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance");
+      return await finish(job, { row, claimSk, outcome, versionBefore });
+    };
+    /** Whether the job was cut off: refused its commit's reserve, its store cap or a store fault, its GitHub requests, or the pass's allowance. */
+    const wasCut = (job: RunningJob, outcome: RowOutcome): boolean => job.refused || cutByAllowance(job) || (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance");
+    const cutByAllowance = (job: RunningJob): boolean => job.control.cost().capHit || job.control.cost().faulted || requests.cut();
+    /** The job's cost line outcome after its settle. */
+    const doneWord = (job: RunningJob, cut: boolean): string => {
+      if (job.standingRefused) return "standing_refused";
+      if (cut) return "partly_committed";
+      return job.committedAny ? "committed" : "no_commit";
+    };
+    /** The job's end after its reads: settle the row (unless cut before its commit, or its commit failed), tell the notifier, and say whether the pass must stop. */
+    const finish = async (job: RunningJob, read: { row: DueRow; claimSk: string; outcome: RowOutcome; versionBefore: string }): Promise<"ran" | "halt"> => {
+      const { control } = job;
+      const { row, claimSk, outcome, versionBefore } = read;
+      const cut = wasCut(job, outcome);
       control.phase("settle");
       if (cut && !job.committedAny) {
         // Cut off before its commit: nothing a person sees was written. The claim stays (one more attempt, due after its wait, in the timed band), so the row is read again.
@@ -1204,7 +1246,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt);
       control.phase("notify");
       if (!job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);
-      costLine(control, job.standingRefused ? "standing_refused" : cut ? "partly_committed" : job.committedAny ? "committed" : "no_commit", { changed, ...(cut ? { reason: cutReason(job) } : {}) });
+      costLine(control, doneWord(job, cut), { changed, ...(cut ? { reason: cutReason(job) } : {}) });
       if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") return "halt";
       return await pauseForRateReserve() ? "halt" : "ran";
     };

@@ -340,26 +340,8 @@ export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "docum
   for (let attempt = 0; attempt < HINT_ATTEMPTS; attempt += 1) {
     const row = await get(input, key);
     if (row === undefined || row["kind"] !== "tracking") return "no_row";
-    const update = hintUpdate(row, now, hint);
-    const companyId = typeof row["companyId"] === "string" ? row["companyId"] : hint.companyId;
-    const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
-    const from = mergeDueEntryOf(fromSk);
-    const dueAt = update.values[":next"] as number;
-    const move = companyId !== undefined && !(from?.band === "W" && from.atMs <= dueAt);
     try {
-      if (!move) {
-        await input.documentClient.send(new UpdateCommand({ TableName: input.tableName, Key: key, UpdateExpression: `SET ${update.sets.join(", ")}`, ConditionExpression: update.condition,
-          ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: update.values }));
-        return "woken";
-      }
-      const toSk = mergeDueSk("W", dueAt, taskId);
-      const names = fromSk === undefined ? "attribute_not_exists(dueSk)" : "dueSk = :fromSk";
-      await input.documentClient.send(new TransactWriteCommand({ TransactItems: [
-        { Update: { TableName: input.tableName, Key: key, UpdateExpression: `SET ${[...update.sets, "dueSk = :toSk", "companyId = :company"].join(", ")}`, ConditionExpression: `${update.condition} AND ${names}`,
-          ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: { ...update.values, ":toSk": toSk, ":company": companyId, ...(fromSk === undefined ? {} : { ":fromSk": fromSk }) } } },
-        ...(fromSk === undefined ? [] : [{ Delete: { TableName: input.tableName, Key: { pk: mergeDuePk(companyId), sk: fromSk } } }]),
-        { Put: { TableName: input.tableName, Item: { pk: mergeDuePk(companyId), sk: toSk, entityType: MERGE_DUE_ENTITY, companyId, taskId, band: "W", atMs: dueAt } } },
-      ] }));
+      await writeHint(input, { key, taskId, row, update: hintUpdate(row, now, hint), mappedCompany: hint.companyId });
       return "woken";
     } catch (error) {
       if (!isConditional(error)) throw error;
@@ -367,6 +349,40 @@ export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "docum
   }
   // Another hint won every round: it lowered `nextAttemptAt` and moved `lastHintAt` the same way, so the row is awake.
   return "coalesced";
+}
+
+type HintWrite = { key: { pk: string; sk: string }; taskId: string; row: Item; update: ReturnType<typeof hintUpdate>; mappedCompany: string | undefined };
+
+/**
+ * One conditional write of a hint to the row as read. The company is the row's own, else the mapping's. Without a company, or when the row's due entry is already woken and due no later, only the row is updated; otherwise the
+ * row's update and the move of its due entry to the woken band are one transaction. A condition that failed (another writer moved the row) throws, for the caller to read the row again.
+ */
+async function writeHint(input: Pick<GithubCoreWebhookInput, "documentClient" | "tableName">, write: HintWrite): Promise<void> {
+  const { key, row, update } = write;
+  const companyId = typeof row["companyId"] === "string" ? row["companyId"] : write.mappedCompany;
+  const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
+  const from = mergeDueEntryOf(fromSk);
+  const dueAt = update.values[":next"] as number;
+  if (companyId === undefined || (from?.band === "W" && from.atMs <= dueAt)) {
+    await input.documentClient.send(new UpdateCommand({ TableName: input.tableName, Key: key, UpdateExpression: `SET ${update.sets.join(", ")}`, ConditionExpression: update.condition,
+      ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: update.values }));
+    return;
+  }
+  await input.documentClient.send(new TransactWriteCommand({ TransactItems: dueMoveItems(input.tableName, write, { companyId, fromSk, dueAt }) }));
+}
+
+/** The transaction that wakes a row and moves its due entry (if any) to the woken band, due at `dueAt`, conditional on the row still naming the entry it was read with. */
+function dueMoveItems(tableName: string, write: HintWrite, move: { companyId: string; fromSk: string | undefined; dueAt: number }) {
+  const { key, taskId, update } = write;
+  const { companyId, fromSk, dueAt } = move;
+  const toSk = mergeDueSk("W", dueAt, taskId);
+  const names = fromSk === undefined ? "attribute_not_exists(dueSk)" : "dueSk = :fromSk";
+  return [
+    { Update: { TableName: tableName, Key: key, UpdateExpression: `SET ${[...update.sets, "dueSk = :toSk", "companyId = :company"].join(", ")}`, ConditionExpression: `${update.condition} AND ${names}`,
+      ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: { ...update.values, ":toSk": toSk, ":company": companyId, ...(fromSk === undefined ? {} : { ":fromSk": fromSk }) } } },
+    ...(fromSk === undefined ? [] : [{ Delete: { TableName: tableName, Key: { pk: mergeDuePk(companyId), sk: fromSk } } }]),
+    { Put: { TableName: tableName, Item: { pk: mergeDuePk(companyId), sk: toSk, entityType: MERGE_DUE_ENTITY, companyId, taskId, band: "W", atMs: dueAt } } },
+  ];
 }
 
 // ---- a review comment as a request (ONE-PLAN 1210)

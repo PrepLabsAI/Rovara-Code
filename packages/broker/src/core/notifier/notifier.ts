@@ -176,6 +176,17 @@ const refusedLoud = (outcome: string, notice: Notice): boolean => outcome === "r
 /** A pointer's whole message, for a reply that is not in the thread; any other notice as it is. */
 const saidWhole = (notice: Notice): Notice => (notice.target === "slack" && notice.whole !== undefined ? { ...notice, message: notice.whole } : notice);
 
+/** What is sent for a notice: a pointer says "see the message below" only for the reply its own `points` names that is in the thread; otherwise it says the whole message itself. */
+function asSent(notice: Notice, inThread: ReadonlySet<string>): Notice {
+  const pointsAtReply = !isPointer(notice) || (notice.target === "slack" && notice.points !== undefined && inThread.has(notice.points));
+  return pointsAtReply ? notice : saidWhole(notice);
+}
+
+/** A loud reply this run claimed and could not send is given back, so the retry sends it. */
+async function giveBackLoud(ports: NotifierPorts, view: TaskView, binding: Binding, notice: Notice, claimed: boolean): Promise<void> {
+  if (claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
+}
+
 /**
  * Sends one place's notices in order. A refusal that will not pass is settled and the rest still go; a fault that may pass stops the run, counted, with the `Seen` left as it was.
  * `held`: the loud reply was taken by another run, which sends it and then the pointer to it: this run sends neither, and writes nothing as told (a pointer sent here would stand in the thread with the reply not yet there, or never, when the
@@ -192,10 +203,9 @@ async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Bindin
     held = gate.held;
     if (gate.held && isLoudPost(notice)) inThread.add(notice.key);
     if (!gate.go) continue;
-    const pointsAtReply = !isPointer(notice) || (notice.target === "slack" && notice.points !== undefined && inThread.has(notice.points));
-    const outcome = await sendOne(ports, view, binding, sink, pointsAtReply ? notice : saidWhole(notice));
+    const outcome = await sendOne(ports, view, binding, sink, asSent(notice, inThread));
     if (outcome === "failed") {
-      if (gate.claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
+      await giveBackLoud(ports, view, binding, notice, gate.claimed);
       return { sent, failed: true };
     }
     if (isLoudPost(notice) && !refusedLoud(outcome, notice)) inThread.add(notice.key);

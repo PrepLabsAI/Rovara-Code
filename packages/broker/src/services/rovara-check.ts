@@ -48,21 +48,33 @@ export function createStandingFactsSource(flow: TaskFlowDeps): (task: MergeTask)
     // The baseline the failed checks are read against is part of the key (a mark removed is another proof at once); where it cannot be read, nothing is read from or kept in the store.
     const baselineKey = await proofBaselineKeyOf(flow, task, workflow);
     const inputsKey = proofInputsKeyOf(workflow, baselineKey ?? "");
-    const stored = candidateDigest === undefined || baselineKey === undefined ? undefined : await readStoredProof(flow.store, { orgId: flow.companyId, taskId: task.taskId, candidateDigest, inputsKey, nowMs });
+    const stored = await readKeptProof(flow, task.taskId, { candidateDigest, baselineKey, inputsKey, nowMs });
     if (stored !== undefined) return { ...facts, proof: { kind: "summary", summary: stored } };
     try {
       if (await proofCountAwaitsFileList(flow, task, workflow)) return { ...facts, proof: { kind: "count_held" } };
       const read = await readProofOfTask(flow, task, workflow);
       if (read.kind !== "read") return { ...facts, proof: { kind: "unread" } };
-      const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
-      if (candidateDigest !== undefined && baselineKey !== undefined && finalProofOf(read.summary, { taskWaits }) && !await storeFinalProof(flow.store, { orgId: flow.companyId, taskId: task.taskId, candidateDigest, inputsKey, summary: read.summary, nowMs })) {
-        log(flow, { event: "merge_standing.proof_not_stored", taskId: task.taskId });
-      }
+      if (candidateDigest !== undefined && baselineKey !== undefined) await keepFinalProof(flow, task, { candidateDigest, inputsKey, nowMs }, read.summary);
       return { ...facts, proof: { kind: "summary", summary: read.summary } };
     } catch {
       return { ...facts, proof: { kind: "unread" } };
     }
   };
+}
+
+/** The final proof kept for this code and these inputs; none where the candidate or the baseline is not known (nothing is read from the store then). */
+async function readKeptProof(flow: TaskFlowDeps, taskId: string, keys: { candidateDigest: string | undefined; baselineKey: string | undefined; inputsKey: string; nowMs: number }): ReturnType<typeof readStoredProof> {
+  const { candidateDigest, baselineKey, inputsKey, nowMs } = keys;
+  if (candidateDigest === undefined || baselineKey === undefined) return undefined;
+  return await readStoredProof(flow.store, { orgId: flow.companyId, taskId, candidateDigest, inputsKey, nowMs });
+}
+
+/** A proof read whole and final for this code and these inputs is kept in the store, so the next pass reads one record (`storeFinalProof`); a write the store refused is logged and changes nothing else. */
+async function keepFinalProof(flow: TaskFlowDeps, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, keys: { candidateDigest: string; inputsKey: string; nowMs: number }, summary: Parameters<typeof finalProofOf>[0]): Promise<void> {
+  const workflow = task.workflow;
+  const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
+  if (!finalProofOf(summary, { taskWaits })) return;
+  if (!await storeFinalProof(flow.store, { orgId: flow.companyId, taskId: task.taskId, ...keys, summary })) log(flow, { event: "merge_standing.proof_not_stored", taskId: task.taskId });
 }
 
 /** The host's source with what the merge tracking service adds: the verdict (the description's words), unless the host gives its own. */
