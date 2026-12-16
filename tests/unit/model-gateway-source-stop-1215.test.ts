@@ -1,7 +1,7 @@
 // GATEWAY-LIMIT-1215: a customer-paid (own Bedrock) Slack answers call billed 2,114 micros against a 2,019-micro hold (95 over, 4.7%). That latched a source stop
-// on the project's whole AGENT class, every later task was refused, and the refusal read as the COMPANY's monthly limit. Built from those numbers:
-// a tolerance before a stop latches (and when an old row is read), the side calls' own class, the stop's own words and log lines, the bounded expiry, and
-// that a real overage still stops the source.
+// on the project's whole AGENT class, every later task was refused, and the refusal read as the COMPANY's monthly limit. Kept from that fix: the side calls' own class,
+// the stop's own words and log lines, and that a real overage stops the source. B5-HOLDS replaced the tolerance and the 24-hour expiry with the call's ceiling and an
+// admin Continue (model-gateway-hold-ceiling-1216.test.ts): a stop now lasts until it is cleared.
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { denyNetwork } from "./model-gateway-no-network.js";
@@ -12,8 +12,9 @@ import { DynamoMeter, companyPartition } from "../../packages/model-gateway/src/
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
-import { customerSourceOverage, sourceStopTolerance } from "../../packages/model-gateway/src/charge-settlement.js";
-import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE, SOURCE_STOP_EXPIRES_MS, dormantStop, stoppedBy, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
+import { customerSourceOverage } from "../../packages/model-gateway/src/charge-settlement.js";
+import { TOOL_INPUT_ALLOWANCE_TOKENS } from "../../packages/model-gateway/src/estimate.js";
+import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE, stoppedBy, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
 import { runOperatorClear } from "../../packages/model-gateway/src/source-stop-cli.js";
 import { budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
 import type { ChargeReceiptV1 } from "../../packages/model-gateway/src/charge-receipt.js";
@@ -47,81 +48,34 @@ function world(durable: boolean, clock = { at: now }) {
   return { tables, wire, db, meter, reserve, spend, stop };
 }
 
-describe("tolerance: a bill a little over its hold is estimate noise, not a stop", () => {
-  it("the beta call (held 2,019, billed 2,114) is within the tolerance; one cent or five percent of the hold, whichever is larger", () => {
-    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, BILLED))).toBe(false);
-    expect(stoppedBy(receiptFor(randomUUID(), HELD, BILLED), now, "answers", false, scope.pid)).toBeUndefined();
-    expect(sourceStopTolerance(HELD)).toBe(10_000);
-    expect(sourceStopTolerance(1_000_000)).toBe(50_000);
-    // The edges: exactly at the tolerance is noise, one micro past it stops.
-    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, HELD + 10_000))).toBe(false);
-    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, HELD + 10_001))).toBe(true);
-    expect(customerSourceOverage(receiptFor(randomUUID(), 1_000_000, 1_050_000))).toBe(false);
-    expect(customerSourceOverage(receiptFor(randomUUID(), 1_000_000, 1_050_001))).toBe(true);
+describe("with no ceiling on the hold, the hold is the ceiling: any bill over it stops", () => {
+  it("the beta call (held 2,019, billed 2,114) held with no ceiling latches; with a ceiling at or above the bill it does not", () => {
+    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, BILLED))).toBe(true);
+    expect(stoppedBy(receiptFor(randomUUID(), HELD, BILLED), now, "answers", false, scope.pid)).toMatchObject({ stopped: true, cause: "overage", heldMicros: HELD, costMicros: BILLED });
+    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, BILLED), BILLED)).toBe(false);
+    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, BILLED), BILLED - 1)).toBe(true);
+    // A ceiling below the hold is never read as one: the hold stays the bound.
+    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, HELD), HELD - 500)).toBe(false);
+    expect(customerSourceOverage(receiptFor(randomUUID(), HELD, HELD + 1), HELD - 500)).toBe(true);
   });
-  it("OpenRouter keeps no tolerance: its bill is the provider's own figure, so any overage still stops", () => {
+  it("OpenRouter: its hold already counts input at one token per byte, so any bill over it stops", () => {
     expect(customerSourceOverage(receiptFor(randomUUID(), HELD, BILLED, "openrouter"))).toBe(true);
+    expect(customerSourceOverage(receiptFor(randomUUID(), 0, 1, "openrouter"))).toBe(true);
   });
-  for (const durable of [false, true]) {
-    it(`the beta call settles in full, latches nothing, and the next agent call is held (${durable ? "Dynamo" : "memory"})`, async () => {
-      const w = world(durable);
-      await w.spend("agent", HELD, BILLED);
-      expect((await w.stop("agent"))?.stopped ?? false).toBe(false);
-      // The whole bill is still counted against every cap.
-      expect((await w.meter.read(scope)).every((row) => row.spentMicros === BILLED)).toBe(true);
-      expect((await w.reserve("agent")).ok).toBe(true);
-    });
-  }
 });
 
 describe("a large overage still stops the source", () => {
   for (const durable of [false, true]) {
-    it(`billed 2,019 + 10,001 against a 2,019 hold latches the project's class with its own cause, and the next call is refused (${durable ? "Dynamo" : "memory"})`, async () => {
+    it(`billed 2,019 + 10,001 against a 2,019 hold (no ceiling) latches the project's class with its own cause, and the next call is refused (${durable ? "Dynamo" : "memory"})`, async () => {
       const w = world(durable);
       const r = await w.spend("agent", HELD, HELD + 10_001);
       expect(await w.stop("agent")).toMatchObject({ stopped: true, stopId: `${r.callId}:1`, costMicros: HELD + 10_001, heldMicros: HELD, cause: "overage" });
       expect(await w.reserve("agent")).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", held: false, stop: { source: "bedrock_byo", routeClass: "agent", pid: scope.pid, stopId: `${r.callId}:1`, costMicros: HELD + 10_001, heldMicros: HELD } });
-      // A large call 6% over its hold (above one cent) stops too.
-      const big = world(durable); await big.spend("agent", 1_000_000, 1_060_000);
+      // So does one micro over a large hold.
+      const big = world(durable); await big.spend("agent", 1_000_000, 1_000_001);
       expect(await big.reserve("agent")).toMatchObject({ ok: false, reason: "overrun", item: "customer_source" });
     });
   }
-});
-
-describe("an existing stop row latched by a tiny overage stops blocking once deployed, and is not written", () => {
-  const betaRow = (routeClass: RouteClass, extra: Record<string, unknown> = {}) => ({ pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#bedrock_byo#${routeClass}#${scope.pid}`, source: "bedrock_byo", routeClass, pid: scope.pid, stopped: true, stopId: BETA_STOP_ID, callId: BETA_STOP_ID.slice(0, -2), stoppedAt: now - 60_000, costMicros: BILLED, heldMicros: HELD, slots: 0, ...extra });
-  it("beta's row (cost 2,114, held 2,019, agent class) reads as tolerated; the agent call is held; the row keeps its stop id and flag", async () => {
-    const w = world(true);
-    await w.db.put(w.tables.meter, betaRow("agent"));
-    expect(dormantStop(await w.stop("agent"), now)).toBe("tolerated");
-    const h = await w.reserve("agent");
-    expect(h.ok).toBe(true);
-    // Only the slot count moved: no clear, no new stop id, no audit row invented.
-    expect(await w.stop("agent")).toMatchObject({ stopped: true, stopId: BETA_STOP_ID, costMicros: BILLED, heldMicros: HELD, slots: 1 });
-    if (h.ok) await w.meter.settle(h.reservation, 0);
-    expect(await w.stop("agent")).toMatchObject({ stopped: true, stopId: BETA_STOP_ID, slots: 0 });
-    expect(w.wire.items(w.tables.ledger).filter((row) => String(row.sk).startsWith("SOURCESTOPCLEAR#"))).toEqual([]);
-    // A real overage afterwards replaces it with a live stop, which refuses.
-    const r = await w.spend("agent", HELD, HELD + 50_000);
-    expect(await w.stop("agent")).toMatchObject({ stopped: true, stopId: `${r.callId}:1` });
-    expect(await w.reserve("agent")).toMatchObject({ ok: false, reason: "overrun", item: "customer_source" });
-  });
-  it("a row past the tolerance, a row with no figures, and an OpenRouter row with a tiny overage still refuse", async () => {
-    for (const row of [betaRow("agent", { costMicros: HELD + 10_001 }), betaRow("agent", { costMicros: undefined, heldMicros: undefined })]) {
-      const w = world(true); await w.db.put(w.tables.meter, Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined)));
-      expect(await w.reserve("agent")).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: BETA_STOP_ID } });
-    }
-    const w = world(true);
-    await w.db.put(w.tables.meter, { ...betaRow("agent"), sk: `SOURCESTOP#openrouter#agent#${scope.pid}`, source: "openrouter" });
-    expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid), now)).toBeUndefined();
-    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held" });
-  });
-  it("an old company-wide agent row latched by a tiny overage is tolerated too", async () => {
-    const w = world(true);
-    const { pid: _pid, ...rest } = betaRow("agent"); void _pid;
-    await w.db.put(w.tables.meter, { ...rest, sk: "SOURCESTOP#bedrock_byo#agent" });
-    expect((await w.reserve("agent")).ok).toBe(true);
-  });
 });
 
 describe("class scoping: an answers or learning call stops only its own class", () => {
@@ -149,20 +103,7 @@ describe("class scoping: an answers or learning call stops only its own class", 
   }
 });
 
-describe("recovery: a stop ends by itself after SOURCE_STOP_EXPIRES_MS, and an operator can still clear it sooner", () => {
-  for (const durable of [false, true]) {
-    it(`a real stop refuses until 24 hours after it latched, then the source is used again; a new overage stops it again (${durable ? "Dynamo" : "memory"})`, async () => {
-      const clock = { at: now };
-      const w = world(durable, clock);
-      await w.spend("agent", HELD, HELD + 50_000);
-      clock.at = now + SOURCE_STOP_EXPIRES_MS - 1;
-      expect(await w.reserve("agent")).toMatchObject({ ok: false, item: "customer_source" });
-      clock.at = now + SOURCE_STOP_EXPIRES_MS;
-      expect((await w.reserve("agent")).ok).toBe(true);
-      const again = await w.spend("agent", HELD, HELD + 50_000);
-      expect(await w.reserve("agent")).toMatchObject({ ok: false, item: "customer_source", stop: { stopId: `${again.callId}:1`, stoppedAt: clock.at } });
-    });
-  }
+describe("recovery: the operator clear still works (the admin Continue is in model-gateway-hold-ceiling-1216.test.ts)", () => {
   it("the operator clear of an answers stop: a terminal and an IAM user only, and one Ledger audit row naming who, why and which stop", async () => {
     const w = world(true);
     const r = await w.spend("answers", HELD, HELD + 50_000);
@@ -200,9 +141,11 @@ describe("the agent route: the stop's own words and log lines", () => {
     const g = gateway(100_000);
     expect((await call(g.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
     const held = g.holds[0]!.estimateMicros;
-    // The latch line: issuer, project, class, the stop id, and that it latched.
+    const ceiling = g.holds[0]!.ceilingMicros!;
+    expect(ceiling).toBeGreaterThan(held);
+    // The latch line: issuer, project, class, the stop id, the ceiling the bill passed, and that it latched.
     const over = g.logs.find((l) => l.event === "customer_source_over_reservation")!;
-    expect(over).toMatchObject({ source: "bedrock_byo", company: scope.cid, iss: scope.iss, pid: scope.pid, routeClass: "agent", costMicros: 100_002, heldMicros: held, overageMicros: 100_002 - held, toleranceMicros: 10_000, latched: true });
+    expect(over).toMatchObject({ source: "bedrock_byo", company: scope.cid, iss: scope.iss, pid: scope.pid, routeClass: "agent", costMicros: 100_002, heldMicros: held, overageMicros: 100_002 - held, ceilingMicros: ceiling, latched: true });
     const stopId = over.stopId as string;
     const refused = await call(g.deps, body, mint({ mdl: [alias], tid: "task_2" }));
     expect(refused.status).toBe(422);
@@ -215,9 +158,9 @@ describe("the agent route: the stop's own words and log lines", () => {
     // Code's runtime today reads an unknown limit as the generic stop ("other"), never the organisation's month; its follow-up maps customer_source to its own scope.
     expect(budgetScopeOfProxyBody(422, refused.text())).not.toBe("org");
   });
-  it("a stop that waits for the operator (OpenRouter, an unexpected write) refuses with limit customer_source_held and words that promise no time", async () => {
+  it("an old company-wide stop (operator clear only) refuses with limit customer_source_held and words that promise no time", async () => {
     const g = gateway(2);
-    const stop = { source: "openrouter" as const, routeClass: "agent" as const, pid: scope.pid, stopId: BETA_STOP_ID, stoppedAt: now, costMicros: HELD + 1, heldMicros: HELD, cause: "overage" as const };
+    const stop = { source: "openrouter" as const, routeClass: "agent" as const, stopId: BETA_STOP_ID, stoppedAt: now, costMicros: HELD + 1, heldMicros: HELD, cause: "overage" as const };
     vi.spyOn(g.deps.meter, "reserve").mockResolvedValueOnce({ ok: false, reason: "overrun", item: "customer_source_held", held: false, stop });
     const refused = await call(g.deps, body, mint({ mdl: [alias] }));
     expect(refused.status).toBe(422);
@@ -228,19 +171,35 @@ describe("the agent route: the stop's own words and log lines", () => {
     expect(budgetScopeOfProxyBody(422, refused.text())).toBe("customer_source_held");
     expect(g.logs).toContainEqual(expect.objectContaining({ event: "source_stop_refused", stopId: BETA_STOP_ID }));
     expect(g.sent).not.toHaveBeenCalled();
-    // The own-Bedrock overage stop keeps its 24-hour words.
-    expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/for up to 24 hours/u);
+    // A project's stop names who can end it, and never a time.
+    expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/until a company owner or admin chooses Continue\. No spending limit was reached\.$/u);
+    expect(CUSTOMER_SOURCE_STOP_MESSAGE).not.toMatch(/hours/u);
   });
-  it("a bill just over its hold (within the tolerance) logs the within-tolerance line, latches nothing, and the next call runs", async () => {
+  it("the ceiling is the forwarded body's UTF-8 bytes at one token each plus the whole output cap, where the hold counts the same bytes at three per token", async () => {
+    // Prices are 1 micro per input token and 2 per output token, so each figure reads directly as tokens. Non-ASCII text checks bytes, not characters, are counted.
+    const g = gateway(2);
+    expect((await call(g.deps, { ...body, messages: [{ role: "user", content: [{ type: "text", text: "héllo wörld, 日本語のテキスト ".repeat(40) }] }] }, mint({ mdl: [alias] }))).status).toBe(200);
+    const hold = g.holds[0]!, sentBody = (g.sent.mock.calls[0] as unknown as [{ body: Uint8Array }])[0].body, bytes = sentBody.byteLength;
+    const allowance = Array.isArray((JSON.parse(Buffer.from(sentBody).toString("utf8")) as { tools?: unknown }).tools) ? TOOL_INPUT_ALLOWANCE_TOKENS : 0;
+    const output = 2 * hold.appliedMaxOutputTokens!;
+    expect(hold.estimateMicros).toBe(Math.ceil(bytes / 3) + allowance + output);
+    expect(hold.ceilingMicros).toBe(bytes + allowance + output);
+  });
+  it("a bill over its hold but within its ceiling logs the over-estimate line, latches nothing, and the next call runs; one micro past the ceiling stops", async () => {
     const probe = gateway(2);
     expect((await call(probe.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
-    const held = probe.holds[0]!.estimateMicros;
-    // Input billed so the call lands 5,000 micros over its hold (output is one token at 2 micros).
-    const g = gateway(held + 5_000 - 2);
+    const held = probe.holds[0]!.estimateMicros, ceiling = probe.holds[0]!.ceilingMicros!;
+    // Input billed so the call lands exactly at its ceiling (output is one token at 2 micros; input is 1 micro a token).
+    const g = gateway(ceiling - 2);
     expect((await call(g.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
     expect(g.logs.filter((l) => l.event === "customer_source_over_reservation")).toEqual([]);
-    expect(g.logs).toContainEqual(expect.objectContaining({ event: "customer_source_over_reservation_within_tolerance", overageMicros: 5_000, latched: false, iss: scope.iss, pid: scope.pid }));
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "customer_source_over_estimate", overageMicros: ceiling - held, ceilingMicros: ceiling, latched: false, iss: scope.iss, pid: scope.pid }));
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", payer: "bedrock_byo", heldMicros: held, ceilingMicros: ceiling, costMicros: ceiling, inputTokens: ceiling - 2 }));
     expect((await call(g.deps, body, mint({ mdl: [alias], tid: "task_2" }))).status).toBe(200);
+    const past = gateway(ceiling - 1);
+    expect((await call(past.deps, body, mint({ mdl: [alias] }))).status).toBe(200);
+    expect(past.logs).toContainEqual(expect.objectContaining({ event: "customer_source_over_reservation", ceilingMicros: ceiling, latched: true }));
+    expect((await call(past.deps, body, mint({ mdl: [alias], tid: "task_2" }))).status).toBe(422);
   });
 });
 
@@ -262,51 +221,39 @@ describe("a live stop never hides a spending limit", () => {
   }
 });
 
-describe("a dormant stop's hold is fenced on its stop id", () => {
-  it("a new stop latched between the read and the hold's write refuses the hold, and takes no slot (Dynamo)", async () => {
-    const tables = { meter: "meter", ledger: "ledger", markers: "markers" };
-    const wire = new WireDynamo(Object.values(tables));
-    let race: (() => Promise<void>) | undefined;
-    const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "TEST", secretAccessKey: "not-real" }), transport: async (request) => {
-      if (race !== undefined && request.headers["x-amz-target"] === "DynamoDB_20120810.TransactWriteItems") { const run = race; race = undefined; await run(); }
-      return wire.transport(request);
-    } });
-    const meter = new DynamoMeter({ db, tables, now: () => now });
-    const row = { pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#bedrock_byo#agent#${scope.pid}`, source: "bedrock_byo", routeClass: "agent", pid: scope.pid, stopped: true, stopId: BETA_STOP_ID, callId: BETA_STOP_ID.slice(0, -2), stoppedAt: now - 60_000, costMicros: BILLED, heldMicros: HELD, slots: 0 };
-    await db.put(tables.meter, row);
-    const NEW_STOP = `${randomUUID()}:1`;
-    race = async () => { await db.put(tables.meter, { ...row, stopId: NEW_STOP, callId: NEW_STOP.slice(0, -2), stoppedAt: now, costMicros: HELD + 50_000 }); };
-    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "bedrock_byo", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: NEW_STOP } });
-    expect(race).toBeUndefined();
-    expect(await meter.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent", scope.pid)).toMatchObject({ stopped: true, stopId: NEW_STOP, slots: 0 });
-  });
-});
-
-describe("only an own-Bedrock overage stop expires: OpenRouter and unexpected-write stops wait for the operator", () => {
+describe("no stop ends by itself any more (B5-HOLDS): every source, every cause, an old company-wide row too", () => {
   const live = (source: "bedrock_byo" | "openrouter", extra: Record<string, unknown> = {}) => ({ pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#${source}#agent#${scope.pid}`, source, routeClass: "agent", pid: scope.pid, stopped: true, stopId: BETA_STOP_ID, callId: BETA_STOP_ID.slice(0, -2), stoppedAt: now, costMicros: HELD + 50_000, heldMicros: HELD, slots: 0, ...extra });
-  const later = now + 10 * SOURCE_STOP_EXPIRES_MS;
-  it("an OpenRouter stop still refuses long after 24 hours (Dynamo and the stop reading)", async () => {
-    const w = world(true, { at: later });
-    await w.db.put(w.tables.meter, live("openrouter", { cause: "overage" }));
-    expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid), later)).toBeUndefined();
-    expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held", stop: { stopId: BETA_STOP_ID } });
-  });
-  it("an unexpected-write stop still refuses long after 24 hours, whatever its source", async () => {
-    for (const source of ["openrouter", "bedrock_byo"] as const) {
-      const w = world(true, { at: later });
-      await w.db.put(w.tables.meter, live(source, { cause: "unexpected_write", costMicros: HELD }));
-      expect(dormantStop(await w.meter.sourceStop(scope.iss, scope.cid, source, "agent", scope.pid), later)).toBeUndefined();
-      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held" });
+  const later = now + 30 * 24 * 60 * 60 * 1000;
+  it("a project row of either source and either cause still refuses 30 days later; only an own-Bedrock overage stop is an admin's (customer_source), the rest stay the operator's (customer_source_held)", async () => {
+    for (const durable of [true, false]) for (const source of ["openrouter", "bedrock_byo"] as const) for (const cause of ["overage", "unexpected_write", undefined] as const) {
+      const clock = { at: durable ? later : now };
+      const w = world(durable, clock);
+      if (durable) await w.db.put(w.tables.meter, live(source, cause === undefined ? {} : { cause }));
+      else {
+        // The memory meter: latch the same stop from a real call (an unexpected write is an OpenRouter-only latch; an own-Bedrock one is written directly to the Dynamo row above).
+        if (cause === "unexpected_write" || cause === undefined) continue;
+        const h = await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" });
+        if (!h.ok) throw new Error("hold refused");
+        await w.meter.settleV2({ reservationId: h.reservation.id, receipt: receiptFor(h.reservation.id, HELD, HELD + 50_000, source === "bedrock_byo" ? "bedrock" : "openrouter") });
+        clock.at = later;
+      }
+      const item = source === "bedrock_byo" && cause !== "unexpected_write" ? "customer_source" : "customer_source_held";
+      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" }), `${durable} ${source} ${String(cause)}`).toMatchObject({ ok: false, reason: "overrun", item });
     }
   });
-  it("an old company-wide row expires only when it is an own-Bedrock overage row", async () => {
-    const companyWide = (source: "bedrock_byo" | "openrouter") => { const { pid: _pid, ...rest } = live(source); void _pid; return { ...rest, sk: `SOURCESTOP#${source}#agent` }; };
-    const byo = world(true, { at: later }); await byo.db.put(byo.tables.meter, companyWide("bedrock_byo"));
-    expect((await byo.reserve("agent")).ok).toBe(true);
-    const or = world(true, { at: later }); await or.db.put(or.tables.meter, companyWide("openrouter"));
-    expect(await or.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source_held" });
+  it("beta's own row (cost 2,114, held 2,019, latched before the ceiling) refuses again: it is ended by an admin Continue or the operator, never read as noise", async () => {
+    const w = world(true, { at: later });
+    await w.db.put(w.tables.meter, live("bedrock_byo", { costMicros: BILLED, heldMicros: HELD, stoppedAt: now - 60_000 }));
+    expect(await w.reserve("agent")).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: BETA_STOP_ID } });
   });
-  it("an OpenRouter stop latched by a real call refuses after 24 hours (memory)", async () => {
+  it("an old company-wide row refuses with customer_source_held, whatever its source", async () => {
+    for (const source of ["bedrock_byo", "openrouter"] as const) {
+      const { pid: _pid, ...rest } = live(source); void _pid;
+      const w = world(true, { at: later }); await w.db.put(w.tables.meter, { ...rest, sk: `SOURCESTOP#${source}#agent` });
+      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source_held" });
+    }
+  });
+  it("an OpenRouter stop latched by a real call still refuses 30 days later (memory)", async () => {
     const clock = { at: now };
     const meter = new InMemoryMeter(() => clock.at);
     const h = await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" });

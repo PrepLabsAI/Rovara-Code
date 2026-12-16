@@ -22,7 +22,7 @@ const WORDS = {
   // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up: the work is kept, and the company's own AI key continues it.
   rovara_allowance: "Stopped: your company has used its Rovara AI allowance. The work so far is kept. Connect your own AI key in Admin, Models and spending, then choose Continue to resume.",
   // GATEWAY-LIMIT-1215: the gateway paused the project's use of the company's own AI account: not a limit, nothing to raise, it ends by itself.
-  customer_source: "Stopped: your company's own AI account billed more than Rovara reserved for a call, so Rovara paused this project's use of that account for up to 24 hours. No spending limit was reached. Choose Continue to resume once the pause ends.",
+  customer_source: "Stopped: a call on your company's own AI account cost more than the most Rovara reserved for it, so Rovara paused this project's use of that account until a company owner or admin chooses Continue. No spending limit was reached. An owner or admin can choose Continue to resume.",
   customer_source_held: "Stopped: a call on your company's own AI account was billed in a way Rovara did not reserve for, so Rovara paused this project's use of that account until Rovara's team clears it. No spending limit was reached. Choose Continue to resume once it is cleared.",
 } as const;
 

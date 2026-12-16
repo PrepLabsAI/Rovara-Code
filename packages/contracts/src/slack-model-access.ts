@@ -52,7 +52,7 @@ export const SLACK_MODEL_WORDS = {
   /** AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up: not a monthly limit. */
   allowanceUsed: "Your company has used its Rovara AI allowance. A company admin can connect your own AI key in Rovara, Admin, Models and spending.",
   /** GATEWAY-LIMIT-1215: the gateway paused the project's use of the company's own AI account (a call billed more than Rovara reserved for it). Not a limit: nothing to raise, it ends by itself. */
-  sourceStopped: "Your company's own AI account billed more than Rovara reserved for a call, so Rovara paused this project's use of it for up to 24 hours. No spending limit was reached; I can answer again after that.",
+  sourceStopped: "A call on your company's own AI account cost more than the most Rovara reserved for it, so Rovara paused this project's use of it until a company owner or admin chooses Continue. No spending limit was reached; I can answer again after that.",
   /** The same pause when only Rovara's team can end it (the company's OpenRouter account, or an unexpected write): no time is promised. */
   sourceHeld: "A call on your company's own AI account was billed in a way Rovara did not reserve for, so Rovara paused this project's use of it until Rovara's team clears it. No spending limit was reached.",
   /** The company's monthly room for this is used up. */
