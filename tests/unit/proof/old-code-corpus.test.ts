@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { CommandRun, TestProof, TestProofItem } from "../../../packages/contracts/src/index.js";
-import { runTestProof } from "../../../packages/worker/src/verification/test-proof.js";
+import { TEST_PROOF_RAW_OUTPUT_MAX, TestProofSchema, TestProofWriteSchema } from "../../../packages/contracts/src/index.js";
+import { runTestProof, serializeTestProof } from "../../../packages/worker/src/verification/test-proof.js";
 import { corpusRunners, replayed, sideDigests, type CorpusCase, type RecordedRun } from "../../support/old-code-corpus.js";
 import { passedEntry, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
 
@@ -29,7 +30,7 @@ const withoutText = (run: RecordedRun): RecordedRun => ({ ...run, stdout: run.st
 
 interface Replay { proof: TestProof; unrecorded: string[] }
 
-async function replay(corpusCase: CorpusCase, text: boolean): Promise<Replay> {
+async function replay(corpusCase: CorpusCase, text: boolean, extra: Partial<Parameters<typeof runTestProof>[0]> = {}): Promise<Replay> {
   const made = await repositoryWithCandidate(corpusCase.base, corpusCase.head);
   const reportsRoot = await mkdtemp(join(tmpdir(), "b1-replay-"));
   const runs = text ? corpusCase.runs : corpusCase.runs.map(withoutText);
@@ -47,7 +48,7 @@ async function replay(corpusCase: CorpusCase, text: boolean): Promise<Replay> {
     const proof = await runTestProof({
       plan: { source: "project", readiness: [corpusCase.command], projectBefore: ["unknown"] }, newEntries: [{ ...passedEntry("readiness:0", [corpusCase.command.executable, ...corpusCase.command.args].join(" ")), output: head.stdout }], runners,
       repositories: [{ repositoryId: "fx", directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha }], candidateDigest: "c".repeat(64), rootPath: made.directory,
-      signal: new AbortController().signal, budgetMs: 600_000, ...(corpusCase.noReports === true ? {} : { headReports: [headRow] }),
+      signal: new AbortController().signal, budgetMs: 600_000, ...(corpusCase.noReports === true ? {} : { headReports: [headRow] }), ...extra,
     });
     return { proof, unrecorded };
   } finally {
@@ -112,6 +113,26 @@ describe("B1 old-code corpus", () => {
       }
     });
 
+    // The same empty old suite with a WHOLE-SUITE check (`pytest -q`, nothing planned): C is the check's own command, collects nothing, and pytest says "no tests ran" (exit 5). That was read as "built" before this review
+    // (issue 3's rule); a control that ran no test and imported nothing is no control.
+    it("a whole-suite control that ran no test is no control (empty old suite, nothing planned)", async () => {
+      const corpusCase: CorpusCase = {
+        id: "review-pytest-adv-empty-old-suite-whole", language: "python", runner: "pytest", source: "shape", heldOut: true, truth: "does_not_prove", expected: { verdict: "", reason: "" }, note: "",
+        command: { cwd: ".", timeoutSeconds: 120, executable: "pytest", args: ["-q"] },
+        base: { "conftest.py": "", "calc.py": CALC, "tests/__init__.py": "" }, head: { "calc.py": REFACTOR, "tests/test_add_again.py": "from calc import add\n\n\ndef test_add_again():\n    assert add(2, 2) == 4\n" },
+        runs: [
+          pytestRun("H", ["-q"], 0, ".  [100%]\n1 passed in 0.01s\n", [{ classname: "tests.test_add_again", name: "test_add_again" }]),
+          pytestRun("B", ["-q"], 2, "ERROR collecting tests/test_add_again.py\nE   OSError: [Errno 28] No space left on device\n!!! Interrupted: 1 error during collection !!!\n1 error in 0.05s\n", [{ classname: "", name: "tests.test_add_again", error: "OSError: [Errno 28] No space left on device" }]),
+          pytestRun("C", ["-q"], 5, "\nno tests ran in 0.00s\n", []),
+        ],
+      };
+      for (const text of [true, false]) {
+        const { proof, unrecorded } = await replay(corpusCase, text);
+        expect(unrecorded).toEqual([]);
+        expect(provesAny(itemsOf(proof)), `text=${String(text)}`).toBe(false);
+      }
+    });
+
     // A whole-suite node:test check over more tests than a report keeps (COMMAND_RUN_TESTS_MAX, passed tests cut first; node:test's report names no file, so the check is read as a whole). An OLD test flakes in B; C passed it, but
     // C's kept list was cut before it, so the flake guard cannot see it, and "every failing test is new" takes it for a new test. A cut list is not the run's tests.
     it("a truncated report's test list never stands for the run (flake hidden past the cut)", async () => {
@@ -137,6 +158,44 @@ describe("B1 old-code corpus", () => {
         expect(unrecorded).toEqual([]);
         expect(provesAny(itemsOf(proof)), `text=${String(text)}`).toBe(false);
       }
+    });
+  });
+
+  // Review of #2236 (corpus): the clean round's proof keeps the raw runs on the original code (B, C), redacted and cut, so a beta run gives a real replay case; the sandbox's comparison never does.
+  describe("raw original-code runs in the proof", () => {
+    const SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    const base = (): CorpusCase => {
+      const corpusCase = CASES.find((one) => one.id === "pytest-new-fn-new-file")!;
+      return { ...corpusCase, runs: corpusCase.runs.map((run) => (run.side === "B" ? { ...run, stdout: `GITHUB_TOKEN=${SECRET}\n${"x".repeat(10_000)}\n${run.stdout}` } : run)) };
+    };
+
+    it("keeps B and the planned C, redacted and cut to the checks section's tail, and the proof still writes", async () => {
+      const { proof, unrecorded } = await replay(base(), true, { keepOriginalRuns: true });
+      expect(unrecorded).toEqual([]);
+      const runs = proof.originalRuns ?? [];
+      expect(runs.map((run) => [run.side, run.command])).toEqual([["base_with_new_tests", "pytest -q tests/test_median.py"], ["base_control", "pytest -q"]]);
+      const b = runs[0]!;
+      expect(b).toMatchObject({ checkId: "readiness:0", after: "failed", exitCode: 2, report: { totals: { error: 1 }, truncated: false } });
+      expect(b.output.length).toBeLessThanOrEqual(TEST_PROOF_RAW_OUTPUT_MAX);
+      expect(b.output).toContain("cannot import name 'median'");
+      expect(JSON.stringify(proof)).not.toContain(SECRET);
+      expect(runs[1]).toMatchObject({ after: "passed", exitCode: 0, report: { totals: { passed: 1 } } });
+      expect(runs[1]!.report?.tests.map((test) => [test.id.includes("test_add"), test.status])).toEqual([[true, "passed"]]);
+      expect(TestProofWriteSchema.safeParse(proof).success).toBe(true);
+      expect(TestProofSchema.parse(JSON.parse(serializeTestProof(proof))).originalRuns).toHaveLength(2);
+    });
+
+    it("is kept only when the clean round asks, and never with the sandbox's reports", async () => {
+      expect((await replay(base(), true)).proof.originalRuns).toBeUndefined();
+      expect((await replay(base(), true, { keepOriginalRuns: true, untrustedReports: true })).proof.originalRuns).toBeUndefined();
+    });
+
+    it("is the first part a too-large proof drops", async () => {
+      const { proof } = await replay(base(), true, { keepOriginalRuns: true });
+      const items = Array.from({ length: 200 }, (_, index) => ({ checkId: `readiness:${String(index)}`, label: "l".repeat(1_000), granularity: "check" as const, verdict: "proves_change" as const, reason: "failed_on_old" as const }));
+      const read = TestProofSchema.parse(JSON.parse(serializeTestProof({ ...proof, items })));
+      expect(read.originalRuns).toBeUndefined();
+      expect(read.items).toHaveLength(200);
     });
   });
 

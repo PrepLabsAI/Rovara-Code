@@ -21,7 +21,7 @@
 // and falls back to the sandbox (clean-build-proof.ts).
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_MAX, TEST_PROOF_RAW_RUNS_MAX, TEST_PROOF_RAW_TESTS_MAX, TestProofWriteSchema, checkOutputTail, type TestProofOriginalRun, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
@@ -85,6 +85,11 @@ export interface RunTestProofOptions {
    * "fails without the change" credit rests on one. Absent: the clean round's reports, which are trusted as before.
    */
   untrustedReports?: boolean | undefined;
+  /**
+   * Review of #2236 (corpus): keep the raw runs on the original code in the proof (`originalRuns`: redacted, cut). Only the clean round's callers set it (the CHECKS stage and the clean build proof): their runs are Rovara's own. The
+   * coding run's sandbox comparison never does.
+   */
+  keepOriginalRuns?: boolean | undefined;
 }
 
 interface ChangedTests {
@@ -227,12 +232,18 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const deadline = now() + budgetMs;
   // Each run on the original code (B, then C and BH only when the rule needs them: fails-without-change.ts) shares what is left of the budget. Every repository shows its original tree (an empty overlay when it has no changed test), so old
   // and new code are never mixed across repositories.
-  const onOriginal: OnOriginal = (indexes, overlayOf, withHeadBuild = false, commandOf) => runOnOriginal({
-    options, commands: commandOf === undefined ? commands : commands.map((command, index) => commandOf(index) ?? command), reports, indexes, budgetMs: Math.max(0, deadline - now()),
-    originalCode: (options.originalCode ?? options.runners.originalCode ?? gitOriginalCode)(perRepository.map(({ repository, changed }) => ({
-      directory: repository.directory, commit: repository.startCommit, overlay: overlayOf(changed), ...(withHeadBuild ? { withHeadBuild: true as const } : {}),
-    }))),
-  });
+  const raw = originalRunRecorder(options);
+  const onOriginal: OnOriginal = async (indexes, overlayOf, withHeadBuild = false, commandOf) => {
+    const shown = commandOf === undefined ? commands : commands.map((command, index) => commandOf(index) ?? command);
+    const run = await runOnOriginal({
+      options, commands: shown, reports, indexes, budgetMs: Math.max(0, deadline - now()),
+      originalCode: (options.originalCode ?? options.runners.originalCode ?? gitOriginalCode)(perRepository.map(({ repository, changed }) => ({
+        directory: repository.directory, commit: repository.startCommit, overlay: overlayOf(changed), ...(withHeadBuild ? { withHeadBuild: true as const } : {}),
+      }))),
+    });
+    raw.record(run, indexes, shown, sideOfRun(withHeadBuild, commandOf !== undefined));
+    return run;
+  };
   let ran: OriginalRun;
   try {
     ran = await onOriginal(runIndexes, withTests);
@@ -288,7 +299,36 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     : final.some((item) => item.reason === "timed_out" || item.reason === "budget") ? "timed_out" as const : "completed" as const;
   const verdicts = final.filter((item) => item.verdict !== "not_applicable");
   const status = stopped || verdicts.every((item) => item.verdict === "not_checked") ? "not_checked" as const : "checked" as const;
-  return result(status, note, changedTests, final.slice(0, ITEMS_MAX), weakening);
+  return raw.attach(result(status, note, changedTests, final.slice(0, ITEMS_MAX), weakening));
+}
+
+/** Review of #2236 (corpus): keeps the raw runs on the original code, only when the clean round asked (`keepOriginalRuns`) and never with the sandbox's reports, and puts them in the proof. */
+function originalRunRecorder(options: Pick<RunTestProofOptions, "keepOriginalRuns" | "untrustedReports">): { record: (run: OriginalRun, indexes: readonly number[], shown: readonly ProjectCommand[], side: TestProofOriginalRun["side"]) => void; attach: (proof: TestProof) => TestProof } {
+  const kept: TestProofOriginalRun[] = [];
+  const keep = options.keepOriginalRuns === true && options.untrustedReports !== true;
+  return {
+    record: (run, indexes, shown, side) => { if (keep) kept.push(...originalRunsOf(run, indexes, shown, side)); },
+    attach: (proof) => (kept.length === 0 ? proof : { ...proof, originalRuns: kept.slice(0, TEST_PROOF_RAW_RUNS_MAX) }),
+  };
+}
+
+/** Which original-code run this is: BH (the change's build files too), C (B1's control commands), or B. */
+const sideOfRun = (withHeadBuild: boolean, control: boolean): TestProofOriginalRun["side"] => (withHeadBuild ? "base_with_head_build" : control ? "base_control" : "base_with_new_tests");
+
+/** Review of #2236 (corpus): the raw runs of one original-code run, by plan index. */
+function originalRunsOf(run: OriginalRun, indexes: readonly number[], shown: readonly ProjectCommand[], side: TestProofOriginalRun["side"]): TestProofOriginalRun[] {
+  return indexes.flatMap((index, position) => { const entry = run.entries[position]; return entry === undefined ? [] : [originalRunOf(`readiness:${String(index)}`, side, shown[index]!, entry, run.structured.get(index))]; });
+}
+
+/** Review of #2236 (corpus): one raw run on the original code as the proof keeps it: the command redacted as a label is, the output redacted and cut to the checks section's tail, the report's totals and first tests. */
+function originalRunOf(checkId: string, side: TestProofOriginalRun["side"], command: ProjectCommand, entry: CheckEntry, report: CommandRunReport | undefined): TestProofOriginalRun {
+  const cut = (text: string): string => redactText(text).slice(0, TEST_PROOF_RAW_COMMAND_MAX);
+  const tests = report?.state === "read" ? report.tests.filter((test) => redactText(test.id) === test.id).slice(0, TEST_PROOF_RAW_TESTS_MAX).map((test) => ({ id: test.id, status: test.status })) : [];
+  return {
+    checkId, side, command: cut([command.executable, ...command.args].join(" ")) || "command", cwd: cut(command.cwd), after: entry.after, exitCode: entry.exitCode ?? null,
+    output: checkOutputTail(redactText(entry.output)),
+    ...(report?.state === "read" ? { report: { totals: { ...report.totals }, truncated: report.truncated, tests } } : {}),
+  };
 }
 
 interface Weakened { compared: TestProofWeakening[]; notCompared: Array<{ checkId: string; reason: TestProofNotComparedReason }> }
@@ -726,12 +766,18 @@ export function withGeneralFakeFacts(proof: TestProof, facts: GeneralFakeFacts |
  * test-proof.json as the worker saves it: always under PROOF_MAX_BYTES, so the broker's loader (256 KiB) reads all of it. Labels and test names are cut
  * (nothing else is lost) when the full text is too long, and items are dropped from the end only as a last resort.
  */
+/** The proof without its raw original-code runs (`originalRuns`). */
+const withoutOriginalRuns = (proof: TestProof): TestProof => Object.fromEntries(Object.entries(proof).filter(([key]) => key !== "originalRuns")) as TestProof;
+
 export function serializeTestProof(proof: TestProof): string {
   let current = proof;
   const fits = () => Buffer.byteLength(JSON.stringify(current)) <= PROOF_MAX_BYTES;
   if (fits()) return JSON.stringify(current);
-  // The weakening names go first (the counts stay), then the labels and test names.
-  if (proof.weakening !== undefined) current = { ...proof, weakening: proof.weakening.map((item) => ({ ...item, absentOnNew: item.absentOnNew.slice(0, 10).map((id) => id.slice(0, 120)) })) };
+  // The raw runs on the original code go first (corpus material, never a verdict).
+  current = withoutOriginalRuns(current);
+  if (fits()) return JSON.stringify(current);
+  // The weakening names go next (the counts stay), then the labels and test names.
+  if (proof.weakening !== undefined) current = { ...current, weakening: proof.weakening.map((item) => ({ ...item, absentOnNew: item.absentOnNew.slice(0, 10).map((id) => id.slice(0, 120)) })) };
   if (fits()) return JSON.stringify(current);
   current = { ...current, items: proof.items.map((item) => ({ ...item, label: item.label.slice(0, 120) || "check", ...(item.test === undefined ? {} : { test: item.test.slice(0, 80) }) })) };
   while (!fits() && current.items.length > 0) {
