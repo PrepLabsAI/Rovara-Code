@@ -1,9 +1,10 @@
 // TIER-GROWTH-MERGE: the hosted call itself (core-host/hosted-tier-review.ts `call`), after the meter has let it through: its own worst-case check before anything is sent, what it books and when, that nothing is repeated once a
 // request may have reached the model, and what the token it mints says. The task's records are stubbed (the payer and workspace reads); the gateway is a stub `fetch`.
 import { describe, expect, it, vi } from "vitest";
-import { parseTaskTokenClaims } from "@agentx/contracts";
+import { applyUpdateOps, evaluateCondition, parseTaskTokenClaims, type Condition, type StoredDocument, type UpdateOp } from "@agentx/contracts";
 import { gatewayCallUsd } from "../../packages/broker/src/core-host/gateway-call-price.js";
 import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, callWithDeadline, tierReviewTask } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { runKeyRecordKey } from "../../packages/broker/src/core/model-gateway/key-issues.js";
 import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
 import { signingWorld } from "../support/model-gateway.js";
@@ -27,6 +28,16 @@ function rowsStore() {
     put: async ({ item }: { item: { pk: string; sk: string } }) => { rows.set(`${item.pk}|${item.sk}`, item); },
     query: async ({ pk }: { pk: string }) => ({ items: [...rows.values()].filter((row) => row["pk"] === pk) }),
     delete: async ({ key }: { key: { pk: string; sk: string } }) => { rows.delete(`${key.pk}|${key.sk}`); },
+    // The port's `update` (L2's run key record flips through it): the same rules as the port's in-memory store: the condition is read against the row as it is (an absent row is `undefined`), the steps apply to it
+    // (an absent row is created from its key and the steps), and `return: "new"` answers with the result.
+    update: async ({ key, ops, condition, return: wanted }: { key: { pk: string; sk: string }; ops: readonly UpdateOp[]; condition?: Condition; return?: "old" | "new" }) => {
+      const at = `${key.pk}|${key.sk}`;
+      const before = rows.get(at) as StoredDocument | undefined;
+      if (condition !== undefined && !evaluateCondition(before, condition)) return { applied: false, reason: "condition_failed" };
+      const after = applyUpdateOps(before, key, ops);
+      rows.set(at, after);
+      return wanted === "new" ? { applied: true, item: after } : wanted === "old" && before !== undefined ? { applied: true, item: before } : { applied: true };
+    },
   } };
 }
 
@@ -75,6 +86,23 @@ describe("the hosted tier review call", () => {
     expect(sent.body).not.toContain(sent.headers.get("x-api-key"));
     expect(JSON.parse(sent.body)).toEqual({ model: MODEL, max_tokens: 4096, messages: [{ role: "user", content: PROMPT }] });
     expect(w.booked).toHaveLength(2);
+  });
+
+  // RUN-KEY-RECORD (L2): the run's key record says `no_key` until the broker mints a key, flips to `issued` before signing, and a flip that fails refuses the key.
+  it("flips the run's key record to issued before the key goes out, and refuses the key (nothing sent) when the flip fails", async () => {
+    const operationId = "22222222-2222-4222-8222-222222222222";
+    const at = runKeyRecordKey(COMPANY, operationId);
+    const seeded = rowsStore();
+    seeded.rows.set(`${at.pk}|${at.sk}`, { ...at, entityType: "RUN_KEY_RECORD", companyId: COMPANY, operationId, state: "no_key", createdWithRun: true, at: "2026-12-16T00:00:00.000Z" });
+    const flipped = world({ store: seeded.store });
+    expect(await flipped.run()).toBe("{\"findings\":[]}");
+    expect(seeded.rows.get(`${at.pk}|${at.sk}`), "issued, and still the run's own record").toMatchObject({ state: "issued", createdWithRun: true, taskId: "t1" });
+    expect(flipped.posts).toHaveLength(1);
+    const broken = rowsStore();
+    const refusing = world({ store: { ...broken.store, update: async () => { throw new Error("store down"); } } });
+    await expect(refusing.run()).rejects.toThrow();
+    expect(refusing.posts, "no key was minted, so nothing reached the gateway").toHaveLength(0);
+    expect(refusing.booked).toHaveLength(0);
   });
 
   it("the task's own limit rides on the review's grant as `tlim` where the live gateway enforces one, so the gateway holds the background reviews to it too (and Code's schema reads the claims)", async () => {
@@ -161,8 +189,8 @@ describe("the hosted tier review call", () => {
     expect(await restarted.built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: 10, prompt: PROMPT })).toBe("unavailable");
     failing = false;
     expect(await restarted.built.meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: 10, prompt: PROMPT })).toBe(true);
-    // NO-KEY-RUN-SETTLE: the key's own record (the run's KEYISSUED mark and the company's MODEL_KEYS row) stays; only the unbooked usage row goes.
-    expect([...shared.rows.keys()].filter((key) => !key.includes("|KEYISSUED#") && !key.includes("#MODEL_KEYS|")), "the row is gone once booked").toEqual([]);
+    // NO-KEY-RUN-SETTLE: the key's own record (the run's RUNKEY record, the KEYISSUED mark of an earlier release and the company's MODEL_KEYS row) stays; only the unbooked usage row goes.
+    expect([...shared.rows.keys()].filter((key) => !key.includes("|KEYISSUED#") && !key.includes("#MODEL_KEYS|") && !key.includes("#RUNKEY#")), "the row is gone once booked").toEqual([]);
   });
 
   it("keeps a booking that failed and refuses the task's next call until it is booked", async () => {
