@@ -1,0 +1,79 @@
+{
+ "id": "rust-x3-cargo-test-target",
+ "language": "rust",
+ "runner": "cargo-test",
+ "source": "beta-real",
+ "heldOut": false,
+ "note": "Beta X3 (E2E 1215b): `cargo test --test truncate` names a new integration test target. B is rustc's own E0432 text (cargo has no stable structured report, so the text is the fallback); C' is `cargo test` (the old suite).",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "new_code_missing_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "cargo",
+  "args": [
+   "test",
+   "--test",
+   "truncate"
+  ]
+ },
+ "base": {
+  "Cargo.toml": "[package]\nname = \"fx-rust-small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+  "src/lib.rs": "pub fn reverse(text: &str) -> String {\n    text.chars().rev().collect()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn reverse_works() {\n        assert_eq!(super::reverse(\"ab\"), \"ba\");\n    }\n}\n"
+ },
+ "head": {
+  "src/lib.rs": "pub fn truncate(text: &str, max_chars: usize) -> String {\n    if text.chars().count() <= max_chars { return text.to_string(); }\n    let mut out: String = text.chars().take(max_chars - 3).collect();\n    out.push_str(\"...\");\n    out\n}\n\npub fn reverse(text: &str) -> String {\n    text.chars().rev().collect()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn reverse_works() {\n        assert_eq!(super::reverse(\"ab\"), \"ba\");\n    }\n}\n",
+  "tests/truncate.rs": "use fx_rust_small::truncate;\n\n#[test]\nfn truncates_long() {\n    assert_eq!(truncate(\"abcdefgh\", 6), \"abc...\");\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "truncate"
+   ],
+   "exitCode": 0,
+   "stdout": "\nrunning 1 test\ntest truncates_long ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+   "stderr": "   Compiling fx-rust-small v0.1.0\n    Finished `test` profile\n     Running tests/truncate.rs\n"
+  },
+  {
+   "side": "B",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "truncate"
+   ],
+   "exitCode": 101,
+   "stdout": "",
+   "stderr": "   Compiling fx-rust-small v0.1.0 (/w/repo/fx-rust-small)\nerror[E0432]: unresolved import `fx_rust_small::truncate`\n --> tests/truncate.rs:1:5\n  |\n1 | use fx_rust_small::truncate;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^ no `truncate` in the root\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `fx-rust-small` (test \"truncate\") due to 1 previous error\n"
+  },
+  {
+   "side": "C",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "truncate"
+   ],
+   "exitCode": 101,
+   "stdout": "",
+   "stderr": "error: no test target named `truncate` in default-run packages\n"
+  },
+  {
+   "side": "C",
+   "executable": "cargo",
+   "args": [
+    "test"
+   ],
+   "exitCode": 0,
+   "stdout": "\nrunning 1 test\ntest tests::reverse_works ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+   "stderr": "   Compiling fx-rust-small v0.1.0\n    Finished `test` profile\n     Running unittests src/lib.rs\n"
+  }
+ ]
+}

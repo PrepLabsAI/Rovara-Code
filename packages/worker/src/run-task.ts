@@ -2847,7 +2847,7 @@ async function runTestProofStep(input: {
     }));
     // Bound to the candidate the checks ran on (the broker rejects a round whose candidate moved while it ran).
     const proof = await runTestProof({ plan: input.plan, newEntries: input.round, runners: input.runners, repositories: proofRepositories,
-      candidateDigest: createCandidateManifest(input.candidateBefore).digest, rootPath: input.rootPath, signal: input.signal, budgetMs: input.budgetMs,
+      candidateDigest: createCandidateManifest(input.candidateBefore).digest, rootPath: input.rootPath, signal: input.signal, budgetMs: input.budgetMs, keepOriginalRuns: true,
       ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }), ...(input.headReports === undefined ? {} : { headReports: input.headReports }) });
     if (proof.status === "no_changed_tests") {
       await input.events.append("progress", { message: "Rovara found no new or changed tests, so nothing was checked against the original code." });

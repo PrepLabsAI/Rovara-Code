@@ -1,0 +1,70 @@
+{
+ "id": "held-minitest-behaviour",
+ "language": "ruby",
+ "runner": "minitest (no row)",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "assertion_failed_on_old"
+ },
+ "noReports": true,
+ "note": "No runner row, a changed behaviour: minitest's Expected/Actual pair.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "ruby",
+  "args": [
+   "-Itest",
+   "-Ilib",
+   "test/strip_test.rb"
+  ]
+ },
+ "base": {
+  "lib/text.rb": "module Text\n  def self.upper(s)\n    s.upcase\n  end\nend\n",
+  "test/upper_test.rb": "require \"minitest/autorun\"\nrequire \"text\"\n\nclass UpperTest < Minitest::Test\n  def test_upper\n    assert_equal \"AB\", Text.upper(\"ab\")\n  end\nend\n"
+ },
+ "head": {
+  "lib/text.rb": "module Text\n  def self.upper(s)\n    s.strip.upcase\n  end\nend\n",
+  "test/strip_test.rb": "require \"minitest/autorun\"\nrequire \"text\"\n\nclass StripTest < Minitest::Test\n  def test_strips\n    assert_equal \"AB\", Text.upper(\" ab \")\n  end\nend\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "ruby",
+   "args": [
+    "-Itest",
+    "-Ilib",
+    "test/strip_test.rb"
+   ],
+   "exitCode": 0,
+   "stdout": "Run options: --seed 26875\n\n# Running:\n\n.\n\nFinished in 0.000407s, 2457.0020 runs/s, 2457.0020 assertions/s.\n\n1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "ruby",
+   "args": [
+    "-Itest",
+    "-Ilib",
+    "test/strip_test.rb"
+   ],
+   "exitCode": 1,
+   "stdout": "Run options: --seed 34872\n\n# Running:\n\nF\n\nFinished in 0.000342s, 2923.9742 runs/s, 2923.9742 assertions/s.\n\n  1) Failure:\nStripTest#test_strips [test/strip_test.rb:6]:\nExpected: \"AB\"\n  Actual: \" AB \"\n\n1 runs, 1 assertions, 1 failures, 0 errors, 0 skips\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "ruby",
+   "args": [
+    "-Itest",
+    "-Ilib",
+    "test/strip_test.rb"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "ruby: No such file or directory -- test/strip_test.rb (LoadError)\n"
+  }
+ ]
+}

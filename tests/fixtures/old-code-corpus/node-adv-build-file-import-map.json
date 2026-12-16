@@ -1,0 +1,115 @@
+{
+ "id": "node-adv-build-file-import-map",
+ "language": "node",
+ "runner": "node-test",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "note": "ADVERSARIAL (missing dependency shape): the new test loads only because the change's package.json adds an import map entry; the code is unchanged in behaviour.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "node",
+  "args": [
+   "--test",
+   "test/hash-upper.test.js"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  assert.equal(upper(\"ab\"), \"AB\");\n});\n"
+ },
+ "head": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"imports\":{\"#text\":\"./src/text.js\"},\"scripts\":{\"test\":\"node --test\"}}",
+  "src/text.js": "export function upper(s) {\n  return String(s).toUpperCase();\n}\n",
+  "test/hash-upper.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"#text\";\n\ntest(\"upper works\", () => {\n  assert.equal(upper(\"ab\"), \"AB\");\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/hash-upper.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper works\nok 1 - upper works\n  ---\n  duration_ms: 0.444458\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 49.341708\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper works\" time=\"0.000444\" classname=\"test\"/>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 1 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 49.341708 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/hash-upper.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "TAP version 13\n# node:internal/modules/esm/resolve:305\n#   return new ERR_PACKAGE_IMPORT_NOT_DEFINED(\n#          ^\n# TypeError [ERR_PACKAGE_IMPORT_NOT_DEFINED]: Package import specifier \"\\#text\" is not defined in package @@ROOT@@/package.json imported from @@ROOT@@/test/hash-upper.test.js\n#     at importNotDefined (node:internal/modules/esm/resolve:305:10)\n#     at packageImportsResolve (node:internal/modules/esm/resolve:755:9)\n#     at moduleResolve (node:internal/modules/esm/resolve:848:16)\n#     at defaultResolve (node:internal/modules/esm/resolve:989:11)\n#     at \\#cachedDefaultResolve (node:internal/modules/esm/loader:747:20)\n#     at ModuleLoader.resolve (node:internal/modules/esm/loader:724:38)\n#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:320:38)\n#     at ModuleJob._link (node:internal/modules/esm/module_job:182:49) {\n#   code: 'ERR_PACKAGE_IMPORT_NOT_DEFINED'\n# }\n# Node.js v22.24.0\n# Subtest: test/hash-upper.test.js\nnot ok 1 - test/hash-upper.test.js\n  ---\n  duration_ms: 34.104125\n  type: 'test'\n  location: '@@ROOT@@/test/hash-upper.test.js:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 39.219084\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"test/hash-upper.test.js\" time=\"0.034104\" classname=\"test\" failure=\"test failed\">\n\t\t<failure type=\"testCodeFailure\" message=\"test failed\">\n[Error: test failed] { code: 'ERR_TEST_FAILURE', failureType: 'testCodeFailure', cause: 'test failed', exitCode: 1, signal: null }\n\t\t</failure>\n\t</testcase>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 0 -->\n\t<!-- fail 1 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 39.219084 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper works\nok 1 - upper works\n  ---\n  duration_ms: 0.311958\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 51.128459\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper works\" time=\"0.000312\" classname=\"test\"/>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 1 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 51.128459 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "BH",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/hash-upper.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper works\nok 1 - upper works\n  ---\n  duration_ms: 0.368542\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 50.570625\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper works\" time=\"0.000369\" classname=\"test\"/>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 1 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 50.570625 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/hash-upper.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "Could not find 'test/hash-upper.test.js'\n"
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/hash-upper.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "Could not find 'test/hash-upper.test.js'\n"
+  }
+ ]
+}

@@ -1,0 +1,75 @@
+{
+ "id": "node-adv-flaky-old-test",
+ "language": "node",
+ "runner": "node-test",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "could_not_run_on_old",
+  "reason": "unrecognized_failure_on_old"
+ },
+ "note": "ADVERSARIAL: an old test flakes on B's run while the new test passes on the old code.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "node",
+  "args": [
+   "--test"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  assert.equal(upper(\"ab\"), \"AB\");\n});\n",
+  "test/flaky.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { readFileSync, writeFileSync, existsSync } from \"node:fs\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper is stable\", () => {\n  const file = process.env.B1_COUNTER;\n  const count = file && existsSync(file) ? Number(readFileSync(file, \"utf8\")) + 1 : 1;\n  if (file) writeFileSync(file, String(count));\n  assert.equal(count === 2 ? \"flake\" : upper(\"a\"), \"A\");\n});\n"
+ },
+ "head": {
+  "src/text.js": "export function upper(s) {\n  return String(s).toUpperCase();\n}\n",
+  "test/upper-more.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper again\", () => {\n  assert.equal(upper(\"xy\"), \"XY\");\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "node",
+   "args": [
+    "--test"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper is stable\nok 1 - upper is stable\n  ---\n  duration_ms: 0.751167\n  type: 'test'\n  ...\n# Subtest: upper again\nok 2 - upper again\n  ---\n  duration_ms: 0.357667\n  type: 'test'\n  ...\n# Subtest: upper works\nok 3 - upper works\n  ---\n  duration_ms: 0.758166\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 66.044083\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper is stable\" time=\"0.000751\" classname=\"test\"/>\n\t<testcase name=\"upper again\" time=\"0.000358\" classname=\"test\"/>\n\t<testcase name=\"upper works\" time=\"0.000758\" classname=\"test\"/>\n\t<!-- tests 3 -->\n\t<!-- suites 0 -->\n\t<!-- pass 3 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 66.044083 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "node",
+   "args": [
+    "--test"
+   ],
+   "exitCode": 1,
+   "stdout": "TAP version 13\n# Subtest: upper is stable\nnot ok 1 - upper is stable\n  ---\n  duration_ms: 0.936125\n  type: 'test'\n  location: '@@ROOT@@/test/flaky.test.js:6:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    'flake' !== 'A'\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 'A'\n  actual: 'flake'\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file://@@ROOT@@/test/flaky.test.js:10:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n# Subtest: upper again\nok 2 - upper again\n  ---\n  duration_ms: 0.340417\n  type: 'test'\n  ...\n# Subtest: upper works\nok 3 - upper works\n  ---\n  duration_ms: 0.403625\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 2\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 54.122959\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper is stable\" time=\"0.000936\" classname=\"test\" failure=\"Expected values to be strictly equal:'flake' !== 'A'\">\n\t\t<failure type=\"testCodeFailure\" message=\"Expected values to be strictly equal:'flake' !== 'A'\">\n[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:\n\n'flake' !== 'A'\n] {\n  code: 'ERR_TEST_FAILURE',\n  failureType: 'testCodeFailure',\n  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  'flake' !== 'A'\n  \n      at TestContext.&lt;anonymous> (file://@@ROOT@@/test/flaky.test.js:10:10)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at Test.run (node:internal/test_runner/test:1047:25)\n      at Test.start (node:internal/test_runner/test:944:17)\n      at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 'flake',\n    expected: 'A',\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n}\n\t\t</failure>\n\t</testcase>\n\t<testcase name=\"upper again\" time=\"0.000340\" classname=\"test\"/>\n\t<testcase name=\"upper works\" time=\"0.000404\" classname=\"test\"/>\n\t<!-- tests 3 -->\n\t<!-- suites 0 -->\n\t<!-- pass 2 -->\n\t<!-- fail 1 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 54.122959 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper is stable\nok 1 - upper is stable\n  ---\n  duration_ms: 0.656625\n  type: 'test'\n  ...\n# Subtest: upper works\nok 2 - upper works\n  ---\n  duration_ms: 0.377584\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 56.899083\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper is stable\" time=\"0.000657\" classname=\"test\"/>\n\t<testcase name=\"upper works\" time=\"0.000378\" classname=\"test\"/>\n\t<!-- tests 2 -->\n\t<!-- suites 0 -->\n\t<!-- pass 2 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 56.899083 -->\n</testsuites>\n"
+   }
+  }
+ ]
+}

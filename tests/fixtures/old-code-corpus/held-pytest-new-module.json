@@ -1,0 +1,93 @@
+{
+ "id": "held-pytest-new-module",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "needs_change_to_load"
+ },
+ "note": "The new test imports a module the change created.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q",
+   "tests/test_words.py"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+ },
+ "head": {
+  "words.py": "def words(s):\n    return s.split()\n",
+  "tests/test_words.py": "from words import words\n\n\ndef test_words():\n    assert words(\"a b\") == [\"a\", \"b\"]\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_words.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/e673ab0ee2c0007f/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.008\" timestamp=\"2026-12-15T22:36:27.969567-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_words\" name=\"test_words\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_words.py"
+   ],
+   "exitCode": 2,
+   "stdout": "\n==================================== ERRORS ====================================\n_____________________ ERROR collecting tests/test_words.py _____________________\nImportError while importing test module '@@ROOT@@/tests/test_words.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntests/test_words.py:1: in <module>\n    from words import words\nE   ModuleNotFoundError: No module named 'words'\n- generated xml file: @@REPORTS@@/4d40ceef62ea81d0/report.xml -\n=========================== short test summary info ============================\nERROR tests/test_words.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"1\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.047\" timestamp=\"2026-12-15T22:36:28.578717-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"\" name=\"tests.test_words\" time=\"0.000\"><error message=\"collection failure\">ImportError while importing test module '@@ROOT@@/tests/test_words.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntests/test_words.py:1: in &lt;module&gt;\n    from words import words\nE   ModuleNotFoundError: No module named 'words'</error></testcase></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "pytest",
+   "args": [
+    "-q"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/e267658c43eb3c90/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.009\" timestamp=\"2026-12-15T22:36:29.469542-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add\" name=\"test_add\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_words.py"
+   ],
+   "exitCode": 4,
+   "stdout": "\n- generated xml file: @@REPORTS@@/f25f697d68e10d41/report.xml -\nno tests ran in 0.00s\n",
+   "stderr": "ERROR: file or directory not found: tests/test_words.py\n\n",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"0\" time=\"0.002\" timestamp=\"2026-12-15T22:36:29.951573-05:00\" hostname=\"Abhisheks-MBP\" /></testsuites>"
+   }
+  }
+ ]
+}

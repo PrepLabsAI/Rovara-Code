@@ -132,6 +132,34 @@ export const TEST_PROOF_CLEAN_NOTE_MAX = 600;
  */
 const cleanRerunNote = z.string().min(1).max(TEST_PROOF_CLEAN_NOTE_MAX).optional();
 
+/**
+ * Review of #2236 (corpus): the raw runs on the ORIGINAL code (B: with the change's tests, C: the control, BH: with the change's build files), so a beta run gives a real replay case. Kept only in the clean round's proof (trusted:
+ * Rovara's own runs, never the coding run's sandbox), each output redacted and cut to the same tail the checks section keeps (`checkOutputTail`, 4 000 characters), the command redacted, at most `TEST_PROOF_RAW_RUNS_MAX` runs and
+ * `TEST_PROOF_RAW_TESTS_MAX` of a report's tests (failures first). Read by people and corpus tools only, never by a verdict; the first part dropped when the proof is too large.
+ */
+export const TEST_PROOF_RAW_RUNS_MAX = 12;
+export const TEST_PROOF_RAW_OUTPUT_MAX = 4_000;
+export const TEST_PROOF_RAW_TESTS_MAX = 20;
+export const TEST_PROOF_RAW_COMMAND_MAX = 500;
+const originalRunShape = {
+  checkId: z.string().min(1).max(64),
+  side: z.enum(["base_with_new_tests", "base_control", "base_with_head_build"]),
+  /** The command as run (the control's own words when B1 planned it), redacted as a check label is. */
+  command: z.string().min(1).max(TEST_PROOF_RAW_COMMAND_MAX),
+  cwd: z.string().max(TEST_PROOF_RAW_COMMAND_MAX),
+  after: z.enum(["passed", "failed", "timed_out", "unknown", "not_run"]),
+  exitCode: z.number().int().min(-1).max(255).nullable(),
+  output: z.string().max(TEST_PROOF_RAW_OUTPUT_MAX),
+  /** The runner's structured report of this run, when one was read: its totals and its first tests. */
+  report: z.object({
+    totals: z.object({ passed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(), error: z.number().int().nonnegative() }).strict(),
+    truncated: z.boolean(),
+    tests: z.array(z.object({ id: z.string().min(1).max(TEST_ID_MAX), status: z.enum(["passed", "failed", "skipped", "error"]) }).strict()).max(TEST_PROOF_RAW_TESTS_MAX),
+  }).strict().optional(),
+};
+export const TestProofOriginalRunSchema = z.object(originalRunShape).strict();
+export type TestProofOriginalRun = z.infer<typeof TestProofOriginalRunSchema>;
+
 /** What the WORKER writes (strict). */
 export const TestProofWriteSchema = z.object({
   ...proofShape,
@@ -142,6 +170,7 @@ export const TestProofWriteSchema = z.object({
   /** TE-B3: the checks that were run on the original code and could not be compared, with the fixed reason. */
   weakeningNotCompared: z.array(z.object(notComparedShape).strict()).max(64).optional(),
   cleanRerunNote,
+  originalRuns: z.array(TestProofOriginalRunSchema).max(TEST_PROOF_RAW_RUNS_MAX).optional(),
 }).strict();
 
 /** What READERS parse: the same, but a key a newer writer added is dropped, and a weakening part that does not read is dropped alone (the rest of the proof still reads). */
@@ -155,5 +184,7 @@ export const TestProofSchema = z.object({
   weakeningNotCompared: z.array(z.object(notComparedShape)).max(64).optional().catch(undefined),
   // Words for people only: one that does not read is dropped alone.
   cleanRerunNote: cleanRerunNote.catch(undefined),
+  // Raw runs for people and corpus tools only: a part that does not read is dropped alone.
+  originalRuns: z.array(z.object(originalRunShape)).max(TEST_PROOF_RAW_RUNS_MAX).optional().catch(undefined),
 });
 export type TestProof = z.infer<typeof TestProofSchema>;

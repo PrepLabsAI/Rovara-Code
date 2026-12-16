@@ -193,7 +193,7 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
   // The checks that were run again take the clean copy's entry (a failure there included: it is never proof); every other check keeps the entry the agent's sandbox gave it.
   const entries = input.entries.map((entry) => { const at = ids.indexOf(entry.id); return at < 0 ? entry : { ...ran.entries[at]!, id: entry.id }; });
   const proof = await (input.runProof ?? runTestProof)({
-    plan: input.plan, newEntries: entries, runners: round.runners, repositories: input.repositories, candidateDigest: input.candidateDigest, rootPath: input.rootPath, signal,
+    plan: input.plan, newEntries: entries, runners: round.runners, repositories: input.repositories, candidateDigest: input.candidateDigest, rootPath: input.rootPath, signal, keepOriginalRuns: true,
     budgetMs: Math.max(0, capMs - (Date.now() - started)),
     ...(round.runners.originalCode === undefined ? {} : { originalCode: round.runners.originalCode }),
     // The clean round's reports are Rovara's own: trusted, never `untrustedReports`.

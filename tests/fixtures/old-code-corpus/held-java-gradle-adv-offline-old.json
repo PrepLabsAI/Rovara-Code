@@ -1,0 +1,91 @@
+{
+ "id": "held-java-gradle-adv-offline-old",
+ "language": "java",
+ "runner": "gradle-test",
+ "source": "shape",
+ "heldOut": true,
+ "note": "ADVERSARIAL (unrelated build failure): on the old-code runs Gradle cannot resolve the test classpath (offline); no report on B or C'. Nothing can tell, so no proof.",
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "could_not_run_on_old",
+  "reason": "test_missing_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "./gradlew",
+  "args": [
+   "--console=plain",
+   "test",
+   "--tests",
+   "demo.StringsTest"
+  ]
+ },
+ "base": {
+  "build.gradle": "plugins { id 'java' }\nrepositories { mavenCentral() }\ndependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5' }\ntest { useJUnitPlatform() }\n",
+  "settings.gradle": "rootProject.name = 'fx'\n",
+  "gradlew": "#!/bin/sh\nexec gradle \"$@\"\n",
+  "src/main/java/demo/Strings.java": "package demo;\n\npublic final class Strings {\n  public static String reverse(String s) { return new StringBuilder(s).reverse().toString(); }\n}\n",
+  "src/test/java/demo/ReverseTest.java": "package demo;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass ReverseTest {\n  @Test void reverseReversesTheChars() { assertEquals(\"ba\", Strings.reverse(\"ab\")); }\n}\n"
+ },
+ "head": {
+  "src/main/java/demo/Strings.java": "package demo;\n\npublic final class Strings {\n  public static String reverse(String s) { return new StringBuilder(s).reverse().toString(); }\n  public static String capitalize(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1).toLowerCase(); }\n}\n",
+  "src/test/java/demo/StringsTest.java": "package demo;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass StringsTest {\n  @Test void capitalizeFixesTheCase() { assertEquals(\"Ab\", Strings.capitalize(\"aB\")); }\n  @Test void capitalizeOfNothingIsEmpty() { assertEquals(\"\", Strings.capitalize(\"\")); }\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test",
+    "--tests",
+    "demo.StringsTest"
+   ],
+   "exitCode": 0,
+   "stdout": "> Task :compileJava\n> Task :compileTestJava\n> Task :test\n\nBUILD SUCCESSFUL in 6s\n4 actionable tasks: 4 executed\n",
+   "stderr": "",
+   "report": {
+    "file": "build/test-results/test/TEST-demo.StringsTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.StringsTest\" tests=\"2\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"capitalizeFixesTheCase()\" classname=\"demo.StringsTest\" time=\"0.004\"/>\n  <testcase name=\"capitalizeOfNothingIsEmpty()\" classname=\"demo.StringsTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test",
+    "--tests",
+    "demo.StringsTest"
+   ],
+   "exitCode": 1,
+   "stdout": "\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nCould not resolve all files for configuration ':testCompileClasspath'.\n> Could not resolve org.junit.jupiter:junit-jupiter:5.14.5.\n  > No cached version available for offline mode\n\nBUILD FAILED in 2s\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test"
+   ],
+   "exitCode": 1,
+   "stdout": "\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nCould not resolve all files for configuration ':testCompileClasspath'.\n> Could not resolve org.junit.jupiter:junit-jupiter:5.14.5.\n  > No cached version available for offline mode\n\nBUILD FAILED in 2s\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test",
+    "--tests",
+    "demo.StringsTest"
+   ],
+   "exitCode": 1,
+   "stdout": "\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nCould not resolve all files for configuration ':testCompileClasspath'.\n\nBUILD FAILED in 2s\n",
+   "stderr": ""
+  }
+ ]
+}

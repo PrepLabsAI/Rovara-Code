@@ -1,0 +1,63 @@
+{
+ "id": "vitest-refactor",
+ "language": "node",
+ "runner": "vitest",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "note": "A refactor with a new test of old behaviour.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "vitest",
+  "args": [
+   "run",
+   "test/upper-more.test.js"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"vitest run\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import { test, expect } from \"vitest\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  expect(upper(\"ab\")).toBe(\"AB\");\n});\n"
+ },
+ "head": {
+  "src/text.js": "export function upper(s) {\n  return String(s).toUpperCase();\n}\n",
+  "test/upper-more.test.js": "import { test, expect } from \"vitest\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  expect(upper(\"xy\")).toBe(\"XY\");\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/upper-more.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n ✓ test/upper-more.test.js (1 test) 2ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  22:27:34\n   Duration  96ms (transform 57%, import 26%, worker 9%, tests 7%)\n\nJSON report written to @@REPORTS@@/1ad522f4ccfecb60/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":1,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797391654516,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"upper works\",\"status\":\"passed\",\"title\":\"upper works\",\"duration\":0.7907499999999885,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797391654612,\"endTime\":1797391654612.7908,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/upper-more.test.js\"}]}"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/upper-more.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n ✓ test/upper-more.test.js (1 test) 2ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  22:27:35\n   Duration  99ms (transform 55%, import 28%, worker 9%, tests 8%)\n\nJSON report written to @@REPORTS@@/d7ff36aa5f7f87ed/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":1,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797391655358,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"upper works\",\"status\":\"passed\",\"title\":\"upper works\",\"duration\":1.0074579999999997,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797391655457,\"endTime\":1797391655458.0076,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/upper-more.test.js\"}]}"
+   }
+  }
+ ]
+}

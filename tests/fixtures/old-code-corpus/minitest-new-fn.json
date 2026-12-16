@@ -1,0 +1,58 @@
+{
+ "id": "minitest-new-fn",
+ "language": "ruby",
+ "runner": "minitest (no row)",
+ "heldOut": false,
+ "truth": "proves",
+ "expected": {
+  "verdict": "could_not_run_on_old",
+  "reason": "unrecognized_failure_on_old"
+ },
+ "noReports": true,
+ "note": "No runner row and no Ruby words: a fail-safe miss (never proof), named in the report.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "ruby",
+  "args": [
+   "-Itest",
+   "-Ilib",
+   "test/slug_test.rb"
+  ]
+ },
+ "base": {
+  "lib/text.rb": "module Text\n  def self.upper(s)\n    s.upcase\n  end\nend\n",
+  "test/upper_test.rb": "require \"minitest/autorun\"\nrequire \"text\"\n\nclass UpperTest < Minitest::Test\n  def test_upper\n    assert_equal \"AB\", Text.upper(\"ab\")\n  end\nend\n"
+ },
+ "head": {
+  "lib/text.rb": "module Text\n  def self.upper(s)\n    s.upcase\n  end\n\n  def self.slug(s)\n    s.downcase.tr(\" \", \"-\")\n  end\nend\n",
+  "test/slug_test.rb": "require \"minitest/autorun\"\nrequire \"text\"\n\nclass SlugTest < Minitest::Test\n  def test_slug\n    assert_equal \"a-b\", Text.slug(\"A b\")\n  end\nend\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "ruby",
+   "args": [
+    "-Itest",
+    "-Ilib",
+    "test/slug_test.rb"
+   ],
+   "exitCode": 0,
+   "stdout": "Run options: --seed 26480\n\n# Running:\n\n.\n\nFinished in 0.000286s, 3496.5053 runs/s, 3496.5053 assertions/s.\n\n1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "ruby",
+   "args": [
+    "-Itest",
+    "-Ilib",
+    "test/slug_test.rb"
+   ],
+   "exitCode": 1,
+   "stdout": "Run options: --seed 36668\n\n# Running:\n\nE\n\nFinished in 0.000402s, 2487.5634 runs/s, 0.0000 assertions/s.\n\n  1) Error:\nSlugTest#test_slug:\nNoMethodError: undefined method `slug' for Text:Module\n    test/slug_test.rb:6:in `test_slug'\n\n1 runs, 0 assertions, 0 failures, 1 errors, 0 skips\n",
+   "stderr": ""
+  }
+ ]
+}

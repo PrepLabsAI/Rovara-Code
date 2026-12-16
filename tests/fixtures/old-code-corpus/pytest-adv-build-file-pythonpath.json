@@ -1,0 +1,110 @@
+{
+ "id": "pytest-adv-build-file-pythonpath",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "note": "ADVERSARIAL (missing module shape): the new test imports a module only the change's pytest.ini puts on the path; that module is old code, unchanged in behaviour.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q",
+   "tests/test_pad.py"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+  "lib/pad.py": "def pad(s, n):\n    return s.ljust(n)\n"
+ },
+ "head": {
+  "pytest.ini": "[pytest]\npythonpath = lib\n",
+  "lib/pad.py": "def pad(s, n):\n    return str(s).ljust(n)\n",
+  "tests/test_pad.py": "from pad import pad\n\n\ndef test_pad():\n    assert pad(\"a\", 3) == \"a  \"\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_pad.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/2ca18a1b14b20760/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.009\" timestamp=\"2026-12-15T22:27:50.410002-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_pad\" name=\"test_pad\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_pad.py"
+   ],
+   "exitCode": 2,
+   "stdout": "\n==================================== ERRORS ====================================\n______________________ ERROR collecting tests/test_pad.py ______________________\nImportError while importing test module '@@ROOT@@/tests/test_pad.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntests/test_pad.py:1: in <module>\n    from pad import pad\nE   ModuleNotFoundError: No module named 'pad'\n- generated xml file: @@REPORTS@@/6fc27175a74e3099/report.xml -\n=========================== short test summary info ============================\nERROR tests/test_pad.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"1\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.045\" timestamp=\"2026-12-15T22:27:51.245163-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"\" name=\"tests.test_pad\" time=\"0.000\"><error message=\"collection failure\">ImportError while importing test module '@@ROOT@@/tests/test_pad.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntests/test_pad.py:1: in &lt;module&gt;\n    from pad import pad\nE   ModuleNotFoundError: No module named 'pad'</error></testcase></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "pytest",
+   "args": [
+    "-q"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/7507fae361a88408/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.007\" timestamp=\"2026-12-15T22:27:52.253364-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add\" name=\"test_add\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "BH",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_pad.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/1ff83896665a360b/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.007\" timestamp=\"2026-12-15T22:27:53.314248-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_pad\" name=\"test_pad\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_pad.py"
+   ],
+   "exitCode": 4,
+   "stdout": "\n- generated xml file: @@REPORTS@@/89eca41067aea021/report.xml -\nno tests ran in 0.00s\n",
+   "stderr": "ERROR: file or directory not found: tests/test_pad.py\n\n",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"0\" time=\"0.002\" timestamp=\"2026-12-15T22:27:53.847632-05:00\" hostname=\"Abhisheks-MBP\" /></testsuites>"
+   }
+  }
+ ]
+}

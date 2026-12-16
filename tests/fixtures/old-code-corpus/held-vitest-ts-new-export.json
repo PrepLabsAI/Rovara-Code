@@ -1,0 +1,64 @@
+{
+ "id": "held-vitest-ts-new-export",
+ "language": "node",
+ "runner": "vitest",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "failed_on_old"
+ },
+ "note": "A TypeScript test of a new export.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "vitest",
+  "args": [
+   "run",
+   "test/clamp.test.ts"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"vitest run\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import { test, expect } from \"vitest\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  expect(upper(\"ab\")).toBe(\"AB\");\n});\n",
+  "src/num.ts": "export const zero = 0;\n"
+ },
+ "head": {
+  "src/num.ts": "export const zero = 0;\n\nexport function clamp(n: number, lo: number, hi: number): number {\n  return Math.min(hi, Math.max(lo, n));\n}\n",
+  "test/clamp.test.ts": "import { test, expect } from \"vitest\";\nimport { clamp } from \"../src/num.js\";\n\ntest(\"clamp works\", () => {\n  expect(clamp(5, 0, 3)).toBe(3);\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/clamp.test.ts"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n ✓ test/clamp.test.ts (1 test) 2ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  22:36:15\n   Duration  126ms (transform 62%, import 25%, worker 8%, tests 5%)\n\nJSON report written to @@REPORTS@@/daa359ab0c14d26b/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":1,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392175038,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"clamp works\",\"status\":\"passed\",\"title\":\"clamp works\",\"duration\":1.1111659999999972,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392175163,\"endTime\":1797392175164.111,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/clamp.test.ts\"}]}"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/clamp.test.ts"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n ❯ test/clamp.test.ts (1 test | 1 failed) 3ms\n   × clamp works 2ms\n\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n   Start at  22:36:15\n   Duration  122ms (transform 59%, import 23%, tests 10%, worker 8%)\n\nJSON report written to @@REPORTS@@/90b87c386bf2f906/vitest.json\n",
+   "stderr": "\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  test/clamp.test.ts > clamp works\nTypeError: clamp is not a function\n ❯ test/clamp.test.ts:5:10\n      3|\n      4| test(\"clamp works\", () => {\n      5|   expect(clamp(5, 0, 3)).toBe(3);\n       |          ^\n      6| });\n      7|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":0,\"numFailedTestSuites\":1,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":0,\"numFailedTests\":1,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392175952,\"success\":false,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"clamp works\",\"status\":\"failed\",\"title\":\"clamp works\",\"duration\":2.446667000000005,\"failureMessages\":[\"TypeError: (0 , __vite_ssr_import_1__.clamp) is not a function\\n    at @@ROOT@@/test/clamp.test.ts:5:10\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1695:35\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:26\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3402:20\\n    at new Promise (<anonymous>)\\n    at runWithCancel (file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3397:10)\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3381:20\\n    at new Promise (<anonymous>)\\n    at runWithTimeout (file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3339:10)\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3989:64\"],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392176071,\"endTime\":1797392176073.4468,\"status\":\"failed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/clamp.test.ts\"}]}"
+   }
+  }
+ ]
+}
