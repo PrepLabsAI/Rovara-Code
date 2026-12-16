@@ -611,8 +611,12 @@ function textFilesOf(claim: PlanClaim): string[] | undefined {
   return (claim.children ?? []).every((child) => textFilesOf(child) !== undefined) ? words : undefined;
 }
 
-/** A run of the test suite never reaches a requirement about a file's text: one whose words say so (as before the tag) or whose tag does. Either key keeps it out, so a tag can never bring a suite's pass to a row the words kept from it. */
-const suiteSkips = (claim: PlanClaim): boolean => wordTextFilesOf(claim) !== undefined || tagOf(claim) === "file-text";
+/**
+ * A run of the test suite never reaches a requirement about a file's text, by its WORDS alone (as before the tag). Review 1216: the tag does not move a suite run in or out of a row's evidence, either way: a file-text tag taking the run
+ * out would drop a FAILED run (or a non-reading check that kept a docs-only row from "proven by reading") from a row whose words keep it, and a behaviour tag bringing it in could add a pass. The evidence is the words'; the tag only
+ * tightens the rules that read it.
+ */
+const suiteSkips = (claim: PlanClaim): boolean => wordTextFilesOf(claim) !== undefined;
 
 /**
  * An implementation-detail requirement (owner 2026-12-14): a leaf that says how the code is written, not what it does, by the SAME classifier as the plan check's `implementation-claim-test-linked` (`namesCodeStructure`). Never one
@@ -1154,7 +1158,8 @@ export function judgedOnlyFromPictures(plan: Pick<PlanDocument, "noCheck" | "pag
 export const pageProvenClaimIdsOf = (verdicts: readonly PageCheckProofVerdict[] | undefined): ReadonlySet<string> =>
   new Set((verdicts ?? []).filter((verdict) => verdict.result === "proven" && verdict.reason === "failed_before_passes_now").map((verdict) => verdict.claimId));
 
-export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
+/** `keepPlan`: the plan whose rows' keep reading the claims carry (default the plan itself; `ruleVerdictsOf` passes the plan without its kind tags for the words' second reading). */
+export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument = input.plan): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
   // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
   const stamped = proof?.proofRules !== undefined && proof.proofRules >= REVIEW_RULES_SINCE;
@@ -1171,7 +1176,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld, failedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -1188,7 +1193,31 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
 
 /** The one rule's verdict (`requirementProofOf`, the weakest evidence wins) per requirement that evidence of a kind it judges is linked to (rung 1: a test in the change, a scenario; rung 2: a signed-out page check); none when no kind is live. */
 export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefined): ReadonlyMap<string, RequirementProofVerdict> {
-  const tests = testRequirementInputOf(input, proof);
+  const tagged = ruleVerdictsWith(input, proof, input.plan);
+  if (!flatClaims(input.plan.claims).some((claim) => tagOf(claim) !== undefined)) return tagged;
+  // Batch B2, review 1216: a requirement to keep and one of new behaviour are proven by OPPOSITE measurements (a test that passed on the unchanged code, or one that failed there), so no single keep reading is the stricter one for
+  // every measurement (a check read per test can hold both). The rule therefore reads a tagged plan twice, with the tags' keep reading and with the words' alone, and a requirement is Proven only where BOTH readings prove it: a tag can
+  // never make a row Proven that the words would not.
+  const words = ruleVerdictsWith(input, proof, withoutKinds(input.plan));
+  return new Map([...tagged].map(([claimId, verdict]) => {
+    const other = words.get(claimId);
+    return [claimId, verdict.result === "proven" && other !== undefined && other.result !== "proven" ? other : verdict] as const;
+  }));
+}
+
+/** The plan with no kind tags: the words' reading of every row. */
+const withoutKinds = (plan: PlanDocument): PlanDocument => {
+  const strip = (claims: readonly PlanClaim[]): PlanClaim[] => claims.map((claim) => {
+    const rest: PlanClaim = { ...claim };
+    delete rest.kind;
+    delete rest.kindReason;
+    return { ...rest, ...(claim.children === undefined ? {} : { children: strip(claim.children) }) };
+  });
+  return { ...plan, claims: strip(plan.claims) };
+};
+
+function ruleVerdictsWith(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument): ReadonlyMap<string, RequirementProofVerdict> {
+  const tests = testRequirementInputOf(input, proof, keepPlan);
   // Rung 2: the plan's signed-out page checks are evidence of the `page` kind of the same rule, ranked by the same weakest-wins order; with no test rules live they are the only kind it judges.
   const pages = input.pageChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // Rung 3: the plan's signed-in checks are evidence of the `signed_in` kind of the same rule, ranked by the same weakest-wins order.

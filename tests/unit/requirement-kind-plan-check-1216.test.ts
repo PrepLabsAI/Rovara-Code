@@ -106,7 +106,9 @@ describe("the finding cannot loop", () => {
       const proves = Object.fromEntries(CHECK_IDS.map((checkId) => [checkId, ids.filter(() => next() < 0.35)]));
       const expectOnBase = Object.fromEntries(CHECK_IDS.filter(() => next() < 0.85).map((checkId) => [checkId, pick(["pass", "fail"] as const)]));
       const doc = plan(claims, proves, expectOnBase);
-      const before = new Set(revisablePlanQualityFindings(planQualityFindings(doc, { kind: "plan" })).map((finding) => finding.code));
+      // Review 1216: compared per claim, not per code, so a retag that raises a finding already present on ANOTHER claim is caught too.
+      const pairsOf = (found: ReturnType<typeof planQualityFindings>): string[] => revisablePlanQualityFindings(found).flatMap((finding) => (finding.claimIds ?? ["-"]).map((id) => `${finding.code}:${id}`));
+      const before = new Set(pairsOf(planQualityFindings(doc, { kind: "plan" })));
       const flagged = new Set(flaggedIds(doc));
       const retag = (list: readonly PlanClaim[], top: boolean): PlanClaim[] => list.map((claim) => {
         const accepted = kindsLinksAccept(doc, claim, top);
@@ -115,7 +117,7 @@ describe("the finding cannot loop", () => {
       });
       const fixed = { ...doc, claims: retag(doc.claims, true) };
       expect(flaggedIds(fixed), `seed ${seed}`).toEqual([]);
-      const after = revisablePlanQualityFindings(planQualityFindings(fixed, { kind: "plan" })).map((finding) => finding.code).filter((code) => !before.has(code));
+      const after = pairsOf(planQualityFindings(fixed, { kind: "plan" })).filter((pair) => !before.has(pair));
       expect(after, `seed ${seed}: a retag raised another finding`).toEqual([]);
     }
   });

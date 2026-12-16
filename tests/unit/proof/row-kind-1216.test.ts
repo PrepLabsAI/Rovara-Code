@@ -7,7 +7,7 @@ import { PROOF_RULES_VERSION, REQUIREMENT_KINDS, testReviewKey, testReviewKeyFor
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../../packages/contracts/src/test-review-verdict.js";
 import { proofParts, type ProofContext } from "../../../packages/broker/src/core/proof/proof-section.js";
-import { decidingByKind, keepReadingOf, type ProofRow } from "../../../packages/broker/src/core/proof/proof-table.js";
+import { decidingByKind, keepReadingOf, ruleCheckProves, type ProofRow } from "../../../packages/broker/src/core/proof/proof-table.js";
 import { testSourcesOf } from "../../../packages/broker/src/core/build-step/test-review-run.js";
 import { looserRuleApplies } from "../../../packages/broker/src/core/proof/row-kind.js";
 import { kindWarningsOf, wordKindOf } from "../../../packages/broker/src/core/proof/row-kind-words.js";
@@ -40,7 +40,8 @@ interface Scenario {
   failed?: readonly string[];
   /** What the plan predicted the test check does on the unchanged code, and what the test proof measured there. */
   expect?: "pass" | "fail";
-  measured?: "failed_on_old" | "passed_on_old";
+  /** `mixed`: the check is read per test; the requirement's linked test failed on the unchanged code and another test of the same check passed there (so the check is not "failed on old" as a whole). */
+  measured?: "failed_on_old" | "passed_on_old" | "mixed";
   /** Requirements the test check proves (default: all) and the ones the README reader proves (default: none). */
   testProves?: readonly string[];
   readerProves?: readonly string[];
@@ -58,12 +59,14 @@ function rows(scenario: Scenario): ProofRow[] {
   };
   const patched = [{ path: "test/index.test.js", status: "modified", patch: "@@ -1 +1,2 @@\n+test(\"slugify\", () => { assert.equal(slugify(\"A b\"), \"a-b\"); });" }];
   const reviews = { [testReviewKey("proposed-1")]: PASS, ...Object.fromEntries(ids.map((id) => [testReviewKeyForRequirement("proposed-1", id), (scenario.failed ?? []).includes(id) ? FAIL : PASS])) };
-  const item = measured === "failed_on_old"
+  const item = measured !== "passed_on_old"
     ? { checkId: "readiness:0", label: SUITE.label, granularity: "test", test: OK, verdict: "proves_change", reason: "assertion_failed_on_old" }
     : { checkId: "readiness:0", label: SUITE.label, granularity: "test", test: OK, verdict: "does_not_prove", reason: "passed_on_old" };
+  const other = { checkId: "readiness:0", label: SUITE.label, granularity: "test", test: "test/index.test.js::greet", verdict: "does_not_prove", reason: "passed_on_old" };
+  const items = measured === "mixed" ? [{ ...item, verdict: "proves_change", reason: "assertion_failed_on_old" }, other] : [item];
   const proof: ProofContext = {
-    plan, planOnly: true, checkBaseRuns: { "proposed-1": measured === "failed_on_old" ? "failed" : "passed", "proposed-2": "failed" },
-    testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items: [item, { checkId: "readiness:1", label: READER.label, granularity: "check", verdict: "not_applicable", reason: "not_a_test_check" }] } as never,
+    plan, planOnly: true, checkBaseRuns: { "proposed-1": measured === "passed_on_old" ? "passed" : "failed", "proposed-2": "failed" },
+    testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items: [...items, { checkId: "readiness:1", label: READER.label, granularity: "check", verdict: "not_applicable", reason: "not_a_test_check" }] } as never,
     testRules: { reviews, testSources: testSourcesOf(patched) },
   };
   const files = { files: [{ repository: "app", path: "src/index.js", added: 6, removed: 1 }, { repository: "app", path: "test/index.test.js", added: 9, removed: 0 }, { repository: "app", path: "README.md", added: 1, removed: 0 }], complete: true };
@@ -163,6 +166,14 @@ describe("keep reading with tags", () => {
     expect(keepReadingOf(plan("behaviour", "Callers can turn text into a slug.", "pass"), proves, "1", new Set(), failed).keeps).toBe(false);
   });
 
+  // Review 1216 (false Proven): the requirement's own linked test FAILED on the unchanged code while another test of the same check passed there, so the check is not "failed on old" as a whole (`failedOnOldChecksOf`). The words
+  // read the row as one to keep (a pass prediction, "unchanged"), and a keep row is never proven by a test that failed on the old code; a behaviour tag must not lift that.
+  it("measured failing per test (a mixed check): a behaviour tag never escapes the words' keep rule", () => {
+    const claims: PlanClaim[] = [{ id: "1", text: "The behaviour of word_count is unchanged." }];
+    expect(resultOf(rows({ claims, expect: "pass", measured: "mixed" }), "1")).not.toBe("proven");
+    for (const kind of REQUIREMENT_KINDS) expect(resultOf(rows({ claims: tagged(claims, { "1": kind }), expect: "pass", measured: "mixed" }), "1"), kind).not.toBe("proven");
+  });
+
   // Kills: the tag turning a "fail" prediction into a keep (the word reading's prediction-wrong path is not taken for a tagged row).
   it("a keep tag with a fail prediction is not one to keep, even when measured passing", () => {
     expect(keepReadingOf(plan("keep", "The behaviour of truncate callers is unchanged.", "fail"), proves, "1", new Set(["proposed-1"]), new Set())).toEqual({ keeps: false, predictionWrong: false });
@@ -188,6 +199,18 @@ describe("file-text reading with tags", () => {
   it("a behaviour row WRONGLY tagged file-text is never proven by reading", () => {
     const claims: PlanClaim[] = [{ id: "1", text: "Users can sign in with their email address.", kind: "file-text" }];
     expect(resultOf(rows({ claims, testProves: [], readerProves: ["1"] }), "1")).not.toBe("proven");
+  });
+});
+
+describe("suite runs: the tag never moves a run of the test suite in or out of a row's evidence", () => {
+  // Review 1216: a file-text tag on a row whose words say behaviour took the parent's suite run out of its evidence, so a FAILED run no longer failed it (and, in a docs-only change, a reader alone then proved it).
+  it("a row tagged file-text whose words do not name a file's text still inherits its parent's suite run", () => {
+    const claims: PlanClaim[] = [{ id: "1", text: "Install works.", children: [{ id: "1.1", text: "The install guide tells users to run npm ci.", kind: "file-text" }, { id: "1.2", text: "A comment 'Run the tests with npm test.' is at the top of README.md", kind: "behaviour" }] }];
+    const plan = { claims, notChanging: [], checks: { proposed: [SUITE], proves: { "proposed-1": ["1"] } } } as unknown as PlanDocument;
+    const untagged = { ...plan, claims: [{ ...claims[0]!, children: claims[0]!.children!.map((child) => ({ id: child.id, text: child.text })) }] } as PlanDocument;
+    const suite = { checks: new Map([["proposed-1", "app"]]) };
+    expect(ruleCheckProves(plan, suite)["proposed-1"]).toEqual(ruleCheckProves(untagged, suite)["proposed-1"]);
+    expect(ruleCheckProves(plan, suite)["proposed-1"]).toContain("1.1");
   });
 });
 
@@ -255,7 +278,7 @@ describe("property: a wrong tag never makes a row Proven, or not deciding, where
         claims,
         failed: ids.filter(() => random.chance(0.3)),
         expect: random.pick(["pass", "fail"] as const),
-        measured: random.pick(["failed_on_old", "passed_on_old"] as const),
+        measured: random.pick(["failed_on_old", "passed_on_old", "mixed"] as const),
         testProves: ids.filter(() => random.chance(0.8)),
         readerProves: ids.filter(() => random.chance(0.25)),
       };
