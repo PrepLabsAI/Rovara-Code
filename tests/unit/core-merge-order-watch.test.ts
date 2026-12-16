@@ -1,6 +1,7 @@
 // MR3b (TE-R3): the tracking pass WATCHES the merge order. A pull request merged by hand ahead of the one it depends on is said once (a `stuck` milestone naming every pull request of the task), and a pull request
 // that depends on the repository still waiting stays a draft until it merges. Rovara never merges and never takes a merge back (owner decision 1). Fake code host and the in-memory store; never GitHub.
 import { describe, expect, it } from "vitest";
+import { makeDue } from "../support/merge-due.js";
 import { codeMilestoneKey } from "../../packages/contracts/src/index.js";
 import { trackTask, fixedCodeSettings, outOfOrderMilestoneItems, MERGE_ORDER_WORDS } from "../../packages/broker/src/core/merge/index.js";
 import { createMergeTrackingService, createMilestoneService } from "../../packages/broker/src/services/index.js";
@@ -43,11 +44,13 @@ describe("the warning", () => {
     // The session's timeline carries the same line (the milestone hook writes it in the same transaction).
     // Said once: the same facts seen again write nothing more.
     await w.world.store.put({ item: { pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}`, entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0 } });
+    await makeDue(w.world.store, ORG, TASK_ID);
     await w.tracking.sweep();
     expect(await stuckRows(w)).toHaveLength(1);
     // The provider merging later does not undo what was said, and says nothing new.
     mergeByHand(w, "payments-lib");
     await w.world.store.put({ item: { pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}`, entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0 } });
+    await makeDue(w.world.store, ORG, TASK_ID);
     await w.tracking.sweep();
     expect(await stuckRows(w)).toHaveLength(1);
   });
@@ -58,6 +61,7 @@ describe("the warning", () => {
     await inOrder.tracking.sweep();
     mergeByHand(inOrder, "app");
     await inOrder.world.store.put({ item: { pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}`, entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0 } });
+    await makeDue(inOrder.world.store, ORG, TASK_ID);
     await inOrder.tracking.sweep();
     expect(await stuckRows(inOrder)).toEqual([]);
     // app sorts first, so the pass sees app merged while the workflow still has payments-lib open: the host is asked, and says it merged.
@@ -103,6 +107,7 @@ describe("the warning", () => {
     expect((await stuckRows(w)).map((row) => row["text"])).toEqual([MERGE_ORDER_WORDS.outOfOrderWarning("app", "payments-lib", ["docs"], 0)]);
     mergeByHand(w, "docs");
     await w.world.store.put({ item: { pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}`, entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0 } });
+    await makeDue(w.world.store, ORG, TASK_ID);
     await w.tracking.sweep();
     // The first is not said again as "one more": only what merged in this pass is.
     expect((await stuckRows(w)).map((row) => row["text"]).sort()).toEqual([

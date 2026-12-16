@@ -2,7 +2,7 @@
 // container with no route to the task network. Results leave as CODES AND COUNTS, never as test source. The agent can read its repo, anything its own GitHub token fetches and its prompt; none of those reach the
 // hidden repo, which lives in an organization the beta GitHub App is not installed in (api.ts `hiddenRepoProblem` proves that before a run).
 //
-//   prepare   (network on, hidden files NOT mounted): INSTALLS the pull request's dependencies and runs none of its code (prepareProblem), so the next steps need no network
+//   prepare   (network on, hidden files NOT mounted): INSTALLS the pull request's dependencies (prepareProblem allows only a fixed set of install commands), so the next steps need no network
 //   overlay   the hidden files are copied over the checkout
 //   run       (`--network none`): the hidden suite, and the repository's own visible suite on the base and on the head (axis 2: a base-green test must not turn red; a test must not be deleted or weakened)
 //
@@ -41,6 +41,8 @@ export function gitEnv(token: string): Record<string, string> {
 // ---------- what the network-on step may run ----------
 
 const NODE_INSTALL = /^(?:npm ci|pnpm install --frozen-lockfile|yarn install --frozen-lockfile) --ignore-scripts$/u;
+/** The installs of the other toolchains, each in its lockfile-faithful form. Composer's scripts are off (its plugins may be turned off too). A Gemfile or an MSBuild file is itself code, so this step runs in the sandbox with no capabilities and no hidden files, and nothing it makes is trusted: the build and the tests run later with no network. */
+const OTHER_INSTALL = /^(?:composer install --no-scripts --no-interaction(?: --no-plugins)?|bundle install --frozen|dotnet restore)$/u;
 const PIN = /^'?[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9._+!-]+'?$/u;
 const WORK_PATH = /^\/work\/[A-Za-z0-9._/-]+$/u;
 
@@ -56,13 +58,13 @@ function pipProblem(tokens: readonly string[]): string | undefined {
 }
 
 /**
- * The network-on step runs on the pull request's checkout, so it may only INSTALL dependencies and must never run the pull request's code: a lockfile install with lifecycle scripts off (npm, pnpm, yarn), or a
- * pip install of pinned packages from wheels only. Anything else is refused when the spec is read. Segments may be joined with `&&`; the only other command allowed is `chmod -R a+rwX /work/<dir>`.
+ * The network-on step runs on the pull request's checkout, so it may only INSTALL dependencies: a lockfile install with lifecycle scripts off (npm, pnpm, yarn), a pip install of pinned packages from wheels only, or
+ * one of the fixed composer, bundler and dotnet installs (OTHER_INSTALL; those manifests are code, so see the note there). Anything else is refused when the spec is read. Segments may be joined with `&&`; the only other command allowed is `chmod -R a+rwX /work/<dir>`.
  * Returns the problem, or undefined when the command is allowed. The build and the tests run later, with no network at all (`run` and `visible`).
  */
 export function prepareProblem(command: string): string | undefined {
   for (const segment of command.split(" && ").map((one) => one.trim())) {
-    if (NODE_INSTALL.test(segment)) continue;
+    if (NODE_INSTALL.test(segment) || OTHER_INSTALL.test(segment)) continue;
     const tokens = segment.split(/\s+/u);
     if (tokens[0] === "chmod" && tokens.length === 4 && tokens[1] === "-R" && tokens[2] === "a+rwX" && WORK_PATH.test(tokens[3]!)) continue;
     if (tokens[0] === "pip" && tokens[1] === "install") {
@@ -70,7 +72,7 @@ export function prepareProblem(command: string): string | undefined {
       if (problem !== undefined) return problem;
       continue;
     }
-    return "prepare may only install dependencies: npm ci, pnpm install --frozen-lockfile or yarn install --frozen-lockfile (each with --ignore-scripts), or pip install of pinned wheels";
+    return "prepare may only install dependencies: npm ci, pnpm install --frozen-lockfile or yarn install --frozen-lockfile (each with --ignore-scripts), pip install of pinned wheels, composer install --no-scripts --no-interaction, bundle install --frozen or dotnet restore";
   }
   return undefined;
 }
@@ -88,8 +90,8 @@ export type Assertion = z.infer<typeof Assertion>;
 export const OracleSpecSchema = z.object({
   kind: z.enum(["suite", "diff"]),
   image: z.string().regex(/^[a-z0-9][a-z0-9._/:@-]{0,200}$/u).optional(),
-  /** Dependency install only (see `prepareProblem`): it runs WITH the network on the pull request's checkout, so it must not run the pull request's own code. */
-  prepare: z.string().max(500).refine((command) => prepareProblem(command) === undefined, "prepare must be a dependency install that runs no pull request code (see prepareProblem)").optional(),
+  /** Dependency install only (see `prepareProblem`): it runs WITH the network on the pull request's checkout, so only the listed install commands are allowed. */
+  prepare: z.string().max(500).refine((command) => prepareProblem(command) === undefined, "prepare must be a dependency install from the allowed list (see prepareProblem)").optional(),
   run: z.string().max(500).optional(),
   visible: z.string().max(500).optional(),
   timeoutSeconds: z.number().int().min(10).max(1800).default(600),
@@ -363,7 +365,7 @@ export class SandboxOracle implements Oracle {
   }
 
   /**
-   * The suites, with the hidden files overlaid only after the install. The install is the only step with a network and it runs no pull request code (`prepareProblem`); the visible suite and the hidden suite run with none.
+   * The suites, with the hidden files overlaid only after the install. The install is the only step with a network and only the listed install commands may run in it (`prepareProblem`); the visible suite and the hidden suite run with none.
    * A step that broke (a docker error, a failed install) makes the trial ENV: the code was never judged; a suite that hung is ENV only when the base suite hung too. Counts come only from the line that carries this run's nonce.
    */
   private async runSuites(cellId: string, spec: OracleSpec, work: string): Promise<Partial<OracleResult>> {

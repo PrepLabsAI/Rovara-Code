@@ -5,13 +5,15 @@
 //   - it is written only through the code host the task's repository record names, for the task's own company (the tracking pass is built per company; the hosted code host serves a company's own repositories only);
 //   - an install whose GitHub App has not been given the Checks permission refuses the token: the host answers `no_permission`, no Check is written, the pass goes on, and the write is asked again only after an hour;
 //   - its colour is the head's stored merge standing (core/merge/merge-standing.ts), computed once by the pass from the facts read here.
-import { proofCountAwaitsFileList, proofSummaryOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
+import { proofBaselineKeyOf, proofCountAwaitsFileList, readProofOfTask, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
+import { finalProofOf, proofInputsKeyOf, readStoredProof, storeFinalProof } from "../core/merge/proof-store.js";
 import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import type { StandingTaskFacts } from "../core/merge/merge-tracking.js";
 import type { MergeTask } from "../core/merge/seams.js";
 import { growthOwedFor, mergeHostHoldOf, mergeNoCiOf, pullRequestReadyOf, trackedOnce } from "../core/task-view/index.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { log } from "../core/task-flow/support.js";
 
 export interface RovaraCheckSourceOptions {
   /** Where the Check's "Details" opens: the task's signed-in page (only an https address is used). Absent: the Check has no link. */
@@ -38,16 +40,41 @@ export function createStandingFactsSource(flow: TaskFlowDeps): (task: MergeTask)
     const tracked = trackedOnce(flow.store, flow.companyId, task);
     const [pullRequestsReady, growthOwed, noCi, hostHold] = await Promise.all([pullRequestReadyOf(flow.store, flow.companyId, task, tracked), growthOwedFor(flow.store, flow.companyId, task, tracked), mergeNoCiOf(flow.store, flow.companyId, task, tracked), mergeHostHoldOf(flow.store, flow.companyId, task, tracked)]);
     const facts = { pullRequestsReady: pullRequestsReady === true, growthOwed: growthOwed !== undefined, noCi: noCi.noCi === true, ...(hostHold === undefined ? {} : { hostHold: hostHold.hostHold }) };
-    if (!taskHasProofRecord(workflow)) return { ...facts, proof: { kind: "no_record" } };
-    // A proof read that fails is the proof unread, not every fact: what was read still withdraws a stored Ready (`demotedStanding`).
+    if (workflow === undefined || !taskHasProofRecord(workflow)) return { ...facts, proof: { kind: "no_record" } };
+    // Batch C C1: a final summary stored for this code and these inputs is read from there (one record, not about ten reads). Otherwise the proof is read ALL OR NOTHING (`readProofOfTask`): any part that could not be
+    // read is the proof unread (no answer, the stored standing stays), never a record with fewer proven rows. A proof read that fails is the proof unread, not every fact: what was read still withdraws a stored Ready (`demotedStanding`).
+    const candidateDigest = workflow.candidate?.digest;
+    const nowMs = (flow.now?.() ?? new Date()).getTime();
+    // The baseline the failed checks are read against is part of the key (a mark removed is another proof at once); where it cannot be read, nothing is read from or kept in the store.
+    const baselineKey = await proofBaselineKeyOf(flow, task, workflow);
+    const inputsKey = proofInputsKeyOf(workflow, baselineKey ?? "");
+    const stored = await readKeptProof(flow, task.taskId, { candidateDigest, baselineKey, inputsKey, nowMs });
+    if (stored !== undefined) return { ...facts, proof: { kind: "summary", summary: stored } };
     try {
       if (await proofCountAwaitsFileList(flow, task, workflow)) return { ...facts, proof: { kind: "count_held" } };
-      const summary = await proofSummaryOfTask(flow, task, workflow);
-      return { ...facts, proof: summary === undefined ? { kind: "unread" } : { kind: "summary", summary } };
+      const read = await readProofOfTask(flow, task, workflow);
+      if (read.kind !== "read") return { ...facts, proof: { kind: "unread" } };
+      if (candidateDigest !== undefined && baselineKey !== undefined) await keepFinalProof(flow, task, { candidateDigest, inputsKey, nowMs }, read.summary);
+      return { ...facts, proof: { kind: "summary", summary: read.summary } };
     } catch {
       return { ...facts, proof: { kind: "unread" } };
     }
   };
+}
+
+/** The final proof kept for this code and these inputs; none where the candidate or the baseline is not known (nothing is read from the store then). */
+async function readKeptProof(flow: TaskFlowDeps, taskId: string, keys: { candidateDigest: string | undefined; baselineKey: string | undefined; inputsKey: string; nowMs: number }): ReturnType<typeof readStoredProof> {
+  const { candidateDigest, baselineKey, inputsKey, nowMs } = keys;
+  if (candidateDigest === undefined || baselineKey === undefined) return undefined;
+  return await readStoredProof(flow.store, { orgId: flow.companyId, taskId, candidateDigest, inputsKey, nowMs });
+}
+
+/** A proof read whole and final for this code and these inputs is kept in the store, so the next pass reads one record (`storeFinalProof`); a write the store refused is logged and changes nothing else. */
+async function keepFinalProof(flow: TaskFlowDeps, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, keys: { candidateDigest: string; inputsKey: string; nowMs: number }, summary: Parameters<typeof finalProofOf>[0]): Promise<void> {
+  const workflow = task.workflow;
+  const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && workflow?.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
+  if (!finalProofOf(summary, { taskWaits })) return;
+  if (!await storeFinalProof(flow.store, { orgId: flow.companyId, taskId: task.taskId, ...keys, summary })) log(flow, { event: "merge_standing.proof_not_stored", taskId: task.taskId });
 }
 
 /** The host's source with what the merge tracking service adds: the verdict (the description's words), unless the host gives its own. */

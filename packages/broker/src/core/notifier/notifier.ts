@@ -9,7 +9,7 @@
 //   - One place failing does not stop the others: a Linear outage never holds back the Slack thread.
 import { channelEventId, type ChannelAdapter, type ConversationRef, type OrgId, type TaskView, type Tracker } from "@agentx/contracts";
 import { createHash } from "node:crypto";
-import { decideNotices, overrideIdsOf, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
+import { decideNotices, mergeAskKindOf, overrideIdsOf, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
 import type { RenderContext } from "./render.js";
 import { sendChatEvent } from "./sender.js";
 import type { WebNote, WebRole } from "./web-people.js";
@@ -142,6 +142,8 @@ async function sendOne(ports: NotifierPorts, view: TaskView, binding: Binding, s
   if (notice.target === "slack" && notice.message.shortened > 0) ports.log("notifier.text_shortened", { task: view.id, target: binding.kind, count: notice.message.shortened });
   try {
     await sink.send(binding, notice, { eventId: eventIdOf(view.id, binding, notice), taskId: view.id });
+    // Every chat post and edit is logged with its code and key, so a message in a thread can always be traced to the state that wrote it (which wait made "Needs you" was not logged: beta 2026-12-16).
+    if (notice.target === "slack") ports.log("notifier.slack_sent", { task: view.id, mode: notice.mode, why: notice.why, key: notice.key, ...(notice.code === undefined ? {} : { code: notice.code }), ...(notice.points === undefined ? {} : { points: notice.points }) });
     return "sent";
   } catch (error) {
     const refused = isPermanentRefusal(error);
@@ -174,6 +176,17 @@ const refusedLoud = (outcome: string, notice: Notice): boolean => outcome === "r
 /** A pointer's whole message, for a reply that is not in the thread; any other notice as it is. */
 const saidWhole = (notice: Notice): Notice => (notice.target === "slack" && notice.whole !== undefined ? { ...notice, message: notice.whole } : notice);
 
+/** What is sent for a notice: a pointer says "see the message below" only for the reply its own `points` names that is in the thread; otherwise it says the whole message itself. */
+function asSent(notice: Notice, inThread: ReadonlySet<string>): Notice {
+  const pointsAtReply = !isPointer(notice) || (notice.target === "slack" && notice.points !== undefined && inThread.has(notice.points));
+  return pointsAtReply ? notice : saidWhole(notice);
+}
+
+/** A loud reply this run claimed and could not send is given back, so the retry sends it. */
+async function giveBackLoud(ports: NotifierPorts, view: TaskView, binding: Binding, notice: Notice, claimed: boolean): Promise<void> {
+  if (claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
+}
+
 /**
  * Sends one place's notices in order. A refusal that will not pass is settled and the rest still go; a fault that may pass stops the run, counted, with the `Seen` left as it was.
  * `held`: the loud reply was taken by another run, which sends it and then the pointer to it: this run sends neither, and writes nothing as told (a pointer sent here would stand in the thread with the reply not yet there, or never, when the
@@ -181,19 +194,21 @@ const saidWhole = (notice: Notice): Notice => (notice.target === "slack" && noti
  */
 async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notices: readonly Notice[]): Promise<{ sent: number; failed: boolean; held?: true }> {
   let sent = 0;
-  // Whether the loud reply a pointer points at is in the thread (sent now, or taken by another run that sends it). A reply refused for good is not: the status line then says the whole message itself.
-  let replyInThread = true;
+  // The loud replies (by key) that are in the thread: sent now, or taken by another run that sends them. A pointer says "see the message below" only for the reply its own `points` names; a reply refused for good is not in the thread, and the
+  // status line then says the whole message itself. A message of any other writer (the workflow-choice notice, an answer) is never one of these.
+  const inThread = new Set<string>();
   let held = false;
   for (const notice of pointerLast(notices)) {
     const gate = await gateNotice(ports, view, binding, notice, held);
     held = gate.held;
+    if (gate.held && isLoudPost(notice)) inThread.add(notice.key);
     if (!gate.go) continue;
-    const outcome = await sendOne(ports, view, binding, sink, replyInThread ? notice : saidWhole(notice));
+    const outcome = await sendOne(ports, view, binding, sink, asSent(notice, inThread));
     if (outcome === "failed") {
-      if (gate.claimed) await ports.seen.release?.(view.id, binding, notice.key).catch(() => undefined);
+      await giveBackLoud(ports, view, binding, notice, gate.claimed);
       return { sent, failed: true };
     }
-    replyInThread = replyInThread && !refusedLoud(outcome, notice);
+    if (isLoudPost(notice) && !refusedLoud(outcome, notice)) inThread.add(notice.key);
     sent += outcome === "sent" ? 1 : 0;
   }
   return held ? { sent, failed: false, held: true } : { sent, failed: false };
@@ -228,7 +243,9 @@ async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, 
   // It stays owed (`held`), so the notices pass comes back: a holder that died before its send leaves a claim that goes stale (NOTICE_CLAIM_STALE_MS), and the next run then takes it and sends the reply and the pointer.
   if (done.held === true) return { sent: done.sent, failed: false, held: true };
   // A chat's Seen written before overrides were kept has none: it is rewritten once with the overrides that exist now, as told (see `overrideNotices`), even when nothing else is owed.
-  const baseline = styleOf(binding) === "slack" && prev !== undefined && prev.overrides === undefined;
+  // The same for the kind of merge ask (`Seen.ask`): a place told before it was kept learns, at its first pass with nothing owed, what kind the view it stands in is, so the NEXT move between Review needed and Ready to merge is a move (a
+  // `Seen` without a kind can never say one: that is what keeps a deploy from repeating a notice, and it must not also make the first Ready after the deploy silent).
+  const baseline = styleOf(binding) === "slack" && prev !== undefined && (prev.overrides === undefined || (prev.ask === undefined && mergeAskKindOf(view) !== undefined));
   const seen = await keepSeen(ports, view, binding, prev, ctx, notices.length > 0 || baseline);
   return { sent: done.sent, failed: false, seen };
 }

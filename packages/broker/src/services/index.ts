@@ -8,7 +8,7 @@
 //   decisions       `createDecisionService`: the one approval gate over the workflow document, and the actions the surfaces call.
 //   callbacks       `createCallbackService`: the endpoints a worker posts to (events, artifacts, the result, the pull request).
 export {
-  CLOSED_OUTSIDE, MERGED_OUTSIDE, SWEEP_MAX_MS, SWEEP_MAX_REQUESTS, SWEEP_MAX_ROWS, TRACKING_FAILURE_MAX_MS, TRACKING_POLL_MS, TRACKING_QUIET_MAX_MS,
+  CLOSED_OUTSIDE, MERGED_OUTSIDE, SWEEP_MAX_MS, SWEEP_MAX_REQUESTS, TRACKING_FAILURE_MAX_MS, TRACKING_POLL_MS, TRACKING_QUIET_MAX_MS,
   createMergeTrackingService, createMilestoneService, createReadBudget, createRepositoryResolver, sessionTimeline,
   type MergeTrackingService, type MergeTrackingServiceOptions,
 } from "./merge-tracking.js";

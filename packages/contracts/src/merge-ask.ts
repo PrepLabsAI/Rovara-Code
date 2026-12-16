@@ -215,11 +215,13 @@ type MergeAskCore = { status: string; headline: string; action?: TaskViewAction 
  * A core that asks for the merge, with the table's words: the headline (only while the reader is the one who decides: someone else reads "in review" as before), the Merge button's kind and label, and `mergeAsk` for every surface that draws
  * a list or a chat. A core that does not ask for a merge is returned as it is.
  */
-export function withMergeAsk<T extends MergeAskCore>(core: T, ask: ReturnType<typeof mergeAskOf>): T & { mergeAsk?: MergeAsk } {
+export function withMergeAsk<T extends MergeAskCore>(core: T, ask: ReturnType<typeof mergeAskOf> & { keepMerge?: true | undefined }): T & { mergeAsk?: MergeAsk } {
   if (core.wait?.code !== "READY_TO_MERGE" || core.action?.id !== "task.merge") return core;
-  const { headline, primary, mergeLabel, whyNot, ...sent } = ask;
+  const { headline, primary, mergeLabel, whyNot, keepMerge, ...sent } = ask;
   // While a test review is pending there is no Merge at all (the table says "checking"): the card carries the headline and the other moves; the merge core refuses a press that comes by any other route.
-  if (ask.state === "checking") {
+  // `keepMerge` (owner, Batch C): the card that says Rovara is still checking the pull request (it has not judged the head yet, or no standing is stored) keeps its Merge as a quiet button, never the one-press Ready merge:
+  // a person who merges on purpose, knowing Rovara is still checking, may.
+  if (ask.state === "checking" && keepMerge !== true) {
     const checking: Partial<T> = { ...core };
     delete checking.action;
     return { ...checking, ...(core.status === "needs_you" ? { headline } : {}), mergeAsk: sent } as T & { mergeAsk?: MergeAsk };

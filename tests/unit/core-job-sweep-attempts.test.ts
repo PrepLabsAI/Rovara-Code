@@ -31,8 +31,6 @@ async function dueClones(w: World, count: number, row: (n: number) => Record<str
 const serviceOver = (w: World, log: (entry: Record<string, unknown>) => void) => createMergeTrackingService({
   flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people,
   settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now: () => w.clock.ms, log,
-  // These pin the planned rows of a pass; the fake clock does not move while a row reads, so a pass would otherwise read every row past them (`extraRows`, tested in merge-tracking-sweep-budget.test.ts).
-  extraRows: false,
 });
 
 it("reads only as many due rows as the reads window gives their minimum time, and leaves the rest untouched for the next pass", async () => {
@@ -41,11 +39,12 @@ it("reads only as many due rows as the reads window gives their minimum time, an
   const lines: Record<string, unknown>[] = [];
   const tracking = serviceOver(w, (entry) => { lines.push(entry); });
   // A 20 s pass reads for 17 s: two rows of at least six seconds, not six rows of 2.8 s.
-  const { attempted } = await tracking.sweep({ budgetMs: 20_000 });
+  const { attempted, complete } = await tracking.sweep({ budgetMs: 20_000 });
   expect(attempted).toBe(Math.floor(17_000 / ROW_MIN_MS));
   const rows = await Promise.all([TASK_ID, ...ids].map((taskId) => w.h.store.get(recoveryRowKey(taskId))));
   expect(rows.filter((row) => typeof row?.["lastAttemptAt"] === "number")).toHaveLength(attempted);
-  expect(lines.find((line) => line["event"] === "sweep.rows_deferred")).toMatchObject({ deferred: 6 - attempted });
+  // The pass says it did not reach every due row.
+  expect(complete).toBe(false);
   // Every row that was read had its whole minimum.
   const failed = lines.filter((line) => line["event"] === "sweep.pass_failed");
   expect(failed.length).toBeGreaterThan(0);
@@ -103,7 +102,7 @@ it("a never-read row is read on the first pass behind more stale failing rows th
   expect(typeof (await w.h.store.get(recoveryRowKey(fresh!)))?.["lastAttemptAt"]).toBe("number");
 });
 
-it("stale failing rows take turns (fewest attempts, then longest ago): none is read twice before the others are read once", async () => {
+it("stale failing rows take turns (C2: oldest due first, and a failed job is due again after its wait, behind the rows due before it): none is read twice before the others are read once", async () => {
   const w = await host();
   await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 30 * 86_400_000)] });
   const ids = await dueClones(w, 6, () => ({ attempts: 100, lastAttemptAt: w.clock.ms - 86_400_000 }), 1000);
@@ -120,11 +119,11 @@ it("stale failing rows take turns (fewest attempts, then longest ago): none is r
   expect([...reads.values()]).toEqual([1, 1, 1, 1, 1, 1]);
 });
 
-it("among rows with the same failed attempts, the one tried longest ago is read first, and a never-read row before any", async () => {
+it("C2: the row due longest ago is read first, whatever its key, and a never-read row (woken) before any", async () => {
   const w = await host();
   await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 30 * 86_400_000)] });
-  // Keys sort the opposite way to the ages, so key order cannot be what decides.
-  const ids = await dueClones(w, 4, (n) => ({ attempts: 7, lastAttemptAt: w.clock.ms - 1_000_000 + (n - 1000) * 1_000 }), 1000);
+  // Keys sort the opposite way to the due times, so key order cannot be what decides.
+  const ids = await dueClones(w, 4, (n) => ({ attempts: 7, lastAttemptAt: w.clock.ms - 2_000_000, nextAttemptAt: w.clock.ms - 1_000_000 + (n - 1000) * 1_000 }), 1000);
   const [never] = await dueClones(w, 1, () => ({ attempts: 7 }), 5000);
   const tracking = serviceOver(w, () => undefined);
   const before = w.clock.ms;
@@ -133,23 +132,20 @@ it("among rows with the same failed attempts, the one tried longest ago is read 
   expect(await Promise.all([never!, ...ids].map(read))).toEqual([true, true, false, false, false]);
 });
 
-it("a row whose last pass TIMED OUT is read alone with the whole window, not with half of it beside another row (beta 2026-12-09: sixteen rows timed out at an 8 s slice, again and again); rows that fail at once keep the shared window", async () => {
+it("C2: every job has the pass's whole remaining window as its time, never a slice shared with the jobs beside it (beta 2026-12-09: rows timed out at an 8 s slice, again and again)", async () => {
   const w = await host();
   await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 3_600_000)] });
-  const ids = await dueClones(w, 4, () => ({ attempts: 1, lastAttemptAt: w.clock.ms - 3_600_000, lastFailure: "timeout" }));
+  await dueClones(w, 4, () => ({ attempts: 1, lastAttemptAt: w.clock.ms - 3_600_000, lastFailure: "timeout" }));
   const lines: Record<string, unknown>[] = [];
   const { attempted } = await serviceOver(w, (entry) => { lines.push(entry); }).sweep({ budgetMs: 20_000 });
-  expect(attempted).toBe(1);
-  // The pass reads for 17 s: that whole window is the one row's slice.
-  const failed = lines.find((line) => line["event"] === "sweep.pass_failed")!;
-  expect(failed["sliceMs"] as number).toBeGreaterThanOrEqual(16_000);
-  expect(lines.find((line) => line["event"] === "sweep.rows_deferred")).toMatchObject({ deferred: ids.length - 1 });
-  // The row that was read says why it failed now (no linked pull request: a refusal, not a timeout), so it is not given a whole window next time.
-  const [readId] = await Promise.all(ids.map(async (id) => ((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] as number) > w.clock.ms - 1_000 ? id : undefined)).then((all) => all.filter((id) => id !== undefined));
-  expect(await w.h.store.get(recoveryRowKey(readId!))).toMatchObject({ lastFailure: "config_invalid", attempts: 2 });
+  expect(attempted).toBe(Math.floor(17_000 / ROW_MIN_MS));
+  // The pass runs jobs for 17 s: each job's slice is all that is left of it.
+  const failed = lines.filter((line) => line["event"] === "sweep.pass_failed");
+  expect(failed).toHaveLength(attempted);
+  for (const line of failed) expect(line["sliceMs"] as number).toBeGreaterThanOrEqual(16_000);
 });
 
-it("rows that failed at once (not a timeout) still share the window, two to a pass", async () => {
+it("rows that failed at once (not a timeout) run two to a pass, as the window gives", async () => {
   const w = await host();
   await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", w.clock.ms + 3_600_000)] });
   await dueClones(w, 4, () => ({ attempts: 80, lastAttemptAt: w.clock.ms - 3_600_000, lastFailure: "config_invalid" }));

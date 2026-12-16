@@ -1,8 +1,8 @@
-// Batch A+B L1 (DEEP-CHECK-1215 cluster B): the merge sweep under load. The deployed pass (`createBrokerCoreServices`: its bounded store with the 4 MiB allowance, three lanes) runs once a simulated minute over 10, 50 and 100
+// Batch A+B L1 (DEEP-CHECK-1215 cluster B), Batch C lane C2: the merge sweep under load. The deployed pass (`createBrokerCoreServices`: per-PR jobs, each on its own store cap, four at once) runs once a simulated minute over 10, 50 and 100
 // open pull requests whose task records are beta's size (45 KB), on the real verify, reconcile, feedback and Check. Store operations take simulated time (`STORE_OP_MS`), so a pass's 20-second window is spent as on beta.
 //
 // What the design promises, and these measure:
-//   - no pass is cut off by its store allowance (`sweep.allowance_spent` never happens): one read of each task record per row (`row-task-read.ts`) leaves the allowance room;
+//   - no job is cut off before its commit (no "merge job cost" line says `cut_before_commit`): each job has its own cap, and one read of each task record per row (`row-task-read.ts`);
 //   - the bytes a row reads of its task record, against the same pass with no per-row read (each phase reads the record again);
 //   - no row goes unread for longer than X, where X follows from the safety net: a quiet row whose webhooks wake it is polled every `TRACKING_SAFETY_NET_MS` (10 min), the overdue slot reads the longest-overdue rows
 //     first, and a pass reads about six rows. So X = the safety net + the time the backlog of rows due with it needs to drain: 100 rows / 6 a pass = 17 passes, so X(100) = 30 minutes and X(50) = 20 minutes. Measured below.
@@ -94,27 +94,28 @@ describe("the merge sweep under load", () => {
     // Without the row's read, every one of those reads would have gone to the store.
     const perRowBefore = perRowAfter * (read + kept) / read;
     console.log(JSON.stringify({ rows: rows.length, metaReads, storeReadsPerRow: read / rows.length, keptReadsPerRow: kept / rows.length, bytesPerRowAfter: Math.round(perRowAfter), bytesPerRowWithoutRowRead: Math.round(perRowBefore) }));
-    expect(rows.length).toBeGreaterThanOrEqual(6);
+    // At least one job a slot (this simulated clock moves for every store call of every job at once, so the jobs running together share its time).
+    expect(rows.length).toBeGreaterThanOrEqual(4);
     expect(read / rows.length).toBeLessThanOrEqual(4);
     expect(perRowAfter).toBeLessThan(200_000);
-    expect(w.lines.filter((line) => line["event"] === "sweep.allowance_spent")).toEqual([]);
+    expect(w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
   }, 120_000);
 
-  it("a three-lane pass over 10 due rows never runs out of its store allowance", async () => {
+  it("a pass over 10 due rows never cuts a job off before its commit", async () => {
     const w = await world(10);
     const result = await run(w, 5);
-    expect(w.lines.filter((line) => line["event"] === "sweep.allowance_spent")).toEqual([]);
+    expect(w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
     for (const reads of result.readAt.values()) expect(reads.length).toBeGreaterThan(0);
   }, 300_000);
 
   for (const open of [50, 100]) {
-    it(`${String(open)} open pull requests: no pass runs out of its allowance, and no row goes unread for longer than ${String(UNREAD_MAX_MS[open]! / MINUTE)} minutes`, async () => {
+    it(`${String(open)} open pull requests: no job is cut off, and no row goes unread for longer than ${String(UNREAD_MAX_MS[open]! / MINUTE)} minutes`, async () => {
       const w = await world(open);
       const minutes = Math.ceil((UNREAD_MAX_MS[open]! + TRACKING_SAFETY_NET_MS) / MINUTE);
       const result = await run(w, minutes);
       const passes = w.lines.filter((line) => line["event"] === "sweep.pass");
-      console.log(JSON.stringify({ open, minutes, longestUnreadMin: Math.round(result.longestUnreadMs / 600) / 100, attemptedPerPass: passes.map((line) => line["attempted"]), allowanceSpent: w.lines.filter((line) => line["event"] === "sweep.allowance_spent").length }));
-      expect(w.lines.filter((line) => line["event"] === "sweep.allowance_spent")).toEqual([]);
+      console.log(JSON.stringify({ open, minutes, longestUnreadMin: Math.round(result.longestUnreadMs / 600) / 100, attemptedPerPass: passes.map((line) => line["attempted"]), cutBeforeCommit: w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit").map((line) => [line["reason"], line["ms"], line["githubRequests"]]) }));
+      expect(w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
       // No starvation: every row was read, and none waited past X.
       for (const reads of result.readAt.values()) expect(reads.length).toBeGreaterThan(0);
       expect(result.longestUnreadMs).toBeLessThanOrEqual(UNREAD_MAX_MS[open]!);

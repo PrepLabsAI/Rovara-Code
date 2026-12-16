@@ -58,5 +58,5 @@ export async function coreThreadNote(table: EngineStateTable, entry: CoreTaskEnt
     actor: { channel: SLACK_CHANNEL, tenant: input.thread.teamId, userId: input.userId },
     messageId: input.messageTs, text: input.text, mention: input.mention, smallTalk: input.smallTalk, ...(input.choiceWord === true ? { choiceWord: true } : {}),
   });
-  return { outcome: result.outcome, ...("notice" in result ? { notice: result.notice } : {}), ...("started" in result ? { started: result.started } : {}), ...("link" in result && result.link !== undefined ? { link: result.link } : {}), ...("words" in result ? { words: result.words } : {}), core: true };
+  return { outcome: result.outcome, ...("notice" in result ? { notice: result.notice } : {}), ...("started" in result ? { started: result.started } : {}), ...("link" in result && result.link !== undefined ? { link: result.link } : {}), ...("gate" in result && result.gate !== undefined ? { gate: result.gate } : {}), ...("words" in result ? { words: result.words } : {}), core: true };
 }

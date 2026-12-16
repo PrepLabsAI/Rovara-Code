@@ -21,6 +21,8 @@ export const CORE_JOB_SCHEDULES: readonly CoreJobSchedule[] = [
   { job: "run-watch", rate: "rate(1 minute)" },
   // The task queue's pump and reconcile (core-host/jobs.ts `machine-queue`).
   { job: "machine-queue", rate: "rate(1 minute)" },
+  // Batch C (C5): the starts of Get ready for the projects a create made, a job of its own (core-host/jobs.ts `get-ready-starts`).
+  { job: "get-ready-starts", rate: "rate(1 minute)" },
   { job: "merge-tracking", rate: "rate(1 minute)" },
   // The tier checks (the lighter flow's checks, a grown change's code and security reviews) in a pass of their own (core-host/jobs.ts `tier-checks`).
   { job: "tier-checks", rate: "rate(1 minute)" },

@@ -1,13 +1,13 @@
 // L4-U5d: the words said to the person who replied in a Slack thread whose task the core owns (`core-host/chat-thread-input.ts`): privately, except the typed-decision and answers-taken words, which the thread sees (`slack-ingress.ts`). Fixed: nothing in them comes from the reply, the task or a model.
 // Kept in a file of its own (constants only) so the ingress, which runs apart from the broker, can read them without loading it. The broker answers a CODE (`ThreadInputNotice`); the ingress maps it to these words.
 
-import { CHANGES_SENT_WORDS, REVIEW_LIMIT_WORDS, decisionNoneWords, decisionTypedWords, planNoteSavedWords } from "../core/notifier/plan-note-words.js";
+import { CHANGES_SENT_WORDS, REVIEW_LIMIT_WORDS, decisionGateOf, decisionNoneWords, decisionTypedWords, planNoteSavedWords } from "../core/notifier/plan-note-words.js";
 
 /** The words of a notice; the plan-note and decision ones carry the task's page when the broker named it (a plain https address, checked again here). */
-export function threadInputWordsOf(notice: ThreadInputNotice, link?: unknown): string {
+export function threadInputWordsOf(notice: ThreadInputNotice, link?: unknown, gate?: unknown): string {
   const page = typeof link === "string" ? link : undefined;
   if (notice === "decision_none" || notice === "decision_queued") return decisionNoneWords(page, notice === "decision_queued");
-  return notice === "plan_note_saved" ? planNoteSavedWords(page) : notice === "decision_typed" ? decisionTypedWords(page) : THREAD_INPUT_WORDS[notice];
+  return notice === "plan_note_saved" ? planNoteSavedWords(page, decisionGateOf(gate)) : notice === "decision_typed" ? decisionTypedWords(page, decisionGateOf(gate)) : THREAD_INPUT_WORDS[notice];
 }
 
 /** What the broker says happened to a reply in a core task's thread, besides `captured`, `duplicate`, `refused` and `small_talk`. Only these are read; anything else is not a notice. */

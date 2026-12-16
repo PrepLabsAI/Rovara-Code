@@ -46,13 +46,15 @@ export type AttentionKind = "needs_you" | "paused" | "ready" | "failed" | "done"
  * A notice for the company's admins that is not about a task (owner decision 2026-11-17: one person's tools were served an unusual amount of team knowledge in a day). It rides the same pending rows (the web sink writes them), so it is batched,
  * held for quiet hours, tried again and told through the same chats and email as a task notice; it has no session, so nothing is read for it and it makes no inbox row. The words are fixed here: no name, no text.
  */
-export type AdminNoticeKind = "knowledge_read" | "model_retiring";
+export type AdminNoticeKind = "knowledge_read" | "model_retiring" | "get_ready_not_started";
 export type PendingKind = AttentionKind | AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER;
-export const ADMIN_NOTICE_KINDS: readonly AdminNoticeKind[] = ["knowledge_read", "model_retiring"];
+export const ADMIN_NOTICE_KINDS: readonly AdminNoticeKind[] = ["knowledge_read", "model_retiring", "get_ready_not_started"];
 export const ADMIN_NOTICE_LINE: Readonly<Record<AdminNoticeKind, { title: string; status: string }>> = {
   knowledge_read: { title: "Team knowledge", status: "An AI tool was given an unusual amount of team knowledge today. The audit record has the details." },
   // A model the company's agents are set to is being retired by its provider (30 days, 7 days and on the day). No model name: Company settings, AI and spending, says which and what to switch to.
   model_retiring: { title: "AI model retiring", status: "A model your company's agents use is being retired by its provider. Open Company settings, AI and spending, to see which one and what to switch to." },
+  // Batch C (C5): a project the person connected could not be started by itself (the project page says which and why, in the typed words of `NOT_STARTED_WORDS`); no project name or reason here.
+  get_ready_not_started: { title: "Get ready did not start", status: "Rovara could not get one or more of the projects you connected ready by itself. Open Projects to see which, and press Get ready on each." },
 };
 
 export { PENDING_PK };
@@ -269,7 +271,8 @@ async function withApplicationNoticeSummaries(deps: WebDrainDeps, owed: Readonly
   return summaries.length > 0 ? `${text}\n${summaries.join("\n")}`.slice(0, maxLength) : text;
 }
 
-const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER => kind === "knowledge_read" || kind === "model_retiring" || kind === STOPPED_BY_ADMIN || kind === PLAN_ADMIN_REMINDER;
+const isAdminNoticeKind = (kind: string): kind is AdminNoticeKind => (ADMIN_NOTICE_KINDS as readonly string[]).includes(kind);
+const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER => (ADMIN_NOTICE_KINDS as readonly string[]).includes(kind) || kind === STOPPED_BY_ADMIN || kind === PLAN_ADMIN_REMINDER;
 
 /**
  * The asker's reminder of a plan that waits on a company admin: told only to a person who is an admin now, while the task is open and its plan still waits at the spending rule. Plain words, the asker's name, no dollar figure.
@@ -288,7 +291,7 @@ async function adminReminderLineOf(deps: { store: Pick<DocumentStore, "get">; ad
  * task's owner only, once, in plain words from the shared table, while the session is still open and theirs; not a "needs you": nobody is asked. Undefined (the row goes) for anyone else or an ended session.
  */
 async function noticeLineOf(deps: { store: Pick<DocumentStore, "get">; sessions: SessionStore; adminNotice: WebDrainDeps["adminNotice"]; access: WebDrainDeps["access"]; link: WebDrainDeps["link"] }, orgId: OrgId, developerId: string, row: PendingRow): Promise<Line | undefined> {
-  if (row.kind === "knowledge_read" || row.kind === "model_retiring") {
+  if (isAdminNoticeKind(row.kind)) {
     const still = deps.adminNotice === undefined ? false : await deps.adminNotice(orgId, developerId).catch(() => false);
     return still ? { ...ADMIN_NOTICE_LINE[row.kind], kind: row.kind } : undefined;
   }

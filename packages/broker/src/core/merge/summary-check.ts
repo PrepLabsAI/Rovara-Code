@@ -222,7 +222,7 @@ function answeredStanding(deps: SummaryCheckDependencies, pass: SummaryCheckPass
  * The head's standing stored on its record, when it changed. A READY standing is stored only after a fresh read says the task still waits (a task closed seconds ago is never stored ready). Returns the standing as stored
  * (the prior one when this pass computed none, or the write did not apply).
  */
-async function storeStanding(deps: SummaryCheckDependencies, pass: SummaryCheckPass, record: { key: { pk: string; sk: string }; stored: SummaryCheckRecord | undefined; head: string; now: number; checkOff: boolean }): Promise<{ standing: StoredMergeStanding | undefined; record: SummaryCheckRecord | undefined }> {
+async function storeStanding(deps: SummaryCheckDependencies, pass: SummaryCheckPass, record: { key: { pk: string; sk: string }; stored: SummaryCheckRecord | undefined; head: string; now: number; checkOff: boolean }): Promise<{ standing: StoredMergeStanding | undefined; record: SummaryCheckRecord | undefined; /** The standing was computed and its record write did not apply (a store error or a lost race): nothing is written to GitHub from it. */ refused?: true }> {
   const { key, stored, head, now, checkOff } = record;
   const same = stored?.headSha === head ? stored : undefined;
   const answered = answeredStanding(deps, pass, same?.standing, head);
@@ -243,8 +243,8 @@ async function storeStanding(deps: SummaryCheckDependencies, pass: SummaryCheckP
   const next: SummaryCheckRecord = checkOff ? { ...rest, checkOff: true } : rest;
   const applied = await putRecord(deps, key, next, stored?.version, fieldsOf(pass, head));
   deps.log?.("merge_standing.stored", { ...fieldsOf(pass, head), state: standing.proof.state, ready: standing.ready, applied });
-  // The Check shows what this pass computed even when the record write was refused (the next pass stores it again); the notice waits until both are on the record and GitHub was confirmed.
-  return applied ? { standing, record: { ...next, version: (stored?.version ?? 0) + 1 } } : { standing, record: stored };
+  // Batch C C1 (controller note from C2): a standing that could not be stored is never shown on GitHub (no mixed state: the Check on GitHub would say what no record says). The next pass computes and stores it again.
+  return applied ? { standing, record: { ...next, version: (stored?.version ?? 0) + 1 } } : { standing: same?.standing, record: stored, refused: true };
 }
 
 /**
@@ -264,6 +264,10 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
     const enabled = pass.codeHost.upsertSummaryCheck !== undefined && (await deps.source.enabled(pass.task));
     const checkOn = enabled && (await ownCheckSourceOf(pass.codeHost, pass.scope)) !== undefined;
     const kept = await storeStanding(deps, pass, { key, stored: summaryCheckRecordOf(await deps.store.get(key), pass.task.orgId, pass.task.taskId), head, now, checkOff: !checkOn });
+    if (kept.refused === true) {
+      deps.log?.("summary_check.failed", { taskId: pass.task.taskId, number: pass.pullRequest.number, headSha: head, error: "standing_not_stored" });
+      return "failed";
+    }
     if (pass.codeHost.upsertSummaryCheck === undefined) return "off";
     if (!enabled) {
       // The gate was switched off: a run this pull request still has open (in progress, or a failure) is finished as neutral once, so the switch-off never leaves a required Check hanging.

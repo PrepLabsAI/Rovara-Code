@@ -29,7 +29,7 @@ it("skips foreign recovery rows before touching their tracking rows or host", as
   await w.h.store.put({ item: foreignRecovery });
   // Positive control: same raw PR id is reached only by its own company's pass.
   const own = createMergeTrackingService({ flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people, settings: fixedCodeSettings(), repository, ciMode: async () => "their_ci_fix" as const, now: () => w.clock.ms });
-  expect(await own.sweep({ budgetMs: 1000 })).toEqual({ attempted: 1 });
+  expect(await own.sweep({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
   expect(repository).toHaveBeenCalledWith("web", 1, "app", ORG);
   expect(repository.mock.calls.every((call) => call[3] === ORG)).toBe(true);
   expect(await w.h.store.get(recoveryRowKey(otherTask))).toEqual(foreignRecovery);
@@ -38,7 +38,7 @@ it("skips foreign recovery rows before touching their tracking rows or host", as
 it("does no merge reads or writes with zero, invalid or exhausted total budget", async () => {
   const w = await host();
   const get = vi.spyOn(w.h.store, "get"), query = vi.spyOn(w.h.store, "query"), put = vi.spyOn(w.h.store, "put");
-  for (const budgetMs of [0, -1, NaN, Infinity]) expect(await w.tracking.sweep({ budgetMs })).toEqual({ attempted: 0 });
+  for (const budgetMs of [0, -1, NaN, Infinity]) expect(await w.tracking.sweep({ budgetMs })).toMatchObject({ attempted: 0 });
   expect(get).not.toHaveBeenCalled();
   expect(query).not.toHaveBeenCalled();
   expect(put).not.toHaveBeenCalled();

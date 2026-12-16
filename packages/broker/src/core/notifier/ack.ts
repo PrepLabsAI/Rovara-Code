@@ -9,7 +9,7 @@
 import { AgentXError, StopError, stopOf, type MessagePart, type StopCode, type StopParams, type TaskView, type TypedStop } from "@agentx/contracts";
 import { stopRefOf } from "../task-view/stop-ref.js";
 import { renderMessage, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
-import { statusWordOf, stopLinkLabel, stopSentence } from "./words.js";
+import { saidHeadlineOf, statusWordOf, stopLinkLabel, stopSentence } from "./words.js";
 
 /** A typed stop for a code: the contracts' words table's own stop (cause, fixer, action), and for the catch-all the incident ref support looks up. */
 export function typedStopFor(code: StopCode, params: StopParams = {}, extra: { incidentSeed?: string; attempts?: number } = {}): TypedStop {
@@ -63,7 +63,7 @@ export function renderAck(view: TaskView, ctx: RenderContext = {}): RenderedMess
   const estimate = estimateLine(view);
   const lead = `On it: "${view.title}" · ${view.project.name}`;
   const first: MessagePart = { type: "section", text: estimate === "" ? lead : `${lead}\n${estimate}` };
-  const status: MessagePart = { type: "context", text: `${statusWordOf(view)}: ${view.headline}` };
+  const status: MessagePart = { type: "context", text: `${statusWordOf(view)}: ${saidHeadlineOf(view)}` };
   return { ...base, text: estimate === "" ? lead : `${lead} ${estimate}`, parts: [first, status, ...base.parts.filter((part) => part.type === "actions")] };
 }
 

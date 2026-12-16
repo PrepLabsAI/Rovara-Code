@@ -5,6 +5,7 @@ import { MERGE_ASK_TABLE, MERGE_PROOF_STATES, TaskRowViewSchema, TaskViewSchema,
 import { assembleTaskView } from "../../packages/broker/src/core/task-view/view-record.js";
 import { mergeApprovalOf, mergeRowOf, needsOf } from "../../packages/broker/src/core/task-view/view-more.js";
 import { renderLinearActivity, renderMessage } from "../../packages/broker/src/core/notifier/index.js";
+import { storedStandingsOf } from "../support/stored-standings.js";
 
 const TASK = "7c01d95b-4740-491b-b856-f83581953b08";
 const NOW = "2026-12-13T12:36:00.000Z";
@@ -130,12 +131,14 @@ describe("the full view and a list row say the same thing", () => {
 
   it("mergeRowOf: a merge row carries the table's words and the proof counts for its chips; any other row is returned as it is", () => {
     const proof = { ...proofOf(TEN(4)), summary: { counts: { total: 10, proven: 4, notProven: 6, couldNotCheck: 0, failed: 0 }, safe: "x", tone: "check" as const } };
-    const row = mergeRowOf(mergeCore(), proof);
+    const row = mergeRowOf(mergeCore(), proof, { stored: storedStandingsOf(proof), nowMs: 2 });
     expect(row.view.headline).toMatch(/^Review needed: 4 of 10/u);
     expect(row.view.mergeAsk?.oneTap).toBe(false);
     expect(row.rowProof).toEqual({ level: "not_proven", counts: { total: 10, proven: 4, notProven: 6, couldNotCheck: 0, failed: 0 } });
     expect(TaskRowViewSchema.parse({ id: TASK, version: 1, ...row.view, rowProof: row.rowProof }).mergeAsk?.ask).toBe("Review before merging");
-    expect(mergeRowOf(mergeCore(), undefined).view.headline).toMatch(/not finished reading the proof/u);
+    // No standing stored yet (Batch C C1): the row says Checking, never the live proof's words.
+    expect(mergeRowOf(mergeCore(), undefined).view.headline).toMatch(/^Checking/u);
+    expect(mergeRowOf(mergeCore(), proof).view.headline).toMatch(/^Checking/u);
     const working = { ...mergeCore("working"), wait: undefined } as TaskViewCore;
     expect(mergeRowOf(working, proof).view).toBe(working);
   });

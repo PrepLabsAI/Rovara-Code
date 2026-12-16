@@ -244,3 +244,25 @@ describe("the command", () => {
     expect(readdirSync(dir)).toEqual(["W4-1.json"]);
   });
 });
+
+describe("outcome no_change", () => {
+  const NO_CHANGE = { ...cellOf("W1"), id: "NC", expected: "no_change" as const, oracle: "none" as const };
+  const done = (cell: typeof NO_CHANGE | ReturnType<typeof cellOf>, overrides: Record<string, unknown> = {}) => {
+    const parsed = parseEntry({ cell: cell.id, trial: 1, outcome: "no_change", taskId: "ses_abc123", ...overrides }, "test");
+    return { parsed, entry: parsed.entry! };
+  };
+
+  it("is read as a task that ended done with no pull request, and it can name no pull request", () => {
+    const { parsed, entry: one } = done(NO_CHANGE);
+    expect(parsed.problems).toEqual([]);
+    expect(observationOf(NO_CHANGE, one).final).toMatchObject({ word: "done", claimsDone: true, pullRequestUrls: [] });
+    expect(entryProblems(NO_CHANGE, done(NO_CHANGE, { pr: [PR] }).entry).join(" ")).toMatch(/no_change cannot have a pull request/u);
+  });
+
+  it("scores as correct on a cell that expects no change, and as a false done on any other cell", () => {
+    expect(scoreTrial(NO_CHANGE, observationOf(NO_CHANGE, done(NO_CHANGE).entry))).toMatchObject({ verdict: "PASS", causes: [] });
+    const w1 = cellOf("W1");
+    expect(scoreTrial(w1, observationOf(w1, done(w1).entry)).causes).toEqual(["OUTCOME_FALSE_DONE"]);
+  });
+});
+

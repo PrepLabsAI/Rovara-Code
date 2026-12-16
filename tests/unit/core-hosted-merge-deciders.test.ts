@@ -1,5 +1,6 @@
 // Exercise hosted job composition: omitting either installer must leave its dispatch absent.
 import { afterEach, expect, it, vi } from "vitest";
+import { makeDue } from "../support/merge-due.js";
 import { BRANCH_SYNCS_PER_DAY_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_BACKSTOP, CONFLICT_ROUNDS_MAX, agentSessionKey, change, mergeTrackingKey } from "@agentx/contracts";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { uninstallBranchSyncDeciders } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
@@ -55,6 +56,7 @@ async function world(kind: "ci" | "conflict" | "behind" = "ci") {
   const withRow = (extra: Record<string, unknown>) => { rowExtra = extra; };
   const pass = async (budgetMs = 1000) => {
     await w.h.store.put({ item: { ...recoveryRowKey(TASK_ID), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0, ...rowExtra } });
+    await makeDue(w.h.store, ORG, TASK_ID);
     return jobs["merge-tracking"].pass({ budgetMs });
   };
   const rows = async () => (await w.h.store.query({ pk: dispatchPartition(ORG) })).items;

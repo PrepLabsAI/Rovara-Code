@@ -4419,6 +4419,39 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       },
       "Type": "AWS::Scheduler::Schedule",
     },
+    "CoreEngineJobsJobGetReadyStartsF56D0177": {
+      "Properties": {
+        "Description": "Core engine job get-ready-starts",
+        "FlexibleTimeWindow": {
+          "Mode": "OFF",
+        },
+        "GroupName": {
+          "Ref": "CoreEngineJobsScheduleGroupABAD63AF",
+        },
+        "ScheduleExpression": "rate(1 minute)",
+        "State": "ENABLED",
+        "Target": {
+          "Arn": {
+            "Fn::GetAtt": [
+              "BrokerE1355FD6",
+              "Arn",
+            ],
+          },
+          "Input": "{"source":"agentx.core-job","job":"get-ready-starts"}",
+          "RetryPolicy": {
+            "MaximumEventAgeInSeconds": 120,
+            "MaximumRetryAttempts": 1,
+          },
+          "RoleArn": {
+            "Fn::GetAtt": [
+              "CoreEngineJobsInvokeRole08FF5F47",
+              "Arn",
+            ],
+          },
+        },
+      },
+      "Type": "AWS::Scheduler::Schedule",
+    },
     "CoreEngineJobsJobLessons6FA2B537": {
       "Properties": {
         "Description": "Core engine job lessons",

@@ -246,7 +246,7 @@ describe("a stop is one comment of its own, the root says so, and going on again
     await w.tell({ version: 2 });
     await w.blocked({ blockStop: { reason: BLOCK_REASON, stop: stopOf("PROVIDER_ERROR") } });
     await w.tell({ version: 3, status: "stopped", headline: "The AI service had an error.", stop: stopOf("PROVIDER_ERROR") });
-    expect(thread(w)[0]!.value).toContain("State: Stopped: The AI service had an error.");
+    expect(thread(w)[0]!.value).toContain(`State: Stopped: ${stopOf("PROVIDER_ERROR").cause}`);
     await w.running(4);
     w.advance(120);
     await w.tell({ version: 4, status: "working", headline: "Building the change.", stop: undefined });

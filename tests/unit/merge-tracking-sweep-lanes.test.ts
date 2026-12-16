@@ -1,6 +1,6 @@
-// E2E-1215b (beta 2026-12-15): the sweep read rows one after the other, two planned rows in a 17 s window, so a pass read two to four of ten due rows (about three pull requests a minute) and a burst of new pull requests waited up
-// to 48 minutes at "checking". The sweep now reads rows in lanes: several at once, each lane on the time and the requests it had before. These pin the lanes, what keeps them safe (the rate limit, the request cap, the store
-// allowance, a lane that throws), and the tier pass's order (the tasks whose "standard checks" held two cards for 14 and 40+ minutes after the sweep had them ready).
+// E2E-1215b (beta 2026-12-15): the sweep read rows one after the other, two planned rows in a 17 s window, so a pass read two to four of ten due rows. Batch C lane C2: a pass runs per-PR JOBS, several at once, each with its
+// own allowance (its GitHub requests, its store cap), so nothing one job spends is another's. These pin the jobs at once, what keeps them safe (the rate limit, each job's own request allowance, a job that throws), the
+// woken jobs first, and the tier pass's order (the tasks whose "standard checks" held two cards for 14 and 40+ minutes after the sweep had them ready).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { change, companyScoped, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
@@ -9,7 +9,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, forgetRateThrottle, RATE_THROTTLE_SHARE, TIER_DEFER_KEEP_MAX, TIER_PASS_MAX_MS, SWEEP_MAX_REQUESTS, SWEEP_ROW_LANES, sweepMaxRows, sweepRequestCap } from "../../packages/broker/src/services/merge-tracking.js";
+import { COMMIT_RESERVE_REQUESTS, MERGE_JOBS_AT_ONCE, createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, forgetRateThrottle, RATE_THROTTLE_SHARE, TIER_DEFER_KEEP_MAX, TIER_PASS_MAX_MS, SWEEP_MAX_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -44,15 +44,15 @@ afterEach(() => { hooks.current = {}; });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-async function world(options: { rowLanes?: number | undefined; rowMinMs?: number; drift?: boolean; extraRows?: boolean } = {}) {
+async function world(options: { jobsAtOnce?: number | undefined; rowMinMs?: number; drift?: boolean } = {}) {
   const w = await host();
   const started = Date.now();
   const now = (): number => w.clock.ms + (options.drift === true ? Date.now() - started : 0);
   const entries: Array<Record<string, unknown>> = [];
-  const make = (rowLanes: number | undefined) => createMergeTrackingService({
+  const make = (jobsAtOnce: number | undefined) => createMergeTrackingService({
     flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now }), people: w.people,
     settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now,
-    requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: options.rowMinMs ?? 0, extraRows: options.extraRows ?? false, ...(rowLanes === undefined ? {} : { rowLanes }),
+    requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: options.rowMinMs ?? 0, ...(jobsAtOnce === undefined ? {} : { jobsAtOnce }),
   });
   const addTasks = async (count: number, from = 0): Promise<string[]> => {
     const meta = (await w.h.store.get(taskKey(TASK_ID)))!;
@@ -68,7 +68,7 @@ async function world(options: { rowLanes?: number | undefined; rowMinMs?: number
     return added;
   };
   const set = (id: string, fields: Record<string, number | string>) => w.h.store.update({ key: recoveryRowKey(id), ops: Object.entries(fields).map(([name, value]) => change.set(name, value)) });
-  return { ...w, entries, addTasks, set, now, tracking: make(options.rowLanes), make };
+  return { ...w, entries, addTasks, set, now, tracking: make(options.jobsAtOnce), make };
 }
 
 /** Counts how many reads are in flight at once, and holds each for `holdMs` (the first to start for `firstHoldMs`). */
@@ -78,7 +78,7 @@ function concurrencyProbe(holdMs: number, firstHoldMs = holdMs) {
     seen.started.push(taskId);
     seen.now += 1;
     seen.max = Math.max(seen.max, seen.now);
-    // What was reading when a row after the third began (the three first rows are the lanes' own).
+    // What was reading when a row after the third began (the three first rows are the job slots' own).
     if (seen.started.length > 3) seen.maxAfterThird = Math.max(seen.maxAfterThird, seen.now);
     await sleep(seen.started.length === 1 ? firstHoldMs : holdMs);
     seen.now -= 1;
@@ -87,129 +87,77 @@ function concurrencyProbe(holdMs: number, firstHoldMs = holdMs) {
   return { seen, reconcile };
 }
 
-describe("rows are read in lanes", () => {
-  it("a sweep with three lanes reads three rows at once; a sweep with none reads one at a time, as before", async () => {
+describe("jobs run several at once, each on its own allowance", () => {
+  it("a pass with three job slots runs three jobs at once; one with none runs one at a time, as before", async () => {
+    const three = await world({ jobsAtOnce: 3 });
+    await three.addTasks(5);
+    const probe = concurrencyProbe(30);
+    hooks.current.reconcile = probe.reconcile;
+    await three.tracking.sweep({ budgetMs: 5_000 });
+    expect(probe.seen.max).toBe(3);
     const one = await world();
     await one.addTasks(5);
-    const slow = concurrencyProbe(30);
-    hooks.current.reconcile = slow.reconcile;
+    const single = concurrencyProbe(10);
+    hooks.current.reconcile = single.reconcile;
     await one.tracking.sweep({ budgetMs: 5_000 });
-    expect(slow.seen.max).toBe(1);
-
-    const many = await world({ rowLanes: 3 });
-    await many.addTasks(5);
-    const fast = concurrencyProbe(30);
-    hooks.current.reconcile = fast.reconcile;
-    expect(await many.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 6 });
-    expect(fast.seen.max).toBe(3);
-    expect(new Set(fast.seen.started).size).toBe(6);
+    expect(single.seen.max).toBe(1);
   });
 
-  it("the deployed host reads three rows at once", () => {
-    expect(SWEEP_ROW_LANES).toBe(3);
+  it("the deployed host runs four jobs at once", () => {
+    expect(MERGE_JOBS_AT_ONCE).toBe(4);
   });
 
-  it("reads more rows in the same window: with rows of 50 ms in a 400 ms pass, three lanes read at least twice what one reads (E2E-1215b: 2 to 4 rows a pass)", async () => {
-    const attemptedBy = async (rowLanes: number | undefined): Promise<number> => {
-      const w = await world({ rowLanes, rowMinMs: 60, drift: true });
-      await w.addTasks(14);
-      hooks.current.reconcile = async () => { await sleep(50); return { kind: "OBSERVED" }; };
-      return (await w.tracking.sweep({ budgetMs: 400 })).attempted;
-    };
-    const single = await attemptedBy(undefined);
-    const laned = await attemptedBy(3);
-    expect(single).toBeLessThanOrEqual(5);
-    expect(laned).toBeGreaterThanOrEqual(2 * single);
-    expect(laned).toBeLessThanOrEqual(sweepMaxRows(3));
-  });
-
-  it("reads every due row when the window has room for them: nine rows, three lanes, none deferred", async () => {
-    const w = await world({ rowLanes: 3, rowMinMs: 60, drift: true });
+  it("runs every due job when the window has room for them: nine rows, three slots, none deferred, each with one cost line", async () => {
+    const w = await world({ jobsAtOnce: 3 });
     await w.addTasks(8);
-    hooks.current.reconcile = async () => { await sleep(20); return { kind: "OBSERVED" }; };
-    await w.tracking.sweep({ budgetMs: 600 });
-    expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ lanes: 3, candidates: 9, attempted: 9, deferred: 0 });
+    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toMatchObject({ attempted: 9 });
+    expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ attempted: 9, deferred: 0, slots: 3 });
+    expect(w.entries.filter((entry) => entry["event"] === "merge job cost")).toHaveLength(9);
   });
 
-  it("the first rows of a sweep with lanes are the fresh ones, as many as the lanes plan (a lane never reads a quiet row while a new pull request waits)", async () => {
-    const w = await world({ rowLanes: 3, rowMinMs: 8_500 });
-    const fresh = await w.addTasks(8);
-    const quiet = await w.addTasks(4, 100);
-    // Read before, quiet for passes: not fresh.
-    for (const id of quiet) await w.set(id, { attempts: 0, quiet: 5, lastAttemptAt: w.clock.ms - 600_000, nextAttemptAt: w.clock.ms - 1_000, lastHintAt: w.clock.ms - 900_000 });
-    await w.set(TASK_ID, { attempts: 0, quiet: 5, lastAttemptAt: w.clock.ms - 600_000, nextAttemptAt: w.clock.ms - 1_000, lastHintAt: w.clock.ms - 900_000 });
-    const read: string[] = [];
-    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
-    await w.tracking.sweep({ budgetMs: 20_000 });
-    // 17 s of reads at 8.5 s a row: two rows a lane, six planned rows: all six are new pull requests.
-    expect(read).toHaveLength(6);
-    expect(read.every((id) => fresh.includes(id))).toBe(true);
+  it("woken jobs are taken first (a webhook, a press), in turn with the timed ones, so neither band starves the other", async () => {
+    const w = await world();
+    const ids = await w.addTasks(6);
+    // One pass enrols the rows (they were written before the due index) and runs them; then all are due again in the timed band.
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    w.clock.ms += 30 * 60_000;
+    // Two of them are woken (the last two in key order).
+    await w.tracking.wake(ids[5]!);
+    w.clock.ms += 1;
+    await w.tracking.wake(ids[4]!);
+    const order: string[] = [];
+    hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    // Woken (oldest wake first), timed, woken, timed...
+    expect(order[0]).toBe(ids[5]);
+    expect(order[2]).toBe(ids[4]);
+    expect([ids[5], ids[4]]).not.toContain(order[1]);
+    expect(order).toHaveLength(7);
   });
 
-  it("a row that must read alone has a lane and the window to itself while the other lanes read their rows", async () => {
-    const w = await world({ rowLanes: 3, rowMinMs: 8_500 });
-    const [slowRow] = await w.addTasks(1, 50) as [string];
-    await w.addTasks(5);
-    // Its last pass ran out of time; it is first of the due rows.
-    await w.set(slowRow, { attempts: 1, lastFailure: "timeout", lastAttemptAt: 5, nextAttemptAt: 0, lastHintAt: 100 });
-    const budgets = new Map<string, number>();
-    const probe = concurrencyProbe(20);
-    hooks.current.reconcile = async (taskId, budget) => {
-      let spent = 0;
-      try { for (; spent < SWEEP_MAX_REQUESTS * 4; spent += 1) budget.beforeRequest(); } catch { /* the row's cap */ }
-      budgets.set(taskId, spent);
-      return probe.reconcile(taskId);
-    };
-    await w.tracking.sweep({ budgetMs: 20_000 });
-    expect(probe.seen.max).toBeGreaterThan(1);
-    // Its share is a lane's of the sweep's requests, not a sixth of them.
-    expect(budgets.get(slowRow)).toBe(Math.floor(sweepRequestCap(3) / 3));
-    expect(budgets.get(slowRow)!).toBeGreaterThan(Math.floor(sweepRequestCap(3) / 6));
-  });
-});
-
-describe("what keeps the lanes safe", () => {
-  it("the request cap grows with the lanes, a lane's rows keep their share, and the sweep never spends more than the cap", async () => {
-    expect(sweepRequestCap(1)).toBe(SWEEP_MAX_REQUESTS);
-    expect(sweepRequestCap(3)).toBe(SWEEP_MAX_REQUESTS + 2 * 64);
-    const w = await world({ rowLanes: 3, rowMinMs: 8_500 });
-    await w.addTasks(11);
-    const spent: number[] = [];
-    hooks.current.reconcile = async (_taskId, budget) => {
-      let n = 0;
-      try { for (; n < 1_000; n += 1) budget.beforeRequest(); } catch { /* the row's cap */ }
-      spent.push(n);
-      return { kind: "OBSERVED" };
-    };
-    await w.tracking.sweep({ budgetMs: 20_000 });
-    expect(spent).toHaveLength(6);
-    expect(spent.every((n) => n === Math.floor(sweepRequestCap(3) / 6))).toBe(true);
-    expect(spent.reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(sweepRequestCap(3));
-  });
-
-  it("with a quarter of GitHub's rate limit left, the sweep goes back to one row at a time, in that pass and the ones after it, until the window resets", async () => {
-    const w = await world({ rowLanes: 3 });
+  it("with a quarter of GitHub's rate limit left, the pass goes back to one job at a time, in that pass and the ones after it, until the window resets", async () => {
+    const w = await world({ jobsAtOnce: 3 });
     await w.addTasks(10);
-    // The first row to start is slow; the two beside it are quick and have ended before it does.
+    // The first job to start is slow; the two beside it are quick and have ended before it does.
     const probe = concurrencyProbe(5, 80);
     let told = false;
     hooks.current.reconcile = async (taskId) => {
-      // The row's first GitHub answer says 20 % of the limit is left (above the reserve, which would stop the sweep).
+      // The job's first GitHub answer says 20 % of the limit is left (above the reserve, which would stop the pass).
       if (!told) { told = true; githubRequestContext()?.onRateLimit?.({ remaining: 1_000, limit: 5_000, resetAt: w.clock.ms + 30 * 60_000 }); }
       return probe.reconcile(taskId);
     };
     expect(RATE_THROTTLE_SHARE).toBe(0.25);
     await w.tracking.sweep({ budgetMs: 5_000 });
-    // The rows after the first three are read by the first lane alone: none starts while another is still reading.
+    // The jobs after the first three are run by the first slot alone: none starts while another is still running.
     expect(probe.seen.started.length).toBeGreaterThanOrEqual(3);
     expect(probe.seen.maxAfterThird).toBe(1);
-    // The next pass (the rows are due again: quiet rows wait up to five minutes) starts with one lane.
+    // The next pass (the rows are due again: quiet rows wait up to five minutes) starts with one slot.
     w.clock.ms += 10 * 60_000;
     const again = concurrencyProbe(20);
     hooks.current.reconcile = again.reconcile;
     await w.tracking.sweep({ budgetMs: 5_000 });
     const second = w.entries.filter((entry) => entry["event"] === "sweep.pass").at(-1)!;
-    expect(second["lanes"]).toBe(1);
+    expect(second["slots"]).toBe(1);
     expect(again.seen.max).toBe(1);
     // And after the window resets, three again.
     w.clock.ms += 30 * 60_000;
@@ -219,53 +167,32 @@ describe("what keeps the lanes safe", () => {
     expect(later.seen.max).toBeGreaterThan(1);
   });
 
-  it("no lane starts a row after the first while the pass's store allowance has no room for another whole row", async () => {
-    const w = await world({ rowLanes: 3 });
-    await w.addTasks(8);
-    const probe = concurrencyProbe(20);
-    hooks.current.reconcile = probe.reconcile;
-    expect(await w.tracking.sweep({ budgetMs: 5_000, hasRoom: () => false })).toEqual({ attempted: 1 });
-    expect(probe.seen.max).toBe(1);
-  });
-
-  it("a row after the first starts only while the store allowance has room for it AND every row still reading (room for one row is not room for three at once)", async () => {
-    const w = await world({ rowLanes: 3 });
-    await w.addTasks(8);
-    const probe = concurrencyProbe(20);
-    hooks.current.reconcile = probe.reconcile;
-    const asked: number[] = [];
-    // Room for one whole row at a time, never for two.
-    const hasRoom = (rows = 1): boolean => { asked.push(rows); return rows <= 1; };
-    const { attempted } = await w.tracking.sweep({ budgetMs: 5_000, hasRoom });
-    expect(probe.seen.max).toBe(1);
-    expect(attempted).toBeGreaterThan(1);
-    expect(asked.some((rows) => rows > 1)).toBe(true);
-  });
-
-  it("the rows reading at once never hold more requests than the cap: a lane's row never runs the pass's cap out under another lane's read", async () => {
-    const w = await world({ rowLanes: 3, rowMinMs: 8_500 });
-    const [slowRow] = await w.addTasks(1, 50) as [string];
-    await w.addTasks(4);
-    // A row that must read alone holds a lane's share (128), more than a planned row's (64): six such shares add up to more than the cap.
-    await w.set(slowRow, { attempts: 1, lastFailure: "timeout", lastAttemptAt: 5, nextAttemptAt: 0, lastHintAt: 100 });
+  it("each job has its own GitHub requests: one that spends all of its own stops alone, the jobs beside it keep every request of theirs, and its commit's reserve is never given to its reads", async () => {
+    const w = await world({ jobsAtOnce: 3 });
+    await w.addTasks(5);
+    const spent = new Map<string, number>();
     const errors: string[] = [];
-    const spent: number[] = [];
-    hooks.current.reconcile = async (_taskId, budget) => {
-      let n = 0;
-      try { for (; n < 1_000; n += 1) budget.beforeRequest(); } catch (error) { errors.push((error as Error).name); }
-      spent.push(n);
-      await sleep(30);
+    hooks.current.reconcile = async (taskId, budget) => {
+      let made = 0;
+      try {
+        // The first job asks for far more than any job may make; the others make a few.
+        for (let n = 0; n < (taskId === TASK_ID ? 10 * SWEEP_MAX_REQUESTS : 20); n += 1) { budget.beforeRequest(); made += 1; await sleep(0); }
+      } catch (error) { errors.push(error instanceof Error ? error.name : "unknown"); }
+      spent.set(taskId, made);
       return { kind: "OBSERVED" };
     };
-    await w.tracking.sweep({ budgetMs: 20_000 });
-    expect(spent.length).toBeGreaterThan(1);
-    expect(spent.reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(sweepRequestCap(3));
-    // Every row stopped at its own share, never at the pass's cap (which aborts every lane's read).
-    expect(errors.every((name) => name === "TrackingRequestCapError")).toBe(true);
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(spent.size).toBe(6);
+    // The greedy job stopped below its cap less the commit's reserve; every other job made all of its requests.
+    expect(spent.get(TASK_ID)!).toBeLessThanOrEqual(SWEEP_MAX_REQUESTS - COMMIT_RESERVE_REQUESTS);
+    for (const [taskId, made] of spent) if (taskId !== TASK_ID) expect(made).toBe(20);
+    expect(errors).toHaveLength(1);
+    // And it was cut off before its commit: logged as such, nothing shown.
+    expect(w.entries.find((entry) => entry["event"] === "merge job cost" && entry["taskId"] === TASK_ID)).toMatchObject({ outcome: "cut_before_commit", reason: "request_cap" });
   });
 
-  it("a row whose read throws is a failed pass of that row, the other lanes go on, and no lane is still reading when the sweep returns", async () => {
-    const w = await world({ rowLanes: 3 });
+  it("a job whose read throws is a failed pass of that row, the other jobs go on, and none is still running when the pass returns", async () => {
+    const w = await world({ jobsAtOnce: 3 });
     await w.addTasks(8);
     let reading = 0;
     hooks.current.reconcile = async (taskId) => {
@@ -276,20 +203,10 @@ describe("what keeps the lanes safe", () => {
         return { kind: "OBSERVED" };
       } finally { reading -= 1; }
     };
-    // A row's own failure is a failed pass of that row (never a thrown sweep); the sweep ends with every lane done.
+    // A row's own failure is a failed pass of that row (never a thrown sweep); the sweep ends with every job done.
     await w.tracking.sweep({ budgetMs: 5_000 });
     expect(reading).toBe(0);
     expect(await w.tracking.sweep({ budgetMs: 5_000 }).then(() => reading)).toBe(0);
-  });
-
-  it("one lane reads exactly as before: the fresh rows first are two, the cap is the old one, the log says one lane", async () => {
-    const w = await world();
-    await w.addTasks(5);
-    const read: string[] = [];
-    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
-    await w.tracking.sweep({ budgetMs: 5_000 });
-    expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ lanes: 1 });
-    expect(sweepMaxRows(1)).toBe(10);
   });
 });
 

@@ -2,15 +2,15 @@
 // action gate's own classifier model, runtime and deadline. It only suggests: nothing that changes code starts from it.
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { PROVIDER_BUSY_WORDS, createModelRuntimeWithFallback } from "@agentx/model-runtime";
-import { PROVIDER_REFUSED_DETAIL, REQUEST_ROUTER_SYSTEM_PROMPT, readRequestRoute, requestRouterPrompt, type RequestRouteInvalidReason, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
+import { PROVIDER_REFUSED_DETAIL, REQUEST_ROUTER_SYSTEM_PROMPT, readRequestRoute, requestRouterPrompt, type ModelRefusal, type RequestRouteInvalidReason, type RequestRouteKind, type RequestRouteOutcome } from "@agentx/contracts";
 import { ClassifierError, ClassifierTimeoutError, completeBeforeDeadline, usableClassifierTimeout } from "./action-classifier.js";
 
 /** The router's sorting and how it went. Anything but a usable answer is `unclear`; never the model's reason. */
 export interface RequestRoute {
   kind: RequestRouteKind;
   outcome: RequestRouteOutcome;
-  /** Set when the company's gateway refused because its AI source cannot serve the call and an admin has something to fix (the card says what). Never the gateway's own words. */
-  fix?: "source" | "model" | "role";
+  /** Set when the company's gateway REFUSED the call with a typed reason (its AI source cannot serve it, its allowance or limit is used up, the project's own AI account is paused, no AI is connected, ...): the card says it in the chat's own fixed words. Never the gateway's own words. */
+  refusal?: Exclude<ModelRefusal, "unavailable">;
   /**
    * SLACK-UX-1208: set when the AI provider answered the call with one of its fixed ends: it `refused` the request (the gateway's 502 `provider_error`, header `x-rovara-provider-error: rejected`) or stayed `busy` through every
    * retry. The card says which, in fixed words. Matched whole against the model runtime's own fixed sentences; never the provider's text.

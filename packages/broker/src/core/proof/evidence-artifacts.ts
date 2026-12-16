@@ -13,6 +13,7 @@ import {
   type ArtifactLink, type ArtifactRef, type EvidenceArtifactKind, type EvidencePackV2, type EvidencePackV2Read, type EvidenceRetentionClass, type EvidenceView,
 } from "@agentx/contracts";
 import { EvidenceObjectTooBigError, type EvidenceBlobStore } from "./evidence-blob-store.js";
+import { readUnavailable } from "../read-unavailable.js";
 
 export type EvidenceArtifactStore = Readonly<{ blobs: EvidenceBlobStore }>;
 export type EvidenceOwner = Readonly<{ ownerKey: string; workspaceId: string; taskId: string }>;
@@ -103,7 +104,7 @@ export async function deleteEvidenceArtifacts(store: EvidenceArtifactStore, owne
 
 async function readObject(store: EvidenceArtifactStore, key: string, maxBytes: number): Promise<Uint8Array | undefined> {
   if (!KEY_SHAPE.test(key)) return undefined;
-  try { return await store.blobs.get(key, maxBytes); } catch { return undefined; }
+  try { return await store.blobs.get(key, maxBytes); } catch { readUnavailable("evidence_object"); return undefined; }
 }
 
 // ---- the read

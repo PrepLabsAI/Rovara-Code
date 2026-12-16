@@ -2,6 +2,7 @@ import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
 import { queuedSetupStarterOf } from "../core-host/environment-session-routes.js";
+import { createGetReadyStarts, notStartedTeller } from "../core-host/get-ready-starts.js";
 import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
@@ -129,7 +130,7 @@ import { runWikiAuto, type WikiAutoDeps } from "../core/wiki-build/auto.js";
 import type { PluginKind } from "@agentx/contracts";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { tellSetupBroken } from "../core/setup-agent/broken-notice.js";
-import { webTeller } from "../core/notifier/index.js";
+import { tellAdminNotice, webTeller } from "../core/notifier/index.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
 import { projectPageUrl } from "../core/decisions/open-path.js";
 import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
@@ -260,7 +261,7 @@ import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
 import { hostedNotifier, type OwnerStanding } from "./hosted-notifier.js";
-import { taskPeopleRecipients } from "./task-people-recipients.js";
+import { projectApproverRecipients, taskPeopleRecipients } from "./task-people-recipients.js";
 import { canNotifyThrough } from "../services/notices.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
@@ -892,6 +893,15 @@ export function hostedDisplayNameOf(documentClient: DynamoSender, signInTableNam
   };
 }
 
+/** Whether a person's sign-in is in force now: their sign-in record exists and is not revoked (the same fact the create's own start reads). A read that fails throws. */
+export function hostedSignInActive(documentClient: DynamoSender, signInTableName: string | undefined): (personId: string) => Promise<boolean> {
+  return async (personId) => {
+    if (signInTableName === undefined || signInTableName === "" || /[#\s]/u.test(personId) || personId === "") return false;
+    const response = await documentClient.send(new GetCommand({ TableName: signInTableName, Key: { pk: `DEVELOPER#${personId}`, sk: "META" }, ConsistentRead: true })) as { Item?: Record<string, unknown> };
+    return response?.Item !== undefined && response.Item["revoked"] !== true;
+  };
+}
+
 // ---- the root
 
 function readCoreRootSettings(env: NodeJS.ProcessEnv, log: BrokerCoreRootInputs["log"]): { settingsBlocked: boolean; hookSettings: HostedPolicyHookSettings | undefined; hookProblem: boolean } {
@@ -1409,7 +1419,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             web: {
               peopleOf: taskPeopleRecipients(registry.require("storage")), ...(companyAdminsOf === undefined ? {} : { admins: companyAdminsOf(companyId, registry.require("identity")) }),
               // J8: the project's administrators, read now, are told when a plan of their project waits (they may decide it).
-              approvers: async (project: string): Promise<string[]> => (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)).filter((member) => member.role === "administrator").map((member) => member.developerId),
+              approvers: projectApproverRecipients(async (project) => await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)),
               canNotify: () => canNotifyThrough(inputs.chatThreads === undefined ? registry : hostedChannelView(inputs.chatThreads, registry, companyId)),
               realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""),
               ...(attention === undefined ? {} : { remember: async (session) => { await attention.rememberFor(flow.deps.store)({ orgId: session.orgId, sessionId: session.sessionId, session }); } }),
@@ -1508,6 +1518,21 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L4-P2: where the ceiling covers the company: the night, and the sweep that settles an unattended run's reservation and stops one that outlived its minutes.
           ...(systemRuns === undefined ? {} : { upkeep: systemRuns.service, "automation-stop": createHostedAutomationStop({ flow: flow.deps, companyId, admission: flow.deps.admission, now: () => now().getTime(), log }) }),
           "person-erase-resume": { pass: async ({ budgetMs }) => await resumeErases(companyId, budgetMs) },
+          // Batch C (C5): the projects a create made are started here, a few at a time, as the person who made them (their live membership), through the ordinary Get ready start (core/environment/pending-start.ts).
+          "get-ready-starts": createGetReadyStarts({
+            companyId, flow: flow.deps, audit: flow.deps.audit, now: () => now().getTime(), log: (entry) => log({ component: "get_ready_starts", companyId, ...entry }),
+            wiring: { standing: setupRunStanding, modelAccessConfigured: modelConfigured, displayName: displayNameOf },
+            session: { repositories: sessionRepositories({ companyId, projects: flow.deps.projects, registry }), image: workerImageSource({ env, read: inputs.gatewayParameters }) },
+            principalOf: async (personId) => (await deployedCallerFromMembership(membershipOf, displayNameOf)({ developerId: personId, sessionId: "get-ready-starts", name: "" }))?.principal,
+            signInActive: hostedSignInActive(inputs.documentClient, inputs.signInTableName),
+            // Told once, in the one notifier's admin notice (fixed words), that some projects were not started; the project page says which and why. To the person who made them, or, when that person is no longer a member
+            // or their sign-in was revoked (they cannot be told), to the company's live owners and admins (Batch C integration).
+            tell: notStartedTeller({
+              noticeIdOf: (personId) => developerIdOf({ provider: HOSTED_IDENTITY_PROVIDER, personId }),
+              admins: companyAdminsOf === undefined ? undefined : companyAdminsOf(companyId, registry.require("identity")),
+              tell: async (notice) => await tellAdminNotice({ store: registry.require("storage"), orgId: companyId, now: () => now().getTime(), canNotify: () => true, realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.get_ready_not_started", ...entry }) }, notice),
+            }),
+          }),
           // The admission's own hold sweep (lane L8) is always this one: a deployment's services never replace the sweep of the holds this admission takes.
           "admission-hold-sweep": coreMoneyWiring(registry, companyId, now).holdSweep,
         };

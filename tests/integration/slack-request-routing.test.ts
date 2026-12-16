@@ -186,7 +186,7 @@ describe("the Slack service's routing (Task 21)", () => {
   });
 
   it("logs the provider's fixed end and the admin fix as fixed words on route.classified (BUSY-1209)", async () => {
-    for (const extra of [{ provider: "busy" as const }, { provider: "refused" as const }, { fix: "model" as const }]) {
+    for (const extra of [{ provider: "busy" as const }, { provider: "refused" as const }, { refusal: "byoModel" as const }]) {
       const { logs, log, offer, notify } = setup();
       await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "unavailable", ...extra }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
       expect(logs[0]).toEqual({ event: "route.classified", fields: { eventId: message.eventId, choiceId: routedChoiceId(message.eventId), kind: "unclear", outcome: "unavailable", ...extra, latencyMs: expect.any(Number) as number } });
@@ -200,12 +200,12 @@ describe("the Slack service's routing (Task 21)", () => {
   });
 
   it.each([
-    ["source", "unchecked_source", "I couldn't check this request: your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara."],
-    ["model", "unchecked_model", "I couldn't check this request: your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara."],
-    ["role", "unchecked_role", "I couldn't check this request: AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings."],
-  ] as const)("a check the company's AI could not run (%s) posts the card with the fix named, saves it, and a rebuilt card reads the same", async (fix, suggestion, words) => {
+    ["sourceUnsupported", "unchecked_source", "I couldn't check this request: your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara."],
+    ["byoModel", "unchecked_model", "I couldn't check this request: your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara."],
+    ["byoRefused", "unchecked_role", "I couldn't check this request: AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings."],
+  ] as const)("a check the company's AI could not run (%s) posts the card with the reason named, saves it, and a rebuilt card reads the same", async (refusal, suggestion, words) => {
     const { slack, log, offer, notify, store } = setup();
-    await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "unavailable", fix }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
+    await routeSlackRequest(message, { route: async () => ({ kind: "unclear", outcome: "unavailable", refusal }), offer, notify, answer: async () => undefined, finish: async () => undefined, log });
     const card = slack.lastPostWithAction(WORKFLOW_PATH_ANSWER_ACTION);
     expect(card.text).toContain(words);
     expect(JSON.stringify(card.blocks)).not.toContain("\"style\":\"primary\"");

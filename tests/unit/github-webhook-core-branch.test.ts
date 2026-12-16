@@ -1,6 +1,7 @@
 // Webhook lane W0: the core branch of POST /v1/github/webhooks. The route verifies the HMAC over the raw body first, then maps the delivery (reads only) to a core task and makes that task's tracking row due sooner.
 // Every guard has a test here and a mutant in the lane's MUTANTS.md that this file kills.
 import { createHmac } from "node:crypto";
+import { mergeDueEntryOf, mergeDuePk } from "../../packages/broker/src/core/merge/merge-due.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, prHeadKey, projectRevisionKey } from "@agentx/contracts";
 import { adaptHttpApiEvent } from "../../packages/broker/src/aws/lambda.js";
@@ -343,7 +344,8 @@ describe("replay protection and the delivery rows", () => {
   it("a wake that fails releases the reservation, so GitHub's redelivery is processed, not taken for a duplicate", async () => {
     const w = await world();
     const id = "550e8400-e29b-41d4-a716-0000000000ee";
-    w.db.injectFault({ command: "UpdateCommand", match: (input) => (input.Key as { pk: string }).pk === "WORKFLOW_MERGE_RECOVERY", error: { name: "InternalServerError" } });
+    // C2: the first wake of a row enrols it in its company's due index, in one transaction with the row's update.
+    w.db.injectFault({ command: "TransactWriteCommand", match: (input) => JSON.stringify(input).includes("WORKFLOW_MERGE_RECOVERY"), error: { name: "InternalServerError" } });
     await expect(w.post("issue_comment", comment(), { deliveryId: id })).rejects.toThrow();
     expect(w.db.get(`GITHUB_DELIVERY#${id}`, "META")).toBeUndefined();
     expect(w.db.find((item) => String(item.pk).startsWith("GITHUB_BODY#"))).toEqual([]);
@@ -580,7 +582,10 @@ describe("what each event does to the tracking row", () => {
     expect(row).toMatchObject({ nextAttemptAt: NOW, quiet: 0, lastHintKind: kind, attempts: 0 });
     for (const field of ["feedbackDueAt", "checksDueAt"]) expect(row[field] !== undefined, field).toBe((due as readonly string[]).includes(field));
     // Nothing of the delivery is stored but numbers and one fixed word.
-    expect(Object.keys(row).sort()).toEqual(["attempts", "entityType", "kind", "lastHintAt", "lastHintKind", "nextAttemptAt", "pk", "quiet", "sk", "taskId", ...due].sort());
+    // C2: and the row names its one entry of its company's due index, in the woken band, due now (the company's next job cycle runs it among the first).
+    expect(Object.keys(row).sort()).toEqual(["attempts", "companyId", "dueSk", "entityType", "kind", "lastHintAt", "lastHintKind", "nextAttemptAt", "pk", "quiet", "sk", "taskId", ...due].sort());
+    expect(mergeDueEntryOf(row["dueSk"])).toMatchObject({ band: "W", atMs: NOW });
+    expect(w.db.find((item) => String(item.pk) === mergeDuePk(String(row["companyId"])))).toEqual([expect.objectContaining({ sk: row["dueSk"], band: "W", atMs: NOW })]);
   });
 
   it("makes no GitHub call: the receiver has none to make", async () => {

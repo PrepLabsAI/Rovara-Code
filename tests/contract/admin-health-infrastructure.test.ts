@@ -137,6 +137,8 @@ describe("the health route's grants (A13)", () => {
       // D1-2: the one fixed answer to a press of a retired Slack workflow button leaves a private note for the thread (a REFUSAL row, delivered within the hour), expiring on it.
       "packages/broker/src/aws/slack-retired-buttons.ts",
       "packages/contracts/src/admin-changes.ts", "packages/broker/src/aws/admin-changes.ts",
+      // Batch C (C5): the row that says a created project's Get ready is still to be started; it expires after a day, so nothing waits for ever.
+      "packages/broker/src/core/environment/pending-start.ts",
       // Learning loop contracts (lane L1): a project's learning records expire on it.
       "packages/contracts/src/project-learning.ts",
       // The AI navigation day-budget rows (M1.4 Task 4.2) expire on it: one tiny row per project per UTC day.
@@ -273,6 +275,9 @@ describe("the health route's grants (A13)", () => {
       // CONNECTORS J4 and J5: the Jira bell's delivery claims (SOURCE_DELIVERY#jira, by Atlassian's identifier), the comment reader's once-claims (JIRA_COMMENT#<company>, by the comment's id) and the one-refusal markers
       // (REFUSAL_TOLD#<company>#<source>, by ticket and account), kept 14 and 30 days, then expired. Not durable records: a bell only means "look now", a comment's effect is stored on the task, and a marker only stops a repeat.
       "packages/broker/src/aws/source-wiring.ts", "packages/broker/src/core/sources/jira-comments.ts",
+      // Batch C C1: the merge sweep's stored final proof summary (`proof#<task>#<digest>`, in the "Rovara" Check's partition): a CACHE of a value that is read in full when it is missing, read for at most 15 minutes and
+      // expired after 30 days. Not a durable record (the proof is rebuilt from the task's own records), and no other file shares its key, so the TTL deletes nothing else.
+      "packages/broker/src/core/merge/proof-store.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);
