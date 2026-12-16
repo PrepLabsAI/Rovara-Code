@@ -236,7 +236,13 @@ describe("company/model-bound run price on existing access response", () => {
     expect(w.w.reference(body.apiKey, Math.floor(w.h.clock.now / 1000))).toMatchObject({ runPrice: price });
     expect(read).toHaveBeenCalledWith(v.mdl[0]);
   });
-  it.each(["foreign", "wrong-model", "invalid", "missing"])("does not forward %s price authority", async (bad) => {
+  // The log line carries the typed reason (MONEY-READ: WHY there is no price): the reason, the model asked for and the code of the read; never a key or a price figure.
+  it.each([
+    ["foreign", { priceMiss: "other_company" }],
+    ["wrong-model", { priceMiss: "other_model", gotModel: "forged" }],
+    ["invalid", { priceMiss: "unusable", reason: "bad_price" }],
+    ["missing", { priceMiss: "unusable", reason: "no_price" }],
+  ] as const)("does not forward %s price authority", async (bad, miss) => {
     const w = await world();
     const op = (await w.h.store.get(operationKey(T1_COMPANY, v.ws, v.op)))!;
     await w.h.store.put({ item: { ...op, workflowMode: "WIKI_BUILD" } });
@@ -247,6 +253,6 @@ describe("company/model-bound run price on existing access response", () => {
     expect(response.statusCode).toBe(503);
     expect(w.w.signs()).toBe(0);
     expect(JSON.parse(response.body)).not.toHaveProperty("runPrice");
-    expect(w.logs).toContainEqual({ event: "hosted_run_price_unavailable", operationId: v.op });
+    expect(w.logs).toContainEqual(expect.objectContaining({ event: "hosted_run_price_unavailable", operationId: v.op, ...miss }));
   });
 });

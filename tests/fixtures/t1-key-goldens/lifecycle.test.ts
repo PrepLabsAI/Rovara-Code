@@ -117,6 +117,11 @@ describe("T1 unmodified-base lifecycle goldens", () => {
         const watch = (key: DocumentKey) => key.pk.endsWith("#SETUP_WATCH");
         snapshot.rows = snapshot.rows.filter((row) => !watch(row));
         snapshot.keys = snapshot.keys.filter((key) => !watch(key));
+        // The run-key record (L2, #2232) adds exactly one row when a run is created: ORG#<company>#RUNKEY#<operation>/STATE, a RUN_KEY_RECORD
+        // in the `no_key` state. The base never had it, so it is left out of the byte comparison and asserted separately below (one row, only that shape).
+        const runKey = (key: DocumentKey) => key.pk.includes("#RUNKEY#");
+        snapshot.rows = snapshot.rows.filter((row) => !runKey(row));
+        snapshot.keys = snapshot.keys.filter((key) => !runKey(key));
         // startupReason is asserted on the untouched captures below; exclude only this exact addition from the base comparison.
         snapshot.taskViewJson = snapshot.taskViewJson.replace('"startupReason":"own-machine-starting",', "");
         for (const row of [...snapshot.keys, ...snapshot.rows]) row.pk = strip(row.pk);
@@ -137,6 +142,18 @@ describe("T1 unmodified-base lifecycle goldens", () => {
       for (const snapshot of snapshots) {
         const watches = snapshot.rows.filter((row) => row.pk.endsWith("#SETUP_WATCH")).length;
         expect(watches, `SETUP_WATCH rows at ${snapshot.phase}`).toBe(["start", "prepare-dispatched"].includes(snapshot.phase) ? 1 : 0);
+      }
+      // The run-key record: none until the prepare's result creates the run's operation; then exactly one, the run's own, in the `no_key` state (no key minted yet), and its key listed with it.
+      for (const snapshot of snapshots) {
+        const records = snapshot.rows.filter((row) => row.pk.includes("#RUNKEY#"));
+        expect(records.length, `RUNKEY rows at ${snapshot.phase}`).toBe(["start", "prepare-dispatched"].includes(snapshot.phase) ? 0 : 1);
+        expect(snapshot.keys.filter((key) => key.pk.includes("#RUNKEY#")), `RUNKEY keys at ${snapshot.phase}`).toEqual(records.map(({ pk, sk }) => ({ pk, sk })));
+        for (const record of records) {
+          expect(record, `RUNKEY row at ${snapshot.phase}`).toMatchObject({
+            pk: `ORG#${h.deps.companyId}#RUNKEY#${run.operationId}`, sk: "STATE", entityType: "RUN_KEY_RECORD", companyId: h.deps.companyId,
+            operationId: run.operationId, state: "no_key", createdWithRun: true,
+          });
+        }
       }
       for (const snapshot of snapshots) {
         expect(snapshot.rows.some((row) => row.pk.startsWith("WORKSPACE#") && row.entityType !== "WORKSPACE_COMPANY_POINTER")).toBe(false);
