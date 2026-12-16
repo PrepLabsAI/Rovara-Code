@@ -44,10 +44,13 @@ const SOURCES_MAX_CHARS = 120_000;
 export const TEST_REVIEW_ATTEMPTS_MAX = 3;
 
 /** The failures that are final for the same code: the answer was paid for but did not read (`malformed`), or the code itself cannot be reviewed (nothing to read, too much to read), or a call was sent and not answered in time (`sent_unanswered`: it may be paid for). Every other failure is an outage before any request went out, a missing model or reviewer, a refused model or a limit: not paid for, so asked again. */
-const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_large", SENT_UNANSWERED, STARTUP_UNCLEAR, NOT_ANSWERED]);
+// Built on first use, not at load: test-review.ts reaches this module through an import cycle (tier-review-calls -> step-model -> changed-files), so at this module's load its constants can still be undefined, and a set
+// built then held `undefined` in place of `sent_unanswered` and `not_answered` (a paid answer was then asked again; seen in a shared-module test run).
+let finalFailures: ReadonlySet<string> | undefined;
+const finalFailuresOf = (): ReadonlySet<string> => (finalFailures ??= new Set(["malformed", "empty", "too_large", SENT_UNANSWERED, STARTUP_UNCLEAR, NOT_ANSWERED]));
 
 /** A kept review that is never asked again: a review that ran, a paid failure, or any failure that has been asked `TEST_REVIEW_ATTEMPTS_MAX` times. */
-export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || FINAL_FAILURES.has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
+export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || finalFailuresOf().has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
 
 type KeptRules = NonNullable<ProofContext["testRules"]>;
 /**
