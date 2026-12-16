@@ -12,7 +12,7 @@
 //   - A notice that says the pull request is ready (or what Review is needed) waits until the Check on GitHub was confirmed to show the stored standing (the Check was read back, or seen on the next pass): no timer.
 import { createHash } from "node:crypto";
 import {
-  MERGE_ASK_TABLE, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
+  MERGE_ASK_TABLE, MERGE_PROOF_WORDS, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
   type RovaraCheckProofStanding, type TaskView,
 } from "@agentx/contracts";
 import { readMergeTracking } from "./store.js";
@@ -220,14 +220,15 @@ const CHECKING_VIEW: PersonMergeView = {
 export const COULD_NOT_FINISH_HEADLINE = "Review needed: Rovara couldn't finish checking this pull request. Open the task to see what it has so far.";
 
 /**
- * E2E-C W9: every head judged and the task's proof waiting on a test review (the standing "checking": its Check is in progress, never final): the table's own "checking" ask, which offers no Merge (the merge core refuses a press
- * while a review is pending, so the card never draws one). Undefined otherwise (a head not judged yet reads `CHECKING_VIEW`).
+ * E2E-C W9: every head judged and the task's proof waiting on a test review (the standing "checking": its Check is in progress, never final): the table's own "checking" words. The quiet Merge stays drawn, as on every
+ * "Checking" card (owner, Batch C: `keepMerge`), never the one-press Ready merge. The merge core refuses a press while a review is pending (owner 2026-12-13: the proof is not final, on every route), so the button says why
+ * (`whyNot`: the core's own refusal words) rather than refusing in silence; it is pressable again once the review lands or is ended (`TEST_REVIEW_GIVE_UP_MS`). Undefined otherwise (a head not judged yet reads `CHECKING_VIEW`).
  */
 function reviewPendingView(stored: TaskStandings): PersonMergeView | undefined {
   if (!stored.standings.every((entry) => entry.standing.judged)) return undefined;
   const task = taskStandingOf(stored);
   if (task?.proof.state !== "checking") return undefined;
-  return { ask: mergeAskOfStanding(task.proof, { ready: false }), final: false, kind: "checking" };
+  return { ask: { ...mergeAskOfStanding(task.proof, { ready: false }), keepMerge: true, whyNot: MERGE_PROOF_WORDS.reviewPending }, final: false, kind: "checking" };
 }
 
 /**

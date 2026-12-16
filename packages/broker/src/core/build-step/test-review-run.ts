@@ -515,7 +515,7 @@ async function letGoOfUnowedKeys(store: TaskFlowDeps["store"], key: DocumentKey,
 /** The test text the rules read: from the files given; W9: when the sweep ends the reviews with no diff to read, the text the row kept for this same code (never an empty text that would change a rule's reading). */
 const sourcesFor = (input: TestReviewRunInput, kept: KeptRow | undefined): ChangedTestSource[] => {
   const given = testSourcesOf(input.files);
-  return input.giveUp === true && given.length === 0 ? kept?.rules.testSources ?? [] : given;
+  return input.giveUp === true && given.length === 0 ? [...(kept?.rules.testSources ?? [])] : given;
 };
 
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<TestReviewRunOutcome> {

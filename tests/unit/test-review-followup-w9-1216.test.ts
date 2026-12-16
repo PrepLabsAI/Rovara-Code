@@ -14,6 +14,7 @@ import { publishedDiffKey, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_QUIET_MS, TEST_RE
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { ROVARA_CHECK_STALE_MS } from "../../packages/contracts/src/index.js";
 import { ORG } from "../support/service-host.js";
 
@@ -56,6 +57,8 @@ function world(options: { host?: boolean } = {}) {
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const reads: string[] = [];
+  const bodies: string[] = [];
+  const logs: Array<Record<string, unknown>> = [];
   let clock = Date.parse(now);
   const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
   const registry = createAdapterRegistry();
@@ -63,18 +66,19 @@ function world(options: { host?: boolean } = {}) {
     kind: "fake",
     getChangeRequest: async () => { reads.push("pull"); return { state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: pullRequest.url } }; },
     changedFiles: async () => { reads.push("files"); return { files: patched.map((file) => ({ ...file, additions: 1, deletions: 0 })) }; },
+    updateChangeRequest: async (_ref: unknown, update: { body: string }) => { bodies.push(update.body); },
   } as never);
   const definition = { repositories: [{ name: "fx-node", url: "https://github.com/acme/fx-node", host: { kind: "fake" } }] };
   const deps: Record<string, unknown> = {
-    store, companyId: ORG, now: () => new Date(clock), log: () => undefined,
+    store, companyId: ORG, now: () => new Date(clock), log: (entry: Record<string, unknown>) => { logs.push(entry); },
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
     codeHosts: registry, projects: { revision: async () => (options.host === true ? { definition } : undefined) },
     designReview: { proofContext: async () => proof },
     tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply(prompt); },
     tierReviewMeter: async () => true,
   };
-  const task = { taskId, workspaceId: "ws-1", project: "fx-node", startingRevision: 1, workflow: workflowOf() };
-  return { deps: deps as never, task: task as never, store, prompts, reads, advance: (ms: number) => { clock += ms; } };
+  const task = { taskId, workspaceId: "ws-1", project: "fx-node", startingRevision: 1, title: "Add a status route", workflow: workflowOf() };
+  return { deps: deps as never, task: task as never, store, prompts, reads, bodies, logs, advance: (ms: number) => { clock += ms; } };
 }
 
 /**
@@ -145,5 +149,49 @@ describe("W9: a follow-up head's test review always finishes", () => {
     const kept = await readKeptTestRules(w.deps, workspace, FOLLOW_UP.digest);
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.ruleVerdict?.reason)).toEqual(IDS.map(() => "review_not_checked"));
     expect(await testReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("settled");
+  });
+
+  // Kills: an end that keeps the final "couldn't check" but leaves the pull request's description saying the test is still being reviewed; and an end that runs (and rewrites) on every sweep.
+  it("the end rewrites the pull request's description once, with the final words", async () => {
+    const w = world({ host: true });
+    const workspace = await followUpCutOff(w);
+    await w.store.put({ item: { ...pullRequestRecordKey(workspace, "fx-node", 49), entityType: "PULL_REQUEST", workspaceId: "ws-1", repository: "fx-node", repositoryUrl: "https://github.com/acme/fx-node", number: 49, url: pullRequest.url, state: "open", headBranch: "rovara/x", baseBranch: "main", expectedHeadCommit: HEAD, title: "x", body: "", createdByOperationId: "op", updatedAt: now } });
+    // Its looks used up: the next sweep ends the review (the host's files are read for it, as for any follow-up head with no kept diff).
+    await w.store.update({ key: verifiedFilesKey(workspace, FOLLOW_UP.digest), ops: [change.set("testReviewSweeps", TEST_REVIEW_SWEEPS_MAX)] });
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    await verifyPublishedChanges(w.deps, w.task);
+    expect(w.prompts).toHaveLength(0);
+    expect(w.logs.filter((entry) => entry["event"] === "test_review.gave_up")).toEqual([expect.objectContaining({ outcome: "reviewed" })]);
+    expect(w.bodies).toHaveLength(1);
+    expect(w.bodies[0]).toContain("could not be reviewed");
+    expect(w.bodies[0]).not.toContain("being reviewed");
+    expect((await w.store.get(verifiedFilesKey(workspace, FOLLOW_UP.digest)))?.["testReviewGaveUp"]).toBe(true);
+    await verifyPublishedChanges(w.deps, w.task);
+    expect(w.bodies).toHaveLength(1);
+    expect(w.logs.filter((entry) => entry["event"] === "test_review.gave_up")).toHaveLength(1);
+  });
+});
+
+// Freeze rule: TEST_REVIEW_GIVE_UP_MS is a time bound, so it is tested as one, not at a single cell. Over a grid of ages of the verified code (the host never readable, so no look is ever spent and only the time can end it):
+// a sweep ends the owed reviews exactly when the age is at least the bound, the end is always final "couldn't check" (never proven, never a call), and the bound is below the Check's own limit, so the card never
+// reaches "couldn't finish" while a requirement still reads "being reviewed".
+describe("W9: the review's time bound, over every age", () => {
+  const STEP = 15 * 60_000;
+  const ages = [...Array.from({ length: Math.ceil(ROVARA_CHECK_STALE_MS / STEP) + 2 }, (_, index) => index * STEP), TEST_REVIEW_GIVE_UP_MS - 1, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_GIVE_UP_MS + 1].filter((age) => age > TEST_REVIEW_QUIET_MS);
+  it("ends the reviews exactly from the bound on, below the Check's own limit", async () => {
+    expect(TEST_REVIEW_GIVE_UP_MS).toBeGreaterThan(TEST_REVIEW_QUIET_MS);
+    expect(TEST_REVIEW_GIVE_UP_MS).toBeLessThan(ROVARA_CHECK_STALE_MS);
+    for (const age of ages) {
+      const w = world();
+      const workspace = await followUpCutOff(w);
+      w.advance(age);
+      await verifyPublishedChanges(w.deps, w.task);
+      const ended = age >= TEST_REVIEW_GIVE_UP_MS;
+      expect(await testReviewsState(w.deps, workspace, FOLLOW_UP.digest), String(age)).toBe(ended ? "settled" : "unsettled");
+      expect(w.prompts).toHaveLength(0);
+      const reasons = rowsOf({ ...proof, testRules: await readKeptTestRules(w.deps, workspace, FOLLOW_UP.digest) }).map((row) => [row.ruleVerdict?.result, row.ruleVerdict?.reason]);
+      expect(reasons, String(age)).toEqual(IDS.map(() => ["could_not_check", ended ? "review_not_checked" : "review_not_asked"]));
+      expect((await w.store.get(verifiedFilesKey(workspace, FOLLOW_UP.digest)))?.["testReviewSweeps"]).toBeUndefined();
+    }
   });
 });
