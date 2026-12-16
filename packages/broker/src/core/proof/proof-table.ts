@@ -511,23 +511,37 @@ export function doubtAnsweredBy(reviews: Readonly<Record<string, TestReviewOutco
   return outcome?.ran === true && testReviewPasses(outcome.verdict) && outcome.verdict.doubt?.pass === true;
 }
 
-/** The doubts as the table reads them: the scoped list, and a whole-check doubt for every doubted id that is not in it (an older caller). */
-const doubtsOfInput = (input: Pick<ProofTableInput, "doubts" | "doubtedCheckIds">): UntrustedDoubt[] => {
-  const scoped = [...(input.doubts ?? [])];
+/** The doubts as the table reads them: the scoped list (each read against the plan, `doubtInPlan`), and a whole-check doubt for every doubted id that is not in it (an older caller). */
+const doubtsOfInput = (input: Pick<ProofTableInput, "doubts" | "doubtedCheckIds" | "plan">): UntrustedDoubt[] => {
+  const scoped = (input.doubts ?? []).map((doubt) => doubtInPlan(input.plan, doubt));
   const known = new Set(scoped.map((doubt) => doubt.checkId));
   return [...scoped, ...(input.doubtedCheckIds ?? []).filter((checkId) => !known.has(checkId)).map((checkId) => ({ checkId, text: "" }))];
 };
 
 /**
+ * A scoped doubt read against the plan (P3 review): only the claims it names that the check carries (`checks.proves`), or that are above or below one it carries, scope it. A doubt left naming none of them (a claim id the plan does not
+ * have, or one the check does not carry: the plan check named the wrong claim) is a doubt of the WHOLE check, the safe default, never a doubt of nothing.
+ */
+export function doubtInPlan(plan: Pick<PlanDocument, "claims" | "checks">, doubt: UntrustedDoubt): UntrustedDoubt {
+  if (doubt.claimIds === undefined) return doubt;
+  const carried = plan.checks?.proves?.[doubt.checkId] ?? [];
+  const related = (named: string, claimId: string): boolean => (claimPathOf(plan.claims, claimId) ?? []).some((entry) => entry.id === named) || (claimPathOf(plan.claims, named) ?? []).some((entry) => entry.id === claimId);
+  const kept = doubt.claimIds.filter((named) => carried.some((claimId) => related(named, claimId)));
+  const { claimIds: _named, ...whole } = doubt;
+  void _named;
+  return kept.length === 0 ? whole : { ...doubt, claimIds: kept };
+}
+
+/**
  * The plan-check doubt the reviewer of `checkId` for `claimId` is shown (P3, owner D1): the text of the first scoped (`cannot_prove`) doubt of that check that reaches the claim. Undefined when none does, or the only doubt is a whole-check
  * one (the reviewer cannot answer those; a person's trust does).
  */
-export function doubtTextFor(plan: Pick<PlanDocument, "claims">, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string | undefined {
+export function doubtTextFor(plan: Pick<PlanDocument, "claims" | "checks">, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string | undefined {
   const path = claimPathOf(plan.claims, claimId);
   if (path === undefined) return undefined;
   const claim = path[path.length - 1]!;
   const row = { claimId, ancestors: path.slice(0, -1).map((entry) => entry.id), covered: new Set(flatClaims(claim.children ?? []).map((child) => child.id)) };
-  return doubts.find((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row))?.text;
+  return doubts.map((doubt) => doubtInPlan(plan, doubt)).find((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row))?.text;
 }
 
 /** The claims from the top of the plan down to `claimId` (the claim last); undefined when the plan has no such claim. */

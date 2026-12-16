@@ -254,12 +254,32 @@ describe("typed doubts (C4, D1)", () => {
     expect(resultOf(rows({ claims, doubted: doubt({}), doubtAnswers: { "1": true, "1.1": true, "1.2": true } }), "1.1")).not.toBe("proven");
   });
   it("doubtTextFor shows the reviewer only a scoped doubt that reaches the claim", () => {
-    const plan = { claims } as Pick<PlanDocument, "claims">;
+    const plan = { claims, checks: { proposed: [SUITE, READER], proves: { "proposed-1": ["1"], "proposed-2": ["1"] } } } as unknown as Pick<PlanDocument, "claims" | "checks">;
     const doubts: UntrustedDoubt[] = [{ checkId: "proposed-1", text: "never sets two items", claimIds: ["1.1"] }, { checkId: "proposed-2", text: "whole" }];
     expect(doubtTextFor(plan, doubts, "proposed-1", "1.1")).toBe("never sets two items");
     expect(doubtTextFor(plan, doubts, "proposed-1", "1")).toBe("never sets two items");
     expect(doubtTextFor(plan, doubts, "proposed-1", "1.2")).toBeUndefined();
     expect(doubtTextFor(plan, doubts, "proposed-2", "1")).toBeUndefined();
+    // Kills (review): a scoped doubt naming a claim the plan does not have, or one the check does not carry, shown as answerable (it is a whole-check doubt: a person's trust lifts it).
+    expect(doubtTextFor(plan, [{ checkId: "proposed-1", text: "t", claimIds: ["7"] }], "proposed-1", "1")).toBeUndefined();
+  });
+  // Kills (review): a cannot_prove doubt whose claim ids name nothing the check carries read as a doubt of nothing (every row of the check kept its proof); the safe default is the whole check.
+  it("a scoped doubt naming no claim the check carries holds every row of the check", () => {
+    for (const named of [["7"], ["9.9"]]) {
+      const built = rows({ claims, doubted: doubt({ type: "cannot_prove", claimIds: named }), doubtAnswers: { "1": true, "1.1": true, "1.2": true } });
+      for (const id of ["1", "1.1", "1.2"]) expect(resultOf(built, id), `${named.join()} ${id}`).not.toBe("proven");
+    }
+    const other: PlanClaim[] = [...claims, { id: "2", text: "GET /orders/999 returns 404 with error not_found." }];
+    const notCarried = rows({ claims: other, testProves: ["1", "1.1", "1.2"], doubted: doubt({ type: "cannot_prove", claimIds: ["2"] }), doubtAnswers: { "1": true, "1.1": true, "1.2": true } });
+    for (const id of ["1", "1.1", "1.2"]) expect(resultOf(notCarried, id), id).not.toBe("proven");
+  });
+  // Kills (review): two scoped points about one check joined with only the first point's words, so the reviewer of the second point's claim answered a doubt it was never shown.
+  it("doubtedChecksOf: two scoped points keep both points' words, or the join is whole", () => {
+    const joined = doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"], text: "Never sets two items." }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"], text: "Never checks the price." })])[0];
+    expect(joined).toMatchObject({ claimIds: ["1.1", "1.2"], text: "Never sets two items. Never checks the price." });
+    const long = doubtedChecksOf(wf(), [point({ doubt: "cannot_prove", claimIds: ["1.1"], text: "a".repeat(300) }), point({ id: "p2", doubt: "cannot_prove", claimIds: ["1.2"], text: "b".repeat(300) })])[0];
+    expect(long?.claimIds).toBeUndefined();
+    expect(long?.type).toBeUndefined();
   });
 });
 
@@ -344,6 +364,8 @@ const randomDoubts = (random: ReturnType<typeof generator>, ids: readonly string
 describe("properties: no doubt type, tag or review path makes a requirement Proven without measurement and an independent pass", () => {
   const ROUNDS = 400;
   it(`A: with every test review failing (whatever kinds and doubt answers they carry) and no reader, no row is Proven (${ROUNDS} plans)`, () => {
+    let proven = 0;
+    const measuredOk = (seed: number) => seed % 4 === 0;
     for (let seed = 1; seed <= ROUNDS; seed += 1) {
       const random = generator(seed);
       const base = randomTree(random);
@@ -355,7 +377,10 @@ describe("properties: no doubt type, tag or review path makes a requirement Prov
         expect: random.pick(["pass", "fail"] as const), measured: random.pick(["failed_on_old", "passed_on_old"] as const), testProves: ids, readerProves: [],
       });
       for (const row of built) expect(row.result, `seed ${seed} row ${row.claimId}`).not.toBe("proven");
+      // Not empty (review): the same plan with every test review passing, no doubt and every kind confirmed does prove rows.
+      if (measuredOk(seed)) proven += rows({ claims: withKinds(base, kinds), testKinds: kinds, testProves: ids, readerProves: [] }).filter((row) => row.result === "proven").length;
     }
+    expect(proven).toBeGreaterThan(0);
   }, 120_000);
 
   it(`B: a kind the reviewer disputes never reads looser than the untagged (words) reading (${ROUNDS} plans)`, () => {
@@ -396,6 +421,7 @@ describe("properties: no doubt type, tag or review path makes a requirement Prov
   }, 120_000);
 
   it(`D: a row tagged file-text is never Proven by reading without a passing text review (${ROUNDS} plans)`, () => {
+    let proven = 0;
     for (let seed = 1; seed <= ROUNDS; seed += 1) {
       const random = generator(30_000 + seed);
       const base = randomTree(random);
@@ -403,6 +429,9 @@ describe("properties: no doubt type, tag or review path makes a requirement Prov
       const kinds = Object.fromEntries(ids.map((id) => [id, "file-text" as const]));
       const built = rows({ claims: withKinds(base, kinds), testProves: [], readerProves: ids, kindReviews: Object.fromEntries(ids.map((id) => [id, random.chance(0.5) ? kindReview(random.pick(REQUIREMENT_KINDS), false) : undefined])) });
       for (const row of built) expect(row.result, `seed ${seed} row ${row.claimId}`).not.toBe("proven");
+      // Not empty (review): the same plan with a passing text review of every row does prove rows by reading.
+      if (seed % 4 === 0) proven += rows({ claims: withKinds(base, kinds), testProves: [], readerProves: ids, kindReviews: Object.fromEntries(ids.map((id) => [id, kindReview("file-text", true)])) }).filter((row) => row.result === "proven").length;
     }
+    expect(proven).toBeGreaterThan(0);
   }, 120_000);
 });

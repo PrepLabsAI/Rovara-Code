@@ -69,7 +69,7 @@ export function doubtedChecksOf(workflow: WorkflowSnapshot, points: readonly Poi
     if (check === undefined || brokenIds.has(check.id)) continue;
     const scope = doubtScopeOf(point);
     const before = found.get(check.id);
-    if (before !== undefined) { found.set(check.id, joinedDoubt(before, scope)); continue; }
+    if (before !== undefined) { found.set(check.id, joinedDoubt(before, scope, oneLineCut(point.text, 500))); continue; }
     const text = oneLineCut(point.text, 500);
     if (text === "") continue;
     found.set(check.id, { checkId: check.id, label: oneLineCut(check.label, 80) || check.id, text, ...(point.claimId === undefined ? {} : { claimId: point.claimId }), ...scope });
@@ -85,12 +85,18 @@ function doubtScopeOf(point: Point): Pick<WorkflowDoubtedCheck, "type" | "claimI
   return named.length === 0 ? {} : { type: "cannot_prove", claimIds: named };
 }
 
-/** Two doubts of one check joined: both scoped to claims, the union of the claims; any whole-check doubt makes the join whole (the type and claims are dropped, read as every claim). The first point's words are kept. */
-function joinedDoubt(before: WorkflowDoubtedCheck, next: Pick<WorkflowDoubtedCheck, "type" | "claimIds">): WorkflowDoubtedCheck {
+/**
+ * Two doubts of one check joined: both scoped to claims, the union of the claims and both points' words (the reviewer of a claim is shown the doubt's text and must answer it, so the words of every point that scoped a claim are
+ * kept); any whole-check doubt makes the join whole (the type and claims are dropped, read as every claim). When both points' words do not fit the record's 500 characters the join is whole too: a claim is never lifted by a review
+ * that was not shown the point about it.
+ */
+function joinedDoubt(before: WorkflowDoubtedCheck, next: Pick<WorkflowDoubtedCheck, "type" | "claimIds">, nextText: string): WorkflowDoubtedCheck {
   const { type: _type, claimIds: _claims, ...rest } = before;
   void _type; void _claims;
   if (before.type !== "cannot_prove" || next.type !== "cannot_prove") return rest;
-  return { ...rest, type: "cannot_prove", claimIds: [...new Set([...(before.claimIds ?? []), ...(next.claimIds ?? [])])].slice(0, 32) };
+  const text = nextText === "" || before.text.includes(nextText) ? before.text : `${before.text} ${nextText}`;
+  if (nextText === "" || text.length > 500) return rest;
+  return { ...rest, text, type: "cannot_prove", claimIds: [...new Set([...(before.claimIds ?? []), ...(next.claimIds ?? [])])].slice(0, 32) };
 }
 
 /** The workflow with the doubted checks recorded in its check policy (the field is left out when there are none). A task with no check policy has no checks to doubt. */
