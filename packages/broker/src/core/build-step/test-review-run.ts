@@ -31,7 +31,7 @@ import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnsw
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
 import { NOT_ANSWERED, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
-import { reviewContextOf, type HeadFileReader, type ReviewContext } from "./test-review-context.js";
+import { reviewContextOf, type HeadFileReader, type ReviewContext } from "./test-review-context.js"; import { proofWithVisionReads } from "./vision-review.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -203,7 +203,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // EMULATOR 1213: the test services of the run that checked this code (the review is told which ones Rovara provides; the pull request names them).
     const served = await withKeptTestServices({ store: deps.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`).
-    return withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
+    const ruled = withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
+    // BV9: the picture check's kept reads for this code ride on the same context, so every read of the proof sees them (they can only flag or lower a row).
+    return await proofWithVisionReads(deps, task, workflow, ruled);
   } catch {
     return proof;
   }

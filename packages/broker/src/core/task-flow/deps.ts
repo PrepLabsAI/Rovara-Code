@@ -497,6 +497,8 @@ export interface TaskFlowDeps {
     pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
     /** The pictures of exactly this code's pack as the proof record carries them (one per page the browser run showed, addressed `evidence:<sha256>`), or none. A fault is no answer. Read only. */
     picturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofPictureInput[]>;
+    /** BV9: the bytes of one picture (a JPEG) of exactly this code's pack, by its SHA-256, for the picture check; undefined when the pack does not name it or it cannot be read. A fault is no answer. Read only. */
+    pictureBytesOf?(task: TaskRecord, candidateDigest: string, sha256: string): Promise<Uint8Array | undefined>;
     /** The fixed reason the pack of exactly this code says its browser proof took no picture (`app_not_started`, `no_page_to_open`, ...), or undefined when it took some or says nothing. A fault is no answer. Read only. */
     notRunOf?(task: TaskRecord, candidateDigest: string): Promise<BrowserEvidenceNotRunReason | undefined>;
     /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept (an older keeper, another code). A fault is no answer. Read only. */
