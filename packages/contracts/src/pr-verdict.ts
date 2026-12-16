@@ -375,6 +375,8 @@ export const NOT_PROVEN_WHY_WORDS = {
   runs_code_text: "this check runs code, so it can't show the text is there",
   other_file: "this check doesn't read the changed file",
   no_failing_run: "it passed, but nothing shows it would fail without the change",
+  /** BV9: a row the measurements proved that the picture check says looks wrong (`visionLoweredResult`). Never set from a check; only the picture check lowers a row to it. */
+  picture_check_disagrees: "the picture check disagrees",
 } as const;
 export type NotProvenWhy = keyof typeof NOT_PROVEN_WHY_WORDS;
 /** The order a row with several unproven checks names one reason in: the first that applies to any of them. */

@@ -1,0 +1,103 @@
+// BV9: the hosted transport of the picture check (core-host/hosted-tier-review.ts with purpose `vision_review`): the pictures go to the customer's model gateway as inline JPEG blocks before the prompt, under the slot
+// `tier_vision` of the task's own reviewer grant, priced on the pictures' token bound; pictures never ride on any other review, and a picture check never goes without them. Stubs as in hosted-tier-review-call.test.ts.
+import { describe, expect, it, vi } from "vitest";
+import { applyUpdateOps, evaluateCondition, VISION_MAX_OUTPUT_TOKENS, type Condition, type StoredDocument, type UpdateOp } from "@agentx/contracts";
+import { tierReviewTask, type TierReviewImage } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
+import { runPriceFor } from "../support/hosted-run-price.js";
+import { signingWorld } from "../support/model-gateway.js";
+
+vi.mock("../../packages/broker/src/core/task-flow/stage-machine.js", async (original) => ({ ...(await original<object>()), readWorkspace: async () => ({ id: "11111111-1111-4111-8111-111111111111", projectName: "demo" }) }));
+vi.mock("../../packages/broker/src/core/task-flow/reads.js", async (original) => ({ ...(await original<object>()), workspaceOperations: async () => [{ kind: "task", id: "22222222-2222-4222-8222-222222222222", fence: 3, companyId: "org_corehost00000000000a" }] }));
+vi.mock("../../packages/broker/src/core/model-gateway/describer.js", async (original) => ({ ...(await original<object>()), taskPayerOf: async () => ({ payer: { kind: "project", project: "demo" }, person: undefined, origin: "app", repairDraft: false }) }));
+
+const COMPANY = "org_corehost00000000000a";
+const MODEL = "claude-sonnet-4-6";
+const signer = signingWorld().signer;
+const price = { ...runPriceFor(MODEL), companyId: COMPANY };
+const TASK = { pk: "TASK#t1", sk: "TASK", taskId: "t1", companyId: COMPANY, project: "demo", workspaceId: "w1", workflow: { stage: "WAIT_FOR_MERGE" } };
+const PROMPT = "review this ".repeat(50);
+
+/** A store with the rows a restart would keep: the task, and whatever the adapter puts. */
+function rowsStore() {
+  const rows = new Map<string, Record<string, unknown>>();
+  return { rows, store: {
+    get: async () => TASK,
+    put: async ({ item }: { item: { pk: string; sk: string } }) => { rows.set(`${item.pk}|${item.sk}`, item); },
+    query: async ({ pk }: { pk: string }) => ({ items: [...rows.values()].filter((row) => row["pk"] === pk) }),
+    delete: async ({ key }: { key: { pk: string; sk: string } }) => { rows.delete(`${key.pk}|${key.sk}`); },
+    // The port's `update` (L2's run key record flips through it): the same rules as the port's in-memory store: the condition is read against the row as it is (an absent row is `undefined`), the steps apply to it
+    // (an absent row is created from its key and the steps), and `return: "new"` answers with the result.
+    update: async ({ key, ops, condition, return: wanted }: { key: { pk: string; sk: string }; ops: readonly UpdateOp[]; condition?: Condition; return?: "old" | "new" }) => {
+      const at = `${key.pk}|${key.sk}`;
+      const before = rows.get(at) as StoredDocument | undefined;
+      if (condition !== undefined && !evaluateCondition(before, condition)) return { applied: false, reason: "condition_failed" };
+      const after = applyUpdateOps(before, key, ops);
+      rows.set(at, after);
+      return wanted === "new" ? { applied: true, item: after } : wanted === "old" && before !== undefined ? { applied: true, item: before } : { applied: true };
+    },
+  } };
+}
+
+function world(input: { store?: ReturnType<typeof rowsStore>["store"]; taskLimitMicros?: number; taskLimitSupported?: () => Promise<boolean>; room?: number; reply?: () => Promise<Response> | Response; booking?: (report: unknown) => Promise<boolean>; timeoutMs?: number } = {}) {
+  const posts: Array<{ headers: Headers; body: string }> = [];
+  const booked: unknown[] = [];
+  const fetchStub = (async (url: string | URL, init?: RequestInit) => {
+    const where = new URL(String(url));
+    if (where.pathname.endsWith("/rate-quote")) return Response.json({ runPrice: { ...price, expiresAt: Date.now() + 300_000 } });
+    posts.push({ headers: new Headers(init?.headers), body: init?.body as string });
+    if (input.reply === undefined) return Response.json({ content: [{ type: "text", text: "{\"findings\":[]}" }], usage: { input_tokens: 10, output_tokens: 5 } });
+    const reply = input.reply;
+    return new Promise<Response>((resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))); Promise.resolve(reply()).then(resolve, reject); });
+  }) as unknown as typeof fetch;
+  const flow = { store: input.store ?? (input.taskLimitMicros === undefined ? rowsStore().store : { ...rowsStore().store, get: async () => ({ ...TASK, taskLimitMicros: input.taskLimitMicros }) }), companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
+  const built = hostedTierReview({
+    env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: () => new Date(),
+    taskRoomUsd: async () => input.room ?? 5, booking: { bookUsageReport: input.booking ?? (async (report) => { booked.push(report); return true; }) }, fetch: fetchStub, ...(input.taskLimitSupported === undefined ? {} : { taskLimitSupported: input.taskLimitSupported }), ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+  })!;
+  const run = (prompt = PROMPT) => tierReviewTask.run({ taskId: "t1" }, () => built.call({ model: undefined, prompt, purpose: "code_review", signal: new AbortController().signal }));
+  return { built, run, posts, booked };
+}
+const IMAGE: TierReviewImage = { mediaType: "image/jpeg", data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64"), width: 1280, height: 720 };
+const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { reviewer?: { kind: string; slot: string; ceilingUsd: number } };
+const callAs = (w: ReturnType<typeof world>, input: { purpose: "vision_review" | "code_review"; images?: TierReviewImage[] }) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call({ model: undefined, prompt: PROMPT, signal: new AbortController().signal, ...input }));
+
+describe("the hosted picture check call", () => {
+  it("sends the pictures as inline image blocks before the prompt, with the picture check's output bound, under the tier_vision slot", async () => {
+    const w = world();
+    await callAs(w, { purpose: "vision_review", images: [IMAGE, IMAGE] });
+    const body = JSON.parse(w.posts[0]!.body) as { max_tokens: number; messages: Array<{ content: Array<{ type: string; source?: unknown; text?: string }> }> };
+    expect(body.max_tokens).toBe(VISION_MAX_OUTPUT_TOKENS);
+    expect(body.messages[0]!.content.map((block) => block.type)).toEqual(["image", "image", "text"]);
+    expect(body.messages[0]!.content[0]!.source).toEqual({ type: "base64", media_type: "image/jpeg", data: IMAGE.data });
+    expect(body.messages[0]!.content[2]!.text).toBe(PROMPT);
+    expect(claimsOf(w.posts[0]!.headers.get("x-api-key")!).reviewer).toMatchObject({ kind: "tier_review", slot: "tier_vision" });
+  });
+
+  it("prices the pictures into the call's ceiling (more pictures, a higher worst case)", async () => {
+    const one = world(); await callAs(one, { purpose: "vision_review", images: [IMAGE] });
+    const four = world(); await callAs(four, { purpose: "vision_review", images: [IMAGE, IMAGE, IMAGE, IMAGE] });
+    const ceiling = (w: ReturnType<typeof world>) => claimsOf(w.posts[0]!.headers.get("x-api-key")!).reviewer!.ceilingUsd;
+    expect(ceiling(four)).toBeGreaterThan(ceiling(one));
+  });
+
+  it("the meter prices the pictures' tokens too: a room that fits the prompt alone does not fit the pictures", async () => {
+    const w = world({ room: 1 });
+    expect(await w.built.meter({ taskId: "t1", purpose: "vision_review", model: undefined, promptChars: PROMPT.length, prompt: PROMPT })).toBe(true);
+    expect(await w.built.meter({ taskId: "t1", purpose: "vision_review", model: undefined, promptChars: PROMPT.length, prompt: PROMPT, imageTokens: 2_000_000 })).not.toBe(true);
+  });
+
+  it("never sends pictures on another review, and never sends a picture check without pictures", async () => {
+    const w = world();
+    await expect(callAs(w, { purpose: "code_review", images: [IMAGE] })).rejects.toThrow();
+    await expect(callAs(w, { purpose: "vision_review" })).rejects.toThrow();
+    await expect(callAs(w, { purpose: "vision_review", images: [] })).rejects.toThrow();
+    expect(w.posts).toHaveLength(0);
+  });
+
+  it("every other review still sends the prompt alone, as before", async () => {
+    const w = world();
+    await callAs(w, { purpose: "code_review" });
+    expect((JSON.parse(w.posts[0]!.body) as { messages: Array<{ content: unknown }> }).messages[0]!.content).toBe(PROMPT);
+  });
+});
