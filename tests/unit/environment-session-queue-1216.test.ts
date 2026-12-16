@@ -273,7 +273,7 @@ describe("a queued Get ready run refused when its turn comes (combined AB-2: L3'
     const paused = { on: false };
     const refusal = { allowed: false as const, code: "install_paused", message: INSTALL_PAUSED_WORDS, stop: { limit: "install_paused" } };
     const admission = { enforcesCost: false, admit: async () => (paused.on ? refusal : { allowed: true as const }), stage: async () => (paused.on ? { decision: refusal, items: [] } : { decision: { allowed: true as const }, items: [] }), settle: async () => undefined, release: async () => undefined };
-    const { h } = await world(undefined, undefined, admission as never);
+    const { h } = await world(undefined, undefined, admission);
     const running = await task(h, "a running task");
     const queued = await press(h);
     expect(queued.status).toBe(202);
