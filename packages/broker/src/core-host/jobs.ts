@@ -7,6 +7,11 @@
 // deployed run is usually a cold or different function instance) so a time budget never defers the same tail companies every time.
 import { CORE_JOB_EVENT_SOURCE, EVENT_STREAM_RELAY_LIMIT, UPKEEP_NIGHT_JOB } from "@agentx/contracts";
 import { sweepStaleWaits } from "../core/stale-wait/sweep.js";
+import { ROW_MIN_MS } from "../services/merge-tracking.js";
+import { TEST_REVIEW_START_MIN_MS } from "../core/build-step/test-review-run.js";
+import { REVIEW_START_MIN_MS } from "../core/build-step/tier-checks.js";
+import { TASK_END_RECONCILE_MIN_MS } from "../aws/task-end-reconcile.js";
+import { DECISIONS_RECONCILE_MIN_MS } from "./decisions-reconcile.js";
 import type { CoreRuntime, CoreServiceName } from "./core-runtime.js";
 
 export type JobTrigger = { kind: "schedule"; rate: string } | { kind: "stream"; on: "outbox-insert" };
@@ -64,6 +69,18 @@ export const CORE_JOBS: readonly CoreJob[] = [
   { name: "stale-waits", trigger: { kind: "schedule", rate: "rate(15 minutes)" }, run: async (runtime, budgetMs) => ({ ...(await sweepStaleWaits({ flow: runtime.flow.deps, budgetMs })) }) },
 ];
 
+/**
+ * C2: a scheduled job's least useful time for one company (`runPerCompany` never gives a company less): the merge pass needs a whole job and the time to start a test review; the tier pass the time to start a review;
+ * the notices pass the floors of the reconciles that run after its notices. Others have none.
+ */
+export function companyShareMinMs(job: Pick<CoreJob, "name">): number {
+  // Read when asked, never at load (the modules these come from may load after this one).
+  if (job.name === "merge-tracking") return Math.max(ROW_MIN_MS, TEST_REVIEW_START_MIN_MS);
+  if (job.name === "tier-checks") return REVIEW_START_MIN_MS;
+  if (job.name === "notify-deliver") return Math.max(TASK_END_RECONCILE_MIN_MS, DECISIONS_RECONCILE_MIN_MS);
+  return 0;
+}
+
 /** The `source` of the event a core job schedule sends to the broker: `{ source: "agentx.core-job", job: <name> }`. */
 export const CORE_SCHEDULE_SOURCE: typeof CORE_JOB_EVENT_SOURCE = CORE_JOB_EVENT_SOURCE;
 
@@ -108,7 +125,7 @@ export interface CompanyRunReport {
  * `rotation` (the caller passes `rotationAt`'s turn number, never a counter it keeps), and a company not reached before the budget runs out is `deferred`, not failed. Each company's work is told the
  * time that is LEFT of the budget, not the whole of it: its fair share of what is left (that time split over the companies not yet run; what a company leaves unused goes to the ones after it).
  */
-export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number }): Promise<CompanyRunReport[]> {
+export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number; minShareMs?: number }): Promise<CompanyRunReport[]> {
   const count = companies.length;
   if (count === 0) return [];
   const fixed = [...companies].sort();
@@ -116,11 +133,14 @@ export async function runPerCompany(companies: readonly string[], work: (company
   const ordered = [...fixed.slice(start), ...fixed.slice(0, start)];
   const deadline = options.nowMs() + options.budgetMs;
   const reports: CompanyRunReport[] = [];
+  const floor = Math.max(0, options.minShareMs ?? 0);
   for (const [index, companyId] of ordered.entries()) {
-    if (options.nowMs() >= deadline) { reports.push({ companyId, outcome: "deferred" }); continue; }
-    // Batch C lane C2: each company's fair share of what is left: the time left split evenly over the companies not yet run. A company with a backlog can no longer take the whole budget from the ones after it;
-    // the time a company does not use goes on to the next ones (the share is taken from what is left when its turn comes), and the start rotates every run.
-    const share = Math.floor((deadline - options.nowMs()) / (count - index));
+    const left = deadline - options.nowMs();
+    // Batch C lane C2: each company's fair share of what is left: the time left split evenly over the companies not yet run, but never less than the job's least useful time (`minShareMs`): a share below it
+    // only cuts the job off every run. When less than that is left, the companies after are deferred to a later run, where the rotating start puts them first; the first company of a run always runs. The time a
+    // company does not use goes on to the next ones (each share is taken from what is left when its turn comes).
+    if (left <= 0 || (index > 0 && left < floor)) { reports.push({ companyId, outcome: "deferred" }); continue; }
+    const share = Math.min(left, Math.max(floor, Math.floor(left / (count - index))));
     try {
       reports.push({ companyId, outcome: "ran", report: await work(companyId, share) });
     } catch (error) {

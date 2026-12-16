@@ -135,6 +135,8 @@ export const SETTLE_RESERVE_SHARE = 0.15;
  * no longer cuts it (`MergeJobControl.openCommit`): a commit is never left half done by a cap. A job that has not this much left when it reaches its commit writes nothing and is read again after one poll.
  */
 export const COMMIT_RESERVE_REQUESTS = 8;
+/** How long after its enrolment finished a company reads the old index again (a page a pass) for rows written with no entry, by an older release during a rolling deploy. */
+export const ENROL_RESCAN_MS = 60 * 60_000;
 /** The most due entries a pass reads of each band (one page of its company's due index). */
 export const DUE_PAGE_MAX = 100;
 export const COMMIT_RESERVE_MS = 3_000;
@@ -305,7 +307,7 @@ export function createReadBudget(now: () => number, limits: { requests: number; 
  * One job's GitHub requests and time: at most `requests`, of which `reserve` are kept for its commit (the Check's source, its write and read back) and given only once the commit is opened (`openCommit`), and at most `ms`.
  * A request past what the job may use cuts the job (`cut()`: it then never opens its commit) and ends its signal, as the old sweep's budget did. `used()`: what it made (the cost line's `githubRequests`).
  */
-export function createJobBudget(now: () => number, limits: { requests: number; ms: number; reserve: number }): { budget: ReadBudget; stop: () => void; used: () => number; cut: () => boolean; openCommit: () => boolean } {
+export function createJobBudget(now: () => number, limits: { requests: number; ms: number; reserve: number }): { budget: ReadBudget; stop: () => void; used: () => number; cut: () => boolean; openCommit: () => boolean; closeCommit: () => void } {
   const controller = new AbortController();
   const startedAt = now();
   let made = 0;
@@ -317,7 +319,8 @@ export function createJobBudget(now: () => number, limits: { requests: number; m
     stop: () => clearTimeout(timer),
     used: () => made,
     cut: () => cut,
-    openCommit: () => { if (cut || controller.signal.aborted) return false; open = true; return true; },
+    openCommit: () => { if (cut || controller.signal.aborted || made + limits.reserve > limits.requests) return false; open = true; return true; },
+    closeCommit: () => { open = false; },
     budget: {
       signal: controller.signal,
       beforeRequest: () => {
@@ -443,13 +446,15 @@ export interface MergeJobControl {
    * so a commit is never left half done. False: the job writes nothing a person sees and is read again.
    */
   openCommit(): boolean;
+  /** Ends the commit of one pull request: the job's next pull request computes under its cap again, and opens a commit of its own only if it is clean (`openCommit`). */
+  closeCommit(): void;
   cost(): MergeJobCost;
 }
 /** Runs one job inside its own allowance. */
 export type MergeJobScope = <T>(work: (job: MergeJobControl) => Promise<T>) => Promise<T>;
 /** A job with no store limit (the laptop, a test): it counts nothing and may always commit. */
 const UNCOUNTED_JOBS: MergeJobScope = async (work) => await work({
-  phase: () => undefined, openCommit: () => true,
+  phase: () => undefined, openCommit: () => true, closeCommit: () => undefined,
   cost: () => ({ capHit: false, faulted: false, operations: 0, items: 0, bytes: 0, phases: Object.fromEntries(MERGE_JOB_PHASES.map((name) => [name, { operations: 0, items: 0, bytes: 0 }])) as MergeJobCost["phases"] }),
 });
 
@@ -576,7 +581,21 @@ async function coreTaskOf(flow: TaskFlowDeps, companyId: OrgId, taskId: string, 
  *   - a standing record the store refused (a write error, or another writer's newer version) stops the Check's write in the same job (`commitOrderedHome`), so GitHub never shows what the record does not hold;
  *   - the notice is told only by a job that finished with nothing refused.
  */
-interface RunningJob { control: MergeJobControl; commitRoom: () => boolean; began: boolean; refused: boolean; standingRefused: boolean; /** A step of the commit failed (a store call of the head's records, the Check's write): no notice, and the row is read again. */ commitFailed: boolean }
+interface RunningJob {
+  control: MergeJobControl;
+  /** Whether a commit may begin now: the job's time and GitHub requests have the commit's reserve (and that reserve is then given to it). */
+  commitRoom: () => boolean;
+  /** Ends one pull request's commit (the request reserve is kept back again). */
+  endCommit: () => void;
+  /** A pull request's commit is open now. */
+  committing: boolean;
+  /** At least one pull request's commit was begun in this job. */
+  committedAny: boolean;
+  refused: boolean;
+  standingRefused: boolean;
+  /** A step of the commit failed (a store call of the head's records, the Check's write): no notice, and the row is read again. */
+  commitFailed: boolean;
+}
 const runningJobs = new AsyncLocalStorage<RunningJob>();
 
 function commitGate(target: TaskFlowDeps["store"]): TaskFlowDeps["store"] {
@@ -587,9 +606,11 @@ function commitGate(target: TaskFlowDeps["store"]): TaskFlowDeps["store"] {
       return async (...args: unknown[]) => {
         const job = runningJobs.getStore();
         if (job === undefined) return await Reflect.apply(value, on, args) as unknown;
-        if (!job.began) {
+        if (!job.committing) {
+          // A pull request's commit begins: only when nothing of the job was cut or failed, and its reserve is left. Once refused, no later pull request of the job commits either.
           if (job.refused || !job.commitRoom() || !job.control.openCommit()) { job.refused = true; throw new PassBudgetExhausted(); }
-          job.began = true;
+          job.committing = true;
+          job.committedAny = true;
         }
         try {
           const written = await Reflect.apply(value, on, args) as { applied?: boolean } | undefined;
@@ -603,6 +624,14 @@ function commitGate(target: TaskFlowDeps["store"]): TaskFlowDeps["store"] {
       };
     },
   });
+}
+
+/** Ends the running job's open commit, if any. */
+function endRunningCommit(): void {
+  const job = runningJobs.getStore();
+  if (job === undefined || !job.committing) return;
+  job.committing = false;
+  job.endCommit();
 }
 
 /** The code host of a repository, with the Check's write held back in a job whose standing record was refused (the order: standing, then Check). */
@@ -643,7 +672,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
 
   // D1-2 (ruling g): a task with no core mark is the retired old workflow's: it reads as absent here, so the sweep, the observation and the hooks never touch its row.
   // `loadTask` is the row's one read of the record (`row-task-read.ts`: read once per row, passed down; a write by the row drops it). A decision that must be fresh asks `loadTaskFresh`.
-  const loadTask = (taskId: string) => coreTaskOf(flow, companyId, taskId, readTask);
+  /**
+   * The merge core reads the task at the start of each pull request of a pass, and before the steps after them (the replies, the merge observation): that read ends the commit of the pull request before it (C2: a
+   * commit is opened and closed per pull request, so the next one computes under the job's cap and commits only if it is clean).
+   */
+  const loadTask = (taskId: string) => { endRunningCommit(); return coreTaskOf(flow, companyId, taskId, readTask); };
   /** The task read from the store, never the row's earlier read: at the pick (the row's own read), and before "ready" is said or a READY merge standing is stored. */
   const loadTaskFresh = (taskId: string) => coreTaskOf(flow, companyId, taskId, readTaskFresh);
 
@@ -790,6 +823,13 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     }
   };
   const deleteEntry = async (sk: string): Promise<void> => { await bookStore.delete({ key: { pk: mergeDuePk(companyId), sk } }).catch(() => undefined); };
+  /**
+   * A row whose task is not this company's core task (gone, or another company's): its entry in this company's index goes, and the row stops naming it, in one transaction (only while it still names it), so the row is never
+   * left naming an entry that is not there. Nothing else of the row is written.
+   */
+  const releaseEntry = async (taskId: string, sk: string): Promise<void> => {
+    await writeRow(taskId, [{ kind: "update", key: recoveryRowKey(taskId), ops: [change.remove("dueSk")], condition: when.and(when.present(), when.eq("dueSk", sk)) }, { kind: "delete", key: { pk: mergeDuePk(companyId), sk } }]);
+  };
 
   /** What a finished row writes back: the wait for the next job and the row's read state. Every outcome moves `lastAttemptAt`; a failed job advances `attempts`. */
   const settleFields = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number, named?: number): Record<string, number | string> => {
@@ -807,11 +847,15 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const attempts = row.attempts + 1;
     return { nextAttemptAt: Math.max(result.retryAt, at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at };
   };
-  /** Where a settled row is due next: in the woken band at the time its read named for the answer to change by itself, else in the timed band at its next poll. */
+  /**
+   * Where a settled row is due next. A row whose read named a time for its answer to change by itself (the end of "is there CI here") is in the woken band, at that time or its next poll, whichever comes first: a
+   * no-CI pull request is read again in the first pass after each such wait, ahead of the timed rows, and a sooner poll (feedback that did not finish) is not skipped. Any other row is in the timed band at its next poll.
+   * A webhook wakes it sooner either way.
+   */
   const nextDueOf = (fields: Record<string, number | string>): { band: MergeDueBand; atMs: number } => {
     const next = Number(fields["nextAttemptAt"]);
     const recheck = typeof fields["recheckAt"] === "number" ? fields["recheckAt"] : undefined;
-    return recheck !== undefined && next >= recheck ? { band: "W", atMs: next } : { band: "T", atMs: next };
+    return recheck !== undefined ? { band: "W", atMs: Math.min(next, recheck) } : { band: "T", atMs: next };
   };
 
   /**
@@ -834,7 +878,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const settle = async (row: DueRow, claimSk: string, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number): Promise<void> => {
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more jobs. The row and its entry go; the task's history stays on the task.
-      if (await writeRow(row.taskId, mergeDueEndItems(companyId, row.taskId, claimSk)) !== true) await deleteEntry(claimSk);
+      // A refused condition is a row already gone: only its entry is left to go. A write that threw changed nothing: the row keeps its claim and its entry, and the job ends it next time.
+      if (await writeRow(row.taskId, mergeDueEndItems(companyId, row.taskId, claimSk)) === false) await deleteEntry(claimSk);
       return;
     }
     const at = now();
@@ -1060,8 +1105,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const ENROL_KEY = { pk: companyScoped(companyId, "MERGE_DUE_ENROL"), sk: "STATE" };
   const enrolLegacyRows = async (): Promise<void> => {
     const state = await bookStore.get(ENROL_KEY);
-    if (state?.["done"] === true) return;
-    const cursor = typeof state?.["cursor"] === "string" ? state["cursor"] : undefined;
+    // Done: read again from the start once `ENROL_RESCAN_MS` has passed, a page a pass, for a row an older release wrote with no entry during a rolling deploy (a webhook or a wake enrols one sooner).
+    const rescan = state?.["done"] === true && now() - numberOf(state, "at") >= ENROL_RESCAN_MS;
+    if (state?.["done"] === true && !rescan) return;
+    const cursor = !rescan && typeof state?.["cursor"] === "string" ? state["cursor"] : undefined;
     const page = await bookStore.query({ pk: "WORKFLOW_MERGE_RECOVERY", sk: { op: "beginsWith", prefix: "TASK#" }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
     const rows = page.items.flatMap((item) => { const row = dueRowOf(item); return row === undefined || row.dueSk !== undefined ? [] : [{ row, item }]; });
     const marks = rows.length === 0 ? [] : await bookStore.getMany(rows.map(({ row }) => coreTaskMarkKey(row.taskId)));
@@ -1122,16 +1169,17 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       // The task is read BEFORE anything is written to its row: a task that is not this company's core task (or is gone) is never touched; only this company's own stray entry goes.
       control.phase("read");
       const task = await loadTaskFresh(row.taskId);
-      if (task === undefined) { await deleteEntry(entry.sk); return "skipped"; }
+      if (task === undefined) { await releaseEntry(row.taskId, entry.sk); return "skipped"; }
       control.phase("claim");
       const claimSk = await claim(entry, row, now());
       if (claimSk === undefined) return "skipped";
       control.phase("read");
       const versionBefore = await trackingVersions(row.taskId);
       const outcome = await attemptRow(row, requests.budget, SWEEP_MAX_REQUESTS - COMMIT_RESERVE_REQUESTS, jobsEnd, row.verifyOwed);
+      endRunningCommit();
       const cut = job.refused || control.cost().capHit || control.cost().faulted || requests.cut() || (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance");
       control.phase("settle");
-      if (cut && !job.began) {
+      if (cut && !job.committedAny) {
         // Cut off before its commit: nothing a person sees was written. The claim stays (one more attempt, due after its wait, in the timed band), so the row is read again.
         costLine(control, "cut_before_commit", { reason: cutReason(job) });
         return "ran";
@@ -1142,23 +1190,26 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         return "ran";
       }
       const changed = await trackingVersions(row.taskId) !== versionBefore;
-      await settle(row, claimSk, outcome.result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, outcome.recheckAt);
+      // Cut after some of its pull requests committed (each whole: standing, then Check): those stand, the rest wrote nothing; the row is read again in one poll for the rest.
+      const result: MergeRecoveryResult = cut ? { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: "pass_allowance" } : outcome.result;
+      await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt);
       control.phase("notify");
-      if (!cut && !job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);
-      costLine(control, job.standingRefused ? "standing_refused" : job.began ? "committed" : "no_commit", { changed });
+      if (!job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);
+      costLine(control, job.standingRefused ? "standing_refused" : cut ? "partly_committed" : job.committedAny ? "committed" : "no_commit", { changed, ...(cut ? { reason: cutReason(job) } : {}) });
       if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") return "halt";
       return await pauseForRateReserve() ? "halt" : "ran";
     };
     try {
       const { value, cost: reads } = await inRowRead(() => jobScope(async (control) => {
-        const job: RunningJob = { control, began: false, refused: false, standingRefused: false, commitFailed: false, commitRoom: () => jobsEnd - now() >= commitMs && requests.openCommit() };
+        const job: RunningJob = { control, committing: false, committedAny: false, refused: false, standingRefused: false, commitFailed: false, commitRoom: () => jobsEnd - now() >= commitMs && requests.openCommit(),
+          endCommit: () => { control.closeCommit(); requests.closeCommit(); } };
         return await runningJobs.run(job, async () => {
           try {
             return await work(job);
           } catch (error) {
             // A step that threw (its cap, a failed store call): nothing a person sees was written past what its commit, if begun, wrote in order; the claim, if made, brings the row back.
             log({ component: "merge_tracking", event: "sweep.row_failed", taskId: entry.taskId, error: error instanceof Error ? error.name : "unknown" });
-            costLine(control, job.began ? "commit_failed" : "cut_before_commit", { reason: cutReason(job) });
+            costLine(control, job.committedAny ? "commit_failed" : "cut_before_commit", { reason: cutReason(job) });
             return "ran" as const;
           }
         });

@@ -1,6 +1,7 @@
 // W1: the merge-tracking sweep's budgets, fairness, settle and rate-limit rules. The three reads of a row (verify, feedback, reconcile) are replaced by hooks so a test can make any of them stall, fail or answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeDue } from "../support/merge-due.js";
+import { mergeDuePk } from "../../packages/broker/src/core/merge/merge-due.js";
 import { HostRateLimitError, change, companyScoped, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
@@ -8,7 +9,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -430,7 +431,7 @@ describe("150 open pull requests, two rows read a pass", () => {
     for (const id of old) await makeDue(w.h.store, ORG, id, Number((await w.h.store.get(recoveryRowKey(id)))!["nextAttemptAt"]), "T");
     const [fresh] = await w.addTasks(1, 500) as [string];
     await makeDue(w.h.store, ORG, fresh, w.clock.ms, "W");
-    await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+    await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true, at: w.clock.ms } });
     const read: string[] = [];
     hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
     expect(await tracking.sweep({ budgetMs: 20_000 })).toMatchObject({ attempted: 2 });
@@ -611,5 +612,89 @@ describe("old rows, finished rows and rows nothing woke (beta 2026-12-14)", () =
     w.clock.ms += 10_000;
     await w.tracking.sweep({ budgetMs: 5_000 });
     expect(calls).toBe(4);
+  });
+});
+
+describe("C2: rows the due index keeps consistent", () => {
+  const entries = async (w: Awaited<ReturnType<typeof world>>) => (await w.h.store.query({ pk: mergeDuePk(ORG) })).items.map((item) => String(item["sk"]));
+
+  it("rows of closed tasks are ended by their job (the row and its entry, in one write) in the same pass as the open rows due beside them", async () => {
+    const w = await world();
+    const closed = await w.addTasks(3, 40);
+    const open = await w.addTasks(2, 60);
+    hooks.current.reconcile = (async (taskId: string) => (closed.includes(taskId) ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" })) as never;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    for (const id of closed) expect(await w.h.store.get(recoveryRowKey(id))).toBeUndefined();
+    for (const id of [TASK_ID, ...open]) expect(Number((await w.h.store.get(recoveryRowKey(id)))!["lastAttemptAt"])).toBe(w.clock.ms);
+    // Every entry left is named by a row, and every row names one.
+    const left = await entries(w);
+    expect(left.sort()).toEqual((await Promise.all([TASK_ID, ...open].map(async (id) => (await w.h.store.get(recoveryRowKey(id)))!["dueSk"] as string))).sort());
+  });
+
+  it("a closed task's end that the store refuses (a throw) leaves the row, its claim and its entry together, and the next job ends them", async () => {
+    const w = await world();
+    hooks.current.reconcile = (async () => ({ kind: "TERMINAL", release: "confirmed" })) as never;
+    const transact = w.h.store.transact.bind(w.h.store);
+    let refuse = true;
+    vi.spyOn(w.h.store, "transact").mockImplementation(async (items) => { if (refuse && items.some((item) => item.kind === "delete" && item.key.pk === "WORKFLOW_MERGE_RECOVERY")) throw new Error("refused"); return transact(items); });
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    const row = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
+    expect(await entries(w)).toEqual([row["dueSk"]]);
+    refuse = false;
+    w.clock.ms = Number(row["nextAttemptAt"]);
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toBeUndefined();
+    expect(await entries(w)).toEqual([]);
+  });
+
+  it("a row whose task is not this company's core task loses its entry and stops naming it, together, and nothing else of it is written", async () => {
+    const w = await world();
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    const before = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
+    await w.h.store.delete({ key: coreTaskMarkKey(TASK_ID) });
+    w.clock.ms = Number(before["nextAttemptAt"]);
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    const after = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
+    expect(after["dueSk"]).toBeUndefined();
+    expect({ ...after, dueSk: before["dueSk"] }).toEqual(before);
+    expect(await entries(w)).toEqual([]);
+  });
+
+  it("a row an older release wrote with no entry after the company's enrolment finished is enrolled within ENROL_RESCAN_MS and a pass", async () => {
+    const w = await world();
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.h.store.get({ pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE" }))?.["done"]).toBe(true);
+    // An older release's publish step: the row alone.
+    const [late] = await w.addTasks(1, 80) as [string];
+    w.clock.ms += 10 * 60_000;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.h.store.get(recoveryRowKey(late)))!["dueSk"]).toBeUndefined();
+    w.clock.ms += ENROL_RESCAN_MS;
+    await w.tracking.sweep({ budgetMs: 5_000 });
+    expect((await w.h.store.get(recoveryRowKey(late)))!["dueSk"]).toBeDefined();
+    expect(Number((await w.h.store.get(recoveryRowKey(late)))!["lastAttemptAt"] ?? 0)).toBeGreaterThan(0);
+  });
+
+  it("a no-CI pull request is read again no later than the first pass after each named wait ends, ahead of 150 rows due in the timed band", async () => {
+    const w = await world({ rowMinMs: 6_000 });
+    const crowd = await w.addTasks(150, 100);
+    for (const id of crowd) await makeDue(w.h.store, ORG, id, w.clock.ms - 300_000, "T");
+    await makeDue(w.h.store, ORG, TASK_ID, w.clock.ms, "W");
+    await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true, at: w.clock.ms } });
+    const reads: Array<[string, number]> = [];
+    // The pull request's read names when its "is there CI here" answer changes by itself: five minutes on, each time.
+    hooks.current.reconcile = async (taskId) => { reads.push([taskId, w.clock.ms]); return taskId === TASK_ID ? { kind: "OBSERVED", nextAt: w.clock.ms + 5 * 60_000 } : { kind: "OBSERVED" }; };
+    const start = w.clock.ms;
+    for (let pass = 0; pass < 16; pass += 1) {
+      w.clock.ms = start + pass * 60_000;
+      await w.tracking.sweep({ budgetMs: 20_000 });
+    }
+    const own = reads.filter(([taskId]) => taskId === TASK_ID).map(([, at]) => at - start);
+    // Read at once, then never later than the first pass at or after the end of the wait its last read named (it may be read sooner, at its own poll): never behind the 150 timed rows.
+    expect(own[0]).toBe(0);
+    expect(own.length).toBeGreaterThanOrEqual(4);
+    for (let index = 1; index < own.length; index += 1) expect(own[index]! - own[index - 1]!).toBeLessThanOrEqual(5 * 60_000);
+    // The 150 timed rows are each read at most once in those 16 passes (a pass runs one or two jobs): the pull request's reads are not theirs.
+    expect(reads.filter(([taskId]) => taskId !== TASK_ID).length).toBeLessThanOrEqual(2 * 16);
   });
 });

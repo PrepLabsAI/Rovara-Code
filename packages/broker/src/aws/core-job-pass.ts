@@ -117,6 +117,11 @@ export function mergeJobBounds(store: DocumentStore, limits: Readonly<MergeJobLi
         job.phase = "commit";
         return true;
       },
+      closeCommit() {
+        if (!job.committing) return;
+        job.committing = false;
+        job.phase = "reconcile";
+      },
       cost: () => ({ capHit: job.capHit, faulted: job.faulted, operations: job.operations, items: job.items, bytes: job.bytes, phases: structuredClone(job.phases) }),
     };
     return await jobs.run(job, () => work(control));

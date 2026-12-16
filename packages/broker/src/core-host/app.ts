@@ -13,7 +13,7 @@ import { createCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from "./
 import { listCoreInUse } from "./core-task-mark.js";
 import { CoreWiringIncompleteError, coreWiringGaps } from "./core-wiring-guard.js";
 import { CORE_AREAS, type CoreSwitch } from "./flags.js";
-import { CORE_JOBS, isCoreJobEvent, rotationAt, runPerCompany, type CompanyRunReport, type CoreJob } from "./jobs.js";
+import { CORE_JOBS, companyShareMinMs, isCoreJobEvent, rotationAt, runPerCompany, type CompanyRunReport, type CoreJob } from "./jobs.js";
 import { buildCoreRegistry, type CoreAdapterContext, type CoreAdapterModule } from "./registry.js";
 
 export interface CoreHostAppOptions {
@@ -149,7 +149,7 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
         const asked = nowMs();
         const runtime = await runtimeFor(companyId);
         return await job.run(runtime, Math.max(0, leftMs - (nowMs() - asked)));
-      }, { rotation: rotationAt(job.trigger, nowMs()), budgetMs, nowMs });
+      }, { rotation: rotationAt(job.trigger, nowMs()), budgetMs, nowMs, minShareMs: companyShareMinMs(job) });
       return { job: job.name, companies };
     },
     async relayOutbox(companies) {

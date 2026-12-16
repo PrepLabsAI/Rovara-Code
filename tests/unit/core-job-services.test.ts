@@ -411,7 +411,7 @@ it("C2: 150 open pull requests with task records of beta's size (about 40 KB): t
   }
   // The real task's row was never read: woken (the publish step enrols a new pull request in the woken band).
   await makeDue(w.h.store, ORG, TASK_ID, 0, "W");
-  await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+  await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true, at: w.clock.ms } });
   const recordReads: string[] = [];
   const get = w.h.store.get.bind(w.h.store);
   vi.spyOn(w.h.store, "get").mockImplementation(async (key) => { if (key.pk.startsWith("DEVTASK#") && key.sk === "META") recordReads.push(key.pk); return await get(key); });
@@ -451,7 +451,7 @@ it("C2 (the shared scan's review): another company's 900 due rows are never read
     await makeDue(w.h.store, other, id);
   }
   await makeDue(w.h.store, ORG, TASK_ID);
-  await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+  await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true, at: w.clock.ms } });
   const read: string[] = [];
   const query = w.h.store.query.bind(w.h.store);
   vi.spyOn(w.h.store, "query").mockImplementation(async (q) => { const page = await query(q); for (const item of page.items) read.push(`${q.pk}|${typeof item["taskId"] === "string" ? item["taskId"] : ""}`); return page; });
