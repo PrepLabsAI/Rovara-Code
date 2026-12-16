@@ -11,7 +11,17 @@ vi.mock("../../packages/broker/src/core/build-step/requirement-proof.js", async 
   proofSummaryOfTask: async () => proof.value,
   proofCountAwaitsFileList: async () => proof.awaitsFileList,
 }));
-const { createProofStandingSource } = await import("../../packages/broker/src/services/rovara-check.js");
+const { createStandingFactsSource } = await import("../../packages/broker/src/services/rovara-check.js");
+const { computeMergeStanding } = await import("../../packages/broker/src/core/merge/merge-standing.js");
+/**
+ * Batch A L1: the facts source (the card's own readers) and the one computation now make the standing the Check shows; this is the proof part of it, as the old proof-standing source answered (a read that fails, or a
+ * proof not read yet, is no standing: read here as `ROVARA_PROOF_UNREAD`, which the pass never writes as a result).
+ */
+const createProofStandingSource = (flow: Parameters<typeof createStandingFactsSource>[0]) => async (input: { task: Parameters<ReturnType<typeof createStandingFactsSource>>[0]; repositoryId?: string; number?: number; headSha?: string }) => {
+  const facts = await createStandingFactsSource(flow)(input.task).catch(() => undefined);
+  const standing = facts === undefined ? undefined : computeMergeStanding({ ...facts, taskWaits: true, judged: true, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed" });
+  return standing?.proof ?? ROVARA_PROOF_UNREAD;
+};
 
 const proven = (): ProofSummary => ({
   ...EMPTY_PROOF, level: "proven", checks: [],

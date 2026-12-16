@@ -107,7 +107,7 @@ async function trackedOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task
 
 /** The merge tracking of one task, read AT MOST ONCE however many of its facts ask (the failing checks, whether the pull requests are ready, what a grown change owes): the first ask reads it, the others share that read. A read that failed is shared too (every fact then fails as it did when each read it itself). */
 export type TrackedReader = () => ReturnType<typeof trackedOf>;
-const trackedOnce = (store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): TrackedReader => {
+export const trackedOnce = (store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): TrackedReader => {
   let kept: ReturnType<typeof trackedOf> | undefined;
   return () => (kept ??= trackedOf(store, orgId, task));
 };
@@ -158,10 +158,10 @@ export async function noCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, 
  * Whether Merge treats the task as having no CI for its proof (owner 2026-12-12: a check of Rovara's own that gave no verdict, tied to no requirement, asks the person's tick): ANY pull request that waits sits in a repository with no CI at all
  * (`noCiSettled`). Wider than `noCi` on purpose: a task across a repository with CI and one without has only Rovara's checks for the second, so the tick is asked. The task page and every merge door read this one fact.
  */
-export async function mergeNoCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): Promise<{ noCi?: true }> {
+export async function mergeNoCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ noCi?: true }> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
-  return (await trackedOf(store, orgId, task)).some((item) => item.state !== "merged" && noCiSettled(item)) ? { noCi: true } : {};
+  return (await tracked()).some((item) => item.state !== "merged" && noCiSettled(item)) ? { noCi: true } : {};
 }
 
 /**

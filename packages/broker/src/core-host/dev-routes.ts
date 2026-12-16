@@ -97,6 +97,7 @@ import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js"
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
 import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
+import { mergeAskOfStoredStanding, notReadyAsk, readTaskStandings } from "../core/merge/merge-standing.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -778,7 +779,11 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
   // The code host's own merge rules (a required approving review, required checks): a pull request GitHub refuses is never offered as ready, so the person is told before the press, and again after a reload (retest defect 6).
   const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, record).catch(() => undefined);
-  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask: mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }) };
+  // Batch A L1: the card's ask is READ from the stored merge standing (the one the "Rovara" Check shows and the notice waits for), never worked out here. Before the sweep stored one for every open pull request, the proof's
+  // own words, never Ready (`notReadyAsk`).
+  const stored = await readTaskStandings(flow.store, target.runtime.companyId, record.taskId).catch(() => undefined);
+  const ask = (stored === undefined ? undefined : mergeAskOfStoredStanding(stored, host?.pullRequestUrl)) ?? notReadyAsk(mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }));
+  return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask };
 }
 
 /**

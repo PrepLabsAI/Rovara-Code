@@ -39,9 +39,11 @@ import { outOfOrderMilestoneItems } from "../core/merge/order-watch.js";
 import { registryRepositoryResolver } from "../core/merge/resolver.js";
 import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import { createPullRequestVerdictSource } from "../core/build-step/pull-request-verdict.js";
-import { summaryCheckOf } from "./rovara-check.js";
+import { createStandingFactsSource, summaryCheckOf } from "./rovara-check.js";
 import type { CodeMilestones, CodeSettingsReader, HumanEditSink, MergeTask, SessionTimeline } from "../core/merge/seams.js";
 import { readMergeTracking, recoveryRowKey, workflowUpdateItem } from "../core/merge/store.js";
+import { inRowRead } from "../core/merge/row-task-read.js";
+import { mergeStandingPk } from "../core/merge/merge-standing.js";
 import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { sessionEventItem } from "../core/sessions/store.js";
@@ -63,6 +65,18 @@ import { decisionIndexItemsOfTask } from "../core/task-flow/decision-index.js";
 /** The first wait after a pass, and the wait the quiet rows grow to. */
 export const TRACKING_POLL_MS = TRACKING_GATE_SECONDS * 1_000;
 export const TRACKING_QUIET_MAX_MS = SWEEP_INTERVAL_MS;
+/**
+ * Batch A+B L1 (B4, DEEP-CHECK-1215 cluster B part 2): the merge sweep is driven by GitHub's events, and polling is the slow safety net. A row whose install delivers webhooks (the row has been woken by one: `lastHintAt`)
+ * is woken by every change that matters (pull_request: opened, synchronize, closed, ready, edited; pull_request_review and its comments and threads; check_suite and check_run completed; status), each delivery taken once
+ * (`aws/github-core-webhooks.ts`: the delivery id is reserved before the wake, so a redelivery or a duplicate is no second wake) and each wake monotonic (`lastHintAt` only grows, so an event that arrives late or out of order
+ * never undoes a later one and never moves the row's due time later). A woken row is fresh and read in the next pass, first (`isFresh`). So a quiet row of such an install is only polled for a webhook GitHub never sent:
+ * every `TRACKING_SAFETY_NET_MS`, not every five minutes. A row that has never been woken (an install whose webhooks do not reach Rovara) keeps the five-minute poll. The idle tiers (an hour, six hours) still apply on top.
+ */
+export const TRACKING_SAFETY_NET_MS = 2 * SWEEP_INTERVAL_MS;
+/** The safety net a service uses: its own override, or one cap for every row where a test set the quiet cap alone, else `TRACKING_SAFETY_NET_MS`. */
+const safetyNetOf = (options: { safetyNetMs?: number | undefined; quietMaxMs?: number | undefined }): number => options.safetyNetMs ?? options.quietMaxMs ?? TRACKING_SAFETY_NET_MS;
+/** The longest a quiet row waits for its next poll: the safety net for a row its webhooks wake, the five-minute poll for one they never have. */
+export const quietCapOf = (row: { lastHintAt: number }, quietMaxMs: number, safetyNetMs: number = TRACKING_SAFETY_NET_MS): number => (row.lastHintAt > 0 ? Math.max(quietMaxMs, safetyNetMs) : quietMaxMs);
 /**
  * Rows that nothing has happened to for a day are read hourly, and after a week every six hours (beta 2026-12-14: 125 of 128 rows were due at once, nearly all of them old test work, each read every five minutes forever, and a pass
  * read two rows). A merge, a close, a push, a review, a comment and a finished check each wake the row through a webhook (and a person's press wakes it too), which moves `lastHintAt` and puts the row back on the
@@ -483,6 +497,8 @@ export interface MergeTrackingServiceOptions {
   /** Overrides, for tests: the rows' first wait and the quiet cap. */
   pollMs?: number;
   quietMaxMs?: number;
+  /** Overrides `TRACKING_SAFETY_NET_MS` (a test). A test that sets `quietMaxMs` alone keeps one cap for every row. */
+  safetyNetMs?: number;
   /** Overrides `ROW_MIN_MS` (the least time a row is given). */
   rowMinMs?: number;
   /**
@@ -602,6 +618,13 @@ function trackingAutonomy(flow: TaskFlowDeps): (task: MergeTask) => Promise<Auto
   };
 }
 
+/** A task of this company that has the core's mark, read with `read` (the row's read, or a fresh one), as the merge core reads it. */
+async function coreTaskOf(flow: TaskFlowDeps, companyId: OrgId, taskId: string, read: typeof readTask): Promise<(MergeTask & { orgId: OrgId }) | undefined> {
+  if (await flow.store.get(coreTaskMarkKey(taskId)) === undefined) return undefined;
+  const record = await read(flow, taskId);
+  return record === undefined ? undefined : mergeTaskOf(record, companyId);
+}
+
 export function createMergeTrackingService(options: MergeTrackingServiceOptions): MergeTrackingService {
   const { flow, registry, companyId, milestones, now, people, settings } = options;
   if (!OrgIdSchema.safeParse(companyId).success) throw new Error("the merge tracking company is invalid");
@@ -610,15 +633,19 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const timeline = options.timeline ?? sessionTimeline();
   const pollMs = options.pollMs ?? TRACKING_POLL_MS;
   const quietMaxMs = options.quietMaxMs ?? TRACKING_QUIET_MAX_MS;
+  const safetyNetMs = safetyNetOf(options);
+  /**
+   * The store a row's own bookkeeping is written to: its claim, its settle, the mark that its tier checks are owed, and the head's merge standing and Check record (Batch A L1). These are a few small writes per row, made AFTER
+   * the row's read, and the pass's bounded store refused them once the read had used the pass's allowance (beta 1214, X7; beta 1215d NC2: the Check record). The store the pass is built on (`paidStore`), where there is one.
+   */
+  const bookStore = options.paidStore ?? store;
   const rowMinMs = options.rowMinMs ?? ROW_MIN_MS;
 
-  const loadTask = async (taskId: string): Promise<(MergeTask & { orgId: OrgId }) | undefined> => {
-    // D1-2 (ruling g): a task with no core mark is the retired old workflow's. It reads as absent here, so the sweep, the observation and the hooks never touch its row (no read of GitHub, no
-    // settle, no delete): its WORKFLOW_MERGE_RECOVERY row stays exactly as it is.
-    if (await store.get(coreTaskMarkKey(taskId)) === undefined) return undefined;
-    const record = await readTaskFresh(flow, taskId); // The pick, the observation and the reconcile decide from it (closed, stopped, ready, the Check): from the store, never a memo's earlier answer.
-    return record === undefined ? undefined : mergeTaskOf(record, companyId);
-  };
+  // D1-2 (ruling g): a task with no core mark is the retired old workflow's: it reads as absent here, so the sweep, the observation and the hooks never touch its row.
+  // `loadTask` is the row's one read of the record (`row-task-read.ts`: read once per row, passed down; a write by the row drops it). A decision that must be fresh asks `loadTaskFresh`.
+  const loadTask = (taskId: string) => coreTaskOf(flow, companyId, taskId, readTask);
+  /** The task read from the store, never the row's earlier read: at the pick (the row's own read), and before "ready" is said or a READY merge standing is stored. */
+  const loadTaskFresh = (taskId: string) => coreTaskOf(flow, companyId, taskId, readTaskFresh);
 
   const givenResolver = options.repository ?? createRepositoryResolver(flow, registry);
   const resolver: RepositoryResolver = (project, revision, repositoryId, orgId) => {
@@ -659,8 +686,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     ...(flow.workEvents === true ? { workEvents: (task: { taskId: string; orgId: OrgId; project: string }, before: WorkflowSnapshot, after: WorkflowSnapshot, room: number) => flowWorkEventItems({ enabled: true, orgId: task.orgId, project: task.project, before, after, room }) } : {}),
     // L4-PRP: the verdict of a pull request, the words of its description: for the Check (when the host asks for one) and for the "ready for review" line.
     verdict: verdictSource,
-    // Owner 2026-12-14: the Check's colour is the merge standing of the proof (the card's and the door's), read here from the flow.
-    ...(options.summaryCheck === undefined ? {} : { summaryCheck: summaryCheckOf(options.summaryCheck, flow, verdictSource) }),
+    // Batch A L1: the head's ONE merge standing is computed by the pass from these facts (the card's own readers) and stored; the Check, the card and the notice read it.
+    standingFacts: createStandingFactsSource(flow),
+    loadTaskFresh,
+    bookStore,
+    ...(options.summaryCheck === undefined ? {} : { summaryCheck: summaryCheckOf(options.summaryCheck, verdictSource) }),
     ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     log: (event, fields) => log({ component: "merge_tracking", event, ...fields }),
   };
@@ -743,13 +773,6 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   let sweeping: Promise<{ attempted: number }> | undefined;
   /** When the running sweep's pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS`). */
   let passEndsAt: number | undefined;
-  /**
-   * The store a row's own bookkeeping is written to: its claim, its settle, and the mark that its tier checks are owed. These are a few small writes per row, made AFTER the row's read, and the pass's bounded store refused them
-   * once the read had used the pass's allowance (beta 1214, X7: `sweep.settle_failed PassBudgetExhausted` right after a read that found the row ready, and the tier mark swallowed the same refusal, so the standard checks ran 16
-   * minutes later and the card came at 25 minutes instead of 8). The store the pass is built on (`paidStore`), where there is one.
-   */
-  const bookStore = options.paidStore ?? store;
-
   const scan = options.scan ?? { cursor: undefined as string | undefined, complete: false };
   /** A due row as the sweep reads it from the recovery index (fields of the row only; its task's ownership is checked before it is counted). */
   const dueRowOf = (row: Record<string, unknown>): DueRow | undefined => {
@@ -822,7 +845,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       // Quiet rows wait longer (60 s, doubling to the cap); anything that changed, or a hint of the pass that says when the answer will, starts again.
       const quiet = changed ? 0 : row.quiet + 1;
       // A row nothing has happened to for a day or more waits an hour or more (`TRACKING_IDLE_TIERS`), whatever its quiet count.
-      const wait = waitAfterQuiet(Math.min(quietMaxMs, pollMs * 2 ** Math.min(quiet, 10)), changed ? 0 : idleWaitMs(at - row.idleSince), row.idleSince);
+      const wait = waitAfterQuiet(Math.min(quietCapOf(row, quietMaxMs, safetyNetMs), pollMs * 2 ** Math.min(quiet, 10)), changed ? 0 : idleWaitMs(at - row.idleSince), row.idleSince);
       const hinted = result.nextAt === undefined ? at + wait : Math.min(at + wait, Math.max(at + pollMs, result.nextAt));
       // The read named when the answer changes by itself, and that time is kept, so the row is read first then (`isFresh`). Kept too when it is later than the row's own next poll (web 2026-12-14): a new pull request's first read
       // CHANGES the row (quiet 0, due again in one poll), and its "is there CI here" wait (five minutes) was dropped, so at the end of the wait the row was not fresh and, with fresh rows in every pass, was not read for 22 minutes.
@@ -1179,7 +1202,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
           const row = rows[next]!;
           next += 1;
           // A row whose task is gone, or is not this company's, takes no slot: the next row in the order takes it (it never stands in front of the rows that can be read).
-          const task = await loadTask(row.taskId);
+          // The row's ONE read of its task record: from the store, and every phase of the row reads it from here on (`inRowRead`).
+          const task = await loadTaskFresh(row.taskId);
           if (task === undefined) { reached += 1; continue; }
           if (taskIsOver(task)) { reached += 1; finished += 1; inFlight += 1; return { kind: "finished", row, hold: holding(lanes === 1 ? FINISHED_ROW_REQUESTS : Math.max(0, Math.min(FINISHED_ROW_REQUESTS, free()))) }; }
           reached += 1;
@@ -1193,21 +1217,30 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       picking = run.catch(() => undefined);
       return run;
     };
+    /** One row of a lane: picked, then read or settled, inside its own read of the task record (`inRowRead`: read once at the pick, passed down to every phase). Answers whether the lane goes on. */
+    const laneRow = async (lane: number, laneAttempted: number): Promise<{ go: boolean; laneAttempted: number }> => {
+      const picked = await pickNext(lane, laneAttempted);
+      if (picked.kind === "stop") return { go: false, laneAttempted };
+      let stopped: boolean;
+      let next = laneAttempted;
+      try {
+        if (picked.kind === "finished") stopped = await settleFinished(picked.row, picked.hold.budget);
+        else {
+          next = picked.laneAttempted;
+          // The lane's own count of its rows is what its time is shared by (with one lane it is the pass's).
+          stopped = await readRow(picked.row, { slots: lanes === 1 ? slots : perLane, attempted: lanes === 1 ? attempted : next, readsEnd, budget: picked.hold.budget, lanes, share: picked.share });
+        }
+      } finally { inFlight -= 1; picked.hold.release(); }
+      if (stopped) halted = true;
+      return { go: !stopped, laneAttempted: next };
+    };
     const readLane = async (lane: number): Promise<void> => {
       let laneAttempted = 0;
       for (;;) {
-        const picked = await pickNext(lane, laneAttempted);
-        if (picked.kind === "stop") return;
-        let stopped: boolean;
-        try {
-          if (picked.kind === "finished") stopped = await settleFinished(picked.row, picked.hold.budget);
-          else {
-            laneAttempted = picked.laneAttempted;
-            // The lane's own count of its rows is what its time is shared by (with one lane it is the pass's).
-            stopped = await readRow(picked.row, { slots: lanes === 1 ? slots : perLane, attempted: lanes === 1 ? attempted : laneAttempted, readsEnd, budget: picked.hold.budget, lanes, share: picked.share });
-          }
-        } finally { inFlight -= 1; picked.hold.release(); }
-        if (stopped) { halted = true; return; }
+        const { value, cost } = await inRowRead(() => laneRow(lane, laneAttempted));
+        if (cost.storeReads + cost.keptReads > 0) log({ component: "merge_tracking", event: "sweep.row_reads", ...cost });
+        laneAttempted = value.laneAttempted;
+        if (!value.go) return;
       }
     };
     try {
@@ -1233,9 +1266,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   /** The versions of the task's tracking items and its workflow, as one string: it changes whenever a pass wrote something. */
   const trackingVersions = async (taskId: string): Promise<string> => {
     const items = await queryAll(store, { pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: "MERGE_TRACKING#" } }).catch(() => []);
+    // Batch A L1: the heads' merge standing and Check records too: a standing that turned ready, or a Check GitHub was confirmed to show, is a change the notifier is told of (the notice waits for it).
+    const heads = await queryAll(bookStore, { pk: mergeStandingPk(companyId), sk: { op: "beginsWith", prefix: `${taskId}#` } }).catch(() => []);
     const task = await store.get({ pk: `DEVTASK#${taskId}`, sk: "META" }).catch(() => undefined);
     const workflow = task?.["workflow"] as { revision?: number } | undefined;
-    return `${String(workflow?.revision ?? "")}|${JSON.stringify((workflow as { risk?: { level?: string } } | undefined)?.risk?.level)}|${items.map((item) => `${String(item["sk"])}:${JSON.stringify(item["version"])}`).join(",")}`;
+    return `${String(workflow?.revision ?? "")}|${JSON.stringify((workflow as { risk?: { level?: string } } | undefined)?.risk?.level)}|${items.map((item) => `${String(item["sk"])}:${JSON.stringify(item["version"])}`).join(",")}|${heads.map((head) => `${String(head["sk"])}:${JSON.stringify(head["version"])}`).join(",")}`;
   };
 
   return {

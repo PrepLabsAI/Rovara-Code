@@ -1,9 +1,10 @@
 // E2E-1215c (5g): Slack said "Ready to merge" two minutes before the "Rovara" Check on the pull request turned green. The ready pass committed the pull request's readiness (which the task view reads at once) and ran out of its allowance
-// before it wrote the Check, so the Check caught up only on the next pass. A ready notice now waits for the Check of the same head (for a short while), and is owed meanwhile.
+// before it wrote the Check, so the Check caught up only on the next pass. Batch A L1: the 10-minute hold is gone; a notice about a pull request that waits to be merged is said from the head's STORED merge standing, and only
+// once GitHub was confirmed to show it (`mergeNoticeHeld`). It is owed meanwhile.
 import { describe, expect, it } from "vitest";
 import { mergeTrackingDecisionDigest, mergeTrackingKey, type OrgId, type TaskView } from "@agentx/contracts";
 import { createNotifier, documentSeenStore, type Binding, type Sink } from "../../packages/broker/src/core/notifier/index.js";
-import { READY_CHECK_HOLD_MS, readyRunsAheadOfCheck } from "../../packages/broker/src/core/merge/check-hold.js";
+import { computeMergeStanding, mergeNoticeHeld } from "../../packages/broker/src/core/merge/merge-standing.js";
 import { SUMMARY_CHECK_ENTITY, summaryCheckKey } from "../../packages/broker/src/core/merge/summary-check.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 
@@ -29,39 +30,32 @@ async function world(options: { item?: Record<string, unknown>; check?: Record<s
   return store;
 }
 
-const readyView = (state: "proven" | "partly" = "proven"): Pick<TaskView, "wait" | "mergeAsk"> => ({
-  wait: { code: "READY_TO_MERGE" },
-  mergeAsk: { state, ask: "Merge the pull request", oneTap: state === "proven", openLabel: "Merge", headline: "Ready to merge", primary: state === "proven", mergeLabel: "Merge" } as TaskView["mergeAsk"],
-});
 
-describe("a ready notice never runs ahead of the Rovara Check of the same head", () => {
-  it("holds while the Check is still in progress, or was written for an older head, or (fully proven) finished grey; lets it go once the Check is green", async () => {
-    const now = READY_AT + 60_000;
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "in_progress" } }), ORG, TASK, readyView(), now)).toBe(true);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral", headSha: "c".repeat(40) } }), ORG, TASK, readyView(), now)).toBe(true);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral" } }), ORG, TASK, readyView("proven"), now)).toBe(true);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "success" } }), ORG, TASK, readyView("proven"), now)).toBe(false);
-    // A grey Check written before readiness is left over (held); one the ready pass wrote itself is its verdict (a Rovara problem, CI not readable, a full suite not run): GitHub says why, and the notice is not held for it.
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral", writtenAtMs: READY_AT - 60_000 } }), ORG, TASK, readyView("proven"), now)).toBe(true);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral", writtenAtMs: READY_AT + 1_000 } }), ORG, TASK, readyView("proven"), now)).toBe(false);
-    // "Review needed" (partly proven) is grey on GitHub too: a finished neutral Check agrees with it.
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "completed", conclusion: "neutral" } }), ORG, TASK, readyView("partly"), now)).toBe(false);
+const STANDING = { ...computeMergeStanding({ proof: { kind: "no_record" }, taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: true, judged: true, ci: "none", ciMode: "their_ci_fix", fullSuite: "not_needed" })!, at: READY_AT };
+const readyView = (): Pick<TaskView, "wait"> => ({ wait: { code: "READY_TO_MERGE" } });
+
+describe("a notice about a pull request that waits to be merged never runs ahead of GitHub", () => {
+  it("holds while no standing is stored for the head, while the Check is not confirmed, or confirmed for another standing; lets it go once GitHub was confirmed to show the stored standing", async () => {
+    expect(await mergeNoticeHeld(await world({}), ORG, TASK, readyView())).toBe(true);
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, digest: "d1" } }), ORG, TASK, readyView())).toBe(true);
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, digest: "d1", confirmedDigest: "d1", shownStanding: "other" } }), ORG, TASK, readyView())).toBe(true);
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, digest: "d1", confirmedDigest: "d0", shownStanding: STANDING.digest } }), ORG, TASK, readyView())).toBe(true);
+    // A standing stored for an older head is no standing for this one.
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, digest: "d1", confirmedDigest: "d1", shownStanding: STANDING.digest, headSha: "c".repeat(40) } }), ORG, TASK, readyView())).toBe(true);
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, digest: "d1", confirmedDigest: "d1", shownStanding: STANDING.digest } }), ORG, TASK, readyView())).toBe(false);
   });
 
-  it("never holds where there is nothing to wait for: no Check record, a refused Checks permission, a view that does not wait at the merge, a readiness older than the hold, or a pull request that is not open", async () => {
-    const now = READY_AT + 60_000;
-    expect(await readyRunsAheadOfCheck(await world({}), ORG, TASK, readyView(), now)).toBe(false);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: undefined, runId: undefined, noPermissionAtMs: READY_AT } }), ORG, TASK, readyView(), now)).toBe(false);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "in_progress" } }), ORG, TASK, { wait: { code: "CI_RUNNING" } }, now)).toBe(false);
-    expect(await readyRunsAheadOfCheck(await world({ check: { status: "in_progress" } }), ORG, TASK, readyView(), READY_AT + READY_CHECK_HOLD_MS + 1)).toBe(false);
-    expect(await readyRunsAheadOfCheck(await world({ item: { readyAt: undefined }, check: { status: "in_progress" } }), ORG, TASK, readyView(), now)).toBe(false);
-    expect(await readyRunsAheadOfCheck(await world({ item: { state: "merged" }, check: { status: "in_progress" } }), ORG, TASK, readyView(), now)).toBe(false);
+  it("has no Check to wait for where none is kept (the gate off, a refused permission), and holds nothing for a view that does not wait at the merge or a pull request that is not open", async () => {
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, runId: undefined, checkOff: true } }), ORG, TASK, readyView())).toBe(false);
+    expect(await mergeNoticeHeld(await world({ check: { standing: STANDING, runId: undefined, noPermissionAtMs: READY_AT } }), ORG, TASK, readyView())).toBe(false);
+    expect(await mergeNoticeHeld(await world({}), ORG, TASK, { wait: { code: "CI_RUNNING" } })).toBe(false);
+    expect(await mergeNoticeHeld(await world({ item: { state: "merged" } }), ORG, TASK, readyView())).toBe(false);
   });
 
-  it("a read that fails holds nothing (the notice is never lost to a read)", async () => {
-    const store = await world({ check: { status: "in_progress" } });
-    store.get = async () => { throw new Error("store down"); };
-    expect(await readyRunsAheadOfCheck(store, ORG, TASK, readyView(), READY_AT + 60_000)).toBe(false);
+  it("a read that fails holds (a notice is never said from nothing); the notifier comes back for it", async () => {
+    const store = await world({ check: { standing: STANDING, digest: "d1", confirmedDigest: "d1", shownStanding: STANDING.digest } });
+    store.query = async () => { throw new Error("store down"); };
+    expect(await mergeNoticeHeld(store, ORG, TASK, readyView())).toBe(true);
   });
 });
 
