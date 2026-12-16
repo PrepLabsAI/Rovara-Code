@@ -224,11 +224,21 @@ describe("a live stop never hides a spending limit", () => {
 describe("no stop ends by itself any more (B5-HOLDS): every source, every cause, an old company-wide row too", () => {
   const live = (source: "bedrock_byo" | "openrouter", extra: Record<string, unknown> = {}) => ({ pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#${source}#agent#${scope.pid}`, source, routeClass: "agent", pid: scope.pid, stopped: true, stopId: BETA_STOP_ID, callId: BETA_STOP_ID.slice(0, -2), stoppedAt: now, costMicros: HELD + 50_000, heldMicros: HELD, slots: 0, ...extra });
   const later = now + 30 * 24 * 60 * 60 * 1000;
-  it("a project row of either source and either cause still refuses 30 days later, and an admin may Continue it (customer_source)", async () => {
-    for (const source of ["openrouter", "bedrock_byo"] as const) for (const cause of ["overage", "unexpected_write"] as const) {
-      const w = world(true, { at: later });
-      await w.db.put(w.tables.meter, live(source, { cause }));
-      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" })).toMatchObject({ ok: false, reason: "overrun", item: "customer_source", stop: { stopId: BETA_STOP_ID } });
+  it("a project row of either source and either cause still refuses 30 days later; only an own-Bedrock overage stop is an admin's (customer_source), the rest stay the operator's (customer_source_held)", async () => {
+    for (const durable of [true, false]) for (const source of ["openrouter", "bedrock_byo"] as const) for (const cause of ["overage", "unexpected_write", undefined] as const) {
+      const clock = { at: durable ? later : now };
+      const w = world(durable, clock);
+      if (durable) await w.db.put(w.tables.meter, live(source, cause === undefined ? {} : { cause }));
+      else {
+        // The memory meter: latch the same stop from a real call (an unexpected write is an OpenRouter-only latch; an own-Bedrock one is written directly to the Dynamo row above).
+        if (cause === "unexpected_write" || cause === undefined) continue;
+        const h = await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" });
+        if (!h.ok) throw new Error("hold refused");
+        await w.meter.settleV2({ reservationId: h.reservation.id, receipt: receiptFor(h.reservation.id, HELD, HELD + 50_000, source === "bedrock_byo" ? "bedrock" : "openrouter") });
+        clock.at = later;
+      }
+      const item = source === "bedrock_byo" && cause !== "unexpected_write" ? "customer_source" : "customer_source_held";
+      expect(await w.meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: source, routeClass: "agent" }), `${durable} ${source} ${String(cause)}`).toMatchObject({ ok: false, reason: "overrun", item });
     }
   });
   it("beta's own row (cost 2,114, held 2,019, latched before the ceiling) refuses again: it is ended by an admin Continue or the operator, never read as noise", async () => {
@@ -250,6 +260,6 @@ describe("no stop ends by itself any more (B5-HOLDS): every source, every cause,
     if (!h.ok) throw new Error("hold refused");
     await meter.settleV2({ reservationId: h.reservation.id, receipt: receiptFor(h.reservation.id, HELD, HELD + 1, "openrouter") });
     clock.at = later;
-    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source" });
+    expect(await meter.reserve({ scope, caps, estimateMicros: HELD, customerSource: "openrouter", routeClass: "agent" })).toMatchObject({ ok: false, item: "customer_source_held" });
   });
 });

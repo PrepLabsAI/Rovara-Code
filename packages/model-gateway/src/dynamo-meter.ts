@@ -1,4 +1,4 @@
-import { CUSTOMER_SOURCE_SLOTS, continueActor, keptCeiling, firstLiveStop, stopItemOf, validContinue, type ContinueSourceStop, type ContinueOutcome, legacyAgentRowParts, sideRouteClass, stopRefusalOf, openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, sourceSlotsFull, sourceSlotsUsed, stoppedBy, readSourceStop, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
+import { CUSTOMER_SOURCE_SLOTS, adminContinues, continueActor, keptCeiling, firstLiveStop, stopItemOf, validContinue, type ContinueSourceStop, type ContinueOutcome, legacyAgentRowParts, sideRouteClass, stopRefusalOf, openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, sourceSlotsFull, sourceSlotsUsed, stoppedBy, readSourceStop, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -286,7 +286,8 @@ export class DynamoMeter implements Meter {
   /**
    * B5-HOLDS: a company owner's or admin's Continue past one project's stop (company-records-route.ts `sourcestop.continue`; the broker checked the role). The same transaction as the operator clear: the row
    * is cleared only while it still carries the stop the person saw (`expectedStopId`) and no call of it is in flight, and the Ledger audit row is written under the same key an operator clear uses, so a stop
-   * id is cleared once, by one of them. A new overage after it latches a new stop (a new stop id) at once.
+   * id is cleared once, by one of them. A new overage after it latches a new stop (a new stop id) at once. Only an own-Bedrock overage stop (`adminContinues`): any other answers `held`, and the
+   * transaction is fenced on the cause too, so an operator-only stop is never cleared here.
    */
   async continueSourceStop(input: ContinueSourceStop): Promise<ContinueOutcome> {
     if (!validContinue(input)) throw new Error("continue refused");
@@ -300,13 +301,14 @@ export class DynamoMeter implements Meter {
       const now = await this.sourceStop(input.iss, input.cid, input.source, input.routeClass, input.pid);
       return now?.stopped === true && now.stopId === input.expectedStopId && sourceSlotsUsed(now) ? "busy" : "changed";
     };
+    if (row?.stopped === true && row.stopId === input.expectedStopId && !adminContinues(row)) return "held";
     if (row?.stopped !== true || row.stopId !== input.expectedStopId || sourceSlotsUsed(row)) return outcomeOf();
     const figures: Record<string, Plain> = {};
     for (const name of ["callId", "costMicros", "heldMicros", "ceilingMicros", "cause", "stoppedAt"] as const) if (row[name] !== undefined) figures[name] = row[name];
     try {
       await this.#db.transact([
         { kind: "Update", table: this.#sourceTable, key,
-          condition: e => `${e.name("stopped")} = ${e.value(true)} AND ${e.name("stopId")} = ${e.value(input.expectedStopId)} AND attribute_not_exists(${e.name("inFlight")}) AND (attribute_not_exists(${e.name("slots")}) OR ${e.name("slots")} = ${e.value(0)})`,
+          condition: e => `${e.name("stopped")} = ${e.value(true)} AND ${e.name("stopId")} = ${e.value(input.expectedStopId)} AND attribute_not_exists(${e.name("inFlight")}) AND (attribute_not_exists(${e.name("slots")}) OR ${e.name("slots")} = ${e.value(0)}) AND (attribute_not_exists(${e.name("cause")}) OR ${e.name("cause")} <> ${e.value("unexpected_write")})`,
           update: e => `SET ${e.name("stopped")} = ${e.value(false)}, ${e.name("clearedBy")} = ${e.value(actor)}, ${e.name("clearedAt")} = ${e.value(at)}, ${e.name("clearReason")} = ${e.value("admin_continue")}` },
         { kind: "Put", table: this.#t.ledger, item: { ...audit, source: input.source, routeClass: input.routeClass, pid: input.pid, stopId: input.expectedStopId, actor, at, reason: "admin_continue", via: "admin_continue", requestId: input.requestId, stop: figures }, condition: e => `attribute_not_exists(${e.name("pk")})` },
       ], randomUUID()); return "continued";

@@ -8,12 +8,13 @@
 //       { company, op: "spend.read", month: "YYYY-MM" }         the company's month by AI source and by step (dynamo-meter.ts `monthSplit`): 200 { company, month, spentMicros, estimatedMicros, sources: [{ name, spentMicros, estimatedMicros }], steps: [...] }
 //       { company, op: "limits.write",   by, requestId, rows: [{ scope: { kind, id? }, period, amountMicros | null, expectedVersion }] }
 //       { company, op: "settings.write", by, requestId, ai: { expectedVersion, source, fallback? } }  or  { ..., learning: { expectedVersion, on } }
-//       { company, op: "sourcestops.read" }                       B5-HOLDS: the company's live project source stops: 200 { company, stops: [{ source, routeClass, project, stopId, stoppedAt, cause?, costMicros?, heldMicros?, ceilingMicros?, settling }] }
+//       { company, op: "sourcestops.read" }                       B5-HOLDS: the company's live project source stops: 200 { company, stops: [{ source, routeClass, project, stopId, stoppedAt, cause?, costMicros?, heldMicros?, ceilingMicros?, settling, continuable }] }
 //       { company, op: "sourcestop.continue", by, requestId, source, routeClass, project, stopId }
 //                                                                 B5-HOLDS: an owner's or admin's Continue past one project's stop (the broker checked the person's role is owner or admin, as for limits.write).
 //                                                                 200 { company, outcome: "continued" | "duplicate" }: the stop is cleared and its Ledger audit row (SOURCESTOPCLEAR#..., actor "member:<by>") written; a retry with
 //                                                                 the same requestId answers "duplicate". 409 { error.type "conflict" }: not stopped, or another stop now (read again); 409 { error.type "settling" }: calls of
-//                                                                 that project are still settling (try again shortly). The next bill over a call's ceiling latches a new stop (a new stopId) at once.
+//                                                                 that project are still settling (try again shortly); 409 { error.type "held" }: an OpenRouter or unexpected_write stop, which only Rovara's team
+//                                                                 clears (`continuable` false; show no Continue). The next bill over a call's ceiling latches a new stop (a new stopId) at once.
 //   200 { company, ... }   409 the version a change expected is not the stored one (nothing was written)   400 the body is not the contract   404 the body names another company than the token's
 //
 // The token's company is THE company: a body naming another is a fixed 404 and nothing is read. Every answer is fixed words; nothing from the request or the store is echoed or logged.
@@ -28,7 +29,7 @@ import { EVAL_AUTHORITY_ANSWERS } from "./eval-authority.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 import { SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, parseServiceClaimsFor, type ServiceClaims } from "./offered-models.js";
 import { serviceCallLimiter } from "./service-call.js";
-import { CONTINUE_REQUEST_ID, sourceSlotsUsed, validContinue, validCustomerSource, validRouteClass, type ContinueOutcome, type ContinueSourceStop, type SourceStop } from "./source-stop.js";
+import { CONTINUE_REQUEST_ID, adminContinues, sourceSlotsUsed, validContinue, validCustomerSource, validRouteClass, type ContinueOutcome, type ContinueSourceStop, type SourceStop } from "./source-stop.js";
 import type { SignedTokenKind } from "./token.js";
 
 export const COMPANY_RECORDS_PATH = "/v1/service/company-records";
@@ -43,6 +44,7 @@ const ANSWERS = {
   ...EVAL_AUTHORITY_ANSWERS,
   conflict: { status: 409, body: { error: { type: "conflict", message: "the record changed; nothing was written" } } },
   settling: { status: 409, body: { error: { type: "settling", message: "calls are still settling; nothing was written" } } },
+  held: { status: 409, body: { error: { type: "held", message: "only Rovara's team can clear this stop; nothing was written" } } },
   unreadable: { status: 409, body: { error: { type: "unreadable", message: "a stored record does not read; nothing was written" } } },
 } as const;
 
@@ -164,7 +166,7 @@ async function writeSetting(options: CompanyRecordsHandlerOptions, claims: Compa
 
 /** B5-HOLDS: one live project stop as the broker shows it (ids, times and amounts only). */
 function stopView(row: SourceStop): Record<string, unknown> {
-  const view: Record<string, unknown> = { source: row.source, routeClass: row.routeClass, project: row.pid, stopId: row.stopId, stoppedAt: row.stoppedAt, settling: sourceSlotsUsed(row) };
+  const view: Record<string, unknown> = { source: row.source, routeClass: row.routeClass, project: row.pid, stopId: row.stopId, stoppedAt: row.stoppedAt, settling: sourceSlotsUsed(row), continuable: adminContinues(row) };
   for (const key of ["cause", "costMicros", "heldMicros", "ceilingMicros"] as const) if (row[key] !== undefined) view[key] = row[key];
   return view;
 }
@@ -183,6 +185,7 @@ async function continueSourceStop(options: CompanyRecordsHandlerOptions, claims:
   const outcome = await options.sourceStops.continueSourceStop(request);
   if (outcome === "changed") return ANSWERS.conflict;
   if (outcome === "busy") return ANSWERS.settling;
+  if (outcome === "held") return ANSWERS.held;
   return { status: 200, body: { company: claims.cid, outcome } };
 }
 

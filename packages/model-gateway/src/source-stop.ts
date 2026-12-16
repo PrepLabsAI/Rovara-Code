@@ -55,14 +55,19 @@ export interface SourceStop {
  */
 export const CUSTOMER_SOURCE_STOP_MESSAGE = "A call on your company's own AI account cost more than the most Rovara reserved for it, so Rovara paused this project's use of that account until a company owner or admin chooses Continue. No spending limit was reached.";
 /**
- * The words of a refusal by an old COMPANY-WIDE stop row (`error.limit` "customer_source_held": the versions before per-project stops, or a rollback `promote` copy). It covers every project,
- * so only the operator clears it, and the words never promise a time.
+ * The words of a refusal by a stop only Rovara's operator clears (`error.limit` "customer_source_held"): an OpenRouter stop (its free-model F5 stop included), an `unexpected_write` stop of either source, or an old
+ * COMPANY-WIDE row (the versions before per-project stops, or a rollback `promote` copy, which covers every project). "billed in a way Rovara did not reserve for" is true of every one of them (never "cost more"), and the words never promise a time.
  */
 export const CUSTOMER_SOURCE_HELD_MESSAGE = "A call on your company's own AI account was billed in a way Rovara did not reserve for, so Rovara paused this project's use of that account until Rovara's team clears it. No spending limit was reached.";
 /** Whether a company owner or admin may Continue past this stop: a project's own row only (an old company-wide row stops every project: operator clear only). */
-export const adminContinues = (row: { pid?: string; routeClass?: RouteClass }): boolean => row.pid !== undefined && row.routeClass !== undefined;
-/** The refusal item of a live stop: `customer_source` (a project's stop: an admin may Continue) or `customer_source_held` (an old company-wide row: the operator clears it). */
-export const stopItemOf = (row: { pid?: string; routeClass?: RouteClass }): "customer_source" | "customer_source_held" => adminContinues(row) ? "customer_source" : "customer_source_held";
+/**
+ * B5-HOLDS (owner, review of #2230): whether a company owner or admin may Continue past this stop. Only a PROJECT's own-Bedrock overage stop (a bill above the call's ceiling; a row latched before causes
+ * were kept has none and is an own-Bedrock overage too). Everything else stays operator-clear only, as before: an OpenRouter stop (the free-model F5 stop included), an `unexpected_write` stop of either
+ * source, and an old company-wide row (it stops every project).
+ */
+export const adminContinues = (row: { source: CustomerSource; pid?: string; routeClass?: RouteClass; cause?: SourceStopCause }): boolean => row.source === "bedrock_byo" && row.cause !== "unexpected_write" && row.pid !== undefined && row.routeClass !== undefined;
+/** The refusal item of a live stop: `customer_source` (an admin may Continue: `adminContinues`) or `customer_source_held` (the operator clears it), so each is worded for who can end it. */
+export const stopItemOf = (row: { source: CustomerSource; pid?: string; routeClass?: RouteClass; cause?: SourceStopCause }): "customer_source" | "customer_source_held" => adminContinues(row) ? "customer_source" : "customer_source_held";
 /** True while a row refuses calls. B5-HOLDS: a stop is a stop until it is cleared (no tolerance, no expiry): a bill only latches one when it passed the call's provable worst case. */
 export const liveStop = (row: SourceStop | undefined): boolean => row?.stopped === true;
 /** What a refusal by a stop carries for the refusal's log line and words (no secret: ids and amounts only). */
@@ -88,7 +93,7 @@ export function validClear(input: ClearSourceStop): boolean {
 }
 /**
  * B5-HOLDS: a company owner's or admin's Continue past one project's stop (company-records-route.ts `sourcestop.continue`). The broker is the only caller: it has checked the person's live role (owner or admin)
- * before it asks, as for a limits save. `by` is that person (the broker's member id, kept in the audit row); `requestId` makes a retry of the same Continue answer the same. Only a project's row (`adminContinues`).
+ * before it asks, as for a limits save. `by` is that person (the broker's member id, kept in the audit row); `requestId` makes a retry of the same Continue answer the same. Only a project's own-Bedrock overage stop (`adminContinues`): any other stop answers `held`.
  */
 export interface ContinueSourceStop { iss: string; cid: string; source: CustomerSource; routeClass: RouteClass; pid: string; expectedStopId: string; by: string; requestId: string }
 const CONTINUE_BY = /^[A-Za-z0-9_.:@-]{1,200}$/u;
@@ -100,8 +105,11 @@ export function validContinue(input: ContinueSourceStop): boolean {
 }
 /** The audit actor of an admin Continue (an operator clear's actor is an IAM user ARN; the two never look alike). */
 export const continueActor = (by: string): string => `member:${by}`;
-/** What a Continue did: `continued` (cleared now, audit row written), `duplicate` (this requestId already continued this stop), `changed` (not stopped, or another stop id now), `busy` (calls of the project are still settling). */
-export type ContinueOutcome = "continued" | "duplicate" | "changed" | "busy";
+/**
+ * What a Continue did: `continued` (cleared now, audit row written), `duplicate` (this requestId already continued this stop), `changed` (not stopped, or another stop id now), `busy` (calls of the project are
+ * still settling), `held` (the stop is one only Rovara's operator clears: `adminContinues` is false; nothing was written).
+ */
+export type ContinueOutcome = "continued" | "duplicate" | "changed" | "busy" | "held";
 /** Rollback step: copy one project's live stop to the old company-wide class row (`promoteSourceStop`). */
 export interface PromoteSourceStop { iss: string; cid: string; source: CustomerSource; routeClass: RouteClass; pid: string; expectedStopId: string; actor: string; reason: string }
 export const validPromote = (input: PromoteSourceStop): boolean => validRouteClass(input.routeClass) && typeof input.pid === "string" && validClear(input);

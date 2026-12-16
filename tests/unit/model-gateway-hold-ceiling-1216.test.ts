@@ -11,7 +11,7 @@ import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { DynamoMeter, companyPartition } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
-import { CUSTOMER_SOURCE_SLOTS, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
+import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_SLOTS, CUSTOMER_SOURCE_STOP_MESSAGE, stopItemOf, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
 import { answerCompanyRecords, type CompanyRecordsClaims, type CompanyRecordsHandlerOptions } from "../../packages/model-gateway/src/company-records-route.js";
 import type { ChargeReceiptV1 } from "../../packages/model-gateway/src/charge-receipt.js";
 import { holdRecordOf, summarizeHoldAccuracy, type HoldRecord } from "../../scripts/gateway-hold-accuracy.js";
@@ -129,7 +129,7 @@ describe("an owner's or admin's Continue past a project's stop (company-records-
       const w = world(durable);
       const r = await w.spend("agent", HELD, 3 * HELD + 1, 3 * HELD);
       const stopId = `${r.callId}:1`;
-      expect(await ask(w.meter, { op: "sourcestops.read" })).toEqual({ status: 200, body: { company: scope.cid, stops: [{ source: "bedrock_byo", routeClass: "agent", project: scope.pid, stopId, stoppedAt: now, settling: false, cause: "overage", costMicros: 3 * HELD + 1, heldMicros: HELD, ceilingMicros: 3 * HELD }] } });
+      expect(await ask(w.meter, { op: "sourcestops.read" })).toEqual({ status: 200, body: { company: scope.cid, stops: [{ source: "bedrock_byo", routeClass: "agent", project: scope.pid, stopId, stoppedAt: now, settling: false, continuable: true, cause: "overage", costMicros: 3 * HELD + 1, heldMicros: HELD, ceilingMicros: 3 * HELD }] } });
       expect(await ask(w.meter, cont(stopId))).toEqual({ status: 200, body: { company: scope.cid, outcome: "continued" } });
       expect(await w.stop("agent")).toMatchObject({ stopped: false, clearedBy: "member:member_admin_1", clearReason: "admin_continue", stopId });
       const resumed = await w.hold("agent", HELD, 3 * HELD);
@@ -158,6 +158,51 @@ describe("an owner's or admin's Continue past a project's stop (company-records-
       expect(await ask(w.meter, cont(`${r.callId}:1`))).toMatchObject({ status: 200, body: { outcome: "continued" } });
     });
   }
+  it("an OpenRouter stop (the free-model stop included) and an unexpected_write stop of either source are the operator's: listed as not continuable, Continue answers held and writes nothing", async () => {
+    const pk = companyPartition(scope.iss, scope.cid);
+    const rows = [
+      { source: "openrouter", cause: "overage", heldMicros: 0, costMicros: 1 },
+      { source: "openrouter", cause: "unexpected_write", heldMicros: HELD, costMicros: HELD },
+      { source: "bedrock_byo", cause: "unexpected_write", heldMicros: HELD, costMicros: HELD },
+    ] as const;
+    for (const durable of [true, false]) for (const row of rows) {
+      const w = world(durable);
+      const stopId = `held-${row.source}-${row.cause}:1`;
+      if (durable) await w.db.put(w.tables.meter, { pk, sk: `SOURCESTOP#${row.source}#agent#${scope.pid}`, source: row.source, routeClass: "agent", pid: scope.pid, stopped: true, stopId, stoppedAt: now, slots: 0, cause: row.cause, costMicros: row.costMicros, heldMicros: row.heldMicros });
+      else {
+        // The memory meter latches an OpenRouter stop from a real call (any charge on a free model's 0 hold: review F5); its unexpected-write rows are checked on Dynamo.
+        if (row.cause !== "overage") continue;
+        const h = await w.meter.reserve({ scope, caps, estimateMicros: 0, customerSource: "openrouter", routeClass: "agent" });
+        if (!h.ok) throw new Error("hold refused");
+        const r: ChargeReceiptV1 = { ...receiptFor(h.reservation.id, 0, 1), model: { provider: "openrouter", modelId: "vendor/free-model" } };
+        await w.meter.settleV2({ reservationId: h.reservation.id, receipt: r });
+        expect((await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid))?.stopped).toBe(true);
+        const latched = `${r.callId}:1`;
+        expect(await ask(w.meter, cont(latched, "req-continue-1", { source: "openrouter" }))).toMatchObject({ status: 409, body: { error: { type: "held" } } });
+        expect(await w.meter.sourceStop(scope.iss, scope.cid, "openrouter", "agent", scope.pid)).toMatchObject({ stopped: true, stopId: latched });
+        expect((w.meter as InMemoryMeter).continueAudit()).toEqual([]);
+        continue;
+      }
+      expect((await ask(w.meter, { op: "sourcestops.read" })).body).toMatchObject({ stops: [{ source: row.source, stopId, continuable: false }] });
+      expect(await ask(w.meter, cont(stopId, "req-continue-1", { source: row.source }))).toMatchObject({ status: 409, body: { error: { type: "held" } } });
+      expect(await w.meter.sourceStop(scope.iss, scope.cid, row.source, "agent", scope.pid)).toMatchObject({ stopped: true, stopId });
+      expect(w.wire.items(w.tables.ledger).filter((item) => String(item.sk).startsWith("SOURCESTOPCLEAR#"))).toEqual([]);
+      // It still refuses, in the operator-only words (never "cost more than reserved").
+      const refused = await w.meter.reserve({ scope: { ...scope, tid: "task_next" }, caps, estimateMicros: HELD, customerSource: row.source, routeClass: "agent" });
+      expect(refused).toMatchObject({ ok: false, reason: "overrun", item: "customer_source_held" });
+    }
+  });
+  it("the operator-only words never say a call cost more than was reserved; the admin words do, and only they name Continue", () => {
+    expect(CUSTOMER_SOURCE_HELD_MESSAGE).not.toMatch(/cost more/iu);
+    expect(CUSTOMER_SOURCE_HELD_MESSAGE).toMatch(/billed in a way Rovara did not reserve for/u);
+    expect(CUSTOMER_SOURCE_HELD_MESSAGE).not.toMatch(/Continue/u);
+    expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/cost more than the most Rovara reserved/u);
+    expect(stopItemOf({ source: "bedrock_byo", pid: scope.pid, routeClass: "agent", cause: "unexpected_write" })).toBe("customer_source_held");
+    expect(stopItemOf({ source: "openrouter", pid: scope.pid, routeClass: "answers", cause: "overage" })).toBe("customer_source_held");
+    expect(stopItemOf({ source: "bedrock_byo", pid: scope.pid, routeClass: "agent", cause: "overage" })).toBe("customer_source");
+    expect(stopItemOf({ source: "bedrock_byo", pid: scope.pid, routeClass: "agent" })).toBe("customer_source");
+    expect(stopItemOf({ source: "bedrock_byo", routeClass: "agent" })).toBe("customer_source_held");
+  });
   it("an old company-wide row is not an admin's to continue, and a malformed or unwired request writes nothing", async () => {
     const w = world(true);
     const pk = companyPartition(scope.iss, scope.cid);

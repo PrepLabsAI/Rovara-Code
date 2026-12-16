@@ -1,4 +1,4 @@
-import { continueActor, keptCeiling, firstLiveStop, stopItemOf, validContinue, type ContinueOutcome, type ContinueSourceStop, openRouterRowParts, sideRouteClass, sourceSlotsFull, sourceSlotsUsed, stopRefusalOf, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop, type SourceStopRefusal } from "./source-stop.js";
+import { adminContinues, continueActor, keptCeiling, firstLiveStop, stopItemOf, validContinue, type ContinueOutcome, type ContinueSourceStop, openRouterRowParts, sideRouteClass, sourceSlotsFull, sourceSlotsUsed, stopRefusalOf, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, validPromote, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop, type PromoteSourceStop, type SourceStopRefusal } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -27,8 +27,8 @@ export interface MeterScope { iss: string; cid: string; pid: string; tid: string
  */
 /**
  * `customer_source` (GATEWAY-LIMIT-1215): never a row. It names a refusal by a project's stop on the company's OWN provider account (source-stop.ts): a bill went
- * over the call's ceiling, so the gateway paused that source for the project's class of route until an owner or admin chooses Continue. It is not a spending limit and is never worded as the company's month.
- * `customer_source_held`: the same, for an old company-wide stop row (it covers every project): only the operator clears it, so its words name no time.
+ * on the company's own Bedrock over the call's ceiling, so the gateway paused that source for the project's class of route until an owner or admin chooses Continue. It is not a spending limit and is never worded as the company's month.
+ * `customer_source_held`: a stop only the operator clears (an OpenRouter stop, an `unexpected_write` stop of either source, or an old company-wide row), so its words name no time (source-stop.ts `adminContinues`).
  */
 export type MeterItem = "task" | "person" | "project" | "company" | "upkeep" | "allowance" | "customer_source" | "customer_source_held";
 /** The allowance row's key parts after the company (no month: a one-time total). */
@@ -296,6 +296,7 @@ export class InMemoryMeter implements Meter {
     const audit = JSON.stringify([input.iss, input.cid, input.source, input.routeClass, input.pid, input.expectedStopId]), done = this.#continued.get(audit);
     if (done !== undefined) return done.requestId === input.requestId && done.actor === actor ? "duplicate" : "changed";
     if (row?.stopped !== true || row.stopId !== input.expectedStopId) return "changed";
+    if (!adminContinues(row)) return "held";
     if (sourceSlotsUsed(row)) return "busy";
     const at = this.now();
     this.#stops.set(key, { ...row, stopped: false, clearedBy: actor, clearedAt: at, clearReason: "admin_continue" });
