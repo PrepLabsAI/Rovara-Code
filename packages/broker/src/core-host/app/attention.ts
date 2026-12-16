@@ -64,6 +64,7 @@ function activeMergeStep(workflow: WorkflowSnapshot, items: readonly MergeTracki
     const checks = (workflow.fixProblems ?? []).slice(0, 3).map((name) => line(name, 60)).join(", ") || "a check";
     return `Fixing failing checks, round ${String(workflowFixRounds(workflow).ci)} of ${String(CI_FIX_ROUNDS_MAX)}: ${checks}`;
   }
+  if (workflow.fixSource === "tests") return "Strengthening a test the review said does not check its requirement";
   return workflow.fixSource === "conflict" ? "Resolving a conflict" : undefined;
 }
 
@@ -124,6 +125,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const rounds = workflowFixRounds(workflow);
     if (workflow.fixSource === "ci" && workflow.state !== "BLOCKED") lines.push(`Rovara is fixing failing checks (round ${String(rounds.ci)} of ${String(CI_FIX_ROUNDS_MAX)}).`);
     else if (workflow.fixSource === "conflict" && workflow.state !== "BLOCKED") lines.push(`Rovara is resolving a conflict with the base branch.`);
+    else if (workflow.fixSource === "tests" && workflow.state !== "BLOCKED") lines.push(`Rovara is strengthening a test the review said does not check its requirement (round 1 of 1).`);
     for (const pullRequest of workflow.pullRequests ?? []) {
       const item = items.find((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number);
       const record = await pullRequestRecordOf(deps, task.workspaceId, pullRequest.repositoryId, pullRequest.number);

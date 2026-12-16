@@ -112,6 +112,7 @@ function fixOf(facts: StandingFacts): string | undefined {
     switch (workflow.fixSource) {
       case "ci": return roundWords(REASON_WORDS.fixCi, Math.max(1, rounds.ci), CI_FIX_ROUNDS_MAX);
       case "conflict": return REASON_WORDS.fixConflict;
+      case "tests": return REASON_WORDS.fixTests;
       case "feedback": return rounds.feedbackAuto > 0 ? roundWords(REASON_WORDS.fixFeedback, rounds.feedbackAuto, FEEDBACK_AUTO_ROUNDS_MAX) : REASON_WORDS.fixFeedback;
     }
   }
