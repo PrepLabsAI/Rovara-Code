@@ -57,7 +57,7 @@ export const SOURCE_STOP_EXPIRES_MS = 24 * 60 * 60 * 1000;
  * GATEWAY-LIMIT-1215: the words of a refusal by a source stop (`error.limit` "customer_source"). Never the company's monthly limit: no spending limit was reached, the company's own
  * provider account billed more than Rovara reserved for one call.
  */
-export const CUSTOMER_SOURCE_STOP_MESSAGE = "Your company's own AI account billed more than Rovara reserved for a call, so Rovara paused this project's use of that account for up to 24 hours. No spending limit was reached.";
+export const CUSTOMER_SOURCE_STOP_MESSAGE = "A call on your company's own AI account cost more than the most Rovara reserved for it, so Rovara paused this project's use of that account until a company owner or admin chooses Continue. No spending limit was reached.";
 /**
  * The words of a refusal by a stop that does NOT end by itself (`error.limit` "customer_source_held"): an OpenRouter stop, or an unexpected-write stop. Only the operator clears it,
  * so the words never promise a time. "billed in a way Rovara did not reserve for" is true of both causes (an overage, or cache writes on a route held with no write price).

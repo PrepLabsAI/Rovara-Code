@@ -9,7 +9,7 @@
 import {
   CI_SETTLING_WORDS, PLAN_CARD_WORDS, PULL_REQUEST_CHECKING_WORDS, PULL_REQUEST_OPEN_LABEL, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_STATES, limitStopOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
+  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_STATES, limitStopOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, SOURCE_STOP_ASK_ADMIN, isProjectSourceStop, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
 import { failedCheckNameOf, typedBlockStopOf } from "./blocked-why.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";
@@ -303,6 +303,10 @@ function installFailedStop(draft: StopDraft, input: ViewInput, own: ReturnType<t
   return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action }, secondary: rest.slice(0, TASK_VIEW_SECONDARY_MAX) };
 }
 
+/** B3 + B5-HOLDS: a project's paused own AI account is cleared by a company owner's or admin's Continue; anyone else sees whom to ask, never a button that would be refused. Every other stop: its link, as before. */
+const shownActionOf = (typed: TypedStop, typedAction: TaskViewAction, input: ViewInput): TaskViewAction =>
+  isProjectSourceStop(typed) && input.readerIsAdmin !== true ? { ...typedAction, allowed: false, whyNot: SOURCE_STOP_ASK_ADMIN } : typedLinkOf(typed, typedAction, input);
+
 function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; secondary: TaskViewAction[] } {
   const own = actionsFor(GATE_MOVES[draft.moves]!, input.actions);
   const id = GATE_MOVES[draft.moves]!.primary[0]!;
@@ -310,7 +314,7 @@ function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; sec
   const { typed } = draft;
   if (typed !== undefined) {
     const typedAction = typedActionOf(typed, own.action, action);
-    const shown = typedLinkOf(typed, typedAction, input);
+    const shown = shownActionOf(typed, typedAction, input);
     // A model stop only the company can fix (a rejected key, a model not offered, a used-up quota) keeps the step's own "Try again" beside the admin's link: the person presses it once the admin has fixed it.
     const beside = retryBeside(typed);
     const retry = beside !== undefined && !typed.action.allowed && own.action?.id === "step.retry" ? [{ ...own.action, label: beside }] : [];

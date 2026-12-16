@@ -16,6 +16,7 @@ import { readWorkspace } from "../../task-flow/stage-machine.js";
 import { stepIsDueNotStarted } from "../../task-flow/cancel.js";
 import type { ActionEnv, Description, PressContext, Performed } from "../types.js";
 import { inert, listOf, textOf } from "./values.js";
+import { atProjectSourceStop, continueSourceStops } from "./source-stop.js";
 
 const RETRY_WORDS = "Retry the blocked workflow step.";
 export const SEND_BACK_DEFAULT = "Fix the review findings.";
@@ -67,7 +68,15 @@ export async function describeStepRetry(_env: ActionEnv, task: TaskRecord): Prom
   return { spec: { fields: choice === undefined ? [] : [choice] } };
 }
 
+/** B3 + B5-HOLDS: what a company admin who does not own the task is told once the pause is cleared (the step is the owner's to retry). */
+export const SOURCE_STOP_CLEARED_FOR_OWNER = "The pause on your company's own AI account is cleared. The task's owner can choose Continue to resume it.";
+
 export async function performStepRetry(ctx: PressContext): Promise<Performed> {
+  // B3 + B5-HOLDS: at a project's paused own AI account, Continue first clears the pause at the gateway (owner or admin only, audited), then retries the step as the owner. An admin who does not own the task clears it only.
+  if (atProjectSourceStop(ctx.task)) {
+    await continueSourceStops(ctx);
+    if (ctx.standing?.kind !== "owner") return { status: "done", said: SOURCE_STOP_CLEARED_FOR_OWNER };
+  }
   const workflow = ctx.task.workflow;
   const kind = workflow === undefined ? undefined : retryKindOf(workflow);
   if (workflow === undefined || kind === undefined) throw agentXError("TASK_ACTION_NOT_OFFERED", "there is nothing to retry now", { reason: "not_offered", writes: "none" });

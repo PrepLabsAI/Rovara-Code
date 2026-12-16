@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { stopSentence as stopSentenceOf } from "@agentx/contracts";
 import {
-  ANSWER_WORDS, CUSTOMER_SOURCE_HELD_CAUSE, CUSTOMER_SOURCE_HELD_STATE, CUSTOMER_SOURCE_HELD_WORDS, CUSTOMER_SOURCE_SHORT, CUSTOMER_SOURCE_STATE, CUSTOMER_SOURCE_STOP_CAUSE, CUSTOMER_SOURCE_STOP_WORDS, OPEN_SPENDING_LIMITS_LABEL, SLACK_MODEL_WORDS, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords,
+  ANSWER_WORDS, CUSTOMER_SOURCE_HELD_CAUSE, CUSTOMER_SOURCE_HELD_STATE, CUSTOMER_SOURCE_HELD_WORDS, CUSTOMER_SOURCE_SHORT, CUSTOMER_SOURCE_STATE, CUSTOMER_SOURCE_STOP_CAUSE, CUSTOMER_SOURCE_STOP_WORDS, OPEN_SPENDING_LIMITS_LABEL, SLACK_MODEL_WORDS, SOURCE_STOP_ASK_ADMIN, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords,
   createWorkflowSnapshot, limitStopOf, modelRefusalFor, stopFixLinkOf, stopWords, workflowStopOf, type ActionOffer, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
@@ -50,7 +50,7 @@ describe("the runtime reads the gateway's customer_source refusal as its own sco
 describe("the stop: the gateway's words, Continue, and no Spending limits link", () => {
   it("is COMPANY_LIMIT_REACHED with state customer_source, no incident reference, and no fix page", () => {
     const stop = limitStopOf({ limit: "customer_source" })!;
-    expect(stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: CUSTOMER_SOURCE_STATE }, cause: CUSTOMER_SOURCE_STOP_CAUSE, fixer: "requester", action: { id: "step.retry", label: "Continue", allowed: true } });
+    expect(stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: CUSTOMER_SOURCE_STATE }, cause: CUSTOMER_SOURCE_STOP_CAUSE, fixer: "admin", action: { id: "step.retry", label: "Continue", allowed: true } });
     expect(stop.incidentRef).toBeUndefined();
     expect(stopFixLinkOf("COMPANY_LIMIT_REACHED", { project: "payments" }, { state: CUSTOMER_SOURCE_STATE })).toBeUndefined();
   });
@@ -60,7 +60,8 @@ describe("the stop: the gateway's words, Continue, and no Spending limits link",
       expect(workflowStopOf(workflow), stage).toEqual({ limit: "customer_source" });
       const core = coreOf(workflow, who);
       expect(core.status, stage).toBe("stopped");
-      expect(core.stop, stage).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: CUSTOMER_SOURCE_STATE }, action: { id: "step.retry", label: "Continue", allowed: true } });
+      // B3 + B5-HOLDS: an owner's or admin's Continue clears the pause; a member who owns the task is told whom to ask.
+      expect(core.stop, stage).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: CUSTOMER_SOURCE_STATE }, action: who.admin ? { id: "step.retry", label: "Continue", allowed: true } : { id: "step.retry", allowed: false, whyNot: SOURCE_STOP_ASK_ADMIN } });
       expect(core.stop!.cause).toContain(CUSTOMER_SOURCE_STOP_MESSAGE.slice(0, 60));
       expect(core.stop!.action.href).toBeUndefined();
       expect(core.stop!.action.label).not.toBe(OPEN_SPENDING_LIMITS_LABEL);
@@ -79,10 +80,10 @@ describe("answers and the Slack chat have their own words for source_stopped", (
   it("the Slack chat says the account is paused, not the month's limit", () => {
     expect(modelRefusalFor("source_stopped")).toBe("sourceStopped");
     expect(SLACK_MODEL_WORDS.sourceStopped).not.toMatch(/month|raise/u);
-    expect(SLACK_MODEL_WORDS.sourceStopped).toMatch(/own AI account.*24 hours/u);
+    expect(SLACK_MODEL_WORDS.sourceStopped).toMatch(/own AI account.*owner or admin chooses Continue/u);
   });
   it("an answer says the same, never 'paused for this month'", () => {
-    expect(ANSWER_WORDS.sourceStopped).toMatch(/own AI account.*24 hours/u);
+    expect(ANSWER_WORDS.sourceStopped).toMatch(/own AI account.*owner or admin chooses Continue/u);
     expect(ANSWER_WORDS.sourceStopped).not.toBe(ANSWER_WORDS.paused);
   });
 });
@@ -107,8 +108,8 @@ describe("a stop only Rovara's team clears (OpenRouter, an unexpected write): ho
       expect(words).toMatch(/until Rovara's team clears it/u);
       expect(words).toMatch(/No spending limit was reached/u);
     }
-    // The own-Bedrock overage stop keeps its promise.
-    for (const words of [CUSTOMER_SOURCE_STOP_MESSAGE, CUSTOMER_SOURCE_STOP_CAUSE, SLACK_MODEL_WORDS.sourceStopped, ANSWER_WORDS.sourceStopped]) expect(words).toMatch(/24 hours/u);
+    // B5-HOLDS: a project's stop promises no time either; it names who ends it.
+    for (const words of [CUSTOMER_SOURCE_STOP_MESSAGE, CUSTOMER_SOURCE_STOP_CAUSE, SLACK_MODEL_WORDS.sourceStopped, ANSWER_WORDS.sourceStopped]) { expect(words).not.toMatch(/24 hours/u); expect(words).toMatch(/owner or admin chooses Continue/u); }
   });
   it("its stop is COMPANY_LIMIT_REACHED with its own state and cause, Continue, no fix page, and the same short words", () => {
     const stop = limitStopOf({ limit: "customer_source_held" })!;

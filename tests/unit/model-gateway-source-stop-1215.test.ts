@@ -228,8 +228,8 @@ describe("the agent route: the stop's own words and log lines", () => {
     expect(budgetScopeOfProxyBody(422, refused.text())).toBe("customer_source_held");
     expect(g.logs).toContainEqual(expect.objectContaining({ event: "source_stop_refused", stopId: BETA_STOP_ID }));
     expect(g.sent).not.toHaveBeenCalled();
-    // The own-Bedrock overage stop keeps its 24-hour words.
-    expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/for up to 24 hours/u);
+    // B5-HOLDS words (taken with B3): the own-Bedrock overage stop waits for an owner's or admin's Continue; it promises no time.
+    expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/until a company owner or admin chooses Continue/u);
   });
   it("a bill just over its hold (within the tolerance) logs the within-tolerance line, latches nothing, and the next call runs", async () => {
     const probe = gateway(2);

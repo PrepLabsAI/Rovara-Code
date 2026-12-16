@@ -1,11 +1,12 @@
 // S1: the checks every press and every describe share, in order (4.7 steps 2 and 3): read the task from the person's own company, who the person is to it (the rule of the entry), whether the action is offered now, and whether the press
 // names what is offered now (revision, digest). A refusal is a stable code, reason and `writes` ("none": nothing has been written yet). Nothing here reads anything a surface sent except the action id, the task id and the binding.
-import { AgentXError, ActionBindingSchema, PLAN_NEEDS_ADMIN_WORDS, isTaskActionRefusalReason, type ActionBinding, type AgentXErrorCode, type TaskActionRefusalReason, type TaskActionWrites } from "@agentx/contracts";
+import { AgentXError, ActionBindingSchema, PLAN_NEEDS_ADMIN_WORDS, SOURCE_STOP_ASK_ADMIN, isTaskActionRefusalReason, type ActionBinding, type AgentXErrorCode, type TaskActionRefusalReason, type TaskActionWrites } from "@agentx/contracts";
 import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { entryOf } from "./entries.js";
 import { PLAN_BLOCKED_WORDS, planApproveBlocked, planApproveNeedsAdmin } from "./effects/plan.js";
 import { retryReviewsRefusedWords } from "./effects/retry-reviews.js";
+import { mayContinueSourceStop } from "./effects/source-stop.js";
 import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
@@ -46,12 +47,25 @@ export function refusalOfError(error: unknown): Refusal {
 
 export interface Judged { entry: TaskActionEntry; task: TaskRecord; standing: Standing | undefined; binding: ActionBinding }
 
+/** B3 + B5-HOLDS: at a project's paused own AI account the step's Continue is a company owner's or admin's (it clears the pause); anyone else who may read the task is told whom to ask. `not_this`: not that case. */
+function sourceStopRefusal(entry: TaskActionEntry, standing: Standing | undefined, task: TaskRecord): Refusal | undefined | "not_this" {
+  const may = mayContinueSourceStop(entry.id, standing, task);
+  if (may === undefined) return "not_this";
+  if (may) return undefined;
+  return standing === undefined ? refusal("TASK_NOT_FOUND", "not_found") : { ...refusal("FORBIDDEN", "not_yours"), said: SOURCE_STOP_ASK_ADMIN };
+}
+
 /** Who the rule lets through; a person who may read the task but not act is told so (`not_yours`), anyone else reads "not found". */
+/** The merge's own standing (the pull request's people and the project's admins). */
+async function mayMerge(env: ActionEnv, caller: ActionCaller, task: TaskRecord, standing: Standing | undefined): Promise<Refusal | undefined> {
+  if (env.merge === undefined) return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
+  return (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may ? undefined : refusal(standing?.kind === "reader" ? "FORBIDDEN" : "TASK_NOT_FOUND", standing?.kind === "reader" ? "not_yours" : "not_found");
+}
+
 async function mayAct(env: ActionEnv, caller: ActionCaller, entry: TaskActionEntry, task: TaskRecord, standing: Standing | undefined): Promise<Refusal | undefined> {
-  if (entry.who === "merge") {
-    if (env.merge === undefined) return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
-    return (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may ? undefined : refusal(standing?.kind === "reader" ? "FORBIDDEN" : "TASK_NOT_FOUND", standing?.kind === "reader" ? "not_yours" : "not_found");
-  }
+  if (entry.who === "merge") return mayMerge(env, caller, task, standing);
+  const sourceStop = sourceStopRefusal(entry, standing, task);
+  if (sourceStop !== "not_this") return sourceStop;
   if (entry.who === "plan-decider" ? await mayDecidePlan(env.deps, caller, task) : satisfies(entry.who, standing)) return undefined;
   if (entry.who === "held") return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
   return standing?.kind === "reader" ? refusal("FORBIDDEN", "not_yours") : refusal("TASK_NOT_FOUND", "not_found");

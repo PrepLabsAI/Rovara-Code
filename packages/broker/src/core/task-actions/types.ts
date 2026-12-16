@@ -89,6 +89,21 @@ export interface ActionEnv {
    * a link to the task page instead (`OVERRIDE_WORDS.onPage`).
    */
   takesReasons?: true | undefined;
+  /**
+   * B3 + B5-HOLDS: the model gateway's project source stops of this company (`sourcestops.read`, `sourcestop.continue`), for the Continue a company owner or admin chooses at a paused own AI account. Absent: that Continue is not
+   * offered (the pause cannot be cleared from here).
+   */
+  sourceStops?: SourceStopHost | undefined;
+}
+
+/** B3 + B5-HOLDS: one live project source stop, as the gateway reads it. */
+export interface SourceStopRow { source: string; routeClass: string; project: string; stopId: string }
+/** B3 + B5-HOLDS: the gateway's source stops of the company the host serves. `wait` is how a settling answer is waited out (the host's clock; a test's fake). */
+export interface SourceStopHost {
+  list(): Promise<readonly SourceStopRow[]>;
+  /** The host's `list` holds only the stops an owner or admin may clear (`continuable`). */
+  continue(input: SourceStopRow & { by: string; requestId: string }): Promise<"continued" | "duplicate" | "settling" | "conflict" | "held">;
+  wait?: ((ms: number) => Promise<void>) | undefined;
 }
 
 /** What `describe` answers for one entry: the form, and the confirm when the move needs one (`confirmDigest` hashes `lines` plus `bound`, so a press carries what was shown). */

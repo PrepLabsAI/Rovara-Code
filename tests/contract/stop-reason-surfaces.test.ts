@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import {
-  AI_PAUSED_WORDS, GATEWAY_STOPS, OPEN_SPENDING_LIMITS_LABEL, ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_ROSE_SIGNAL, STOP_LIMITS, STOP_PAUSE_KINDS, STOP_REASON_ROWS, WorkflowSnapshotSchema, blockWorkflow, createWorkflowSnapshot, errorBody,
+  AI_PAUSED_WORDS, GATEWAY_STOPS, SOURCE_STOP_ASK_ADMIN, OPEN_SPENDING_LIMITS_LABEL, ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_ROSE_SIGNAL, STOP_LIMITS, STOP_PAUSE_KINDS, STOP_REASON_ROWS, WorkflowSnapshotSchema, blockWorkflow, createWorkflowSnapshot, errorBody,
   isWaitReason, readStop, stopFixLinkOf, stopOfWorkflow, stopReasonScopeOf, stopReasonWords, stopWords, typedStopOfReason, type Stop, type StopLimit, type TypedStop, type WorkflowSnapshot,
 } from "../../packages/contracts/src/index.js";
 import { createConfiguredModelRuntime, GATEWAY_5XX_RETRY } from "../../packages/model-runtime/src/index.js";
@@ -246,6 +246,8 @@ describe("fault injection: the broker's end of a run is worded from the worker's
     // Only an admin is given a link to raise a limit; anyone else sees whom to ask.
     const member = (await view(h, run.taskId, false)).core;
     expect(member.stop!.action.href, kind).toBeUndefined();
+    // B3 + B5-HOLDS: a project's paused own AI account is cleared by an owner's or admin's Continue: anyone else is told whom to ask.
+    if (kind === "customer_source") expect(member.stop!.action).toMatchObject({ allowed: false, whyNot: SOURCE_STOP_ASK_ADMIN });
   });
 
   it("an end with no typed stop (a worker of the release before) is read by its exact words only, and each such read is logged", async () => {

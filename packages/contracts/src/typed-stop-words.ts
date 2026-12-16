@@ -80,6 +80,10 @@ export const CUSTOMER_SOURCE_HELD_STATE = "customer_source_held";
 const CUSTOMER_SOURCE_CAUSES: ReadonlyMap<string, string> = new Map([[CUSTOMER_SOURCE_STATE, CUSTOMER_SOURCE_STOP_CAUSE], [CUSTOMER_SOURCE_HELD_STATE, CUSTOMER_SOURCE_HELD_CAUSE]]);
 const customerSourceCauseOf = (params: StopParams): string | undefined => CUSTOMER_SOURCE_CAUSES.get(param(params, "state") ?? "");
 const isCustomerSourceStop = (code: StopCode, params: StopParams): boolean => code === "COMPANY_LIMIT_REACHED" && customerSourceCauseOf(params) !== undefined;
+/** B3 + B5-HOLDS: what a reader who is not a company owner or admin is told at a project's paused own AI account: only an owner or admin may choose Continue (it clears the pause, audited). */
+export const SOURCE_STOP_ASK_ADMIN = "Ask a company owner or admin to choose Continue.";
+/** Whether a typed stop is a project's paused own AI account, which an owner's or admin's Continue clears (never the held one, which only Rovara's team clears). */
+export const isProjectSourceStop = (stop: Pick<TypedStop, "code" | "params"> | undefined): boolean => stop?.code === "COMPANY_LIMIT_REACHED" && stop.params["state"] === CUSTOMER_SOURCE_STATE;
 /** Its few words (the kicker, the Today row): never "the company limit". */
 export const CUSTOMER_SOURCE_SHORT = "your own AI account is paused";
 /** B3: the few words of the stops a reason names that are no spending limit: Rovara's AI paused (by the operator or the emergency stop), and a budget no customer sets. */
@@ -189,7 +193,9 @@ export const STOP_TABLE: Record<StopCode, Row> = {
     },
     shape: (p) => {
       if (param(p, "state") === "price_rose" || param(p, "state") === "price_changed") return { fixer: "requester", action: button("step.retry", "Start the step again") };
-      // Nobody raises anything: the pause ends by itself, and the task's own Continue resumes the step.
+      // Nobody raises anything. B3 + B5-HOLDS: a project's pause no longer ends by itself: a company owner's or admin's Continue clears it (the broker's audited `sourcestop.continue`) and resumes the step, so the fixer is an admin.
+      // The held pause (an old company-wide row) is cleared by Rovara's team only; the task's own Continue then resumes it.
+      if (param(p, "state") === CUSTOMER_SOURCE_STATE) return { fixer: "admin", action: button("step.retry", "Continue") };
       if (customerSourceCauseOf(p) !== undefined) return { fixer: "requester", action: button("step.retry", "Continue") };
       const limit = spendLimitOf(p);
       // The day's limit is the install's: nobody in the company can raise it here, and it starts again tomorrow. The month's, the project's, a person's and upkeep's are an admin's to raise.
