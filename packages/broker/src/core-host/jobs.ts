@@ -106,7 +106,7 @@ export interface CompanyRunReport {
 /**
  * Runs `work` for each company, isolated: a throw is recorded for that company only. The companies are put in one fixed order (sorted: two instances given the same list agree), the start rotates by
  * `rotation` (the caller passes `rotationAt`'s turn number, never a counter it keeps), and a company not reached before the budget runs out is `deferred`, not failed. Each company's work is told the
- * time that is LEFT of the budget, not the whole of it.
+ * time that is LEFT of the budget, not the whole of it: its fair share of what is left (that time split over the companies not yet run; what a company leaves unused goes to the ones after it).
  */
 export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number }): Promise<CompanyRunReport[]> {
   const count = companies.length;
@@ -116,10 +116,13 @@ export async function runPerCompany(companies: readonly string[], work: (company
   const ordered = [...fixed.slice(start), ...fixed.slice(0, start)];
   const deadline = options.nowMs() + options.budgetMs;
   const reports: CompanyRunReport[] = [];
-  for (const companyId of ordered) {
+  for (const [index, companyId] of ordered.entries()) {
     if (options.nowMs() >= deadline) { reports.push({ companyId, outcome: "deferred" }); continue; }
+    // Batch C lane C2: each company's fair share of what is left: the time left split evenly over the companies not yet run. A company with a backlog can no longer take the whole budget from the ones after it;
+    // the time a company does not use goes on to the next ones (the share is taken from what is left when its turn comes), and the start rotates every run.
+    const share = Math.floor((deadline - options.nowMs()) / (count - index));
     try {
-      reports.push({ companyId, outcome: "ran", report: await work(companyId, deadline - options.nowMs()) });
+      reports.push({ companyId, outcome: "ran", report: await work(companyId, share) });
     } catch (error) {
       reports.push({ companyId, outcome: "failed", error: error instanceof Error ? error.name : "unknown" });
     }

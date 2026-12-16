@@ -19,6 +19,8 @@ import { MERGE_COMMIT_RESERVE, MERGE_JOB_MAX, mergeJobBounds, type MergeJobLimit
 import { forgetFeedbackCollections, forgetRateThrottle, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
 import { rovaraCheckSource } from "../../packages/broker/src/services/rovara-check.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { runPerCompany } from "../../packages/broker/src/core-host/jobs.js";
+import { makeDue } from "../support/merge-due.js";
 
 beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
 
@@ -327,4 +329,51 @@ describe("scale (DEEP-CHECK-E2E-AB 2.5, 3)", () => {
     expect(lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
     expect(lines.filter((line) => line["event"] === "merge job cost").length).toBe(jobsPerPass.reduce((sum, n) => sum + n, 0));
   }, 1_200_000);
+});
+
+describe("a scheduled run shares its time between companies (core-host/jobs.ts runPerCompany)", () => {
+  it("three companies, one with 250 due rows: in the first run each of the other two has its new pull request judged, whichever company goes first", async () => {
+    const BUSY = ORG;
+    const QUIET = ["org_bbbbbbbbbbbbbbbbbbbb", "org_cccccccccccccccccccc"] as OrgId[];
+    for (const rotation of [0, 1, 2]) {
+      const w = await host();
+      const original = (await w.h.store.get(taskKey(TASK_ID)))!;
+      const mark = (await w.h.store.get(coreTaskMarkKey(TASK_ID)))!;
+      // The busy company: 250 due rows (copies of its task; their jobs run and settle, each costing store calls).
+      for (let n = 0; n < 250; n += 1) {
+        const id = `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
+        await w.h.store.put({ item: { ...original, ...taskKey(id), taskId: id, workflow: { ...(original["workflow"] as Record<string, unknown>), taskId: id } } });
+        await w.h.store.put({ item: { ...mark, ...coreTaskMarkKey(id), taskId: id } });
+        await w.h.store.put({ item: { ...recoveryRowKey(id), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: id, nextAttemptAt: 0 } });
+        await makeDue(w.h.store, BUSY, id);
+      }
+      await w.h.store.put({ item: { pk: companyScoped(BUSY, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+      // Each quiet company: one new pull request, enrolled as the publish step does.
+      const quietTasks = new Map<string, string>();
+      for (const [index, companyId] of QUIET.entries()) {
+        const id = `${String(index + 1).repeat(8)}-9999-4999-8999-999999999999`;
+        await w.h.store.put({ item: { ...original, ...taskKey(id), taskId: id, companyId, workflow: { ...(original["workflow"] as Record<string, unknown>), taskId: id } } });
+        await w.h.store.put({ item: { ...mark, ...coreTaskMarkKey(id), taskId: id, orgId: companyId } });
+        await w.h.store.put({ item: { ...recoveryRowKey(id), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: id, nextAttemptAt: w.clock.ms } });
+        await makeDue(w.h.store, companyId, id, w.clock.ms, "W");
+        await w.h.store.put({ item: { pk: companyScoped(companyId, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+        quietTasks.set(companyId, id);
+      }
+      // Store calls slow enough that the busy company's jobs would use every second they are given (beta's rows take 6 to 9 s each).
+      slowStore(w, 150);
+      const lines: Array<Record<string, unknown>> = [];
+      const servicesFor = (companyId: OrgId) => createBrokerCoreServices({ companyId, flow: { ...w.h.flow, deps: { ...w.h.deps, companyId } }, registry: w.registry, ciMode: async () => "their_ci_fix" as const,
+        repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms), log: (entry) => { lines.push({ ...entry, companyId }); } });
+      const services = new Map<string, ReturnType<typeof servicesFor>>([BUSY, ...QUIET].map((companyId) => [companyId, servicesFor(companyId)]));
+      // The deployed run: a 20 s budget for every company together, each company's pass told the time it may use.
+      const reports = await runPerCompany([BUSY, ...QUIET], async (companyId, leftMs) => await services.get(companyId)!["merge-tracking"].pass({ budgetMs: leftMs }), { rotation, budgetMs: 20_000, nowMs: () => w.clock.ms });
+      expect(reports.map((entry) => entry.outcome), `rotation ${String(rotation)}`).toEqual(["ran", "ran", "ran"]);
+      for (const [companyId, taskId] of quietTasks) {
+        expect(lines.find((line) => line["event"] === "merge job cost" && line["taskId"] === taskId), `${companyId}, rotation ${String(rotation)}`).toBeDefined();
+        expect(Number((await w.h.store.get(recoveryRowKey(taskId)))?.["lastAttemptAt"] ?? 0), `${companyId}, rotation ${String(rotation)}`).toBeGreaterThan(0);
+      }
+      // The busy company ran jobs too, within its share.
+      expect(lines.filter((line) => line["event"] === "merge job cost" && line["companyId"] === BUSY).length).toBeGreaterThan(0);
+    }
+  }, 600_000);
 });
