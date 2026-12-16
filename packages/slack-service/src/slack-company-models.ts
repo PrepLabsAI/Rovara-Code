@@ -117,6 +117,8 @@ export function requestRouterFor(options: {
   return async (message, signal) => {
     const models = await options.resolve();
     if (models.kind === "install") return options.install === undefined ? UNAVAILABLE : options.install(message, signal);
+    // A company that cannot be served says why (its typed refusal), as the chat would; only an unnamed fault is the plain "couldn't check".
+    if (models.kind === "refused") return models.reason === "unavailable" ? UNAVAILABLE : { ...UNAVAILABLE, refusal: models.reason };
     if (models.kind !== "gateway") return UNAVAILABLE;
     try {
       const route = await createModelRequestRouter({ model: models.models.model, timeoutMs: options.timeoutMs, modelRuntime: models.models.runtime });
@@ -124,10 +126,9 @@ export function requestRouterFor(options: {
       // A refusal the company's gateway made (no AI connected, no room, a fault) is `unavailable`, as the hosted start box reads it, never a model that answered badly.
       const refusal = models.models.refusal();
       if (refusal === undefined) return routed;
-      // A refusal an admin can fix says so on the card; any other refusal is the plain "couldn't check", or (SLACK-UX-1208) says the AI provider refused it or was busy when the model runtime ended the call so.
-      const fix = refusal === "sourceUnsupported" ? "source" : refusal === "byoModel" ? "model" : refusal === "byoRefused" ? "role" : undefined;
-      if (fix !== undefined) return { ...UNAVAILABLE, fix };
-      return refusal === "unavailable" && routed.provider !== undefined ? { ...UNAVAILABLE, provider: routed.provider } : UNAVAILABLE;
+      // The gateway's typed refusal is carried to the card as it is (the chat says the same words for the same reason); only a plain fault is "couldn't check", or (SLACK-UX-1208) says the AI provider refused it or was busy when the model runtime ended the call so.
+      if (refusal !== "unavailable") return { ...UNAVAILABLE, refusal };
+      return routed.provider !== undefined ? { ...UNAVAILABLE, provider: routed.provider } : UNAVAILABLE;
     } catch { return UNAVAILABLE; }
   };
 }

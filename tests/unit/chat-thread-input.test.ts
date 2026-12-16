@@ -77,7 +77,7 @@ const conversation = (tenant = TEAM_A, thread = THREAD_TS, space = SPACE): Conve
 const actor = (tenant = TEAM_A, userId = "U0123456789"): ActorRef => ({ channel: SLACK_CHANNEL, tenant, userId });
 
 /** A hosted core task in company A started from a Slack thread, in the state `state` says: Understand's questions waiting, a plan waiting for review, or running (Understand ready). */
-async function world(options: { state?: "questions" | "plan_review" | "running"; questions?: IntentQuestion[]; space?: string } = {}) {
+async function world(options: { state?: "questions" | "plan_review" | "running"; questions?: IntentQuestion[]; space?: string; /** The step the plan review waits at: a Full task is reviewed at its requirements, its design and its coding plan; a Quick task at its plan. */ at?: "REQUIREMENTS" | "DESIGN" | "IMPLEMENTATION_PLAN" | "QUICK" } = {}) {
   const w = createFakeWorld();
   await registerProject(w, A);
   await registerProject(w, B);
@@ -102,7 +102,7 @@ async function world(options: { state?: "questions" | "plan_review" | "running";
   if (state === "plan_review") {
     // The task's plan waits for review: the stage and state the web's decision card reads (`workflow-subject.ts`).
     const record = (await readTask(deps, task.taskId))!;
-    expect(await commitWorkflow(deps, record, { ...record.workflow!, revision: record.workflow!.revision + 1, stage: "PLAN_REVIEW", state: "WAITING", updatedAt: iso() } as never)).toBe(true);
+    expect(await commitWorkflow(deps, record, { ...record.workflow!, revision: record.workflow!.revision + 1, stage: "PLAN_REVIEW", state: "WAITING", updatedAt: iso(), ...(options.at === undefined ? {} : options.at === "QUICK" ? { path: "QUICK", reviewPhase: undefined } : { path: "FULL", reviewPhase: options.at }) } as never)).toBe(true);
   }
   // The thread the task was started from is remembered (the start does this on a hosted install).
   await recordTaskThread({ store: w.store, orgId: A, now: () => w.clock.now }, { sessionId: (await readTask(deps, task.taskId))!.sessionId ?? taskSessionId(task.taskId), conversation: conversation(TEAM_A, THREAD_TS, options.space), personId: OWNER_ID, actor: actor() });
@@ -197,7 +197,7 @@ describe("the reply goes by what the task waits for", () => {
     it("saves the reply as a note, says it is for the plan, and leaves the plan waiting", async () => {
       const t = await world({ state: "plan_review" });
       const before = await t.workflow();
-      expect(await t.send(t.owner, { text: "Please keep the endpoint public." })).toEqual({ outcome: "captured", notice: "plan_note_saved" });
+      expect(await t.send(t.owner, { text: "Please keep the endpoint public." })).toEqual({ outcome: "captured", notice: "plan_note_saved", gate: "plan" });
       expect((await t.notes()).map((note) => note.text)).toEqual(["Please keep the endpoint public."]);
       expect(await t.noteCount()).toBe(1);
       const after = await t.workflow();
@@ -224,6 +224,21 @@ describe("the reply goes by what the task waits for", () => {
       expect(await t.send(t.owner, { text: "approve once the retry flag is added" })).toMatchObject({ outcome: "captured", notice: "plan_note_saved" });
       expect(await t.send(t.person("person-stranger-0000000001"), { text: "approve", mention: true })).toEqual({ outcome: "refused", notice: "not_allowed" });
       expect(await t.send(t.person("person-stranger-0000000001"), { text: "approve", mention: false })).toEqual({ outcome: "small_talk" });
+    });
+  });
+
+  describe("a typed decision word says which step it was said at (one table, `DECISION_GATE_WORDS`)", () => {
+    it.each([
+      ["REQUIREMENTS", "requirements"],
+      ["DESIGN", "design"],
+      ["IMPLEMENTATION_PLAN", "plan"],
+      ["QUICK", "plan"],
+    ] as const)("a typed approve at %s is told it does not decide the %s, and a note says the same step", async (at, gate) => {
+      const t = await world({ state: "plan_review", at });
+      const answer = await addChatThreadInput({ ...t.threadDeps, origin: () => "https://app.example.test" }, t.owner, t.reply({ text: "approve", mention: true }));
+      expect(answer).toMatchObject({ outcome: "refused", notice: "decision_typed", gate });
+      const note = await addChatThreadInput({ ...t.threadDeps, origin: () => "https://app.example.test" }, t.owner, t.reply({ text: "Please keep the endpoint public.", mention: true }));
+      expect(note).toMatchObject({ outcome: "captured", notice: "plan_note_saved", gate });
     });
   });
 
@@ -270,7 +285,7 @@ describe("the reply goes by what the task waits for", () => {
       for (const origin of [undefined, () => undefined, () => "http://app.example.test", () => "https://user:pw@app.example.test"] as const) {
         const other = await world({ state: "plan_review" });
         const answer = await addChatThreadInput({ ...other.threadDeps, ...(origin === undefined ? {} : { origin }) }, other.owner, other.reply({ text: "Another note." }));
-        expect(answer).toEqual({ outcome: "captured", notice: "plan_note_saved" });
+        expect(answer).toEqual({ outcome: "captured", notice: "plan_note_saved", gate: "plan" });
       }
     });
   });

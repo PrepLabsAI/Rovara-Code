@@ -1832,10 +1832,14 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     expect(bad.ephemerals[0]!.text).toBe("Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page.");
   });
 
-  it("BETA FIX 1 (1214): a typed decision word while the plan waits is answered IN the thread, where the owner can see it, saying nothing was decided and where to decide: for a plain reply and a mention alike, once for a mention's two copies", async () => {
+  it.each([
+    ["requirements", "the requirements"],
+    ["design", "the design"],
+    ["plan", "the plan"],
+  ] as const)("BETA FIX 1 (1214): a typed decision word while %s wait is answered IN the thread, where the owner can see it, saying nothing was decided and where to decide: for a plain reply and a mention alike, once for a mention's two copies", async (gate, what) => {
     const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
-    const said = `Nothing was approved or rejected: a typed reply does not decide a plan. Decide on the Rovara page: ${link} (or press Approve on the plan message in this thread, when it shows that button).`;
-    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "decision_typed", core: true, link } } });
+    const said = `Nothing was approved or rejected: a typed reply does not decide ${what}. Decide on the Rovara page: ${link}`;
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "decision_typed", core: true, link, gate } } });
     // A plain "approve" (no mention): said.
     await send(h.handler, signedEvent(mention({ eventId: "EvDecidePlain", event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000010", text: "approve" } })));
     // "@Rovara approve": the mention says it; the plain copy Slack also sends (the same text with the mention in it) stays quiet.
@@ -1847,12 +1851,21 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     expect(h.routed).toEqual([]);
   });
 
+  it("a typed decision word with a step the table does not know (or none: an older broker) says the plan's words, never the other value's", async () => {
+    const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
+    for (const gate of [undefined, "nonsense", 7]) {
+      const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "decision_typed", core: true, link, ...(gate === undefined ? {} : { gate }) } } });
+      await send(h.handler, signedEvent(mention({ eventId: `EvDecideOdd-${String(gate)}`, event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000010", text: "approve" } })));
+      expect(h.posts.map((entry) => entry.text)).toEqual([`Nothing was approved or rejected: a typed reply does not decide the plan. Decide on the Rovara page: ${link}`]);
+    }
+  });
+
   it("E2E-1215c: a typed decision word while NO plan waits is answered in the thread too (queued in line, or anything else), with the page where the plan will be decided; never privately, never routed", async () => {
     const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
-    for (const [notice, why] of [["decision_queued", "this task is still waiting in line to start, so there is no plan to approve yet"], ["decision_none", "no plan is waiting for a decision in this task right now"]] as const) {
+    for (const [notice, why] of [["decision_queued", "this task is still waiting in line to start, so there is nothing to approve yet"], ["decision_none", "nothing is waiting for a decision in this task right now"]] as const) {
       const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice, core: true, link } } });
       await send(h.handler, signedEvent(mention({ eventId: `EvNone-${notice}`, event: { type: "message", thread_ts: "1695500000.000001", ts: "1695500002.000020", text: "approve" } })));
-      expect(h.posts.map((entry) => entry.text)).toEqual([`Nothing was approved or rejected: ${why}. When a plan is ready it is posted in this thread, and you decide it on the Rovara page: ${link}`]);
+      expect(h.posts.map((entry) => entry.text)).toEqual([`Nothing was approved or rejected: ${why}. When the requirements, the design or the plan is ready it is posted in this thread, and you decide it on the Rovara page: ${link}`]);
       expect(h.ephemerals).toEqual([]);
       expect(h.routed).toEqual([]);
     }

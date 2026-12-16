@@ -10,7 +10,7 @@ import { inertTicketLine } from "../ticket-updates/text.js";
 import { approveOnPageWords } from "./plan-note-words.js";
 import type { TicketFacts } from "./ticket-facts.js";
 import type { WebNote } from "./web-people.js";
-import { STAGE_LABEL, STAGE_ORDER, actionWords, stageActionOf, statusWordOf, stopRefWords } from "./words.js";
+import { STAGE_LABEL, STAGE_ORDER, actionWords, saidHeadlineOf, stageActionOf, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -98,11 +98,19 @@ const prLine = (view: Pick<TaskView, "prs">): string | undefined => {
   return view.prs.map((pr) => `#${String(pr.number)} ${pr.state}${pr.checks === "none" ? "" : ` · CI ${pr.checks === "pass" ? "green" : pr.checks === "fail" ? "failing" : "running"}`}`).join(" | ");
 };
 
-/** The sentence under the headline of a stopped task: the cause (when it adds to the headline), the tries and the incident ref support looks up. */
+/**
+ * The first line of a message about a task: "<status>: <what happened>". A stopped task says its TYPED stop (the words table, the same cause `stopSentence` says in every chat), once: never the view's headline as well. The headline of a
+ * stopped view is "Stopped." and the cause, clipped to its own length, so "<status>: <headline>" said "Stopped: Stopped. A call on …" and the detail line then said the whole cause again (beta 2026-12-16). The status word is the view's own, once.
+ */
+function leadOf(view: TaskView, status: string, counter: Counter): string {
+  return `${status}: ${fit(saidHeadlineOf(view), counter)}`;
+}
+
+/** The sentence under the lead of a stopped task: the tries and the incident ref support looks up. The cause itself is the lead's, never repeated here. */
 function stopDetail(view: TaskView): string | undefined {
   const { stop } = view;
   if (stop === undefined) return undefined;
-  const parts = [stop.cause !== view.headline ? stop.cause : undefined, stop.attempts !== undefined && stop.attempts > 1 ? `Tried ${String(stop.attempts)} times.` : undefined, stopRefWords(stop)];
+  const parts = [stop.attempts !== undefined && stop.attempts > 1 ? `Tried ${String(stop.attempts)} times.` : undefined, stopRefWords(stop)];
   const text = parts.filter((p): p is string => p !== undefined).join(" ");
   return text === "" ? undefined : text;
 }
@@ -249,7 +257,7 @@ const POINTS_BELOW: ReadonlySet<TaskViewStatus> = new Set(["needs_you", "stopped
 function renderFullMessage(view: TaskView, ctx: RenderContext): RenderedMessage {
   const counter: Counter = { cut: 0 };
   const status = statusWordOf(view);
-  const lead = `${view.status === "needs_you" && ctx.mention !== undefined ? `${ctx.mention} ` : ""}${status}: ${fit(view.headline, counter)}`;
+  const lead = `${view.status === "needs_you" && ctx.mention !== undefined ? `${ctx.mention} ` : ""}${leadOf(view, status, counter)}`;
   const parts: MessagePart[] = [{ type: "section", text: lead }];
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
@@ -319,5 +327,6 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
 
 /** The line the web notice and the list show: the same word, headline and action id. */
 export function renderWebLine(view: TaskView): { status: string; headline: string; actionId: string | undefined; actionLabel: string | undefined } {
-  return { status: statusWordOf(view), headline: view.headline, actionId: view.action?.id, actionLabel: view.action?.label };
+  // A stopped task's line says its typed cause, not the view's "Stopped." headline: the status word is its own field, so it is said once (the same cause every chat says).
+  return { status: statusWordOf(view), headline: saidHeadlineOf(view), actionId: view.action?.id, actionLabel: view.action?.label };
 }

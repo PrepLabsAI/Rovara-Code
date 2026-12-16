@@ -3,6 +3,7 @@
 // chat agent, and a change gets a card that suggests Quick or Full. Nothing that changes code starts without a click.
 // Shared by the Slack ingress and interactivity (packages/broker) and the Slack service (packages/slack-service).
 import { z } from "zod";
+import { SLACK_MODEL_WORDS, type ModelRefusal } from "./slack-model-access.js";
 import type { SlackThread } from "./slack.js";
 import { workflowRequestId } from "./task-workflow-node.js";
 
@@ -17,23 +18,51 @@ export type RequestRouteKind = (typeof REQUEST_ROUTE_KINDS)[number];
  * What a routed request's card suggests: a path, or none. `unclear`: the classifier read the request and could not tell what it needs (Just answer is suggested, as its words say). `unchecked`: the classifier
  * could not run (INTAKE-WORDING-1207), so the card says so and suggests nothing. Saved with the waiting choice, so the card reads the same when it is rebuilt.
  */
-export const REQUEST_SUGGESTIONS = ["small_change", "large_change", "unclear", "unchecked", "unchecked_source", "unchecked_model", "unchecked_role", "unchecked_refused", "unchecked_busy"] as const;
+export const REQUEST_SUGGESTIONS = ["small_change", "large_change", "unclear", "unchecked", "unchecked_source", "unchecked_model", "unchecked_role", "unchecked_refused", "unchecked_busy",
+  "unchecked_no_provider", "unchecked_allowance", "unchecked_source_stopped", "unchecked_source_held", "unchecked_paused", "unchecked_not_set_up", "unchecked_install_paused"] as const;
 export type RequestSuggestion = (typeof REQUEST_SUGGESTIONS)[number];
 /**
- * The classifier could not run: plain `unchecked` (a fault or a timeout), or because the company's AI cannot serve it and an admin has something to fix: `unchecked_source` (its first "Use AI from" source cannot answer),
- * `unchecked_model` (its own Bedrock lacks the model) or `unchecked_role` (AWS refused its Bedrock role). SLACK-UX-1208: or because the AI provider itself answered: `unchecked_refused` (it refused the request) or `unchecked_busy` (it stayed
- * busy through every retry). The card says which, in fixed words (never the provider's own text); none of these suggests a path.
+ * The classifier could not run: plain `unchecked` (a fault or a timeout), or because the company's gateway REFUSED the call with a typed reason (`ModelRefusal`, the same reasons the chat itself says): its first "Use AI from" source cannot
+ * answer, its own Bedrock lacks the model or AWS refused its role (each with the admin's fix), its AI allowance or month is used up, no AI is connected, or the project's use of its own AI account is paused (a company owner or admin
+ * chooses Continue). SLACK-UX-1208: or because the AI provider itself answered: `unchecked_refused` (it refused the request) or `unchecked_busy` (it stayed busy through every retry). The card says which, in fixed words (never the
+ * provider's own text or the gateway's); none of these suggests a path.
  */
-type UncheckedSuggestion = "unchecked" | "unchecked_source" | "unchecked_model" | "unchecked_role" | "unchecked_refused" | "unchecked_busy";
-const isUnchecked = (suggestion: RequestSuggestion | undefined): suggestion is UncheckedSuggestion => suggestion !== undefined && Object.hasOwn(UNCHECKED_REASON, suggestion);
+type UncheckedSuggestion = "unchecked" | "unchecked_source" | "unchecked_model" | "unchecked_role" | "unchecked_refused" | "unchecked_busy" | "unchecked_no_provider" | "unchecked_allowance" | "unchecked_source_stopped" | "unchecked_source_held" | "unchecked_paused" | "unchecked_not_set_up" | "unchecked_install_paused";
+const isUnchecked = (suggestion: RequestSuggestion | undefined): suggestion is UncheckedSuggestion => suggestion !== undefined && Object.hasOwn(UNCHECKED_LEAD, suggestion);
 export const isUncheckedSuggestion = (suggestion: RequestSuggestion | undefined): boolean => isUnchecked(suggestion);
-const UNCHECKED_REASON: Readonly<Record<UncheckedSuggestion, string>> = {
-  unchecked: " just now",
-  unchecked_refused: ": the AI provider refused it",
-  unchecked_busy: ": the AI provider was busy",
-  unchecked_source: ": your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara",
-  unchecked_model: ": your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara",
-  unchecked_role: ": AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings",
+/**
+ * ONE table from the gateway's typed refusal to what the card suggests: a row for every refusal kind, so a new kind is a compile error here until the card has words for it. A plain fault ("unavailable") is the plain `unchecked`; the
+ * provider's own answers (`unchecked_refused`, `unchecked_busy`) come from the model runtime, not from a refusal.
+ */
+export const UNCHECKED_OF_REFUSAL: Readonly<Record<ModelRefusal, UncheckedSuggestion>> = {
+  installPaused: "unchecked_install_paused",
+  notSetUp: "unchecked_not_set_up",
+  noProvider: "unchecked_no_provider",
+  sourceUnsupported: "unchecked_source",
+  byoModel: "unchecked_model",
+  byoRefused: "unchecked_role",
+  allowanceUsed: "unchecked_allowance",
+  sourceStopped: "unchecked_source_stopped",
+  sourceHeld: "unchecked_source_held",
+  paused: "unchecked_paused",
+  unavailable: "unchecked",
+};
+/** The refusals whose words are the chat's own (`SLACK_MODEL_WORDS`): the card says exactly what the chat would say, never a second wording of it. */
+const refusalLead = (refusal: ModelRefusal): string => `I couldn't check this request. ${SLACK_MODEL_WORDS[refusal]}`;
+const UNCHECKED_LEAD: Readonly<Record<UncheckedSuggestion, string>> = {
+  unchecked: "I couldn't check this request just now.",
+  unchecked_refused: "I couldn't check this request: the AI provider refused it.",
+  unchecked_busy: "I couldn't check this request: the AI provider was busy.",
+  unchecked_source: "I couldn't check this request: your company's first AI source can't answer here. A company admin can pick another under Use AI from in Rovara.",
+  unchecked_model: "I couldn't check this request: your company's Bedrock doesn't have the model I use. A company admin can add it to the connection in Rovara.",
+  unchecked_role: "I couldn't check this request: AWS refused Rovara's use of your company's Bedrock role. A company admin can test the connection in Rovara settings.",
+  unchecked_no_provider: refusalLead("noProvider"),
+  unchecked_allowance: refusalLead("allowanceUsed"),
+  unchecked_source_stopped: refusalLead("sourceStopped"),
+  unchecked_source_held: refusalLead("sourceHeld"),
+  unchecked_paused: refusalLead("paused"),
+  unchecked_not_set_up: refusalLead("notSetUp"),
+  unchecked_install_paused: refusalLead("installPaused"),
 };
 /**
  * SLACK-UX-1208: said in the thread the moment a plain request is read, while the check runs; the same message is then edited in place (chat.update) into the card, the answer or the started notice, so the
@@ -289,7 +318,7 @@ const FULL_LINE = "*Full*: I write requirements, then a design, then a coding pl
 export function suggestionCardText(suggestion: RequestSuggestion): string {
   if (suggestion === "small_change") return "This looks like a small, clear change, so I'll do it as a quick change: plan → code → checks → pull request.\nYou approve the plan before any code changes.";
   if (suggestion === "large_change") return "This looks like a bigger change (a feature, several parts, or decisions to make first), so I suggest Full: requirements → design → coding plan.\nYou approve each one before any code changes.";
-  if (isUnchecked(suggestion)) return `I couldn't check this request${UNCHECKED_REASON[suggestion]}. Choose how to handle it.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
+  if (isUnchecked(suggestion)) return `${UNCHECKED_LEAD[suggestion]} Choose how to handle it.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
   return `How should I handle this? I couldn't tell whether you want an answer or a code change. I suggest *Just answer*: it changes no code, and you can ask for a change after.\n• *Just answer*: I reply here and change no code.\n• ${QUICK_LINE}\n• ${FULL_LINE}`;
 }
 

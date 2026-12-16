@@ -110,7 +110,7 @@ describe("the card the thread gets", () => {
   });
 
   it("a company admin's fix is still named first, even when the provider also answered", async () => {
-    const { card } = await run({ kind: "unclear", outcome: "unavailable", fix: "role", provider: "refused" });
+    const { card } = await run({ kind: "unclear", outcome: "unavailable", refusal: "byoRefused", provider: "refused" });
     expect(card.text).toContain("AWS refused Rovara's use of your company's Bedrock role");
     expect(card.text).not.toContain("the AI provider refused it");
   });
