@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { startTask, type SetupAgentStart } from "../core/task-flow/start.js";
-import { cancelWaitingOnStop } from "../core/task-flow/task-queue.js";
+import { cancelWaitingOnStop, QueuedEntryBlocked } from "../core/task-flow/task-queue.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { readState, SETUP_AGENT_BUSY } from "../core/environment/run-state.js";
 import type { QueuedSetupRun } from "../core/environment/queued-run.js";
@@ -97,8 +97,8 @@ function setupRunDeps(host: SetupStartHost, principal: TaskStartCaller["principa
         if (who.companyId !== companyId) return { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
         let now: Awaited<ReturnType<HostedSetupRunWiring["standing"]>>;
         try { now = await host.wiring.standing(who.personId, companyId, name); } catch {
-          // A run waiting in line whose standing cannot be read just now keeps its place and is tried again (a passing fault, before any write); only a real "no access" stops it. A press is refused in words, as before.
-          if (fromLine) throw new QueuedStandingUnreadable();
+          // A run waiting in line whose standing cannot be read just now keeps its place and is tried again without holding up the entries behind it (`QueuedEntryBlocked`, thrown before any write); only a real "no access" stops it. A press is refused in words, as before.
+          if (fromLine) throw new QueuedEntryBlocked(SETUP_RUN_UNREADABLE);
           return { allowed: false, code: "RUNTIME_UNAVAILABLE", message: SETUP_RUN_UNREADABLE };
         }
         return now?.access === "manage" ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
@@ -123,14 +123,12 @@ export function queuedSetupStarterOf(host: SetupStartHost): NonNullable<TaskFlow
   return async (caller, _value, { fromQueue, setup }) => {
     const run = queuedRunOf(setup);
     const state = await readState({ store: host.flow.store, companyId: host.companyId, now: host.now }, run.project, 0);
-    // Another run of the project is going: this one keeps its place and waits (a passing fault); it starts when that run ends and gives its place back.
-    if (state.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
+    // Another run of the project is going: this one keeps its place without holding up the entries behind it (`QueuedEntryBlocked`); it starts when that run ends and gives its place back.
+    if (state.view.status === "running") throw new QueuedEntryBlocked(SETUP_AGENT_BUSY);
     return startTask(setupRunDeps(host, caller.principal, run, true), caller, setupRequestOf(run), { setupAgent: setupAgentOf(run, state.pointer?.taskId), fromQueue });
   };
 }
 
-/** The person's standing could not be read for a run waiting in line: not an `AgentXError`, so the line keeps the run's place and tries again (`task-queue.ts`, `isPassingFault`). */
-class QueuedStandingUnreadable extends Error { override name = "QueuedStandingUnreadable"; constructor() { super(SETUP_RUN_UNREADABLE); } }
 
 /** What a line entry kept, read back; an entry that does not read is stopped with a sentence, never started. */
 function queuedRunOf(setup: JsonValue): QueuedSetupRun {

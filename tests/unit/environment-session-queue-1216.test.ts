@@ -231,6 +231,30 @@ describe("a queued Get ready run starts from the line", () => {
     expect(await h.store.get(setupAgentKey(COMPANY, "payments"))).toMatchObject({ taskId: queued.body.taskId });
   });
 
+  it("a blocked Get ready at the head of the line does not hold up the tasks behind it: the next one starts in order, and the Get ready stays first and is tried first on the next place", async () => {
+    const { h, access } = await world();
+    const running = await task(h, "a running task");
+    const queued = await press(h);
+    const behind1 = await task(h, "behind 1");
+    const behind2 = await task(h, "behind 2");
+    expect(await lineOf(h)).toEqual(["Get payments ready", "behind 1", "behind 2"]);
+    access.now = "unreadable";
+    await h.flow.close(h.owner, running.task.taskId);
+    // The place goes to the first entry that CAN start; the blocked Get ready keeps its place, first in line, and is not stopped.
+    expect((await readTask(h.deps, behind1.task.taskId))?.queued).toBeUndefined();
+    expect((await readTask(h.deps, behind2.task.taskId))?.queued).toBeDefined();
+    const waiting = (await readTask(h.deps, queued.body.taskId))!;
+    expect([waiting.queued !== undefined, waiting.closedAt, waiting.queueStopped]).toEqual([true, undefined, undefined]);
+    expect(await lineOf(h)).toEqual(["Get payments ready", "behind 2"]);
+    expect((await call(h, "view", "GET", BASE)).body.queued?.position).toBe(1);
+    // The next place, once the standing reads: the Get ready is tried first and starts; the task behind it waits on.
+    access.now = "manage";
+    await h.flow.close(h.owner, behind1.task.taskId);
+    expect((await readTask(h.deps, queued.body.taskId))?.queued).toBeUndefined();
+    expect(await h.store.get(setupAgentKey(COMPANY, "payments"))).toMatchObject({ taskId: queued.body.taskId });
+    expect(await lineOf(h)).toEqual(["behind 2"]);
+  });
+
   it("is stopped with a sentence, never left waiting for ever, when the host that starts it is not wired", async () => {
     const { h } = await world();
     delete h.deps.queuedSetupStart;

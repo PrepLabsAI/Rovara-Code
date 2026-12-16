@@ -265,6 +265,14 @@ const stopReasonOf = (error: unknown): string => {
 /** `setup`: a Get ready run's own facts (`QueueEntry.setup`); the flow starts such an entry through the host (`TaskFlowDeps.queuedSetupStart`), any other through its own start. */
 export type QueueStarter = (deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart; setup?: JsonValue }) => Promise<unknown>;
 
+/**
+ * An entry that cannot start JUST NOW for a reason of its own that will pass (a Get ready run whose project has another run going, or whose person's standing could not be read): it keeps its place and is tried first on the next
+ * pass, but it does not hold up the entries behind it, which are looked at in their order (`pumpOnce`'s `skip`). Not an `AgentXError`: it never stops the entry.
+ */
+export class QueuedEntryBlocked extends Error {
+  override name = "QueuedEntryBlocked";
+}
+
 /** A fault that says nothing about whether the task may start (a store or network fault, a lost race after every try): the task keeps its place in line rather than being stopped for it. */
 const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXError) || error.code === "WORKSPACE_BUSY";
 
@@ -272,7 +280,7 @@ const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXErr
  * Starts one waiting task through the flow's own start; one that can no longer start is stopped with the reason (never left in the line, never spending). A passing fault leaves it waiting, first in line, for the next place given
  * back or the next start; false then, so the caller stops for now.
  */
-async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean> {
+async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean | "blocked"> {
   try {
     // The queued task's own start: never under the fence of the call that set it off (another person's or another thread's start); its own fence was written when it queued.
     await withoutStartFence(() => start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison }, ...(entry.setup === undefined ? {} : { setup: entry.setup }) }));
@@ -280,6 +288,10 @@ async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord,
     if (now !== undefined && now.queued === undefined && now.closedAt === undefined) await notify(deps, { kind: "started", task: now });
     return true;
   } catch (error) {
+    if (error instanceof QueuedEntryBlocked) {
+      log(deps, { event: "task_flow.queued_start_blocked", taskId: task.taskId });
+      return "blocked";
+    }
     if (isPassingFault(error)) {
       log(deps, { event: "task_flow.queued_start_deferred", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
       return false;
@@ -293,11 +305,14 @@ async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord,
 /** What one step of a person's line did: the head left the line ("moved"), the line is empty or has no room ("stop"), or nothing changed and the line is read again ("again"). */
 type PumpStep = "moved" | "again" | "stop";
 
-/** One step of the person's line: the head is started (a start), granted its place (a resume) or dropped when stale, while the person and the install have room. */
-async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { member: number; organization: number }, start: QueueStarter): Promise<PumpStep> {
+/**
+ * One step of the person's line: the first entry not blocked in this pass (`skip`: the entries that answered `QueuedEntryBlocked`) is started (a start), granted its place (a resume) or dropped when stale, while the person and the
+ * install have room. A blocked entry keeps its place (it is only passed over in this pass, so it is tried first on the next) and the step answers "again", so the entry behind it is looked at; entries that can start keep their order.
+ */
+async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { member: number; organization: number }, start: QueueStarter, skip: Set<string> = new Set()): Promise<PumpStep> {
   const developerId = developerOfCharge(charge);
   if (await limitReached(deps.store, charge, limits) !== undefined) return "stop";
-  const [entry] = await listQueue(deps, developerId, 1);
+  const entry = skip.size === 0 ? (await listQueue(deps, developerId, 1))[0] : (await listQueue(deps, developerId)).find((candidate) => !skip.has(candidate.taskId));
   if (entry === undefined) return "stop";
   // A run resumed after its task waited on a person: its place is taken and its run sent again (`resume-line.ts`).
   if (entry.resume !== undefined) return (await grantResume(deps, entry, developerId)) ? "moved" : "again";
@@ -306,7 +321,9 @@ async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { m
     await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);
     return "moved";
   }
-  return (await startOne(deps, entry, task, task.queued.at, start)) ? "moved" : "stop";
+  const started = await startOne(deps, entry, task, task.queued.at, start);
+  if (started === "blocked") { skip.add(entry.taskId); return "again"; }
+  return started ? "moved" : "stop";
 }
 
 /**
@@ -317,7 +334,8 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
   try {
     const limits = await limitsOf(deps);
     await syncParkedPlaces(deps, charge);
-    for (let steps = 0; steps <= LINE_READ_MAX; steps += 1) if (await pumpOnce(deps, charge, limits, start) === "stop") return;
+    const skip = new Set<string>();
+    for (let steps = 0; steps <= LINE_READ_MAX; steps += 1) if (await pumpOnce(deps, charge, limits, start, skip) === "stop") return;
   } catch (error) {
     log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
   }
@@ -384,7 +402,7 @@ async function walkPeople(deps: TaskFlowDeps, from: string | undefined, maxPages
 }
 
 /** A person whose line the sweep still pumps: the time their head entry joined, and how many steps their line has taken this sweep. */
-interface LineHead { developerId: string; at: string; steps: number }
+interface LineHead { developerId: string; at: string; steps: number; /** The entries of this line blocked in this sweep (`QueuedEntryBlocked`): passed over until the next sweep. */ skip: Set<string> }
 
 const chargeOf = (deps: TaskFlowDeps, developerId: string): WorkspaceCharge => developerCharge({ companyId: deps.companyId, developerId });
 const headAt = async (deps: TaskFlowDeps, developerId: string): Promise<string | undefined> => (await listQueue(deps, developerId, 1))[0]?.queuedAt;
@@ -397,7 +415,7 @@ async function lineHeads(deps: TaskFlowDeps, people: readonly string[]): Promise
     await syncParkedPlaces(deps, chargeOf(deps, developerId));
     const at = await headAt(deps, developerId);
     if (at === undefined) await clearPersonMarker(deps, developerId);
-    else heads.push({ developerId, at, steps: 0 });
+    else heads.push({ developerId, at, steps: 0, skip: new Set() });
   }
   return heads;
 }
@@ -413,7 +431,7 @@ async function pumpOldestFirst(deps: TaskFlowDeps, people: readonly string[], st
     heads.sort(olderFirst);
     const head = heads[0]!;
     head.steps += 1;
-    const step = await pumpOnce(deps, chargeOf(deps, head.developerId), limits, start).catch((error: unknown) => {
+    const step = await pumpOnce(deps, chargeOf(deps, head.developerId), limits, start, head.skip).catch((error: unknown) => {
       log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
       return "stop" as const;
     });
