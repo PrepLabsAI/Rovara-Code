@@ -556,6 +556,7 @@ export * from "./general-fakes.js";
 export * from "./plan-setup-changes.js";
 export * from "./plan-design.js";
 export * from "./plan-wire.js";
+export * from "./requirement-kind.js";
 export * from "./test-changes.js";
 export * from "./general-fakes-set.js";
 export * from "./openapi-fake.js";

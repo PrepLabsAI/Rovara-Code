@@ -15,6 +15,7 @@
 // answers in the fenced block as before (`planPromptAsksForE2E`). No I/O.
 import { z } from "zod";
 import { PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, type PlanDocumentKind } from "./workflow-plan-document.js";
+import { REQUIREMENT_KINDS } from "./requirement-kind.js";
 
 /** The words of the planner's prompt that ask for an E2E intent (`planDocumentInstructions`); a prompt that has them is answered in the fenced block. Pinned by a test against the broker's prompt. */
 export const PLAN_PROMPT_E2E_MARKER = "E2EFeaturePlanIntent has exactly these members";
@@ -55,6 +56,8 @@ type WireEvidence = z.infer<typeof WireEvidenceSchema>;
 const WireClaimSchema = z.object({
   id: words("the claim's number: 1, 2 ... at the top level; 1.1, 1.2 under claim 1; 1.1.1 under claim 1.1"),
   text: z.string(),
+  kind: z.enum(REQUIREMENT_KINDS).optional().describe("coding plan: behaviour (new or changed behaviour, its test fails today), keep (behaviour that stays the same, its test passes today and after), detail (how the code is written), file-text (the text of a file)"),
+  kindReason: z.string().optional().describe("with kind: one short line saying why"),
   evidence: z.array(WireEvidenceSchema).optional(),
 }).strict();
 type WireClaim = z.infer<typeof WireClaimSchema>;
@@ -272,7 +275,7 @@ function claimTree(claims: readonly WireClaim[]): Json[] {
   const seen = new Map<string, Json>();
   for (const claim of claims) {
     const node: Json = present({
-      id: claim.id, text: claim.text,
+      id: claim.id, text: claim.text, kind: claim.kind, kindReason: claim.kindReason,
       ...(claim.evidence === undefined || claim.evidence === null || claim.evidence.length === 0 ? {} : { evidence: claim.evidence.map(evidenceOf) }),
     });
     const parent = seen.get(claim.id.split(".").slice(0, -1).join("."));

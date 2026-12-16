@@ -21,6 +21,7 @@ import { PromptChecksSchema, PromptRunnerSchema, type PromptCheck, type PromptRu
 import { SignedInChecksSchema, type SignedInCheck } from "./signed-in-plan.js";
 import { SIGN_UP_SETUP_AGENT_WORDS, SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_TITLE, SignUpSetupSchema, signUpSetupLines, type SignUpSetup } from "./signed-in-sign-up-setup.js";
 import { PlanDesignSchema, designIssues, planDesignLines, type PlanDesign } from "./plan-design.js";
+import { REQUIREMENT_KINDS, REQUIREMENT_KIND_REASON_MAX_CHARS, type RequirementKind } from "./requirement-kind.js";
 
 /** The info string of the fenced block that holds a plan document. */
 export const PLAN_DOCUMENT_INFO_STRING = "agentx-plan";
@@ -45,7 +46,11 @@ export type PlanEvidenceInput =
   | { kind: "stateMachine"; states: string[]; initial?: string; transitions: Array<{ from: string; to: string; label: string }> }
   | { kind: "quote"; text: string; author: string };
 
-export interface PlanClaim { id: string; text: string; evidence?: PlanEvidenceInput[]; children?: PlanClaim[] }
+/**
+ * One requirement. `kind` and `kindReason` (coding plans, Batch B2): the planner's tag of what kind of requirement it is (`requirement-kind.ts`) and why, in one short line. The proof table reads the tag to pick the row's rule (it never lowers a
+ * rule's bar); the plan check validates it against the requirement's linked checks. Absent: a plan written before this member, or one that did not tag the row; the proof table reads the row's words as before.
+ */
+export interface PlanClaim { id: string; text: string; kind?: RequirementKind | undefined; kindReason?: string | undefined; evidence?: PlanEvidenceInput[]; children?: PlanClaim[] }
 export interface PlanDecision { id: string; claimId: string; question: string; options: Array<{ id: string; label: string; consequence: string }>; recommended: string }
 export interface PlanDocument {
   schemaVersion: 1;
@@ -230,6 +235,8 @@ function claimSchema(children?: z.ZodType<PlanClaim>) {
   return z.object({
     id: ClaimIdSchema,
     text: text(300),
+    kind: z.enum(REQUIREMENT_KINDS).optional(),
+    kindReason: text(REQUIREMENT_KIND_REASON_MAX_CHARS).optional(),
     evidence: z.array(EvidenceSchema).max(3).optional(),
     ...(children === undefined ? {} : { children: z.array(children).optional() }),
   }).strict();
