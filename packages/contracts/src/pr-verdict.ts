@@ -375,10 +375,12 @@ export const NOT_PROVEN_WHY_WORDS = {
   runs_code_text: "this check runs code, so it can't show the text is there",
   other_file: "this check doesn't read the changed file",
   no_failing_run: "it passed, but nothing shows it would fail without the change",
+  // D4 (P3): a requirement about a file's text is proven by reading only after an independent read of the added text confirmed it says what the requirement asks.
+  text_not_confirmed: "an independent read of the added text has not confirmed it says this",
 } as const;
 export type NotProvenWhy = keyof typeof NOT_PROVEN_WHY_WORDS;
 /** The order a row with several unproven checks names one reason in: the first that applies to any of them. */
-export const NOT_PROVEN_WHY_ORDER: readonly NotProvenWhy[] = ["always_passes", "passes_without_change", "runs_code_text", "other_file", "no_failing_run"];
+export const NOT_PROVEN_WHY_ORDER: readonly NotProvenWhy[] = ["always_passes", "passes_without_change", "runs_code_text", "other_file", "text_not_confirmed", "no_failing_run"];
 export function checkedNotProvenRowWords(reason?: keyof typeof NOT_PROVEN_WORDS, why?: NotProvenWhy): string {
   return `${CHECKED_NOT_PROVEN_WORDS}: ${reason !== undefined ? NOT_PROVEN_WORDS[reason] : NOT_PROVEN_WHY_WORDS[why ?? "no_failing_run"]}`;
 }

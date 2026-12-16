@@ -109,6 +109,11 @@ export interface TestRequirementClaim {
   keepsBehaviour?: boolean | undefined;
   /** `keepsBehaviour` holds although the plan predicted a linked check would FAIL on the unchanged code: the requirement says behaviour stays the same, and that check was measured passing there (the plan's prediction was wrong, not the test). Said on the verdict. */
   predictionWrong?: boolean | undefined;
+  /**
+   * Batch P (P3, owner D3, C3d): the keep reading came from the planner's `keep` tag, not the words. The words' veto (`asksForNewBehaviour`: "as they do NOW") is then not applied here: the proof table reads a tagged plan twice and keeps
+   * this reading's Proven only where the independent reviewer read the requirement as `keep` too (`proof-table.ts` `ruleVerdictsOf`), else the words' strict reading stands.
+   */
+  keepTagged?: true | undefined;
   /** The plan says no check can prove the requirement and a person judges it from before and after pictures (`noCheck` kind `appearance`), or only a page check of its own can prove it, and no check or test of the plan names it directly (`judgedOnlyFromPictures`, proof-table.ts). With no pictures, a visual test that does not name it reads "couldn't check: no pictures", not a fault of the test. */
   judgedFromPictures?: boolean | undefined;
   /**
@@ -475,7 +480,8 @@ function backedChecksOf(claim: TestRequirementClaim, input: TestRequirementInput
  * C3c (W6): a requirement to keep is also judged here by a check with no item of its own (a run of the project's suite with no new test in it) when a trusted control run shows it (`keepShownByControl`, in `backedChecksOf`):
  * passed in C and in H by test id, then the review. Without one, such a check is none of this rule's business, as before.
  */
-const keepsOf = (claim: Pick<TestRequirementClaim, "keepsBehaviour" | "text">): boolean => claim.keepsBehaviour === true && !asksForNewBehaviour(claim.text);
+/** The plan's keep reading as the rule takes it: the words' veto (`asksForNewBehaviour`) applies unless the reading is the planner's keep tag (P3: the table then needs the reviewer's own `keep` for a Proven). */
+const keepsOf = (claim: Pick<TestRequirementClaim, "keepsBehaviour" | "text" | "keepTagged">): boolean => claim.keepsBehaviour === true && (claim.keepTagged === true || !asksForNewBehaviour(claim.text));
 /** `keepsOf`, for the review's inputs (`test-review-run.ts`): kept tests are sent only for a requirement the rule itself reads as one to keep, so the review never judges tests the rule does not read the row from. */
 export const ruleReadsAsKeep = keepsOf;
 
