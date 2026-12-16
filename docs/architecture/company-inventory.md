@@ -1,4 +1,4 @@
-542 record kinds: 170 company-scoped, 28 install-wide, 344 needs-company. 290 routes: 132 company-scoped, 12 install-wide, 146 needs-company.
+543 record kinds: 170 company-scoped, 28 install-wide, 345 needs-company. 290 routes: 132 company-scoped, 12 install-wide, 146 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -145,6 +145,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | pk:SESSION_SWEEP_CURSOR | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SETTINGS | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SETUP_WATCH | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | pk:SLACKMSG | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_INTAKE; entity:SLACK_INTAKE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_LIMIT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_THREAD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
@@ -1611,7 +1612,7 @@ The document audit sink (`packages/broker/src/plugins/audit-sink/document/sink.t
 | kind | identity | expression | reason | constructors |
 | --- | --- | --- | --- | --- |
 | forwarding | packages/broker/src/core/audit-read/audit-read.ts:214:48:sk | range | The sort-key range of the company's own events partition: `beginsWith SEQ#` for the first page, `between SEQ#0 and the key below the last one shown` for a resumed page. Built here from a cursor this read made and checked (company, filters, a `SEQ#` key); a caller never supplies a key. | seqKeyPart |
-| forwarding | packages/broker/src/aws/slack-ingress.ts:91:37:pk | pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | the caller's own key constructors (a keyed claim marker, one write) |
+| forwarding | packages/broker/src/aws/slack-ingress.ts:92:37:pk | pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | the caller's own key constructors (a keyed claim marker, one write) |
 | forwarding | packages/broker/src/core/test-env/fixture-index-document.ts:52:21:pk | key | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | the caller's own key constructors (a keyed claim marker, one write) |
 | forwarding | packages/broker/src/core/test-env/fixture-index-document.ts:54:42:pk | key | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | the caller's own key constructors (a keyed claim marker, one write) |
 | forwarding | packages/broker/src/core/test-env/fixture-index-document.ts:58:39:pk | key | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | the caller's own key constructors (a keyed claim marker, one write) |
