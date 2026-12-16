@@ -171,10 +171,12 @@ describe("every Code-side reader of the gateway signs a pinned company's list", 
 
 describe("the capability gate fails CLOSED for a pinned company, before and after a yes", () => {
   const yes = { status: 200, body: JSON.stringify({ ok: true, sourcePin: true }) };
-  it("before any yes has ever been seen (a fresh process whose probe met one slow health answer among the six): REFUSED with a clear reason, never sent unpinned; signing starts at the first yes", async () => {
+  // MONEY-READ (Batch A): a health ask that got NO answer is asked once more (the shared client's rule), so one slow answer no longer refuses a fresh process (the likely W9 1215c / UAT-22 1215d 503); a task that ANSWERS
+  // without the capability (an old one in a rolling deploy) is still a no at once.
+  it("before any yes has ever been seen (a fresh process whose probe met one gateway task that answers without the capability among the six): REFUSED with a clear reason, never sent unpinned; signing starts at the first yes", async () => {
     let t = 1_000_000;
     let asks = 0;
-    const get: HealthGet = async () => { asks++; return asks === 4 ? undefined : yes; };
+    const get: HealthGet = async () => { asks++; return asks === 4 ? { status: 200, body: JSON.stringify({ ok: true }) } : yes; };
     const supported = createGatewaySourcePinProbe({ gatewayUrl: GATEWAY, get, now: () => t });
     const logs: Array<Record<string, unknown>> = [];
     const read = hostedSourcePin({ store: async () => pinnedStore(PIN), supported, log: (entry) => logs.push(entry), now: () => t });

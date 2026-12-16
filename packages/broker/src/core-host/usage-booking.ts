@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import type { DocumentStore, MeterEntry, Metering, ModelUsage } from "@agentx/contracts";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
 import { costPartition, type UsageAccounting } from "../core/cost/ledger.js";
-import { GATEWAY_ACTUAL_MODEL_ID, createHostedLedger, unreportedSettleEntryId } from "./hosted-modules.js";
+import { GATEWAY_ACTUAL_MODEL_ID, createHostedLedger, resolvedActualEntryId, unreportedSettleEntryId } from "./hosted-modules.js";
 import { usageModelKey, type GatewayRunActuals } from "./gateway-run-charges-http.js";
 
 /** The worker's event type that carries a model session's usage (`TaskUsageTelemetry`). */
@@ -105,8 +105,9 @@ export interface UsageBooking {
  * report describes the same calls and is acknowledged, not booked (booking it would count them twice).
  */
 async function usagesNotYetSettled<T>(store: DocumentStore, operation: { id: string; companyId: string }, taskId: string, usages: readonly T[]): Promise<readonly T[]> {
-  const settled = await store.get({ pk: costPartition(operation.companyId, taskId), sk: `ENTRY#${unreportedSettleEntryId(operation.id)}` });
-  return settled?.["modelId"] === GATEWAY_ACTUAL_MODEL_ID ? [] : usages;
+  const [settled, resolved] = await Promise.all([unreportedSettleEntryId(operation.id), resolvedActualEntryId(operation.id)].map((id) => store.get({ pk: costPartition(operation.companyId, taskId), sk: `ENTRY#${id}` })));
+  // ESTIMATE-PENDING: the same for a run whose pending estimate was taken out by the gateway's actual figure (`usage:<run>:resolved`).
+  return settled?.["modelId"] === GATEWAY_ACTUAL_MODEL_ID || resolved !== undefined ? [] : usages;
 }
 
 /**

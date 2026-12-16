@@ -31,7 +31,7 @@ import {
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
-import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
+import { companyDayKey, createCostLedger, estimatedTaskSpend, costPartition, recordPendingEstimate, resolvePendingEstimate, utcDayOf, type CostLedger, type TaskCost } from "../core/cost/ledger.js";
 import { CALL_HOLD_SECONDS, TASK_HOLD_SECONDS, UNKNOWN_CALL_HOLD_MICROS, type HoldRequest, closeHold, createLedgerHolds, dayRoomCondition, companyOfReservation, holdItems, holdStateOf, openHoldRoom, planHoldClose, readDayLoad, reservationIdOf, sweepExpiredHolds } from "../core/cost/holds.js";
 import type { NextCallReader } from "./next-call-bound.js";
 import { isReadFailure } from "./gateway-read-retry.js";
@@ -435,11 +435,12 @@ export interface RunSpendReading {
  * The most the task's NEXT call can cost, for the pre-call check (LIMIT-001): undefined where this install has no bound reader wired (it has no pre-call check; the backstop holds), "unknown" where the reader fails, says nothing, or the task's project cannot
  * be told (never a guess: the run then stops as unknown spend). The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply, with the task's own change of its models (a person's choice for it).
  */
-async function nextCallOf(deps: RunSpendDeps, companyId: string, taskId: string, projectName: string | undefined): Promise<number | "unknown" | undefined> {
+async function nextCallOf(deps: RunSpendDeps, companyId: string, taskId: string, projectName: string | undefined): Promise<number | "unknown" | "read_failed" | undefined> {
   if (deps.nextCallMicros === undefined) return undefined;
   const record = await readTask({ store: deps.store }, taskId);
   const project = projectName ?? record?.project;
-  const next = project === undefined ? undefined : await deps.nextCallMicros(companyId, project, record?.modelChange, taskId).catch(() => undefined);
+  // MONEY-READ: a bound whose gateway read got NO answer is a read failure (asked again when the run is redelivered); any other bound that cannot be had is unknown spend (stopped at once).
+  const next = project === undefined ? undefined : await deps.nextCallMicros(companyId, project, record?.modelChange, taskId).catch((error: unknown) => (isReadFailure(error) ? "read_failed" as const : undefined));
   return next ?? "unknown";
 }
 
@@ -459,6 +460,7 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had is unknown spend and fails closed.
     const next = await nextCallOf(deps, companyId, taskId, projectName);
     if (next === "unknown") return state("spend_unknown");
+    if (next === "read_failed") return { state: "spend_unknown", readFailed: true };
     if (next !== undefined && spent.micros + next > taskCap.micros) return reached(next);
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");
@@ -523,18 +525,33 @@ async function entriesUnder(store: DocumentStore, companyId: string, taskId: str
   throw new Error("the task's entries could not be read in full");
 }
 
-/** What the worker's own bookings for one run hold: its end report(s) and its checkpoints (dollars the total already counts for the run), before any settlement of ours. An unpriced entry adds nothing here. */
-export async function workerBookedMicros(store: DocumentStore, companyId: string, taskId: string, operationId: string): Promise<number> {
-  let sum = 0;
+/** ESTIMATE-PENDING: the entry id of the gateway's actual figure booked for a run whose settlement was a pending estimate (the settlement id is taken by the estimate, which is then taken out). */
+export const resolvedActualEntryId = (operationId: string): string => `usage:${operationId}:resolved`;
+/** Our own settlement entries of a run (never the worker's report): the settlement, an earlier release's estimate id, and the actual booked over a pending estimate. */
+const ownEntryIds = (operationId: string): ReadonlySet<string> => new Set([unreportedSettleEntryId(operationId), unflushedEntryId(operationId), resolvedActualEntryId(operationId)]);
+
+/** What the worker's own bookings for one run hold: how many there are (its end report(s) and checkpoints) and the dollars the total counts for them, before any settlement of ours. An unpriced entry adds no dollars. */
+export async function workerReportOf(store: DocumentStore, companyId: string, taskId: string, operationId: string): Promise<{ entries: number; micros: number }> {
+  const report = { entries: 0, micros: 0 };
+  const own = ownEntryIds(operationId);
   for (const prefix of [`ENTRY#usage:${operationId}:`, `ENTRY#usage-checkpoint:${operationId}:`]) {
     for (const entry of await entriesUnder(store, companyId, taskId, prefix)) {
-      if (entry["entryId"] === unreportedSettleEntryId(operationId)) continue;
-      // A call counted at the unknown-call hold is part of what the total holds for the run (the gateway's actual figure includes that call too).
-      if (typeof entry["micros"] !== "number" || entry["currency"] !== "USD") { sum += typeof entry["heldMicros"] === "number" && Number.isSafeInteger(entry["heldMicros"]) && entry["heldMicros"] > 0 ? entry["heldMicros"] : 0; continue; }
-      sum += entry["micros"];
+      if (typeof entry["entryId"] === "string" && own.has(entry["entryId"])) continue;
+      report.entries += 1;
+      report.micros += bookedMicrosOf(entry);
     }
   }
-  return sum;
+  return report;
+}
+/** What one booked entry holds in dollars: its USD figure, or (a call counted at the unknown-call hold: the gateway's actual figure includes that call too) what it was held at. */
+function bookedMicrosOf(entry: StoredDocument): number {
+  if (typeof entry["micros"] === "number" && entry["currency"] === "USD") return entry["micros"];
+  const held = entry["heldMicros"];
+  return typeof held === "number" && Number.isSafeInteger(held) && held > 0 ? held : 0;
+}
+/** The dollars of `workerReportOf`. */
+export async function workerBookedMicros(store: DocumentStore, companyId: string, taskId: string, operationId: string): Promise<number> {
+  return (await workerReportOf(store, companyId, taskId, operationId)).micros;
 }
 
 /**
@@ -568,13 +585,16 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
     },
     async applyUnflushed(plan, mark) {
       // A task closed with a run lost: what the run spent is UNKNOWN, not a marked $0 (an `awaiting_usage` entry with no dollar figure, as a receipt-covered tail is), so the task's money view says it is not known and the run cost
-      // it teaches is partial. The settler is its reconcile owner: a read of the task's spend settles the run when the gateway's actual figure arrives. A plan an earlier release stored with a dollar figure books it as it said.
-      const known = !plan.covered && plan.restMicros > 0;
+      // it teaches is partial. The settler is its reconcile owner: a read of the task's spend settles the run when the gateway's actual figure arrives. A plan an earlier release stored with a dollar figure books it as a PENDING
+      // estimate (ESTIMATE-PENDING: never spend, never against the task's limit).
+      if (!plan.covered && plan.restMicros > 0) {
+        await recordPendingEstimate(deps.store, { companyId: deps.companyId, taskId: mark.taskId, entryId: unflushedEntryId(mark.operationId), at: plan.at, provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: "estimate", micros: plan.restMicros });
+        return;
+      }
       await estimates.recordUsage({
         companyId: deps.companyId, entryId: unflushedEntryId(mark.operationId), at: plan.at, taskId: mark.taskId,
-        usage: { provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: known ? "estimate" : "unavailable", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-        ...(known ? { reportedCost: { micros: plan.restMicros, currency: "USD" } } : {}),
-      }, { status: known ? "estimated" : "awaiting_usage" });
+        usage: { provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: "unavailable", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+      }, { status: "awaiting_usage" });
     },
     async settleFromGateway(reservationId, mark, charge) {
       // Only what the worker's bookings for the run do not hold yet is added: the gateway's record and the worker's reports describe the SAME calls, so adding both would count them twice.
@@ -588,40 +608,29 @@ export function createHostedMoneyStop(deps: { store: DocumentStore; companyId: s
       if (companyOfReservation(reservationId) === deps.companyId) await closeHold(deps.store, reservationId, { kind: "release" }, deps.now);
     },
     async keepHoldAsEstimate(reservationId, mark) {
-      // Only the hold's room, as a marked estimate: the ledger draws it from the hold (the day counts it once), the entry is in the task's total (the task view shows it as an estimate), and the hold is closed.
-      // (An install with no caps, `settings` undefined, has no bound to keep.) At most two runs per task are counted this way: a task that already has such an estimate is brought to its cap by the next one (never past it by more than one more run, and no third unknown run).
+      // ESTIMATE-PENDING (owner decision 4): only the hold's room, booked as a PENDING estimate under the run's one settlement id (so it excludes an actual, and the run counts as booked): never spend, never against the task's
+      // limit, never on the company's day, drawn from no hold. The hold is then given back. It stays pending until the run's real figures arrive or the run is proven to have had no key (`resolveEstimate`).
       const ours = companyOfReservation(reservationId) === deps.companyId;
       const room = ours ? await openHoldRoom(deps.store, reservationId) : 0;
-      let micros = room;
-      if (deps.settings !== undefined && await hasEarlierEstimate(deps.store, deps.companyId, mark)) {
-        const cap = (await taskCapOf({ store: deps.store, settings: deps.settings, projectTaskCap: deps.projectTaskCap }, deps.companyId, mark.taskId)).micros;
-        micros = Math.max(room, cap - estimatedTaskSpend(await estimates.taskCost(deps.companyId, mark.taskId)).micros);
-      }
-      await estimates.recordUsage({
-        companyId: deps.companyId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), taskId: mark.taskId,
-        usage: { provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: "hold-estimate", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-        reportedCost: { micros, currency: "USD" },
-      }, { status: "estimated" });
+      await recordPendingEstimate(deps.store, { companyId: deps.companyId, taskId: mark.taskId, entryId: unreportedSettleEntryId(mark.operationId), at: deps.now().toISOString(), provider: UNFLUSHED_ESTIMATE_PROVIDER, modelId: "hold-estimate", micros: room });
       if (ours) await closeHold(deps.store, reservationId, { kind: "release" }, deps.now);
     },
+    async resolveEstimate(mark, resolution) {
+      // The gateway's own record of the run: what the worker's bookings do not hold yet is booked as spend (once, under its own id), then the estimate is taken out. A late worker report, or a run proven to have had no key,
+      // only takes the estimate out (the report is already in the total; no key means no call).
+      if (resolution.kind === "gateway_actual") {
+        const added = Math.max(0, resolution.actualMicros - await workerBookedMicros(deps.store, deps.companyId, mark.taskId, mark.operationId));
+        await estimates.recordUsage({
+          companyId: deps.companyId, entryId: resolvedActualEntryId(mark.operationId), at: deps.now().toISOString(), taskId: mark.taskId,
+          usage: { provider: UNREPORTED_SETTLE_PROVIDER, modelId: GATEWAY_ACTUAL_MODEL_ID, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+          reportedCost: { micros: added, currency: "USD" },
+        }, resolution.final ? undefined : { status: "estimated" });
+      }
+      for (const entryId of [unreportedSettleEntryId(mark.operationId), unflushedEntryId(mark.operationId)]) {
+        await resolvePendingEstimate(deps.store, { companyId: deps.companyId, taskId: mark.taskId, entryId, resolution: resolution.kind, at: deps.now().toISOString() });
+      }
+    },
   };
-}
-
-/**
- * Whether another run of the task was already counted as an estimate (an entry of the unflushed-estimate provider under the run's settlement id or the id earlier releases used). Read from the task's own runs by the two ids,
- * never by scanning the task's entries. A task that cannot be read, or has more runs than `runsOwed` reads, is taken as having one (the bound only ever tightens; an unreadable task throws and refuses).
- */
-async function hasEarlierEstimate(store: DocumentStore, companyId: string, mark: { operationId: string; taskId: string }): Promise<boolean> {
-  const task = await readTask({ store }, mark.taskId);
-  if (task === undefined || task.companyId !== companyId) throw new Error("the task's runs could not be read");
-  const runs = (await workspaceOperations({ store, companyId }, task.workspaceId)).filter((run) => run.kind === "task" && run.id !== mark.operationId);
-  if (runs.length > OWED_RUNS_MAX) return true;
-  for (const run of runs) {
-    for (const id of [unreportedSettleEntryId(run.id), unflushedEntryId(run.id)]) {
-      if ((await store.get({ pk: costPartition(companyId, mark.taskId), sk: `ENTRY#${id}` }))?.["provider"] === UNFLUSHED_ESTIMATE_PROVIDER) return true;
-    }
-  }
-  return false;
 }
 
 /** Whether the queue cancel path's fast relay (lane L9, the State table stream to the outbox relay) is deployed: the infra sets this variable to `on` with it (infra/lib/core-engine.ts, packed as `rl`). The name is the contracts' constant. */

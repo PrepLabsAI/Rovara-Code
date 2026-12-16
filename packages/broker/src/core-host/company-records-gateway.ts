@@ -13,7 +13,8 @@ import { z } from "zod";
 import { OrgIdSchema, agentXError } from "@agentx/contracts";
 import { COMPANY_RECORDS_WORDS, CompanyAiSourceViewSchema, CompanyLearningSwitchViewSchema, CompanyLimitRowSchema, type CompanyLimitChange } from "@preplabsai/rovara-code-api";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import type { OfferedModelsHttpInputs } from "./offered-models-http.js";
+import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus, type GatewayAnswer } from "./gateway-read-retry.js";
 
 export const COMPANY_RECORDS_PATH = "/v1/service/company-records";
 export const COMPANY_RECORDS_AUDIENCE = "rovara-model-gateway-company-records";
@@ -43,40 +44,35 @@ export interface CompanyRecordsGateway {
 const unavailable = () => agentXError("RUNTIME_UNAVAILABLE", COMPANY_RECORDS_WORDS.unavailable);
 
 export function companyRecordsGateway(input: Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined }): CompanyRecordsGateway {
-  async function call<S extends z.ZodType>(company: string, body: Record<string, unknown>, schema: S): Promise<z.infer<S>> {
+  /** The answer of a 409 or 400 (fixed words and codes; nothing from the gateway is echoed). */
+  const refusalOf = (answer: GatewayAnswer): Error | undefined => {
+    if (answer.status === 409) return answer.errorType === "unreadable" ? agentXError("CONFIG_INVALID", "A stored limit does not read, so nothing was changed. Ask an operator to fix it.") : agentXError("CHANGE_STALE", COMPANY_RECORDS_WORDS.stale);
+    return answer.status === 400 ? agentXError("CONFIG_INVALID", COMPANY_RECORDS_WORDS.invalid) : undefined;
+  };
+  /**
+   * MONEY-READ: one request through the shared client. The two reads (`records.read`, `spend.read`) are asked once more when they FAILED (no answer in time, a dropped connection, a 5xx or 429); a write is never asked again
+   * here (its own request id makes a replay safe, but a person's save is answered as it stands). Why a request got no answer is logged.
+   */
+  async function call<S extends z.ZodType>(company: string, body: Record<string, unknown>, schema: S, read?: "company_records" | "company_spend"): Promise<z.infer<S>> {
     const asked = OrgIdSchema.safeParse(company);
     if (!asked.success) throw unavailable();
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { abort.abort(); reject(unavailable()); }, input.timeoutMs ?? TIMEOUT_MS); });
-    const run = async (): Promise<z.infer<S>> => {
-      const signing = input.signing();
-      if (signing === undefined) throw unavailable();
-      const token = await signServiceToken({ ...signing, ...(input.now === undefined ? {} : { now: input.now }) }, asked.data, COMPANY_RECORDS_AUDIENCE);
-      const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}${COMPANY_RECORDS_PATH}`, {
-        method: "POST", redirect: "error", signal: abort.signal, body: JSON.stringify({ company: asked.data, ...body }),
-        headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${token}` },
+    const signing = input.signing();
+    if (signing === undefined) throw unavailable();
+    let refused: Error | undefined;
+    try {
+      return await readMoney(read ?? "company_records", { timeoutMs: input.timeoutMs ?? TIMEOUT_MS, pauseMs: input.retryPauseMs, log: input.log, words: COMPANY_RECORDS_WORDS.unavailable, ...(read === undefined ? { retry: false as const } : {}) }, async ({ signal }) => {
+        const answer = await gatewayRequest({ inputs: { ...input, ...signing }, companyId: asked.data, audience: COMPANY_RECORDS_AUDIENCE, path: COMPANY_RECORDS_PATH, maxBytes: BODY_MAX_BYTES, method: "POST", body: JSON.stringify({ company: asked.data, ...body }), words: COMPANY_RECORDS_WORDS.unavailable }, signal);
+        refused = refusalOf(answer);
+        if (answer.status !== 200) throw unusableStatus(COMPANY_RECORDS_WORDS.unavailable, answer);
+        const parsed = schema.safeParse(answer.body);
+        if (!parsed.success || (parsed.data as { company?: unknown }).company !== asked.data) throw new GatewayAnswerUnusableError(COMPANY_RECORDS_WORDS.unavailable, { reason: "bad_body", status: 200 });
+        return parsed.data;
       });
-      const text = await boundedText(response, BODY_MAX_BYTES).catch(() => undefined);
-      if (response.status === 409) {
-        let kind: unknown;
-        try { kind = (JSON.parse(text ?? "") as { error?: { type?: unknown } }).error?.type; } catch { kind = undefined; }
-        throw kind === "unreadable" ? agentXError("CONFIG_INVALID", "A stored limit does not read, so nothing was changed. Ask an operator to fix it.") : agentXError("CHANGE_STALE", COMPANY_RECORDS_WORDS.stale);
-      }
-      if (response.status === 400) throw agentXError("CONFIG_INVALID", COMPANY_RECORDS_WORDS.invalid);
-      if (response.status !== 200 || text === undefined) throw unavailable();
-      const parsed = schema.safeParse(JSON.parse(text));
-      if (!parsed.success || (parsed.data as { company?: unknown }).company !== asked.data) throw unavailable();
-      return parsed.data;
-    };
-    try { return await Promise.race([run(), deadline]); } catch (error) {
-      if (error !== null && typeof error === "object" && "code" in error && typeof (error).code === "string") throw error;
-      throw unavailable();
-    } finally { clearTimeout(timer); deadline.catch(() => undefined); }
+    } catch { throw refused ?? unavailable(); }
   }
   return {
-    read: (company) => call(company, { op: "records.read" }, ReadAnswer),
-    spend: (company, month) => call(company, { op: "spend.read", month }, SpendAnswer),
+    read: (company) => call(company, { op: "records.read" }, ReadAnswer, "company_records"),
+    spend: (company, month) => call(company, { op: "spend.read", month }, SpendAnswer, "company_spend"),
     writeLimits: (company, body) => call(company, { op: "limits.write", by: body.by, requestId: body.requestId, rows: body.rows }, LimitsAnswer),
     writeAi: (company, body) => call(company, { op: "settings.write", by: body.by, requestId: body.requestId, ai: { expectedVersion: body.expectedVersion, source: body.source, ...(body.fallback === undefined ? {} : { fallback: body.fallback }) } }, AiAnswer),
     writeLearning: (company, body) => call(company, { op: "settings.write", by: body.by, requestId: body.requestId, learning: { expectedVersion: body.expectedVersion, on: body.on } }, LearningAnswer),

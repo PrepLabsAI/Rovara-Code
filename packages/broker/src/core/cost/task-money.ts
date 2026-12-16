@@ -1,5 +1,5 @@
 import { chargeValue, parseChargeReceiptV1, parseTaskMoneyV1, type DocumentStore, type MoneyField, type TaskMoneyV1 } from "@agentx/contracts";
-import { costPartition } from "./ledger.js";
+import { costPartition, estimatePendingMicrosOf } from "./ledger.js";
 import { workspaceKey } from "../task-flow/keys.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -10,6 +10,16 @@ const unknown = (reason: "not_measured" | "unreadable" | "restricted" = "not_mea
 const natural = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 /** What the total counts its unpriced calls at (the unknown-call hold): an estimate, 0 when none or not readable. */
 const heldMicrosOf = (total: { [key: string]: unknown } | undefined): number => (natural(total?.["heldUnknownMicros"]) ? total["heldUnknownMicros"] : 0);
+/**
+ * ESTIMATE-PENDING: the ONE read of a task's money for every surface (the task page, the task lists and Admin's per-task row): the money record (`spentMicros`: what was actually spent, never a broker estimate) and, apart,
+ * what is pending as a broker estimate (`estimatePendingMicros`, from the same total row the caps read). Never added together.
+ */
+export async function readTaskMoneyFigures(input: Parameters<typeof readTaskMoney>[0]): Promise<{ money: TaskMoneyV1; estimatePendingMicros: number }> {
+  const money = await readTaskMoney(input);
+  const total = input.task.companyId === input.companyId ? await input.store.get({ pk: costPartition(input.companyId, input.task.taskId), sk: "TOTAL" }).catch(() => undefined) : undefined;
+  return { money, estimatePendingMicros: estimatePendingMicrosOf(total) };
+}
+
 /** One company-scoped read. Access is checked by the caller before this service is entered.
  * Existing engine holds are admission/planning room, not financial reservations. The pilot
  * has no authenticated gateway coverage/headroom feed yet: hosted money remains partial.
@@ -63,7 +73,9 @@ export async function readTaskMoney(input: {
     if (receipts.some(r => r.companyId !== companyId || r.taskId !== task.taskId)) return base;
     const receiptOperations = new Set(receipts.map(r => r.operationId));
     const seen = new Set<string>();
-    for (const entry of entries) {
+    // ESTIMATE-PENDING (owner decision 4): a broker estimate, pending or taken out, is never spend: it is not in the figure, the calls or the coverage (`estimatePendingMicrosOf` reads the pending part apart).
+    const estimates = entries.filter(entry => entry["estimatePending"] !== undefined).length;
+    for (const entry of entries.filter(item => item["estimatePending"] === undefined)) {
       const receipt = parseChargeReceiptV1(entry["receipt"]);
       if (entry["receipt"] !== undefined && receipt === undefined) return base;
       if (receipt !== undefined) {
@@ -94,7 +106,8 @@ export async function readTaskMoney(input: {
     // Unpriced calls counted at the unknown-call hold are an estimate in the total (their calls stay "unpriced"): the figure is then available, provisional, never final.
     const held = heldMicrosOf(total);
     estimated += held;
-    const hasAmount = provenEmpty || knownCalls > 0 || held > 0;
+    // A run settled as a broker estimate is a run whose spend is settled at a known $0 of SPEND (the estimate is apart): the figure is available, never "unavailable" for want of a priced call.
+    const hasAmount = provenEmpty || knownCalls > 0 || held > 0 || estimates > 0;
     base.spentMicros = hasAmount ? available(final + estimated) : unknown();
     base.finalMicros = hasAmount ? available(final) : unknown();
     base.estimatedMicros = hasAmount ? available(estimated) : unknown();

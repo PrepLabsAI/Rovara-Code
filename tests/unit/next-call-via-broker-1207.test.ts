@@ -1,6 +1,7 @@
 // The next-call spend bound travels through the BROKER (the owner's decision 2026-12-07: only the broker signs for the model gateway; the dispatcher asks). Beta stopped every task with "spend_unknown" because the
 // dispatcher built its own signing reader without the task key. These tests pin: the strict event, the broker's refusals (company, task, project), the dispatcher's fail-closed reader (every failure is unknown,
 // each logged in fixed words) and, assembled the way the deployed function assembles it, a dispatcher with NO task key that still gets a known bound and starts the task.
+import { isReadFailure } from "../../packages/broker/src/core-host/gateway-read-retry.js";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { OrgId } from "@agentx/contracts";
@@ -109,6 +110,13 @@ describe("the dispatcher's reader", () => {
     const w = ask(ENV, async () => reply({ state: "unknown", reason: "company_mismatch" }));
     expect(await w.reader(A, "web", undefined, "t-1")).toBeUndefined();
     expect(w.lines).toEqual([{ event: "dispatch.next_call_bound_unknown", companyId: A, stage: "broker", reason: "company_mismatch" }]);
+  });
+
+  it("MONEY-READ: when the broker's gateway read got no answer (`read_failed`) it is a READ failure (thrown, with the line), so the run-start gate asks again before it stops", async () => {
+    const w = ask(ENV, async () => reply({ state: "unknown", reason: "read_failed" }));
+    const error = await w.reader(A, "web", undefined, "t-1").then(() => undefined, (caught: unknown) => caught);
+    expect(isReadFailure(error)).toBe(true);
+    expect(w.lines).toEqual([{ event: "dispatch.next_call_bound_unknown", companyId: A, stage: "broker", reason: "read_failed" }]);
   });
 
   it("is unknown when the invoke throws, times out, answers a function error or a status other than 200, or answers anything but the exact shapes; the line never holds the error's text", async () => {
@@ -352,8 +360,8 @@ describe("the helper builds the broker's reader from its own four environment va
     expect(w.urls).toEqual([]);
   });
 
-  it("a gateway that fails is unknown", async () => {
+  it("a gateway that fails (no answer, after the shared client's retry) is unknown as a READ failure, so the dispatcher's gate asks again", async () => {
     const w = await answerWith(helperEnvironment, async () => new Response("down", { status: 503 }));
-    expect(w.answer).toEqual({ state: "unknown", reason: "bound_unavailable" });
+    expect(w.answer).toEqual({ state: "unknown", reason: "read_failed" });
   });
 });

@@ -1,4 +1,6 @@
-// NO-KEY-RUN-SETTLE (1215): an ended run with no usage report that the broker provably never issued a model key for is settled at $0 and its hold given back, never at the hold's whole room.
+// NO-KEY-RUN-SETTLE (1215), RUN-KEY-RECORD (Batch A): an ended run with no usage report that the broker provably never issued a model key for is settled at $0 and its hold given back, never at the hold's whole room.
+// The proof is the run's own key record, written "no key" with the run and flipped by the mint before it signs (no company SINCE row, no one-hour gate: a run is covered from its first second).
+// ESTIMATE-PENDING: where nothing is knowable, the hold's room is a PENDING estimate, never spend (the task's spend reads what was actually spent).
 // The live case (beta, a REVIEW run): the key mint was refused (the run price could not be had, HTTP 503) before any model call, and about two minutes later the hold's room ($9.21) was booked as a marked
 // estimate (`rovara-unflushed-estimate`), which put the task at exactly its $10.00 limit.
 //
@@ -6,7 +8,7 @@
 //   a key refused                                  -> $0 (no mark was written, so no key exists)
 //   a key minted, the gateway records zero calls   -> $0 (the gateway's own complete record)
 //   a key minted, calls made, nothing reported     -> today's behaviour (the hold's room as a marked estimate), or the gateway's real figure when it has one
-//   a run created before keys were recorded, or an install without a model gateway -> today's behaviour (a missing mark proves nothing there)
+//   a run created by an older release (no record), or an install without a model gateway -> the conservative path (a pending estimate; a missing record proves nothing there)
 //   settling again books nothing more
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -20,7 +22,7 @@ import { createCompanyTaskSpend } from "../../packages/broker/src/core-host/comp
 import { UNREPORTED_SETTLE_GRACE_MS, countUnreportedRuns, createUnreportedRunSettler } from "../../packages/broker/src/core-host/unreported-run-settle.js";
 import type { GatewayRunChargesReader, RunCharges } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
 import { mintTaskToken, type TaskTokenDescription } from "../../packages/broker/src/core/model-gateway/token.js";
-import { KEY_RECORD_MARGIN_MS, ensureModelKeysSince, modelKeyIssueRecorder, modelKeyIssuedKey, modelKeysSinceKey } from "../../packages/broker/src/core/model-gateway/key-issues.js";
+import { modelKeyIssueRecorder, modelKeyIssuedKey, runKeyRecordItem, runKeyRecordKey, runKeyStateOf } from "../../packages/broker/src/core/model-gateway/key-issues.js";
 import { claimVector, signingWorld } from "../support/model-gateway.js";
 import { COMPANY_A_ID } from "../../packages/testing/src/isolation/two-company.js";
 
@@ -34,8 +36,8 @@ const exactMeter = {
   async record(entry: MeterEntry) { return { cost: { micros: Math.max(entry.usage.tokens.input, entry.reportedCost?.micros ?? 0), currency: "USD" }, source: "price-table" as const }; },
 };
 
-interface RunSpec { createdAt?: number; status?: string; workflowMode?: string }
-interface WorldOptions { installRecordsKeys?: boolean; gateway?: GatewayRunChargesReader; since?: number | "none" }
+interface RunSpec { createdAt?: number; status?: string; workflowMode?: string; /** false: a run of an older release, created with no key record. */ recorded?: boolean }
+interface WorldOptions { installRecordsKeys?: boolean; gateway?: GatewayRunChargesReader }
 
 async function world(options: WorldOptions = {}) {
   const clock = { now: START };
@@ -51,8 +53,6 @@ async function world(options: WorldOptions = {}) {
   await store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", taskId, companyId: A, workspaceId, admissionReservationId: reservationId } });
   await store.put({ item: { ...workspaceKey(A, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId: A, orgId: A } });
   await store.put({ item: { ...taskPointerKey(A, workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
-  // The company's keys have been recorded since well before the run (the first key this release minted for it).
-  if (options.since !== "none") await ensureModelKeysSince(store, A, () => new Date(options.since === undefined ? START - 3 * KEY_RECORD_MARGIN_MS : options.since));
   const logs: Array<Record<string, unknown>> = [];
   const settle = createUnreportedRunSettler({ store, companyId: A, moneyStop, now, log: (entry) => logs.push(entry), keysRecorded: options.installRecordsKeys ?? true, ...(options.gateway === undefined ? {} : { gatewayCharges: options.gateway }) });
   const spend = createCompanyTaskSpend({ store, companyId: A, refused: () => undefined, settle: async (id) => { await settle(id); } });
@@ -65,6 +65,8 @@ async function world(options: WorldOptions = {}) {
       ...operationKey(A, workspaceId, id), entityType: "OPERATION", id, workspaceId, companyId: A, kind: "task", workflowMode: spec.workflowMode ?? "REVIEW", status: spec.status ?? "FAILED", fence, machineId: "machine-1",
       createdAt: new Date(spec.createdAt ?? START - 700_000).toISOString(), updatedAt: new Date(START - UNREPORTED_SETTLE_GRACE_MS - 1_000).toISOString(), eventSequence: 0,
     } });
+    // The run's key record, as the transaction that creates a run writes it ("no key yet").
+    if (spec.recorded !== false) expect((await store.transact([runKeyRecordItem(A, id, new Date(spec.createdAt ?? START - 700_000).toISOString())])).applied).toBe(true);
     return id;
   };
   const recorder = modelKeyIssueRecorder(store, now);
@@ -76,8 +78,9 @@ async function world(options: WorldOptions = {}) {
   };
   const entry = async (entryId: string) => await store.get({ pk: costPartition(A, taskId), sk: `ENTRY#${entryId}` });
   const total = async () => (await store.get({ pk: costPartition(A, taskId), sk: "TOTAL" }))?.["micros"];
+  const pending = async () => (await store.get({ pk: costPartition(A, taskId), sk: "TOTAL" }))?.["estimateMicros"] ?? 0;
   const read = async () => await spend(taskId).then((value) => value, (error: Error) => error.message);
-  return { store, ledger, clock, taskId, workspaceId, reservationId, addRun, mint, entry, total, read, logs, settle, hold: () => store.get(holdKey(A, reservationId)), day: () => store.get(companyDayKey(A, day)) };
+  return { store, ledger, clock, taskId, workspaceId, reservationId, addRun, mint, entry, total, pending, read, logs, settle, hold: () => store.get(holdKey(A, reservationId)), day: () => store.get(companyDayKey(A, day)) };
 }
 
 const complete = (micros: number, calls: number): RunCharges => ({ complete: true, actualMicros: micros, final: true, calls, indexedSinceMs: START - 86_400_000 });
@@ -88,7 +91,7 @@ describe("a run the broker never issued a model key for is settled at $0", () =>
     const w = await world();
     const id = await w.addRun();
     await expect(w.mint(id, "unavailable")).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
-    expect(await w.store.get(modelKeyIssuedKey({ companyId: A, taskId: w.taskId, operationId: id })), "a refused key leaves no mark").toBeUndefined();
+    expect(await runKeyStateOf(w.store, { companyId: A, taskId: w.taskId, operationId: id }), "a refused key leaves the run's record at no key").toBe("no_key");
     expect(await w.read()).toBe(0);
     expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ provider: "rovara-unreported-settle", modelId: "no-key", micros: 0, currency: "USD" });
     expect(await w.total()).toBe(0);
@@ -127,7 +130,7 @@ describe("a run the broker never issued a model key for is settled at $0", () =>
     const w = await world({ gateway: async () => complete(0, 0) });
     const id = await w.addRun();
     await w.mint(id);
-    expect(await w.store.get(modelKeyIssuedKey({ companyId: A, taskId: w.taskId, operationId: id })), "the mark is written before the key is returned").toMatchObject({ operationId: id, entityType: "MODEL_KEY_ISSUED" });
+    expect(await w.store.get(runKeyRecordKey(A, id)), "the record is flipped before the key is returned").toMatchObject({ operationId: id, state: "issued", createdWithRun: true });
     expect(await w.read()).toBe(0);
     expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ modelId: "gateway-actual", micros: 0 });
     expect(await w.hold()).toMatchObject({ state: "released", drawnMicros: 0 });
@@ -143,26 +146,43 @@ describe("a run the broker never issued a model key for is settled at $0", () =>
     expect(await w.hold()).toMatchObject({ state: "released", drawnMicros: 1_250_000 });
   });
 
-  it("a key was minted, calls may have been made, and the gateway cannot say: today's conservative estimate (the hold's room), never $0", async () => {
+  it("a key was minted, calls may have been made, and the gateway cannot say: the hold's room as a PENDING estimate (never $0, and never spend)", async () => {
     const w = await world({ gateway: async () => "not_served" });
     const id = await w.addRun();
     await w.mint(id);
-    expect(await w.read()).toBe(HOLD / 1_000_000);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ provider: "rovara-unflushed-estimate", modelId: "hold-estimate", micros: HOLD, chargeStatus: "estimated" });
+    expect(await w.read(), "the estimate is not spend").toBe(0);
+    expect(await w.pending()).toBe(HOLD);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ provider: "rovara-unflushed-estimate", modelId: "hold-estimate", estimatePending: true, estimateMicros: HOLD, chargeStatus: "estimated" });
     expect(settledCases(w.logs)).toEqual(["estimate"]);
   });
 
-  it("a missing mark proves nothing for a run created before keys were recorded (or too soon after), for a company with no record yet, or on an install with no model gateway: today's estimate", async () => {
-    const older = await world({ since: START - 700_000 - KEY_RECORD_MARGIN_MS + 1 });
-    const id = await older.addRun();
-    expect(await older.read()).toBe(HOLD / 1_000_000);
-    expect(await older.entry(unreportedSettleEntryId(id))).toMatchObject({ provider: "rovara-unflushed-estimate", micros: HOLD });
-    for (const options of [{ installRecordsKeys: false }, { since: "none" as const }]) {
-      const w = await world(options);
-      const other = await w.addRun();
-      expect(await w.read()).toBe(HOLD / 1_000_000);
-      expect(await w.entry(unreportedSettleEntryId(other))).toMatchObject({ provider: "rovara-unflushed-estimate", micros: HOLD });
-    }
+  it("a missing record proves nothing for a run of an older release, or on an install with no model gateway: the conservative pending estimate", async () => {
+    const older = await world();
+    const id = await older.addRun({ recorded: false });
+    expect(await older.read()).toBe(0);
+    expect(await older.entry(unreportedSettleEntryId(id))).toMatchObject({ provider: "rovara-unflushed-estimate", estimatePending: true, estimateMicros: HOLD });
+    const w = await world({ installRecordsKeys: false });
+    const other = await w.addRun();
+    expect(await w.read()).toBe(0);
+    expect(await w.entry(unreportedSettleEntryId(other))).toMatchObject({ provider: "rovara-unflushed-estimate", estimateMicros: HOLD });
+  });
+
+  it("UAT-22's shape: a run created minutes after the release, the mint refused, the gateway does not know the run: $0 at once (no one-hour gate)", async () => {
+    const w = await world({ gateway: async () => "not_served" });
+    const id = await w.addRun({ createdAt: START - 130_000 });
+    await expect(w.mint(id, "unavailable")).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(await w.read()).toBe(0);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ modelId: "no-key", micros: 0 });
+    expect(await w.pending()).toBe(0);
+  });
+
+  it("a key minted by a broker of the earlier release (its KEYISSUED mark) counts as issued: never $0 for it", async () => {
+    const w = await world({ gateway: async () => "not_served" });
+    const id = await w.addRun();
+    await w.store.put({ item: { ...modelKeyIssuedKey({ companyId: A, taskId: w.taskId, operationId: id }), entityType: "MODEL_KEY_ISSUED_LEGACY", companyId: A } });
+    expect(await runKeyStateOf(w.store, { companyId: A, taskId: w.taskId, operationId: id })).toBe("issued");
+    expect(await w.read()).toBe(0);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: HOLD });
   });
 
   it("settling again books nothing more: one $0 entry, the hold released once, the day not touched twice", async () => {
@@ -181,14 +201,14 @@ describe("a run the broker never issued a model key for is settled at $0", () =>
     expect(await w.total()).toBe(400_000);
   });
 
-  it("two owed runs, the first never keyed and the second keyed with nothing the gateway can say: the $0 leaves the hold open, so the second is still counted at the hold's room (never $0)", async () => {
+  it("two owed runs, the first never keyed and the second keyed with nothing the gateway can say: the $0 leaves the hold open, so the second is a pending estimate at the hold's room (never $0)", async () => {
     const w = await world({ gateway: async () => "not_served" });
     const first = await w.addRun({ createdAt: START - 800_000 });
     const second = await w.addRun();
     await w.mint(second);
-    expect(await w.read()).toBe(HOLD / 1_000_000);
+    expect(await w.read()).toBe(0);
     expect(await w.entry(unreportedSettleEntryId(first))).toMatchObject({ modelId: "no-key", micros: 0 });
-    expect(await w.entry(unreportedSettleEntryId(second))).toMatchObject({ provider: "rovara-unflushed-estimate", modelId: "hold-estimate", micros: HOLD });
+    expect(await w.entry(unreportedSettleEntryId(second))).toMatchObject({ provider: "rovara-unflushed-estimate", modelId: "hold-estimate", estimatePending: true, estimateMicros: HOLD });
     expect(settledCases(w.logs)).toEqual(["no_key", "estimate"]);
   });
 
@@ -200,22 +220,24 @@ describe("a run the broker never issued a model key for is settled at $0", () =>
   });
 });
 
-describe("a key never exists without its mark", () => {
-  it("a mark that cannot be written refuses the key", async () => {
+describe("a key never exists while its run reads no key", () => {
+  it("a record that cannot be flipped refuses the key", async () => {
     const signing = signingWorld();
     const operationId = randomUUID();
     const description: TaskTokenDescription = { companyId: A, project: v.pid, person: v.per!, payer: v.pay, taskId: v.tid, step: v.stp, origin: "app", models: v.mdl };
     await expect(mintTaskToken({ signer: signing.signer, issuer: v.iss, now: () => START, describer: { describe: async () => description }, recordKeyIssued: async () => { throw new Error("store down"); } }, { workspaceId: v.ws, operationId, fence: 1 })).rejects.toThrow("store down");
   });
 
-  it("the company's SINCE row is written once, before the first mark, and kept", async () => {
+  it("a task run is created with its record (no key yet), only a task run, in the same transaction; the mint flips it; an older run gets an issued record that says it was not created with the run", async () => {
     const store = new MemoryDocumentStore();
-    const clock = { now: START };
-    const record = modelKeyIssueRecorder(store, () => new Date(clock.now));
+    const record = modelKeyIssueRecorder(store, () => new Date(START));
+    expect((await store.transact([runKeyRecordItem(A, "op-1", new Date(START).toISOString())])).applied).toBe(true);
+    expect((await store.transact([runKeyRecordItem(A, "op-1", new Date(START).toISOString())])).applied, "written once, with the run").toBe(false);
+    expect(await runKeyStateOf(store, { companyId: A, taskId: "t1", operationId: "op-1" })).toBe("no_key");
     await record({ companyId: A, taskId: "t1", operationId: "op-1" });
-    clock.now += 5_000;
-    await modelKeyIssueRecorder(store, () => new Date(clock.now))({ companyId: A, taskId: "t1", operationId: "op-2" });
-    expect(await store.get(modelKeysSinceKey(A))).toMatchObject({ entityType: "MODEL_KEYS_SINCE", companyId: A, at: new Date(START).toISOString() });
-    expect(await store.get(modelKeyIssuedKey({ companyId: A, taskId: "t1", operationId: "op-2" }))).toMatchObject({ entityType: "MODEL_KEY_ISSUED" });
+    expect(await store.get(runKeyRecordKey(A, "op-1"))).toMatchObject({ entityType: "RUN_KEY_RECORD", state: "issued", createdWithRun: true, taskId: "t1" });
+    await record({ companyId: A, taskId: "t1", operationId: "op-old" });
+    expect(await store.get(runKeyRecordKey(A, "op-old"))).toMatchObject({ state: "issued", createdWithRun: false });
+    expect(await runKeyStateOf(store, { companyId: A, taskId: "t1", operationId: "op-none" })).toBe("unrecorded");
   });
 });

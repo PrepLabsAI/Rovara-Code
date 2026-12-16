@@ -403,6 +403,8 @@ export const DeveloperTaskListDetailSchema = z.object({
   pullRequests: z.array(z.object({ repository: z.string().min(1).max(200), number: z.number().int().positive(), url: z.string().url().max(2048), state: z.enum(["UNKNOWN", "OPEN", "CLOSED", "MERGED"]) }).strict()).max(32).optional(),
   costUsd: z.number().nonnegative().optional(),
   runLimitUsd: z.number().nonnegative().optional(),
+  /** ESTIMATE-PENDING: a broker estimate still pending, in dollars; never part of `costUsd` or `money.spentMicros` (see `DeveloperTaskViewSchema.estimatePending`). Absent when there is none. */
+  estimatePendingUsd: z.number().nonnegative().optional(),
   /** The Understand round the task is in (a core task's; see `DeveloperTaskListRoundSchema`), so a list can answer Understand's questions inline. Left out when there is none, or the caller's task read would not show it. */
   round: DeveloperTaskListRoundSchema.optional(),
   /** How the workflow ended, as the task read's `workflow.outcome` says it (the same words; a core task and a workflow task alike). Absent while the task has no outcome. */

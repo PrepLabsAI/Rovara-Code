@@ -72,8 +72,10 @@ async function world(options: { hold?: number; reader?: GatewayRunChargesReader 
     ledger.recordUsage({ companyId: A, entryId: `${kind}:${operationId}:${label}`, at: now().toISOString(), taskId, usage: { provider: "anthropic", modelId: "m", tokens: { input: micros, output: 0, cacheRead: 0, cacheWrite: 0 } } });
   const entry = async (entryId: string) => await store.get({ pk: costPartition(A, taskId), sk: `ENTRY#${entryId}` });
   const total = async () => (await store.get({ pk: costPartition(A, taskId), sk: "TOTAL" }))?.["micros"];
+  /** ESTIMATE-PENDING: what the total holds as a pending estimate (never spend). */
+  const pending = async () => (await store.get({ pk: costPartition(A, taskId), sk: "TOTAL" }))?.["estimateMicros"] ?? 0;
   const read = async () => await spend(taskId).then((value) => value, (error: Error) => error.message);
-  return { store, clock, taskId, workspaceId, reservationId, addRun, book, entry, total, read, reasons, asked, ledger, moneyStop, now, hold: () => store.get(holdKey(A, reservationId)) };
+  return { store, clock, taskId, workspaceId, reservationId, addRun, book, entry, total, pending, read, reasons, asked, ledger, moneyStop, now, hold: () => store.get(holdKey(A, reservationId)) };
 }
 
 describe("a lost run is counted at what the gateway says it actually spent", () => {
@@ -142,13 +144,14 @@ describe("a lost run is counted at what the gateway says it actually spent", () 
     expect(await w.total()).toBe(16_966);
   });
 
-  it("with no gateway figure to ask, a stopped run's checkpoints are part of what is counted for it (the hold's room), never counted on top of it", async () => {
+  it("with no gateway figure to ask, a stopped run's checkpoints are what is spent, and only the hold's REST is a pending estimate (never counted on top, never spend)", async () => {
     const w = await world({ hold: 3_000_000 });
     const id = await w.addRun({ status: "CANCELLED", lost: false });
     await w.book(id, 16_966, "cp1");
     await endUnflushed({ store: w.store, companyId: A, moneyStop: w.moneyStop, log: undefined } as never, (await w.store.get(operationKey(A, w.workspaceId, id)))! as never);
-    expect(await w.read()).toBe(3);
-    expect(await w.total()).toBe(3_000_000);
+    expect(await w.read()).toBe(0.016966);
+    expect(await w.total()).toBe(16_966);
+    expect(await w.pending()).toBe(3_000_000 - 16_966);
   });
 });
 
@@ -207,25 +210,28 @@ describe("until the actual figure is in: the hold stays, nothing is booked, the 
 });
 
 describe("when no actual figure can be had", () => {
-  it("past the wait the hold's room is counted as a marked estimate, so a task is never stuck for good", async () => {
+  it("past the wait the hold's room is a pending estimate (never spend), so a task is never stuck for good", async () => {
     const w = await world({ hold: 3_000_000, reader: async () => undefined });
     const id = await w.addRun({ endedAgoMs: ACTUAL_FIGURE_WAIT_MS + 1_000 });
-    expect(await w.read()).toBe(3);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ micros: 3_000_000, chargeStatus: "estimated" });
+    expect(await w.read()).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: 3_000_000, chargeStatus: "estimated" });
     expect(await w.hold()).toMatchObject({ state: "released" });
   });
 
   it("an install with no gateway to ask (no reader) counts the hold's room at once, exactly as an unreported run always did", async () => {
     const w = await world({ hold: 3_000_000 });
     await w.addRun();
-    expect(await w.read()).toBe(3);
+    expect(await w.read()).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
   });
 
   it("a route the gateway does not serve yet (404/501) counts as no gateway at all: the estimate at the grace as before this lane, not an hour's refusal (the route ships first, but a deploy that is ahead of it must not block every lost run)", async () => {
     const w = await world({ hold: 3_000_000, reader: async () => "not_served" });
     const id = await w.addRun();
-    expect(await w.read()).toBe(3);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ micros: 3_000_000, chargeStatus: "estimated" });
+    expect(await w.read()).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: 3_000_000, chargeStatus: "estimated" });
     expect(w.asked).toHaveLength(1);
   });
 
@@ -248,7 +254,8 @@ describe("when no actual figure can be had", () => {
     // Past the wait an unknown run is counted as the hold's room, as any run with no answer.
     const waited = await world({ hold: 3_000_000, reader: async () => charges({ indexedSinceMs: created + 1_000 }) });
     const old = await waited.addRun({ endedAgoMs: ACTUAL_FIGURE_WAIT_MS + 1_000 });
-    expect(await waited.read()).toBe(3);
+    expect(await waited.read()).toBe(0);
+    expect(await waited.pending()).toBe(3_000_000);
     expect(await waited.entry(unreportedSettleEntryId(old))).toMatchObject({ modelId: "hold-estimate" });
   });
 
@@ -272,16 +279,17 @@ describe("when no actual figure can be had", () => {
     expect(await w.hold()).toMatchObject({ state: "open" });
   });
 
-  it("a second unknown run is brought to the cap and a third adds nothing: at most two runs per task are counted without the gateway", async () => {
+  it("ESTIMATE-PENDING: a second and a third unknown run add nothing to spend (never brought to the cap) and, with no hold room, pend $0", async () => {
     const w = await world({ hold: 0 });
     const first = await w.addRun();
     await w.book("seed", 1_000_000, "x", "usage");
     expect(await w.read()).toBe(1);
-    expect(await w.entry(unreportedSettleEntryId(first))).toMatchObject({ micros: 0 });
+    expect(await w.entry(unreportedSettleEntryId(first))).toMatchObject({ estimatePending: true, estimateMicros: 0 });
     await w.addRun();
-    expect(await w.read()).toBe(5);
+    expect(await w.read()).toBe(1);
     await w.addRun();
-    expect(await w.read()).toBe(5);
+    expect(await w.read()).toBe(1);
+    expect(await w.pending()).toBe(0);
   });
 });
 

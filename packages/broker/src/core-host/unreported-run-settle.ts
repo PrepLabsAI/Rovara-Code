@@ -10,25 +10,26 @@
 //   (ii)  `no_call`: zero ONLY when the run never reached a worker machine (`!reportsUsage`): then no model was ever called for it. Nothing else proves "no call": an event log does not (a SETUP_AGENT, FEEDBACK_REVIEW, REVIEW or
 //         WIKI_BUILD run calls models yet logs only plain notes, usage and result, and a refused usage batch stays at the front of the worker's queue so nothing after it is stored while the row count still matches).
 //         A proven $0 marker.
-//   (ii-b) `no_key` (NO-KEY-RUN-SETTLE): zero when the broker NEVER issued the run a model key (`core/model-gateway/key-issues.ts`): on an install with a model gateway (`keysRecorded`) every chargeable call needs such a key, so no
-//         call was charged. Only for a run created well after this company's keys began to be recorded (`modelKeysRecordedFor`); an older run proves nothing by a missing mark. When the gateway can be asked, it is
+//   (ii-b) `no_key` (RUN-KEY-RECORD): zero when the broker NEVER issued the run a model key (`core/model-gateway/key-issues.ts`): on an install with a model gateway (`keysRecorded`) every chargeable call needs such a key, so no
+//         call was charged. The run's own key record, written with the run and flipped by the mint before it signs, says so; a run with no record (an older release's) proves nothing. When the gateway can be asked, it is
 //         asked too: a run it has a record of is settled by that record (`gateway_actual`), and an answer that fails falls to the actual-figure path below. A proven $0 marker; the task's hold is given back only when no other run of the task owes (another owed run is estimated at the hold's room).
 //         The live case (beta, a REVIEW run): the key was refused before any model call (the run price could not be had) and the hold's whole room ($9.21) was booked as an estimate, putting the task at its limit.
 //   (iii) `estimate` (LOST-RUN-ACTUAL-SPEND: first `lost-run-actual.ts` asks the gateway for the ACTUAL figure and books it (`gateway_actual`), or waits for it; this is the fallback past the wait, or with no gateway to ask):
-//         neither is knowable. ONLY the task's hold room is booked as a MARKED estimate (`keepHoldAsEstimate`: entry `usage:<run>:settled`, the one id every settlement of a run uses, in the task's total, drawn from the hold; the hold then
-//         closed) (arch ruling: count what was actually spent, and what admission judged enough for the run; NOT topped up to a fixed estimate, so an estimate alone never reaches the cap). Marked, so
-//         LOST-RUN-ACTUAL-SPEND can replace it with the gateway's figure. A task with no hold of its own books a marked $0. A lost run (`usageUnflushed`) takes this same path: nothing is booked for it when it is lost.
+//         neither is knowable. ONLY the task's hold room is booked, as a PENDING ESTIMATE (ESTIMATE-PENDING, owner decision 4: `keepHoldAsEstimate`, entry `usage:<run>:settled`, the one id every settlement of a run uses):
+//         NEVER spend, never against the task's limit, never on the company's day; the hold is given back. The estimate is taken out (`resolveEstimate`) once the run's real figure is known: the worker's late report,
+//         the gateway's own record (booked once, as `usage:<run>:resolved`), or the run's key record proving it had no key while the gateway has no record of it. A lost run (`usageUnflushed`) takes this same path.
 //
 // When: on the next read of the task's spend (the Approve check, automatic fixing), through `createCompanyTaskSpend`'s `settle`, and only for a run that ended more than a short grace ago (`UNREPORTED_SETTLE_GRACE_MS`):
-// a worker whose flush was refused may still send its report after its result, and that report, booked later, is counted exactly on top of a settled $0, and on top of an estimate (which then over-counts, marked as an estimate, never under-counts).
+// a worker whose flush was refused may still send its report after its result, and that report, booked later, is counted exactly on top of a settled $0, and takes a pending estimate out (never counted twice).
 // Idempotent: each case books once per run (the company's once-guard on the entry id, the `usageUnflushed` mark), so a repeat pass does nothing more.
 import type { DocumentStore, OrgId } from "@agentx/contracts";
 import { costPartition } from "../core/cost/ledger.js";
 import { reportsUsage, type MoneyStop, type UnreportedSettlement } from "../core/task-flow/money-stop.js";
 import type { OperationRecord, TaskRecord } from "../core/task-flow/records.js";
 import { readRunLedger } from "./company-task-spend.js";
-import { modelKeyWasIssued, modelKeysRecordedFor } from "../core/model-gateway/key-issues.js";
-import { settleActualFigure, type ActualFigureDeps } from "./lost-run-actual.js";
+import { runKeyStateOf } from "../core/model-gateway/key-issues.js";
+import { ACTUAL_FIGURE_WAIT_MS, settleActualFigure, type ActualFigureDeps } from "./lost-run-actual.js";
+import { workerReportOf } from "./hosted-modules.js";
 
 /** How long after its end a run with no usage report waits before it is settled: a worker that retries its flush may still report. */
 export const UNREPORTED_SETTLE_GRACE_MS = 120_000;
@@ -54,9 +55,9 @@ async function hasGatewayRecord(store: DocumentStore, companyId: OrgId, taskId: 
   return (await store.query({ pk: costPartition(companyId, taskId), sk: { op: "beginsWith", prefix: `ENTRY#usage-charge:${runId}:` }, limit: 1 })).items.length > 0;
 }
 
-/** Whether the broker provably never issued the run a model key: the install records every key (`keysRecorded`), the run was created recording them, and no mark is there. A read that fails throws. */
+/** Whether the broker provably never issued the run a model key: the install records every key (`keysRecorded`) and the run's own key record, written when the run was created, still says `no_key`. A read that fails throws. */
 async function provablyNoKey(store: DocumentStore, companyId: OrgId, taskId: string, run: OperationRecord, keysRecorded: boolean): Promise<boolean> {
-  return keysRecorded && await modelKeysRecordedFor(store, companyId, run) && !await modelKeyWasIssued(store, { companyId, taskId, operationId: run.id });
+  return keysRecorded && await runKeyStateOf(store, { companyId, taskId, operationId: run.id }) === "no_key";
 }
 
 /** What the rule decides for one ended run that owes a usage report: the known $0 cases, or the estimate (which `settleActualFigure` may turn into the gateway's actual, or a wait). Reads only. */
@@ -121,6 +122,34 @@ async function settleOneRun(deps: UnreportedRunSettlerDeps, task: TaskRecord, ru
   return decided;
 }
 
+/** How a pending estimate of a run is taken out now, or undefined while nothing is known yet (it stays pending; it is never spend either way). */
+type EstimateOutcome = Parameters<NonNullable<UnreportedRunSettlerDeps["moneyStop"]["resolveEstimate"]>>[1];
+async function estimateOutcome(deps: UnreportedRunSettlerDeps, task: TaskRecord, run: OperationRecord): Promise<EstimateOutcome | undefined> {
+  // The worker's report arrived after the estimate (a late flush): the real figure is in the total already.
+  if ((await workerReportOf(deps.store, deps.companyId, task.taskId, run.id)).entries > 0) return { kind: "reported" };
+  if (deps.gatewayCharges === undefined || deps.deferEstimate === true) return undefined;
+  const answer = await deps.gatewayCharges(deps.companyId, task.taskId, run.id).catch(() => undefined);
+  // The gateway's own complete record of the run (inside its index): its figure, final or the gateway's own estimate past the wait.
+  if (answer !== undefined && answer !== "not_served" && answer.complete && Date.parse(run.createdAt) >= answer.indexedSinceMs && (answer.final || deps.now().getTime() - Date.parse(run.updatedAt) >= ACTUAL_FIGURE_WAIT_MS)) {
+    return { kind: "gateway_actual", actualMicros: answer.actualMicros, final: answer.final };
+  }
+  // No key was ever issued (the run's own record) and the gateway has no record of it: no call was made.
+  if (answer === "not_served" && await provablyNoKey(deps.store, deps.companyId, task.taskId, run, deps.keysRecorded === true)) return { kind: "no_key" };
+  return undefined;
+}
+
+/** Takes out the pending estimates of the task's runs whose real figures are known now (each logged with how). */
+async function resolvePending(deps: UnreportedRunSettlerDeps, task: TaskRecord, pending: readonly OperationRecord[], note: (entry: Record<string, unknown>) => void): Promise<void> {
+  const stop = deps.moneyStop;
+  if (stop.resolveEstimate === undefined) return;
+  for (const run of pending.filter((candidate) => candidate.companyId === deps.companyId)) {
+    const outcome = await estimateOutcome(deps, task, run);
+    if (outcome === undefined) continue;
+    await stop.resolveEstimate({ operationId: run.id, taskId: task.taskId }, outcome);
+    note({ event: "task_flow.pending_estimate_resolved", resolution: outcome.kind, taskId: task.taskId });
+  }
+}
+
 /**
  * The settler of one company. `settle(taskId)` settles every ended run of the task that owes a usage report and is past the grace, and answers what it settled. A fault is the caller's: nothing is swallowed
  * here (the spend reader turns it into its fixed refusal), and a run not settled this time is settled by the next call.
@@ -132,9 +161,11 @@ export function createUnreportedRunSettler(deps: UnreportedRunSettlerDeps): (tas
   return async (taskId) => {
     const ledger = await readRunLedger(store, companyId, taskId);
     // A task still running, or one that cannot be read, is settled by nothing here: its spend is still moving or unknown for a reason that is not a missing report.
-    if (!ledger.readable || ledger.running || ledger.owing.length === 0 || ledger.task === undefined || ledger.task.companyId !== companyId) return [];
+    if (!ledger.readable || ledger.running || (ledger.owing.length === 0 && ledger.pending.length === 0) || ledger.task === undefined || ledger.task.companyId !== companyId) return [];
     const task = ledger.task;
     const settled: SettledRun[] = [];
+    // ESTIMATE-PENDING: a run settled as a pending estimate is taken out of "estimate pending" once its real figures are known.
+    await resolvePending(deps, task, ledger.pending, note);
     for (const run of ledger.owing) {
       if (run.companyId !== companyId) continue;
       if (!pastGrace(run, deps.now, graceMs)) continue;

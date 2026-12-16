@@ -152,7 +152,7 @@ export async function accountGuard(expected: string, callerAccount: () => Promis
 }
 
 // The operator's own AWS CLI (`aws sts get-caller-identity`, a read), not an SDK client: this repository's public code imports SDK clients only for its four adapters' services.
-const stsAccount = async (region?: string): Promise<string | undefined> => {
+export const stsAccount = async (region?: string): Promise<string | undefined> => {
   const { stdout } = await promisify(execFile)("aws", ["sts", "get-caller-identity", "--query", "Account", "--output", "text", ...(region === undefined ? [] : ["--region", region])], { timeout: 30_000 });
   const account = stdout.trim();
   return /^\d{12}$/u.test(account) ? account : undefined;

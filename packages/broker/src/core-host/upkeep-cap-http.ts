@@ -8,7 +8,7 @@ import { AGENTX_NAME_PATTERN, OrgIdSchema, UPKEEP_CAP_AUDIENCE, UpkeepCapReadSch
 import type { TokenSigner } from "../developer/tokens.js";
 import type { UpkeepCapReader } from "../core/upkeep/cap.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken } from "./offered-models-http.js";
+import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 /** The most of an answer that is read (the contract is a few hundred bytes). */
 export const UPKEEP_CAP_BODY_MAX_BYTES = 4_096;
@@ -30,32 +30,28 @@ export interface UpkeepCapHttpInputs {
   fetch?: typeof fetch;
   now?: () => number;
   timeoutMs?: number;
+  /** MONEY-READ: the pause before the one quick retry, and where the read's lines go (tests shorten and keep them). */
+  retryPauseMs?: number;
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
 /** A reader of one COMPANY's projects' caps. */
 export function upkeepCapHttpReader(input: UpkeepCapHttpInputs): UpkeepCapReader {
-  const origin = input.gatewayUrl.replace(/\/+$/u, "");
   const company = OrgIdSchema.safeParse(input.companyId);
   return {
     async read(project): Promise<UpkeepCapRead> {
       if (!company.success || typeof project !== "string" || !AGENTX_NAME_PATTERN.test(project)) throw failed();
       const companyId: string = company.data;
-      const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      // The whole read (the signature, the request and the body) is held to one time; a fetch that ignores the abort is still given up on.
-      const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(failed()); }, input.timeoutMs ?? UPKEEP_CAP_HTTP_TIMEOUT_MS); });
-      const read = async (): Promise<UpkeepCapRead> => {
-        const token = await signServiceToken(input, companyId, UPKEEP_CAP_AUDIENCE);
-        const response = await (input.fetch ?? fetch)(`${origin}/v1/service/companies/${companyId}/upkeep/${encodeURIComponent(project)}`, {
-          method: "GET", redirect: "error", signal: controller.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` },
+      // MONEY-READ: the shared client (one try held to its time as a whole, one quick retry of a read that FAILED, a logged reason); every way of not getting the cap is the one fixed sentence.
+      try {
+        return await readMoney("upkeep_cap", { timeoutMs: input.timeoutMs ?? UPKEEP_CAP_HTTP_TIMEOUT_MS, pauseMs: input.retryPauseMs, log: input.log, words: UPKEEP_CAP_READ_FAILED }, async ({ signal }) => {
+          const answer = await gatewayRequest({ inputs: input, companyId, audience: UPKEEP_CAP_AUDIENCE, path: `/v1/service/companies/${companyId}/upkeep/${encodeURIComponent(project)}`, maxBytes: UPKEEP_CAP_BODY_MAX_BYTES, words: UPKEEP_CAP_READ_FAILED }, signal);
+          if (answer.status !== 200) throw unusableStatus(UPKEEP_CAP_READ_FAILED, answer);
+          const parsed = UpkeepCapReadSchema.safeParse(answer.body);
+          if (!parsed.success) throw new GatewayAnswerUnusableError(UPKEEP_CAP_READ_FAILED, { reason: "bad_body", status: 200 });
+          return parsed.data;
         });
-        if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw failed(); }
-        const parsed = UpkeepCapReadSchema.safeParse(JSON.parse(await boundedText(response, UPKEEP_CAP_BODY_MAX_BYTES)));
-        if (!parsed.success) throw failed();
-        return parsed.data;
-      };
-      try { return await Promise.race([read(), deadline]); } catch { throw failed(); }
-      finally { clearTimeout(timer); deadline.catch(() => undefined); }
+      } catch { throw failed(); }
     },
   };
 }

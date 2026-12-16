@@ -9,9 +9,9 @@ import { z } from "zod";
 import { OrgIdSchema, TASK_CEILING_BOOTSTRAP_USD } from "@agentx/contracts";
 import type { TokenSigner } from "../developer/tokens.js";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import type { OfferedModelsHttpInputs } from "./offered-models-http.js";
 import type { ProjectTaskCap } from "./hosted-modules.js";
-import { GatewayAnswerUnusableError, GatewayReadFailedError, isReadFailure, isTransientStatus, isUnusableAnswer, lastGoodMemo, withOneQuickRetry } from "./gateway-read-retry.js";
+import { GatewayAnswerUnusableError, gatewayRequest, isReadFailure, lastGoodMemo, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 export const TASK_CAP_READ_AUDIENCE = "rovara-model-gateway-task-cap";
 const micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -39,37 +39,18 @@ export function companyTaskCapReader(input: OfferedModelsHttpInputs): CompanyTas
 
 export const COMPANY_TASK_CAP_READ_FAILED = "the company's per-task budget could not be read";
 /**
- * One try of the gateway's answer: the figures, or a throw. Only an answer that was RECEIVED and cannot be used (a 4xx, a body that is not the expected shape) is `GatewayAnswerUnusableError`; every other way of not getting a figure
- * (the signature, no answer in time, a dropped connection, a 5xx or 429, a body cut off) is `GatewayReadFailedError`, which is asked once more and again at the run-start gate.
- */
-async function askOnce(input: OfferedModelsHttpInputs, companyId: string, project: string, timeoutMs: number): Promise<CompanyTaskFigures> {
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), timeoutMs);
-  const unusable = (): Error => new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED);
-  try {
-    const token = await signServiceToken(input, companyId, TASK_CAP_READ_AUDIENCE);
-    const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/task-cap/${project}`, { method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` } });
-    if (response.status !== 200) {
-      await response.body?.cancel().catch(() => undefined);
-      throw isTransientStatus(response.status) ? new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED) : unusable();
-    }
-    let text: string;
-    try { text = await boundedText(response, 4_096); } catch { throw abort.signal.aborted ? new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED) : unusable(); }
-    let parsed: ReturnType<typeof answer.safeParse>;
-    try { parsed = answer.safeParse(JSON.parse(text)); } catch { throw unusable(); }
-    if (!parsed.success || parsed.data.company !== companyId || parsed.data.project !== project) throw unusable();
-    return { capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros };
-  } catch (error) {
-    throw isUnusableAnswer(error) || isReadFailure(error) ? error : new GatewayReadFailedError(COMPANY_TASK_CAP_READ_FAILED);
-  } finally { clearTimeout(timer); }
-}
-
-/**
- * One ask of the gateway, STRICT: the figures, or a throw for anything but a 200 with exactly the expected body (a company that sets no cap answers 200 with a null cap: that is a figure, not a failure). A read that FAILED
- * (`GatewayReadFailedError`: no answer in time, a dropped connection, a 5xx or 429) is asked once more, quickly and within twice the time of one try; an answer that was received and is unusable is not asked again.
+ * One ask of the gateway, STRICT: the figures, or a throw for anything but a 200 with exactly the expected body (a company that sets no cap answers 200 with a null cap: that is a figure, not a failure). MONEY-READ: the shared
+ * client (`readMoney`): only an answer that was RECEIVED and cannot be used (a 4xx, a body that is not the expected shape) is `GatewayAnswerUnusableError`, never asked again; a read that FAILED (no answer in time, a dropped
+ * connection, a 5xx or 429, a body cut off) is `GatewayReadFailedError`, asked once more quickly here and again at the run-start gate; a signature that is refused is `GatewayReadRefusedError`. Why is logged.
  */
 async function askCompanyTaskFigures(input: OfferedModelsHttpInputs, companyId: string, project: string): Promise<CompanyTaskFigures> {
-  return withOneQuickRetry({ timeoutMs: input.timeoutMs ?? 4_000, pauseMs: input.retryPauseMs }, (timeoutMs) => askOnce(input, companyId, project, timeoutMs));
+  return readMoney("task_cap", { timeoutMs: input.timeoutMs, pauseMs: input.retryPauseMs, log: input.log, words: COMPANY_TASK_CAP_READ_FAILED }, async ({ signal }) => {
+    const answered = await gatewayRequest({ inputs: input, companyId, audience: TASK_CAP_READ_AUDIENCE, path: `/v1/service/companies/${companyId}/task-cap/${project}`, maxBytes: 4_096, words: COMPANY_TASK_CAP_READ_FAILED }, signal);
+    if (answered.status !== 200) throw unusableStatus(COMPANY_TASK_CAP_READ_FAILED, answered);
+    const parsed = answer.safeParse(answered.body);
+    if (!parsed.success || parsed.data.company !== companyId || parsed.data.project !== project) throw new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED, { reason: parsed.success ? "mismatch" : "bad_body", status: 200 });
+    return { capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros };
+  });
 }
 
 /**

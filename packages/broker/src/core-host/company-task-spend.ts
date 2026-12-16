@@ -11,11 +11,10 @@
 //   result although the flush of its usage was refused; the next attempt would report it). Autofix reads this right after a run's result, which is exactly when a lost or refused usage report leaves the total short.
 //
 // SPEND-UNREPORTED-RUN: an ENDED run with no usage report is no longer unreadable for good. With a `settle` (the broker's, `unreported-run-settle.ts`) the read first asks it to settle the ended runs that owe
-// a report (the gateway's own record, a provable no-call, or an estimate), then reads again; without one (the laptop, a test) such a run still refuses. A run kept as an estimate (`usageUnflushed`) whose estimate is booked
-// reads: its hold's room is kept outside the total, so the figure ADDS what the hold kept as an estimate (`keptEstimateMicros`), and a hold that cannot be read refuses (never a silent zero).
+// a report (the gateway's own record, a provable no-call, or a pending estimate), then reads again; without one (the laptop, a test) such a run still refuses. ESTIMATE-PENDING (owner decision 4): a run settled as an
+// estimate reads, and the estimate is NOT in the figure (nor anything a hold kept as an estimate): the figure is what was actually spent; the estimate is shown apart as "estimate pending".
 import { companyScoped, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { costPartition } from "../core/cost/ledger.js";
-import { companyOfReservation, holdKey } from "../core/cost/holds.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import type { OperationRecord, TaskRecord } from "../core/task-flow/records.js";
 import { reportsUsage } from "../core/task-flow/money-stop.js";
@@ -52,8 +51,8 @@ const RUNS_MAX = 50;
 /** A run that has ended; one that has not is still spending. */
 const ENDED: ReadonlySet<string> = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"]);
 
-/** What a read of the task's runs found: whether it could be read, whether any run is still going, the ended runs that owe a usage report, and whether a run is kept as an estimate. */
-export interface RunLedger { readable: boolean; running: boolean; owing: OperationRecord[]; estimated: boolean; task?: TaskRecord }
+/** What a read of the task's runs found: whether it could be read, whether any run is still going, the ended runs that owe a usage report, and (ESTIMATE-PENDING) the ended runs settled as a pending estimate. */
+export interface RunLedger { readable: boolean; running: boolean; owing: OperationRecord[]; pending: OperationRecord[]; task?: TaskRecord }
 
 /**
  * What the task's model runs owe the total. Read BEFORE the total (a usage and the total it adds to are written in one transaction, so a total read after this holds every usage seen here; read the
@@ -61,14 +60,14 @@ export interface RunLedger { readable: boolean; running: boolean; owing: Operati
  * owes its estimate entry). Residual, stated plainly: a run that sent several usage events (a review with two reviewers) counts as reported once any of them is booked; the broker holds no count of how many it should have.
  */
 export async function readRunLedger(store: DocumentStore, companyId: OrgId, taskId: string): Promise<RunLedger> {
-  const unreadable: RunLedger = { readable: false, running: false, owing: [], estimated: false };
+  const unreadable: RunLedger = { readable: false, running: false, owing: [], pending: [] };
   const task = await readTask({ store }, taskId);
   if (task === undefined || task.companyId !== companyId || typeof task.workspaceId !== "string") return unreadable;
   // A workspace that is not this company's (or not there) leaves the runs unknown, not none.
   if (await locateWorkspace({ store, companyId }, task.workspaceId) === undefined) return unreadable;
   const runs = (await workspaceOperations({ store, companyId }, task.workspaceId)).filter((operation) => operation.kind === "task" && operation.workflowMode !== "CHECKS");
   if (runs.length > RUNS_MAX) return unreadable;
-  const found: RunLedger = { readable: true, running: false, owing: [], estimated: false, task };
+  const found: RunLedger = { readable: true, running: false, owing: [], pending: [], task };
   for (const run of runs) {
     // Still going: it is spending, and a part of its usage may already be booked.
     if (!ENDED.has(run.status)) { found.running = true; continue; }
@@ -76,47 +75,37 @@ export async function readRunLedger(store: DocumentStore, companyId: OrgId, task
     // report booked. A succeeded run is no exception: the worker posts its result even when the broker refused the flush of its usage. A checkpoint is not an end report.
     if (run.status !== "SUCCEEDED" && !reportsUsage(run)) continue;
     if (!await runIsBooked(store, companyId, taskId, run)) found.owing.push(run);
-    // Kept as an estimate: the hold's room is outside the total, so the figure adds it (`keptEstimateMicros`).
-    else if (run.usageUnflushed === true) found.estimated = true;
+    // Settled as a pending estimate: never part of the figure, and taken out once the run's real figures are known (the settler's `resolve`).
+    else if (await hasPendingEstimate(store, companyId, taskId, run.id)) found.pending.push(run);
   }
   return found;
 }
 
-/**
- * What the task's own hold kept as an estimate for a run whose usage never arrived (core/cost/holds.ts `closeHold` with `estimated`): in the day, not in the task's total, so a figure for the task adds it.
- * Zero for a task with no hold of this company (nothing was kept for it) and for a hold that was not closed as an estimate. Undefined when the hold cannot be read (gone, or its figure is not a whole number):
- * the figure is then not known, and a read refuses.
- */
-async function keptEstimateMicros(store: DocumentStore, companyId: OrgId, task: TaskRecord): Promise<number | undefined> {
-  const reservationId = task.admissionReservationId;
-  if (reservationId === undefined || companyOfReservation(reservationId) !== companyId) return 0;
-  const row = await store.get(holdKey(companyId, reservationId));
-  if (row === undefined || row["companyId"] !== companyId || row["reservationId"] !== reservationId) return undefined;
-  if (row["estimated"] !== true) return 0;
-  const kept = row["keptMicros"];
-  return typeof kept === "number" && Number.isSafeInteger(kept) && kept >= 0 ? kept : undefined;
+/** Whether the run's settlement (or an earlier release's estimate id) is a broker estimate still pending (core/cost/ledger.ts `recordPendingEstimate`). */
+async function hasPendingEstimate(store: DocumentStore, companyId: OrgId, taskId: string, runId: string): Promise<boolean> {
+  const rows = await Promise.all([`usage:${runId}:settled`, `usage:${runId}:unflushed`].map((id) => store.get({ pk: costPartition(companyId, taskId), sk: `ENTRY#${id}` })));
+  return rows.some((row) => row?.["estimatePending"] === true);
 }
 
 /**
- * The task's runs as a read of its spend needs them: read, then (when a `settle` is wired and ended runs owe a report) settled and read once more. A fault is the caller's (`refuse` words it).
- * What it adds on top of the total (`kept`): what the task's own hold kept as an estimate for a run kept as one; undefined when that cannot be read.
+ * The task's runs as a read of its spend needs them: read, then (when a `settle` is wired and ended runs owe a report, or a pending estimate may be taken out) settled and read once more. A fault is the caller's (`refuse` words it).
+ * ESTIMATE-PENDING: nothing a hold kept as an estimate, and no pending estimate, is ever part of the figure (owner decision 4).
  */
-async function readyRuns(options: CompanyTaskSpendOptions, taskId: string): Promise<{ ready: false } | { ready: true; kept: number | undefined }> {
+async function readyRuns(options: CompanyTaskSpendOptions, taskId: string): Promise<boolean> {
   const { store, companyId } = options;
   // Throws for a company id the key scheme cannot hold (a '#' or a space): the same refusal as any fault.
   companyScoped(companyId, "COST");
   let ledger = await readRunLedger(store, companyId, taskId);
-  // Ended runs that owe a report are settled (the gateway's own record, a provable no-call, or an estimate), then read again once. A run still going is not settled: it is still spending.
-  if (ledger.readable && !ledger.running && ledger.owing.length > 0 && options.settle !== undefined) {
+  // Ended runs that owe a report are settled (the gateway's own record, a provable no-call, or a pending estimate), then read again once. A run still going is not settled: it is still spending.
+  if (ledger.readable && !ledger.running && (ledger.owing.length > 0 || ledger.pending.length > 0) && options.settle !== undefined) {
     await options.settle(taskId);
     ledger = await readRunLedger(store, companyId, taskId);
   }
-  if (!ledger.readable || ledger.running || ledger.owing.length > 0) return { ready: false };
-  return { ready: true, kept: ledger.estimated ? await keptEstimateMicros(store, companyId, ledger.task!) : 0 };
+  return ledger.readable && !ledger.running && ledger.owing.length === 0;
 }
 
-/** The figure of a TOTAL row plus what a hold kept as an estimate, in dollars; or the reason it is no figure. */
-function figureOf(row: StoredDocument | undefined, companyId: OrgId, taskId: string, kept: number): number | TaskSpendRefusal {
+/** The figure of a TOTAL row, in dollars (never a pending estimate); or the reason it is no figure. */
+function figureOf(row: StoredDocument | undefined, companyId: OrgId, taskId: string): number | TaskSpendRefusal {
   if (row === undefined) return "not_recorded";
   if (row["companyId"] !== companyId || row["taskId"] !== taskId) return "other_owner";
   const { micros, entries, unpricedEntries, currency, heldUnknownEntries = 0, heldUnknownMicros = 0 } = row as { micros?: unknown; entries?: unknown; unpricedEntries?: unknown; currency?: unknown; heldUnknownEntries?: unknown; heldUnknownMicros?: unknown };
@@ -126,7 +115,7 @@ function figureOf(row: StoredDocument | undefined, companyId: OrgId, taskId: str
   if (currency !== undefined && currency !== "USD") return "other_currency";
   // The ledger sets the currency with the first priced entry: dollars with no currency are a row it did not write.
   if (currency === undefined && micros > 0) return "unreadable_figures";
-  return (micros + heldUnknownMicros + kept) / 1_000_000;
+  return (micros + heldUnknownMicros) / 1_000_000;
 }
 
 /** The settled spend of one task of this company, in US dollars. Throws `TASK_SPEND_UNKNOWN` whenever the figure is not known to be complete. */
@@ -140,13 +129,12 @@ export function createCompanyTaskSpend(options: CompanyTaskSpendOptions): (taskI
   return async (taskId) => {
     if (typeof taskId !== "string" || !TASK_ID.test(taskId)) return refuse("bad_task_id");
     // The runs first, then the total (see `readRunLedger`). Both throw nothing out: a fault is a refusal.
-    let ready: Awaited<ReturnType<typeof readyRuns>>;
+    let ready: boolean;
     try { ready = await readyRuns(options, taskId); } catch { return refuse("storage_unavailable"); }
-    if (!ready.ready) return refuse("run_unreported");
-    if (ready.kept === undefined) return refuse("unreadable_figures");
+    if (!ready) return refuse("run_unreported");
     let row: StoredDocument | undefined;
     try { row = await store.get({ pk: costPartition(companyId, taskId), sk: "TOTAL" }); } catch { return refuse("storage_unavailable"); }
-    const figure = figureOf(row, companyId, taskId, ready.kept);
+    const figure = figureOf(row, companyId, taskId);
     return typeof figure === "number" ? figure : refuse(figure);
   };
 }

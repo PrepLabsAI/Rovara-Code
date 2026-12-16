@@ -79,6 +79,59 @@ export interface CostLedger {
   companyDayCost(companyId: string, day: string): Promise<CompanyDayCost>;
 }
 
+/**
+ * ESTIMATE-PENDING (owner decision 4, 2026-12-15): a broker estimate is NEVER spend and NEVER counts against a task's limit. It is booked as its own entry (`estimatePending: true`) and added to the task's total as
+ * `estimateMicros` / `estimateEntries` only: never to `micros`, `entries` or `unpricedEntries` (what every cap, the page's "spent" and Admin's per-task figure read), never to the company's day, and it draws no hold.
+ * It stays pending until the run's real figures arrive (a late worker report, or the gateway's own record of the run), or the run is proven to have had no model key; `resolvePendingEstimate` then takes it out.
+ */
+export interface PendingEstimate { companyId: string; taskId: string; entryId: string; at: string; provider: string; modelId: string; micros: number }
+/** How a pending estimate was taken out: the worker's report arrived, the gateway's own record was booked, the run was proven to have had no key, or an audited repair (owner decision 5). */
+export type EstimateResolution = "reported" | "gateway_actual" | "no_key" | "repair_no_key";
+
+/** Books a pending estimate once (the company's once-guard on the entry id, the same one every booking uses). */
+export async function recordPendingEstimate(store: DocumentStore, input: PendingEstimate): Promise<{ counted: boolean }> {
+  if (!natural(input.micros)) throw new Error("an estimate is a whole amount");
+  const partition = costPartition(input.companyId, input.taskId);
+  const onceKey = { pk: companyScoped(input.companyId, "COST_ENTRY"), sk: input.entryId };
+  if (await store.get(onceKey) !== undefined) return { counted: false };
+  const expiry = { [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(Date.parse(input.at) / 1000) + ENTRY_KEPT_SECONDS };
+  const committed = await store.transact([
+    {
+      kind: "put", condition: when.absent(),
+      item: { pk: partition, sk: `ENTRY#${input.entryId}`, entityType: "COST_ENTRY", companyId: input.companyId, taskId: input.taskId, entryId: input.entryId, at: input.at, provider: input.provider, modelId: input.modelId, tokensInput: 0, tokensOutput: 0, tokensCacheRead: 0, tokensCacheWrite: 0, source: "unknown", chargeStatus: "estimated", reason: "broker_estimate", estimatePending: true, estimateMicros: input.micros, currency: "USD", ...expiry },
+    },
+    { kind: "put", item: { ...onceKey, entityType: "COST_ENTRY_ONCE", taskId: input.taskId, source: "unknown", estimate: true, ...expiry }, condition: when.absent() },
+    {
+      kind: "update", key: { pk: partition, sk: "TOTAL" },
+      ops: [
+        { op: "setIfAbsent", path: ["entityType"], value: "COST_TOTAL" }, { op: "setIfAbsent", path: ["taskId"], value: input.taskId }, { op: "setIfAbsent", path: ["companyId"], value: input.companyId },
+        // A total made by an estimate alone still reads as $0 spent with nothing unpriced (the caps' conditions read these).
+        { op: "setIfAbsent", path: ["micros"], value: 0 }, { op: "setIfAbsent", path: ["entries"], value: 0 }, { op: "setIfAbsent", path: ["unpricedEntries"], value: 0 },
+        { op: "add", path: ["estimateMicros"], amount: input.micros }, { op: "add", path: ["estimateEntries"], amount: 1 }, { op: "add", path: ["revision"], amount: 1 }, { op: "set", path: ["updatedAt"], value: input.at },
+      ],
+    },
+  ]);
+  if (committed.applied) return { counted: true };
+  if (await store.get(onceKey) !== undefined) return { counted: false };
+  throw new Error("the estimate could not be recorded");
+}
+
+/** Takes a pending estimate out of the task's total, once (the entry must still be pending): answers whether this call took it out. A read or write that fails throws. */
+export async function resolvePendingEstimate(store: DocumentStore, input: { companyId: string; taskId: string; entryId: string; resolution: EstimateResolution; at: string }): Promise<boolean> {
+  const partition = costPartition(input.companyId, input.taskId);
+  const entry = await store.get({ pk: partition, sk: `ENTRY#${input.entryId}` });
+  const micros = entry?.["estimateMicros"];
+  if (entry?.["estimatePending"] !== true || typeof micros !== "number" || !natural(micros)) return false;
+  const committed = await store.transact([
+    { kind: "update", key: { pk: partition, sk: `ENTRY#${input.entryId}` }, condition: when.eq("estimatePending", true), ops: [{ op: "set", path: ["estimatePending"], value: false }, { op: "set", path: ["estimateResolution"], value: input.resolution }, { op: "set", path: ["resolvedAt"], value: input.at }] },
+    { kind: "update", key: { pk: partition, sk: "TOTAL" }, condition: when.present(), ops: [{ op: "add", path: ["estimateMicros"], amount: -micros }, { op: "add", path: ["estimateEntries"], amount: -1 }, { op: "add", path: ["revision"], amount: 1 }, { op: "set", path: ["updatedAt"], value: input.at }] },
+  ]);
+  return committed.applied;
+}
+
+/** What a task's total holds as pending broker estimates (never spend), in micros; 0 when none or not readable as a whole amount. */
+export const estimatePendingMicrosOf = (total: StoredDocument | undefined): number => { const micros = total?.["estimateMicros"]; return typeof micros === "number" && natural(micros) ? micros : 0; };
+
 /** The company's spend on one UTC day. `uncountedEntries` above zero: some usage that day has no dollar figure, so `usdMicros` is a floor. */
 export interface CompanyDayCost {
   day: string;

@@ -8,6 +8,7 @@ import { keysOfWorkspace } from "./workspace-location.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { toDocument, type DispatchSpec, type MaintenanceExpectation, type OperationRecord, type PublicationExpectation, type WorkspaceRecord } from "./records.js";
 import { dispatchQueueName, hashJson, iso, newId } from "./support.js";
+import { runKeyRecordItem } from "../model-gateway/key-issues.js";
 
 export interface AcceptInput {
   workspace: Pick<WorkspaceRecord, "id" | "pk" | "fence" | "ownerKey">;
@@ -120,9 +121,14 @@ export function buildOperation(deps: TaskFlowDeps, input: AcceptInput): { operat
       }]),
       deps.outbox.stage({ id, companyId: deps.companyId, queue: dispatchQueueName(deps), body: { ...message }, attributes: { kind: input.kind } }),
       ...first,
+      // RUN-KEY-RECORD: a task run is created with its key record ("no key yet"), in the same transaction; the key mint flips it (core/model-gateway/key-issues.ts).
+      ...runKeyItems(deps.companyId, input.kind, id, now),
     ],
   };
 }
+
+/** RUN-KEY-RECORD: the key record a task run is created with (no other kind of operation calls a model). */
+const runKeyItems = (companyId: string, kind: AcceptInput["kind"], id: string, now: string): TransactItem[] => (kind === "task" ? [runKeyRecordItem(companyId, id, now)] : []);
 
 /** A prompt that is too long for the worker is refused here, before anything is written. */
 export function assertPromptFits(prompt: string): void {

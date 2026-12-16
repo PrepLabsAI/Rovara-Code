@@ -7,10 +7,11 @@ import { hasNoTask, readTaskTokenRecords, type TaskTokenRecords } from "./record
 import { withinTaskTokenDeadline } from "./deadline.js";
 import { evalHealthTokenDescriber } from "./health.js";
 import { taskTokenScope } from "./cx-a/request-scope.js";
+import { priceMissOf, type RunPriceMiss } from "./cx-a/run-price.js";
 
 export const MODEL_ACCESS_PATH = "/v1/internal/model-access";
 export type ModelGateway = Omit<TaskTokenDeps, "now"> & {
-  gatewayUrl: string; runPrice?: (model: string) => Promise<RunPrice | undefined>;
+  gatewayUrl: string; runPrice?: ((model: string) => Promise<RunPrice | RunPriceMiss | undefined>) | undefined;
   /** Task cost truth: the gateway's rate quote for the company's source and one model. Sent beside the run price for PRICING only (never signed into the token), and also to a reviewer key slot, which gets no run price. */
   rateQuote?: (companyId: string, model: string) => Promise<RateQuoteV1 | undefined>;
   /**
@@ -43,7 +44,8 @@ export async function handleModelAccess(flow: TaskFlowDeps, capabilities: Callba
         if (health === undefined) throw error;
       }
       const minted = await mintTaskToken({ ...gateway, ...(health === undefined ? {} : { describer: health }), now: () => (flow.now?.() ?? new Date()).getTime() }, scope, records, deadline).catch(error => {
-        if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") flow.log?.({ event: "hosted_run_price_unavailable", operationId: scope.operationId });
+        // MONEY-READ: WHY there is no price (the read's kind and reason, the HTTP status and the gateway's reason code, the model, and the source and connection version expected and got), never one sentence for every cause.
+        if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") flow.log?.({ event: "hosted_run_price_unavailable", operationId: scope.operationId, ...priceMissOf(error) });
         throw error;
       });
       deadline.check();
@@ -64,7 +66,7 @@ export async function handleModelAccess(flow: TaskFlowDeps, capabilities: Callba
       return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ ...address, apiKey: minted.token, expiresAt: minted.expiresAt, ...(taskLimit === undefined ? {} : { taskLimit }), ...(runPrice === undefined ? {} : splitRunPriceBaseBand(runPrice)), ...(quote === undefined ? {} : { rateQuote: quote }) }) };
     });
   } catch (error) {
-    if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return { statusCode: 503, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "Rovara does not know this model's price, so it did not start the run" })) };
+    if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return { statusCode: 503, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: priceMissOf(error) === undefined ? "Rovara does not know this model's price, so it did not start the run" : error.message })) };
     if (error instanceof AgentXError && fixedRefusals.has(error.message)) throw error;
     return { statusCode: 401, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ error: { type: "authentication_error", message: MODEL_ACCESS_INVALID } }) };
   }

@@ -12,12 +12,15 @@ import { previewRateReaderFromEnvironment } from "./start-estimates-rate-read.js
 import { companyEngineModelRoute, type EngineModelOfferedReader } from "./company-engine-model.js";
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute } from "./gateway-model-access.js";
 import type { TaskKeyTokens } from "./offered-models-http.js";
+import { GatewayReadFailedError } from "./gateway-read-retry.js";
 
 /** The context a call is bounded at when the broker does not know it: a first turn's size (the setup meter's own default, 20,000) plus the margin it adds for the turn's growth. */
 export const NEXT_CALL_INPUT_TOKENS = NEXT_CALL_FIRST_INPUT_TOKENS + NEXT_CALL_MARGIN_TOKENS;
 export { NEXT_CALL_MAX_OUTPUT_TOKENS };
 const MICROS_PER_CENT = 10_000;
 const MEMO_MS = 60_000;
+/** The fixed words of a bound whose rate quote got no answer from the gateway. */
+export const NEXT_CALL_READ_FAILED = "the next call's cost could not be read";
 
 /** What the next call of a company's task may cost at most, in micro-dollars; undefined when it cannot be worked out. */
 /** `project` is the task's own project (its model choice and rates are the ones that apply), never a stand-in. */
@@ -140,10 +143,15 @@ const MEMO_MAX_ENTRIES = 256;
  * quote could not be READ (the gateway answered a failure, or timed out) is no "not priced" step: the bound is unknown, and so is the run's spend (the owner's rule: an unknown spend bound fails closed).
  */
 export function nextCallReaderOver(input: { store: DocumentStore; now: () => Date; rateQuote: PreviewRateReader | undefined; defaultRoute: (companyId: string) => Promise<InvocationModelRoute | undefined> }): NextCallReader | undefined {
-  const rateQuote = input.rateQuote;
-  if (rateQuote === undefined) return undefined;
+  const quoteOf = input.rateQuote;
+  if (quoteOf === undefined) return undefined;
   const memo = new Map<string, { key: string; at: number; micros: number }>();
   return async (companyId, project, modelChange) => {
+    // MONEY-READ: a quote that could not be had because the gateway gave NO answer (after the shared client's retry) makes the bound a read failure (`GatewayReadFailedError`), which the run-start gate asks again for
+    // when the run is redelivered; any other bound that cannot be had stays undefined (unknown spend, stopped at once).
+    let noAnswer = false;
+    const rateQuote: PreviewRateReader = async (company, model) => { const read = await quoteOf(company, model); if (read !== undefined && "state" in read && read.state === "read_failed" && "transient" in read && read.transient === true) noAnswer = true; return read; };
+    const unknown = (): undefined => { memo.delete(JSON.stringify([companyId, project])); if (noAnswer) throw new GatewayReadFailedError(NEXT_CALL_READ_FAILED, { reason: "rate_quote" }); return undefined; };
     // The memo is kept per the state of the broker's check of the company's models (when it was made, and whether it has run out): a bound read while the check was out of date is never served once it is made again, nor the other way round.
     const key = JSON.stringify([companyId, project, modelChange ?? null, await checkState(input.store, companyId, input.now().getTime())]);
     const slot = JSON.stringify([companyId, project]);
@@ -151,13 +159,13 @@ export function nextCallReaderOver(input: { store: DocumentStore; now: () => Dat
     if (held !== undefined && held.key === key && input.now().getTime() - held.at < MEMO_MS) return held.micros;
     let failedRead = false;
     const context = await hostedPreviewContext({ store: input.store, companyId: companyId, project, now: input.now, rateQuote, onRateRead: (_stage, state) => { if (state === "read_failed") failedRead = true; }, defaultRoute: () => input.defaultRoute(companyId), ...(modelChange === undefined ? {} : { modelChange }) });
-    if (failedRead) { memo.delete(slot); return undefined; }
+    if (failedRead) return unknown();
     const bounds = STAGE_IDS.map((stage) => { const rates = context.stages[stage]?.rates; return rates === undefined ? undefined : nextCallMaxMicros(rates); });
     // A step that may move to the company's Strong model counts it too (as a build would run it): a failed read of it is unknown, an unpriced one is stood in for like any unpriced step.
     const strong = await stepUpStrongBound(input.store, rateQuote, companyId);
-    if (strong === FAILED) { memo.delete(slot); return undefined; }
+    if (strong === FAILED) return unknown();
     const micros = await withStandIns({ ...input, rateQuote }, companyId, strong === undefined ? bounds : [...bounds, strong.bound], strong === undefined ? STAGE_IDS : [...STAGE_IDS, "build"]);
-    if (micros === undefined) { memo.delete(slot); return undefined; }
+    if (micros === undefined) return unknown();
     memo.delete(slot);
     memo.set(slot, { key, at: input.now().getTime(), micros });
     if (memo.size > MEMO_MAX_ENTRIES) memo.delete(memo.keys().next().value as string);

@@ -10,7 +10,8 @@ import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { planDeciderOf } from "../core/task-flow/plan-decider.js";
 import { OrgIdSchema, agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
-import { runPriceReader } from "../core-host/run-price-http.js";
+import { runPriceRead, runPriceReader } from "../core-host/run-price-http.js";
+import { runPriceMiss } from "../core/model-gateway/cx-a/run-price.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
 import { accessRetryRoute } from "./core-access-retry.js";
 import { sweepCoreIdleSlack } from "./core-idle-slack.js";
@@ -1893,7 +1894,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // NO-KEY-RUN-SETTLE: every key minted for a run is recorded on its task first, so a run that never got one is settled at $0 (unreported-run-settle.ts).
           ...(gateway === undefined ? {} : { modelGateway: { ...gateway, recordKeyIssued: modelKeyIssueRecorder(registry.require("storage"), now), runPrice: async (model: string) => {
             const tokens = taskTokens?.();
-            return tokens === undefined ? undefined : runPriceReader({ gatewayUrl: gateway.gatewayUrl, ...tokens, now: () => now().getTime() })(companyId, model);
+            // MONEY-READ: the typed read, so a refused key logs WHY (`hosted_run_price_unavailable` with the reason, the status and the gateway's own code).
+            return tokens === undefined ? runPriceMiss("refused", { reason: "no_signer" }) : runPriceRead({ gatewayUrl: gateway.gatewayUrl, ...tokens, now: () => now().getTime() })(companyId, model);
           }, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }) } }),
           authorizeDesignReviewPacket: async (claims) => withinTaskTokenDeadline(async (deadline) => {
             const { task, operation, workspace } = await readTaskTokenRecords(runtime.flow.deps, claims, deadline);
