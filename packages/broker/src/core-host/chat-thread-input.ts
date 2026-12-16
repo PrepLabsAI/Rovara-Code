@@ -21,10 +21,11 @@
 import { createHash } from "node:crypto";
 import {
   AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText, taskStatusInViewWords, taskStatusNext,
-  type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
+  type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type PlanCardKind, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
 import { isDecisionWord } from "../core/notifier/plan-note-words.js";
+import { currentDocumentType } from "../core/decisions/workflow-subject.js";
 import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { readTaskThread } from "../core/channel/threads.js";
 import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
@@ -61,9 +62,9 @@ export interface ChatThreadInput {
 export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "answers_saved" | "note_saved" | "changes_asked" }
   /** UX lane I: a note saved while the plan waits says it does not change the plan; `link` is the task's page in the web app (absent where its address is not known). */
-  | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
+  | { outcome: "captured"; notice: "plan_note_saved"; link?: string; gate?: PlanCardKind }
   /** BETA FIX 1: "approve" or "reject" typed while the plan waits decides nothing in a chat and is not saved: the person is told where the decision is made. `link` is the task's page in the app (absent where its address is not known). */
-  | { outcome: "refused"; notice: "decision_typed"; link?: string }
+  | { outcome: "refused"; notice: "decision_typed"; link?: string; gate?: PlanCardKind }
   /** A typed "approve" or "reject" from the task's owner while NO plan waits (the task still waits in line to start: `decision_queued`; anything else: `decision_none`): nothing is decided or saved, and the owner is told so, with the page. */
   | { outcome: "refused"; notice: "decision_none" | "decision_queued"; link?: string }
   | { outcome: "duplicate" }
@@ -125,11 +126,11 @@ function answerOf(question: IntentQuestion, words: string): IntentAnswer | undef
 const taskPageOf = (deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }): string | undefined => sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
 
 /** What a saved note is told as: an ask for changes on the open pull request says so; while the plan waits it says the note does not change the plan, and names the task's page (UX lane I), where there is one. */
-function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean, asksChanges: boolean): ChatThreadInputResult {
+function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean, asksChanges: boolean, gate?: PlanCardKind): ChatThreadInputResult {
   if (asksChanges) return { outcome: "captured", notice: "changes_asked" };
   if (!planReview) return { outcome: "captured", notice: "note_saved" };
   const page = taskPageOf(deps, task);
-  return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
+  return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }), ...(gate === undefined ? {} : { gate }) };
 }
 
 /**
@@ -250,7 +251,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if (posted.outcome === "refused") return refusedNotice(posted.reason);
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
-  return noteSavedResult(deps, task, planReview, posted.asksChanges === true);
+  return noteSavedResult(deps, task, planReview, posted.asksChanges === true, planReview ? currentDocumentType(workflow) : undefined);
 }
 
 /**
@@ -262,7 +263,8 @@ async function decisionTypedResult(deps: Pick<ChatThreadInputDeps, "origin">, fl
   const workflow = task.workflow;
   if (workflow?.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING") return decisionNoneResult(deps, task, task.queued !== undefined);
   const page = taskPageOf(deps, task);
-  return { outcome: "refused", notice: "decision_typed", ...(page === undefined ? {} : { link: page }) };
+  // The step the word was said at (requirements, design or plan), by the engine's own rule: the words say which document a typed reply does not decide.
+  return { outcome: "refused", notice: "decision_typed", ...(page === undefined ? {} : { link: page }), gate: currentDocumentType(workflow) };
 }
 
 /**

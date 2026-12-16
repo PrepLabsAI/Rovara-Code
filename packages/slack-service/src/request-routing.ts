@@ -13,6 +13,7 @@ import {
   smallTalkOf,
   smallTalkReply,
   suggestionCardMessage,
+  UNCHECKED_OF_REFUSAL,
   workflowChoiceKey,
   workflowChoicePut,
   workflowChoiceQuestionUpdate,
@@ -158,7 +159,7 @@ async function say(message: SlackRequestMessage, looking: Looking, deps: Request
 async function routeClassified(message: SlackRequestMessage, route: RequestRoute, looking: Looking, startedAt: number, deps: RequestRoutingDependencies): Promise<void> {
   const now = deps.now ?? Date.now;
   const choiceId = routedChoiceId(message.eventId);
-  deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, ...(route.invalidReason === undefined ? {} : { invalidReason: route.invalidReason }), ...(route.wrapped === true ? { wrapped: true } : {}), ...(route.provider === undefined ? {} : { provider: route.provider }), ...(route.fix === undefined ? {} : { fix: route.fix }), latencyMs: Math.max(0, now() - startedAt) });
+  deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, ...(route.invalidReason === undefined ? {} : { invalidReason: route.invalidReason }), ...(route.wrapped === true ? { wrapped: true } : {}), ...(route.provider === undefined ? {} : { provider: route.provider }), ...(route.refusal === undefined ? {} : { refusal: route.refusal }), latencyMs: Math.max(0, now() - startedAt) });
   // A question is always done by answeredFirst.
   if (await answeredFirst(message, route, choiceId, looking, deps) || route.kind === "question") return;
   if (await autoStarted(message, route, choiceId, looking, deps)) return;
@@ -176,13 +177,12 @@ async function routeClassified(message: SlackRequestMessage, route: RequestRoute
 }
 
 const UNCHECKED_OF_PROVIDER = { refused: "unchecked_refused", busy: "unchecked_busy" } as const;
-const UNCHECKED_OF = { source: "unchecked_source", model: "unchecked_model", role: "unchecked_role" } as const;
-/** What the card suggests: the path the classifier read, or (it could not run) "unchecked", naming the fix when the company's AI needs one. */
+/** What the card suggests: the path the classifier read, or (it could not run) "unchecked", saying the gateway's own typed refusal when it gave one (the same words the chat says), never a guess at the kind. */
 function suggestionOf(route: RequestRoute): RequestSuggestion {
   // A question is answered before any card is offered, so the kind here is a change or unclear.
   if (route.kind !== "unclear" || route.outcome === "ok") return route.kind as RequestSuggestion;
-  // An admin's fix is named first; then (SLACK-UX-1208) the AI provider's own refusal or busy answer; any other fault is the plain words.
-  if (route.fix !== undefined) return UNCHECKED_OF[route.fix];
+  // The gateway's typed refusal is named first (an admin's fix, a pause, a used-up allowance or limit: `UNCHECKED_OF_REFUSAL`, one row per kind); then (SLACK-UX-1208) the AI provider's own refusal or busy answer; any other fault is the plain words.
+  if (route.refusal !== undefined) return UNCHECKED_OF_REFUSAL[route.refusal];
   return route.provider === undefined ? "unchecked" : UNCHECKED_OF_PROVIDER[route.provider];
 }
 

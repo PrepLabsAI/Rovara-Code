@@ -3,7 +3,8 @@
 //
 // Rules (one per line of the plan):
 //   Slack   the first sight of a task is the ack (one status message, posted). Every later change of the status word, the step, the headline or the primary action EDITS that one message in place. A new reply, so the
-//           thread notifies, is posted only when the task ENTERS Needs you, Done or Stopped (or moves to another gate or another stop). A change of cost alone says nothing.
+//           thread notifies, is posted only when the task ENTERS Needs you, Done or Stopped (or moves to another gate or another stop, or a pull request that waits to be merged moves between
+//           Review needed and Ready to merge: two kinds of notice, each said once). A change of cost alone says nothing.
 //   Linear  the first sight is a `thought` (the ack, within Linear's 10 seconds). Every change of word, step, headline or action is one typed activity (thought, action, elicitation, response, error). A task that is Working
 //           and quiet for 20 minutes gets a heartbeat `thought`, because Linear marks a session stale after 30 quiet minutes and any later activity recovers it.
 //   Web     one place per person (`web-people.ts`). Only the loud moments (Needs you, Done, Stopped) make a notice (inbox row, chat, email), told to the owner and co-owners (Done only if merged), the followers and commenters (Done and
@@ -27,6 +28,8 @@ export interface Seen {
   headline: string;
   /** The stop or wait code, so a change from one gate to another is loud. */
   code: string | undefined;
+  /** The kind of merge ask it was last told (`mergeAskKindOf`), so Review needed to Ready to merge, or back, is a new loud notice. Absent in a `Seen` written before this field, and for a view that asks no merge: no change from the field alone. */
+  ask?: MergeAskKind | undefined;
   actionId: string | undefined;
   /** The pull requests as last told (number, state and CI for each), so a pull request that opens, merges or turns red is a change even when the workflow's revision did not move. Absent in a `Seen` written before this field. */
   prs?: string | undefined;
@@ -39,7 +42,7 @@ export interface Seen {
 }
 
 export type Notice =
-  | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage; /** On the status line that points at the loud reply below it: the whole message, said instead when that reply is refused for good (a pointer is never left to point at nothing). */ whole?: RenderedMessage }
+  | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage; /** On the status line that points at the loud reply below it: the whole message, said instead when that reply is refused for good (a pointer is never left to point at nothing). */ whole?: RenderedMessage; /** On the status line that points at a loud reply: the KEY of that reply. The pointer is sent only once that very reply is in the thread (or held by the run that sends it), never because some other message came first. */ points?: string; /** The stop or wait code the message is about, for the log of every post. */ code?: string | undefined }
   | { target: "linear"; mode: "activity"; why: "ack" | "change" | "heartbeat"; key: string; activity: LinearActivity }
   | { target: "web"; mode: "feed"; why: "loud" | "note"; key: string; line: ReturnType<typeof renderWebLine>; /** A note (not the task's status): what it is and the name it carries. */ note?: Pick<WebNote, "kind" | "by"> }
   /** A notice that is not about a task's view (`tellPeople`): the words are the drain's own, fixed by the kind. */
@@ -63,13 +66,26 @@ export const LINEAR_HEARTBEAT_MS = 20 * 60_000;
 const LOUD: ReadonlySet<TaskViewStatus> = new Set(["needs_you", "done", "stopped"]);
 const codeOf = (view: TaskView): string | undefined => view.stop?.code ?? view.wait?.code;
 
+/**
+ * Ready to merge and Review needed are both Needs you with the one wait code READY_TO_MERGE, told apart only by what the merge ask says. They are two KINDS of notice: `ready` (one press merges: the table's `oneTap`) and
+ * `review` (everything else, a pull request that was not read yet included). A view that asks no merge has none. A change from one kind to the other is a new loud reply (a pull request that turns Ready, or stops being it, is news);
+ * the same kind again, at any later version, says nothing.
+ */
+export type MergeAskKind = "ready" | "review";
+export const mergeAskKindOf = (view: Pick<TaskView, "status" | "wait" | "mergeAsk">): MergeAskKind | undefined => (view.status === "needs_you" && view.wait?.code === "READY_TO_MERGE" ? (view.mergeAsk?.oneTap === true ? "ready" : "review") : undefined);
+
 const prsOf = (view: Pick<TaskView, "prs">): string => view.prs.map((pr) => `${String(pr.number)}:${pr.state}:${pr.checks}`).join("|");
 
-export const seenOf = (view: TaskView, at: number, extra: { stop?: string | undefined; overrides?: string | undefined } = {}): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), actionId: view.action?.id, prs: prsOf(view), ...(extra.stop === undefined ? {} : { stop: extra.stop }), ...(extra.overrides === undefined ? {} : { overrides: extra.overrides }), at });
+export const seenOf = (view: TaskView, at: number, extra: { stop?: string | undefined; overrides?: string | undefined } = {}): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), ...(mergeAskKindOf(view) === undefined ? {} : { ask: mergeAskKindOf(view) }), actionId: view.action?.id, prs: prsOf(view), ...(extra.stop === undefined ? {} : { stop: extra.stop }), ...(extra.overrides === undefined ? {} : { overrides: extra.overrides }), at });
 
 /** A change a place is owed: the status word, the step, the headline, the action, the gate or stop, or a pull request. A `Seen` from before the pull request field counts as having seen what it sees now (no change from the field alone). */
 const changed = (prev: Seen, next: TaskView): boolean => prev.status !== next.status || prev.stage !== next.stage || prev.headline !== next.headline || prev.actionId !== next.action?.id || prev.code !== codeOf(next) || (prev.prs !== undefined && prev.prs !== prsOf(next));
-const entersLoud = (prev: Seen | undefined, next: TaskView): boolean => LOUD.has(next.status) && (prev === undefined || prev.status !== next.status || prev.code !== codeOf(next));
+/** The merge ask moved from one kind to the other since the place was told (a `Seen` from before the field, or a view with no merge ask, is no move). */
+const askKindMoved = (prev: Seen, next: TaskView): boolean => {
+  const kind = mergeAskKindOf(next);
+  return kind !== undefined && prev.ask !== undefined && prev.ask !== kind;
+};
+const entersLoud = (prev: Seen | undefined, next: TaskView): boolean => LOUD.has(next.status) && (prev === undefined || prev.status !== next.status || prev.code !== codeOf(next) || askKindMoved(prev, next));
 
 export interface DecideInput {
   /** What this place was last told; undefined: this place has not been told of the task. */
@@ -83,19 +99,21 @@ export interface DecideInput {
 }
 
 const statusKey = (view: TaskView): string => `status:${view.id}`;
-const loudKey = (view: TaskView): string => `reply:${view.id}:${view.status}:${codeOf(view) ?? ""}:${String(view.version)}`;
+/** The kind is part of what the notice IS: "Ready to merge" and "Review needed" are two notices with two keys, so one never stands in for the other. */
+const kindOf = (view: TaskView): string => `${codeOf(view) ?? ""}${mergeAskKindOf(view) === undefined ? "" : `/${mergeAskKindOf(view)!}`}`;
+const loudKey = (view: TaskView): string => `reply:${view.id}:${view.status}:${kindOf(view)}:${String(view.version)}`;
 
 function slackNotices(input: DecideInput): Notice[] {
   const { prev, next, ctx } = input;
   if (prev === undefined) {
-    const first: Notice = { target: "slack", mode: "post", why: "ack", key: statusKey(next), message: renderAck(next, ctx) };
-    return entersLoud(prev, next) ? [first, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [first];
+    const first: Notice = { target: "slack", mode: "post", why: "ack", key: statusKey(next), message: renderAck(next, ctx), code: codeOf(next) };
+    return entersLoud(prev, next) ? [first, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx), code: codeOf(next) }] : [first];
   }
   if (!changed(prev, next)) return [];
   // BETA FIX 1: a change into Needs you, Done or Stopped edits the status message AND posts the reply that notifies. The same buttons and the same mention on both was one change said twice: the status line is edited without them, the reply carries them.
   const loud = entersLoud(prev, next);
-  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, loud ? { ...ctx, actionsBelow: true, mention: undefined } : ctx), ...(loud ? { whole: renderMessage(next, ctx) } : {}) };
-  return loud ? [edit, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [edit];
+  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, loud ? { ...ctx, actionsBelow: true, mention: undefined } : ctx), code: codeOf(next), ...(loud ? { whole: renderMessage(next, ctx), points: loudKey(next) } : {}) };
+  return loud ? [edit, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx), code: codeOf(next) }] : [edit];
 }
 
 function linearNotices(input: DecideInput): Notice[] {
@@ -128,7 +146,7 @@ function webNotes({ prev, next, ctx, role, now }: DecideInput): Notice[] {
 
 function webNotices({ prev, next, now, role }: DecideInput): Notice[] {
   const fresh = prev !== undefined || now - Date.parse(next.updatedAt) < FIRST_SIGHT_MS;
-  return fresh && entersLoud(prev, next) && toldTo(role, next) ? [{ target: "web", mode: "feed", why: "loud", key: `feed:${next.id}:${next.status}:${codeOf(next) ?? ""}`, line: renderWebLine(next) }] : [];
+  return fresh && entersLoud(prev, next) && toldTo(role, next) ? [{ target: "web", mode: "feed", why: "loud", key: `feed:${next.id}:${next.status}:${kindOf(next)}`, line: renderWebLine(next) }] : [];
 }
 
 /**

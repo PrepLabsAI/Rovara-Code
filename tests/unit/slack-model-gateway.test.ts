@@ -386,21 +386,30 @@ describe("the gate's classifier and the message router use the same company runt
     expect(w.gatewayCalls).toHaveLength(1);
   });
 
-  it("a company with no AI connected routes `unavailable` (the three-choice card) and the gateway's pause is not echoed", async () => {
-    const w = world({ gateway: () => paused(403, "no_provider") });
+  // The router carries the gateway's TYPED refusal (the kind, never its words), so the card can say the chat's own fixed words for it: one row for every kind the gateway gives.
+  it.each([
+    ["no_provider", "noProvider"],
+    ["monthly_limit", "paused"],
+    ["no_budget", "paused"],
+    ["cost_too_high", "paused"],
+    ["allowance_used", "allowanceUsed"],
+    ["source_stopped", "sourceStopped"],
+    ["source_held", "sourceHeld"],
+  ] as const)("a company whose gateway paused the call (%s) routes `unavailable` with the typed refusal (%s), and the gateway's own words are not echoed", async (reason, refusal) => {
+    const w = world({ gateway: () => paused(403, reason) });
     const result = await routerOf(w, TEAM_A)("fix the bug");
-    expect(result).toEqual({ kind: "unclear", outcome: "unavailable" });
+    expect(result).toEqual({ kind: "unclear", outcome: "unavailable", refusal });
     expect(JSON.stringify(result)).not.toContain("sk-ant");
   });
 
   it.each([
-    ["source_unsupported", "sourceUnsupported", "source"],
-    ["byo_model", "byoModel", "model"],
-    ["byo_refused", "byoRefused", "role"],
-  ] as const)("a company AI choice an admin can fix (%s) routes `unavailable` with the fix named, never the gateway's words", async (reason, _words, fix) => {
+    ["source_unsupported", "sourceUnsupported"],
+    ["byo_model", "byoModel"],
+    ["byo_refused", "byoRefused"],
+  ] as const)("a company AI choice an admin can fix (%s) routes `unavailable` with its typed refusal, never the gateway's words", async (reason, refusal) => {
     const w = world({ gateway: () => paused(403, reason) });
     const result = await routerOf(w, TEAM_A)("fix the bug");
-    expect(result).toEqual({ kind: "unclear", outcome: "unavailable", fix });
+    expect(result).toEqual({ kind: "unclear", outcome: "unavailable", refusal });
     expect(JSON.stringify(result)).not.toContain("sk-ant");
   });
 
@@ -425,13 +434,13 @@ describe("the gate's classifier and the message router use the same company runt
 
   it("a company admin's fix is named before the provider", async () => {
     const w = world({ gateway: () => paused(403, "byo_refused") });
-    expect(await routerOf(w, TEAM_A)("fix the bug")).toEqual({ kind: "unclear", outcome: "unavailable", fix: "role" });
+    expect(await routerOf(w, TEAM_A)("fix the bug")).toEqual({ kind: "unclear", outcome: "unavailable", refusal: "byoRefused" });
   });
 
   it("a thread that cannot be served routes `unavailable` with zero gateway calls, and never uses the install's router", async () => {
     install.mockClear();
     const w = world();
-    expect(await routerOf(w, TEAM_NONE)("fix the bug")).toEqual({ kind: "unclear", outcome: "unavailable" });
+    expect(await routerOf(w, TEAM_NONE)("fix the bug")).toEqual({ kind: "unclear", outcome: "unavailable", refusal: "notSetUp" });
     expect(w.gatewayFetch).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
   });

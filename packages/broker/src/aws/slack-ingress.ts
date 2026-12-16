@@ -9,7 +9,7 @@ import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slac
 import { slackChannelSharedOf, type SlackChannelSharedEvent } from "./slack-channel-shared.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
-import { alreadyStartedWords, isThreadInputNotice, threadInputWordsOf, type ThreadInputNotice } from "./slack-thread-input-words.js";
+import { alreadyStartedWords, isThreadInputNotice, threadInputWordsOf, type ThreadInputNotice } from "./slack-thread-input-words.js"; import { decisionGateOf } from "../core/notifier/plan-note-words.js";
 import { answerDirectMessage, isOwnSlackMessage, parseDirectMessage, type SlackDirectAnswer, type SlackDirectDependencies, type SlackDirectMessage } from "./slack-direct-front.js";
 import { createHash } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -25,7 +25,7 @@ import { cachedSlackSecrets, parseSlackSecrets, validSignature, validSignatureAt
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
-  CLOSED_SHARED_NOTICE, routeAttributes, routedChoiceId, threadContinuationOf, SharedTaskRecordSchema, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequestMessageSchema, SlackTeamIdSchema, SlackUserIdSchema, TASK_NOTE_SAVED_TEXT, smallTalkOf, smallTalkReply, VIEW_ONLY_NOTICE, isStopCommand, parseConfirmationReply, queuedBehindAttributes, sharedNoticeClaim, sharedTaskKey, slackRequestText, slackThreadSubject, taskQuestionAttributes, type SlackChannelBinding, type SlackRequestMessage, type SlackThread, type TaskQuestionRoute, SLACK_CHANNEL, ChannelActionSchema, InboundMessageSchema, conversationFromSlackThread, slackThreadOf, type ChannelAction, type InboundMessage,
+  CLOSED_SHARED_NOTICE, routeAttributes, routedChoiceId, threadContinuationOf, SharedTaskRecordSchema, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequestMessageSchema, SlackTeamIdSchema, SlackUserIdSchema, TASK_NOTE_SAVED_TEXT, smallTalkOf, smallTalkReply, VIEW_ONLY_NOTICE, isStopCommand, parseConfirmationReply, queuedBehindAttributes, sharedNoticeClaim, sharedTaskKey, slackRequestText, slackThreadSubject, taskQuestionAttributes, type SlackChannelBinding, type SlackRequestMessage, type SlackThread, type TaskQuestionRoute, SLACK_CHANNEL, ChannelActionSchema, InboundMessageSchema, conversationFromSlackThread, slackThreadOf, type ChannelAction, type InboundMessage, type PlanCardKind,
 } from "@agentx/contracts";
 import { requiredEnvironment, type HttpApiV2Event } from "./lambda.js";
 import { createSlackMemberCheck, type SlackMemberCheck } from "./slack-members.js";
@@ -365,7 +365,7 @@ export async function recordIntakeThroughBroker(invoke: (event: Record<string, u
 /** What the broker did with a task-thread reply; `small_talk` (decision 134): not saved, the reply is small talk. */
 export type ThreadNoteOutcome = "captured" | "duplicate" | "refused" | "small_talk";
 /** L4-U5d: for a task the core owns the broker also names the notice to say back (`notice`: a code, the words are `THREAD_INPUT_WORDS`'s) and says it is the core's (`core`). */
-export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string }; /** UX lane I: with the notice `plan_note_saved`, the task's page. */ link?: string; /** With the notice `status_answer`: the task's status line. */ words?: string }
+export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string }; /** UX lane I: with the notice `plan_note_saved`, the task's page. */ link?: string; /** With `plan_note_saved` and `decision_typed`: the step the person is at (the requirements, the design or the plan). */ gate?: PlanCardKind; /** With the notice `status_answer`: the task's status line. */ words?: string }
 
 export async function recordThreadNoteThroughBroker(
   invoke: (event: Record<string, unknown>) => Promise<BrokerReply>,
@@ -384,13 +384,17 @@ export async function recordThreadNoteThroughBroker(
 
 /** The notices that carry the task's page (the plan note, and the typed decision words: said with the page where the decision is made). */
 const NOTICES_WITH_LINK: ReadonlySet<unknown> = new Set(["plan_note_saved", "decision_typed", "decision_none", "decision_queued"]);
+/** The notices whose words name the step the person was at (the requirements, the design or the plan): `decisionGateOf` checks the value again. */
+const NOTICES_WITH_GATE: ReadonlySet<unknown> = new Set(["plan_note_saved", "decision_typed"]);
 /** The notices said IN the thread (never privately), by the mention's own copy: a typed decision word that decides nothing, and answers that were taken (a word or an answer that gets no visible reply reads as ignored). */
 const SAID_IN_THREAD: ReadonlySet<unknown> = new Set(["decision_typed", "decision_none", "decision_queued", "answers_saved"]);
 
 /** The words a notice carries beyond its code: the task's page for `plan_note_saved` and the decision words, the task's status line (bounded) for `status_answer`. */
-function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string } {
+function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string; gate?: PlanCardKind } {
+  const gate = NOTICES_WITH_GATE.has(body.notice) ? decisionGateOf(body.gate) : undefined;
   return {
     ...(NOTICES_WITH_LINK.has(body.notice) && typeof body.link === "string" ? { link: body.link } : {}),
+    ...(gate === undefined ? {} : { gate }),
     ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}),
   };
 }
@@ -1035,14 +1039,14 @@ async function coreHint(dependencies: SlackRouterDependencies, log: SlackIngress
   // Said IN the thread, where the owner who typed the word and everyone reading it can see it (a private note was invisible to the person's own check, and a typed word that gets no visible answer reads as ignored). The broker answers
   // these only to the person the task runs for, so they are never said to a stranger; the two copies of a mention are routed once (one answer). Answers that were taken are said only once (a repeat is `duplicate`, never here).
   log(`thread_note.${answer.notice}`, { eventId: mention.eventId, taskId });
-  await post(dependencies, log, mention.thread, threadInputWordsOf(answer.notice, answer.link), `${answer.notice}.reply_failed`);
+  await post(dependencies, log, mention.thread, threadInputWordsOf(answer.notice, answer.link, answer.gate), `${answer.notice}.reply_failed`);
   return respond(200, { ok: true });
 }
 
 /** What a task the core owns says back, privately, to the person who mentioned it: its status line, or the fixed words of its notice (nothing for a duplicate). */
 async function tellCoreAnswer(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: ThreadNoteOutcome, answer: ThreadNoteAnswer): Promise<void> {
   if (answer.notice === "status_answer" && answer.words !== undefined) await ephemeral(dependencies, log, mention.thread, mention.userId, answer.words);
-  else if (outcome !== "duplicate") await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
+  else if (outcome !== "duplicate") await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link, answer.gate));
 }
 
 /** SLACK-UX-1207: the reply was a card word and the broker said the core task already started (an answer it gives only to the person the task runs for). */
