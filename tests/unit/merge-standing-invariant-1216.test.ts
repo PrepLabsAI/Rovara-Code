@@ -10,7 +10,7 @@ import {
   EMPTY_PROOF, mergeAskOf, mergeAskOfStanding, rovaraCheckOf, type CodeHost, type TaskViewCore, type ProofCheck, type ProofRequirement, type ProofSummary,
 } from "../../packages/contracts/src/index.js";
 import {
-  READY_NOTICE_CONFIRM_MAX_MS, checkInputOf, computeMergeStanding, demotedStanding, mergeAskForPerson, mergeAskOfStoredStanding, taskStandingOf, mergeNoticeHeld, observedOwnCheck, readTaskStandings, summaryCheckKey, summaryCheckRecordOf, syncSummaryCheck,
+  READY_NOTICE_CONFIRM_MAX_MS, checkInputOf, computeMergeStanding, demotedStanding, personMergeView, taskStandingOf, mergeNoticeHeld, observedOwnCheck, readTaskStandings, summaryCheckKey, summaryCheckRecordOf, syncSummaryCheck,
   type MergeStandingFacts, type MergeStandingProof,
 } from "../../packages/broker/src/core/merge/index.js";
 import { mergeRowOf } from "../../packages/broker/src/core/task-view/view-more.js";
@@ -118,6 +118,7 @@ async function simulation() {
   const home = (await w.host.repository("web", 1, "app", ORG))!;
   const task = { ...(await w.task()), orgId: ORG };
   const faults = new Set<Fault>();
+  const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   // The record store: a refused write is a throw from the store (a spent allowance), never a quiet drop.
   const store = wrapStore(w.store, {
     put: async (request: Parameters<typeof w.store.put>[0]) => {
@@ -144,7 +145,7 @@ async function simulation() {
     ...(state.hostHold ? { hostHold: "needs_review" as const } : {}), judged: state.prReady, ci: state.ci, ciMode: "their_ci_fix", fullSuite: "not_needed",
   });
   const seed = async () => { await w.seedTracking({ headSha: state.head }); };
-  const api = { factsNow, apply: async (event: Event) => { await applyEvent(event); }, pass: async () => { await passOnce(); }, readers: async () => await readersNow(), faults, state, store: w.store, reads: () => reads };
+  const api = { logs, factsNow, apply: async (event: Event) => { await applyEvent(event); }, pass: async () => { await passOnce(); }, readers: async () => await readersNow(), faults, state, store: w.store, reads: () => reads };
   await seed();
   const observed = async () => observedOwnCheck(await home.codeHost.changeRequestStatus(changeRequestRef(home.url, pr.number), { orgId: ORG }), FAKE_ROVARA_SOURCE);
   const passOnce = async () => {
@@ -153,7 +154,7 @@ async function simulation() {
     const facts = api.factsNow();
     const { proof: _proof, noCi: _noCi, ...rest } = facts;
     void _proof; void _noCi;
-    await syncSummaryCheck({ store, now: () => w.now.value, source: { enabled: () => true }, stillWaits: async () => state.waits }, {
+    await syncSummaryCheck({ store, now: () => w.now.value, source: { enabled: () => true }, stillWaits: async () => state.waits, log: (event, fields) => { logs.push({ event, fields }); } }, {
       task, pullRequest: pr, codeHost, repositoryUrl: home.url, scope: { orgId: ORG }, status: { headRevision: state.head, draft: false, state: "open" }, standing: computeMergeStanding(facts),
       demote: (prior) => demotedStanding(prior, { ...rest, taskFactsRead: true }), observed: seen,
     });
@@ -162,9 +163,9 @@ async function simulation() {
   /** What each reader says now. */
   const readersNow = async () => {
     const read = await readTaskStandings(w.store, ORG, TASK_ID);
-    const card = mergeAskOfStoredStanding(read);
+    const card = personMergeView(read, { nowMs: w.now.value }).ask;
     const github = (await observed()) ?? undefined;
-    const held = await mergeNoticeHeld(w.store, ORG, TASK_ID, READY_VIEW);
+    const held = await mergeNoticeHeld(w.store, ORG, TASK_ID, READY_VIEW, { nowMs: w.now.value });
     const record = summaryCheckRecordOf(await w.store.get(summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number)), ORG, TASK_ID);
     const stored = record?.headSha === state.head ? record.standing : undefined;
     return { card, github, held, stored };
@@ -231,26 +232,43 @@ describe("generated sequences: the card, the Check, the notice and readyAt agree
       expect(at.stored?.digest).toBe(expected.digest);
       expect(at.card?.oneTap === true).toBe(expected.ready);
       expect(at.github?.conclusion === "success").toBe(expected.ready);
-      expect(at.held).toBe(false);
+      // The notice is owed only while the Check is still in progress (Rovara has not judged the head): never a final word before it.
+      expect(at.held).toBe(rovaraCheckOf(checkInputOf(expected, { firstSeenAtMs: 0, nowMs: 0 })).status === "in_progress");
       expect(at.stored?.readyAt !== undefined).toBe(expected.ready);
     });
   }
 });
 
 describe("fault injection, named", () => {
-  it("NC2: the write lands on GitHub, the read-back and the record write are cut: the notice waits, and the next pass confirms from GitHub without writing again", async () => {
+  it("NC2 (Batch C): the record write is cut: nothing is written to GitHub from a standing that was not stored (no mixed state), it is logged, and the next pass stores it and writes the Check", async () => {
     const sim = await simulation();
     sim.faults.add("budget_cut");
     await sim.pass();
     sim.faults.clear();
     const cut = await sim.readers();
-    expect(cut.github?.conclusion).toBe("success");
-    // Nothing stored, so nothing is said and the card is not Ready.
+    // Nothing stored and nothing on GitHub, so nothing is said and the card is not Ready.
+    expect(cut.stored).toBeUndefined();
+    expect(cut.github).toBeUndefined();
     expect(cut.held).toBe(true);
     expect(cut.card?.oneTap === true).toBe(false);
+    expect(sim.logs.filter((line) => line.event === "summary_check.failed").map((line) => line.fields["error"])).toEqual(["standing_not_stored"]);
+    await sim.pass();
     await sim.pass();
     const after = await sim.readers();
     expect(after).toMatchObject({ held: false, card: { oneTap: true }, github: { conclusion: "success" } });
+  });
+  it("a refused standing write (a store error) never writes the Check, for any fault on the head's record,", async () => {
+    for (const fault of ["record_refused", "budget_cut"] as const) {
+      const sim = await simulation();
+      await sim.pass();
+      await sim.apply({ kind: "ci", ci: "failing" });
+      sim.faults.add(fault);
+      const before = (await sim.readers()).github;
+      await sim.pass();
+      sim.faults.clear();
+      // The Check on GitHub is what it was: the refused standing was not shown.
+      expect((await sim.readers()).github).toEqual(before);
+    }
   });
   it("owner decision 3: a proof that cannot be read leaves the Check as it was, and a head with none yet says Rovara is checking (never a finished 'has not finished reading the proof')", async () => {
     const sim = await simulation();
@@ -304,7 +322,7 @@ describe("fault injection, named", () => {
     expect(await mergeNoticeHeld(sim.store, ORG, TASK_ID, READY_VIEW, { nowMs: stored.at + READY_NOTICE_CONFIRM_MAX_MS - 1 })).toBe(true);
     const lines: string[] = [];
     expect(await mergeNoticeHeld(sim.store, ORG, TASK_ID, READY_VIEW, { nowMs: stored.at + READY_NOTICE_CONFIRM_MAX_MS, log: (event) => { lines.push(event); } })).toBe(false);
-    expect(lines).toEqual(["merge_standing.notice_unconfirmed"]);
+    expect(lines).toEqual(["merge_standing.notice_hold_expired"]);
   });
   it("checks GitHub could not list are not known: never read as 'no Rovara Check on the head'", () => {
     expect(observedOwnCheck({ checks: [], checksUnavailable: true }, FAKE_ROVARA_SOURCE)).toBeUndefined();
@@ -351,12 +369,13 @@ describe("Home and the card agree for the same task", () => {
         const stored = await readTaskStandings(sim.store, ORG, TASK_ID);
         // A proven live proof, to show it never decides.
         const live = provenSummary();
-        const card = mergeAskForPerson(stored, mergeAskOf(live));
+        const card = personMergeView(stored).ask;
         const row = mergeRowOf(core(), live, { stored }).view.mergeAsk;
         expect(row).toEqual({ state: card.state, ask: card.ask, oneTap: card.oneTap, openLabel: card.openLabel });
         expect(row?.oneTap === true).toBe(taskStandingOf(stored)?.ready === true);
         // The Merge button itself follows the same ask on both (primary only where Ready).
-        expect(mergeRowOf(core(), live, { stored }).view.action?.kind).toBe(card.primary ? "primary" : "secondary");
+        // A card that says Checking offers no Merge at all (as while a test review is pending); any other draws it, primary only where Ready.
+        expect(mergeRowOf(core(), live, { stored }).view.action?.kind).toBe(card.state === "checking" ? undefined : card.primary ? "primary" : "secondary");
       }
     });
   }
@@ -365,7 +384,7 @@ describe("Home and the card agree for the same task", () => {
     const stored = await readTaskStandings(sim.store, ORG, TASK_ID);
     const live = provenSummary();
     expect(mergeAskOf(live).oneTap).toBe(true);
-    expect(mergeAskForPerson(stored, mergeAskOf(live)).oneTap).toBe(false);
+    expect(personMergeView(stored).ask.oneTap).toBe(false);
     expect(mergeRowOf(core(), live, { stored }).view.mergeAsk?.oneTap).toBe(false);
   });
 });

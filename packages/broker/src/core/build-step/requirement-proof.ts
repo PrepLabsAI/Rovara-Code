@@ -16,6 +16,8 @@ import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
+import { watchedReads } from "./watched-reads.js";
+import { log } from "../task-flow/support.js";
 
 /** What the evidence index sends: how many of the plan's requirements are proven, and each requirement's result in the words of the description's table (`proven`, `passed`, `failed`, `partly_tested`, `not_tested`). */
 export interface RequirementProofSummary {
@@ -133,17 +135,43 @@ export async function proofCountAwaitsFileList(deps: TaskFlowDeps, task: TaskRec
 /** Whether the task has a proof record at all: a version 1.1.0 task with a candidate. Without one nothing can be read of its proof (the merge asks the person's tick for that, `NO_PROOF_RECORD_STANDING`). */
 export const taskHasProofRecord = (workflow: WorkflowSnapshot | undefined): boolean => workflow !== undefined && workflow.definitionVersion === "1.1.0" && workflow.candidate !== undefined;
 
-/** The proof record of the task's current code; undefined (not a version 2 task, no candidate, or a read that failed). Never throws. */
-export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}): Promise<ProofSummary | undefined> {
+/**
+ * What reading the task's proof gave (Batch C, C1): the record, none to read (not a version 2 task, or no candidate: the merge then asks the person's tick), or a read that could not be finished. The read is ALL OR NOTHING: a
+ * part the record needs (the plan, the plan's dry run, the design review's context, the browser evidence, the kept test answers, the changed files, the stored baseline) that could not be read makes the whole read `unread`
+ * with its reason, never a record with fewer proven rows. A part that does not exist (the call answers nothing) is not a failure.
+ */
+export type ProofRead = { kind: "read"; summary: ProofSummary } | { kind: "absent" } | { kind: "unread"; reason: string };
+
+const errorNameOf = (error: unknown): string => (error instanceof Error ? error.name : "unknown");
+/** Names a failed read in a reason: the call and the kind of error, at most three, never a message (a message may hold a name or a path). */
+const reasonOf = (failures: ReadonlyArray<{ path: string; error: string }>): string => [...new Set(failures.map((failure) => `${failure.path}:${failure.error}`))].slice(0, 3).join(",");
+
+/** The proof record of the task's current code, all or nothing (`ProofRead`). Never throws. */
+export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}): Promise<ProofRead> {
+  const candidate = workflow?.candidate;
+  if (workflow === undefined || !taskHasProofRecord(workflow) || candidate === undefined) return { kind: "absent" };
+  const failures: Array<{ path: string; error: string }> = [];
+  const watched = watchedReads(deps, (path, error) => { failures.push({ path, error: errorNameOf(error) }); });
   try {
-    const candidate = workflow?.candidate;
-    if (workflow === undefined || !taskHasProofRecord(workflow) || candidate === undefined) return undefined;
-    const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan)));
-    const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
-    const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
-    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });
-  } catch {
-    return undefined;
+    const plan = await approvedCodingPlan(watched.artifacts, workflow).catch(() => undefined);
+    const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan)));
+    const files = await verifiedChangedFiles(watched, task.workspaceId, candidate.digest).catch(() => undefined);
+    const baseline = extra.baseline ?? await storedBaselineOf(watched, task, workflow);
+    const summary = proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });
+    if (failures.length > 0) return unreadProof(deps, task, reasonOf(failures));
+    return { kind: "read", summary };
+  } catch (error) {
+    return unreadProof(deps, task, failures.length > 0 ? reasonOf(failures) : `read:${errorNameOf(error)}`);
   }
+}
+
+function unreadProof(deps: TaskFlowDeps, task: TaskRecord, reason: string): ProofRead {
+  log(deps, { event: "build_step.proof_unread", taskId: task.taskId, reason });
+  return { kind: "unread", reason };
+}
+
+/** The proof record of the task's current code; undefined (not a version 2 task, no candidate, or a read that could not be finished: `readProofOfTask`). Never throws. */
+export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}): Promise<ProofSummary | undefined> {
+  const read = await readProofOfTask(deps, task, workflow, extra);
+  return read.kind === "read" ? read.summary : undefined;
 }

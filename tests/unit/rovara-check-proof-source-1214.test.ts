@@ -9,6 +9,7 @@ const proof = vi.hoisted((): { value: ProofSummary | undefined; awaitsFileList: 
 vi.mock("../../packages/broker/src/core/build-step/requirement-proof.js", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   proofSummaryOfTask: async () => proof.value,
+  readProofOfTask: async () => (proof.value === undefined ? { kind: "unread", reason: "test" } : { kind: "read", summary: proof.value }),
   proofCountAwaitsFileList: async () => proof.awaitsFileList,
 }));
 const { createStandingFactsSource } = await import("../../packages/broker/src/services/rovara-check.js");

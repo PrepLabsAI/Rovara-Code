@@ -13,6 +13,7 @@ import { assembleTaskView } from "../../packages/broker/src/core/task-view/view-
 import { mergeRowOf, needsOf, taskPagePath, MERGE_HOST_HELD_WORDS } from "../../packages/broker/src/core/task-view/view-more.js";
 import { renderLinearActivity, renderMessage } from "../../packages/broker/src/core/notifier/index.js";
 import { ORG, TASK_ID, githubShapedHost, mergeWorld } from "../support/merge-world.js";
+import { storedStandingsOf } from "../support/stored-standings.js";
 
 const PR_URL = "https://github.com/acme/app/pull/1";
 const NEEDS_REVIEW_WHY = `${M.hostNeedsReview} Open the pull request: ${PR_URL}`;
@@ -226,7 +227,7 @@ describe("every surface says the same words and offers no Merge", () => {
     expect(body).toBe(`Needs you: ${M.hostNeedsReview}\nOpen the pull request: ${PR_URL}`);
   });
   it("a list row: the ask is the reason, and it opens the task", () => {
-    const row = mergeRowOf(core(), CLEAN, { hostHold: "needs_review", pullRequestUrl: PR_URL });
+    const row = mergeRowOf(core(), CLEAN, { stored: storedStandingsOf(CLEAN, { hostHold: "needs_review" }), pullRequestUrl: PR_URL, nowMs: 2 });
     expect(row.view.mergeAsk).toMatchObject({ state: "host_blocked", ask: "Waiting on a GitHub review", oneTap: false, openLabel: "Open the task" });
     expect(row.view.action).toMatchObject({ allowed: false, kind: "secondary" });
     expect(row.view.headline).toBe(M.hostNeedsReview);
