@@ -260,7 +260,7 @@ import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
 import { hostedNotifier, type OwnerStanding } from "./hosted-notifier.js";
-import { taskPeopleRecipients } from "./task-people-recipients.js";
+import { projectApproverRecipients, taskPeopleRecipients } from "./task-people-recipients.js";
 import { canNotifyThrough } from "../services/notices.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
@@ -1409,7 +1409,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             web: {
               peopleOf: taskPeopleRecipients(registry.require("storage")), ...(companyAdminsOf === undefined ? {} : { admins: companyAdminsOf(companyId, registry.require("identity")) }),
               // J8: the project's administrators, read now, are told when a plan of their project waits (they may decide it).
-              approvers: async (project: string): Promise<string[]> => (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)).filter((member) => member.role === "administrator").map((member) => member.developerId),
+              approvers: projectApproverRecipients(async (project) => await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)),
               canNotify: () => canNotifyThrough(inputs.chatThreads === undefined ? registry : hostedChannelView(inputs.chatThreads, registry, companyId)),
               realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""),
               ...(attention === undefined ? {} : { remember: async (session) => { await attention.rememberFor(flow.deps.store)({ orgId: session.orgId, sessionId: session.sessionId, session }); } }),
