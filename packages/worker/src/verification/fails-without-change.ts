@@ -22,6 +22,7 @@
 // Per test with C unknown (C could still not answer: no runner, a fault, no budget), a new test that did not run in B reads as B's text when that text is new_code_missing_on_old and no build file changed, as the whole check does (E2E 1215b).
 // N5 (PROVEN-RATE-ANALYSIS-1214, S2): an exception the test raised inside a non-test file the change touched, at its innermost frame (`changed-code-exception.ts`: never the test's own setup, import or harness, never a library or an
 // unchanged file), reads failed_on_old, and only when C PASSED: with C unknown it stays unrecognized, with C failing it is old_code_does_not_build.
+// D5 (owner 2026-12-16): a C that failed by the old suite's own tests no longer blocks a new test's ASSERTION failure in B when C's command fails on exactly the same tests on head (H'): `unrelatedOldFailuresOnly` below.
 // NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
 // disagrees with its exit code, that is the very bytes head wrote, or that is cut short is no report (the caller's `SideTests`); a failing test OUTSIDE the change's test files in B (a flake, or a stop at the first failure before the new
 // test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
@@ -57,6 +58,8 @@ export interface SideRun {
   after: CheckOutcome; exitCode: number | null | undefined; text: Reading; tests: SideTests; noTestRan?: boolean;
   /** B1: the tests this run's own trusted report shows failing or erroring, by id (only B's, read for the whole check). */
   failedTests?: readonly string[];
+  /** D5: of those, the ones the report shows FAILED (an assertion), not errored (an exception, a collection, import or setup error). */
+  assertionFailures?: readonly string[];
 }
 
 export interface CheckFacts {
@@ -82,6 +85,11 @@ export interface CheckFacts {
   headPassed?: ReadonlySet<string>;
   /** BH, when it ran. */
   headBuild?: SideRun | undefined;
+  /**
+   * D5 (owner 2026-12-16): when C failed by the old code's own tests, those failures beside the failures of C's SAME command run on head (H'), each from a trusted report that lists every failing test; `controlIds`: every test C's
+   * report lists. Absent: H' did not run or could not be read (the old refusal stands).
+   */
+  oldSuite?: { controlFailed: ReadonlyMap<string, TestResultStatus>; headFailed: ReadonlyMap<string, TestResultStatus>; controlIds: ReadonlySet<string> } | undefined;
 }
 
 type CheckClass = { kind: "settled"; reading: Reading } | { kind: "load" | "new_code" | "assertion" | "exception" | "ran" | "unclear" };
@@ -181,7 +189,7 @@ function checkReading(facts: CheckFacts): Reading {
   // Review of #2216: missing new code with a changed build or dependency file needs BH, which runs only after a control that passed (a missing package segment the change's code imports, kotlinc "Unresolved reference 'gson'", reads as
   // an added name): with no control it is a load failure, never a credit.
   if (control === "unknown") return checkWithoutControl(facts, base.kind);
-  if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
+  if (control === "failed") return failedControlReading(facts, base.kind);
   if (oldTestFlaked(facts) || flakeHiddenByCut(facts, base.kind)) return UNRECOGNIZED_ON_OLD;
   if (base.kind === "ran") return newTestsFailedOnly(facts) ? FAILED_ON_OLD : UNRECOGNIZED_ON_OLD;
   if (base.kind === "assertion" || base.kind === "exception") return facts.base.text;
@@ -254,6 +262,65 @@ function headBuildWithoutReport(run: SideRun): Reading {
   const cls = checkClassOf(run, true);
   if (cls.kind === "settled") return cls.reading;
   return cls.kind === "load" || cls.kind === "new_code" ? NEEDS_CHANGE_TO_LOAD : UNRECOGNIZED_ON_OLD;
+}
+
+// ---- D5 (owner decision 2026-12-16, DEEP-DIVE-PROVEN-RATE C6 W7 and C5 S2): the old suite fails here for an unrelated reason
+//
+// W7: the project's suite needs a secret the sandbox does not have, so C (the old suite) fails, and every reading of the check was "the old code's own tests do not build or pass here" even though the new test itself RAN on the old code
+// and failed by its assertion. A new test's failure on the old code is now measured in spite of a failing C only when ALL of these hold (each guard keeps a false Proven out):
+//   1. B's text reads an assertion, or B's report shows tests that ran and failed: never a load, import, collection or setup failure, never missing new code, never an exception read from the text, never "no test ran".
+//   2. Every new test that failed in B FAILED (report status `failed`, an assertion), never `error`; it passed on head (H), and C's report does not list it (it is a new test: the change only added test files).
+//   3. Every OTHER failure in B is one of C's failures, with the same status (the unrelated ones; an old test that passed in C and failed in B is a flake or the new tests disturbing it: no credit).
+//   4. C's command run on head (H') fails on EXACTLY the same tests with the same statuses: the failures are the environment's, on old and new code alike. A test failing on H' and not in C is a regression; one failing in C and
+//      not on H' is a failure the change touched. Both block. Both reports are trusted and list every failing test (a cut list never counts).
+//   5. No build file changed (it could change the test's behaviour on the old code), and C's report was not cut.
+// The requirement still needs the independent review.
+
+/** Whether C's command (`needsHeadControl`) must also run on head: C failed by old tests, and B's failure is one D5 can read (an assertion, or tests that ran), with nothing that rules D5 out before the run. */
+export function needsHeadControl(facts: CheckFacts): boolean {
+  if (controlOf(facts) !== "failed" || facts.buildChanged || facts.testFilesOnlyAdded !== true || facts.headPassed === undefined || facts.control?.listCut === true) return false;
+  const kind = checkClassOf(facts.base, facts.newTests !== undefined).kind;
+  return (kind === "assertion" || kind === "ran") && (facts.base.assertionFailures?.length ?? 0) > 0;
+}
+
+const sameFailures = (control: ReadonlyMap<string, TestResultStatus>, head: ReadonlyMap<string, TestResultStatus>): boolean => control.size > 0 && control.size === head.size && [...control].every(([id, status]) => head.get(id) === status);
+
+/** A C that failed by the old suite's own tests: "the old code does not build here", unless D5 holds. */
+const failedControlReading = (facts: CheckFacts, kind: CheckClass["kind"]): Reading => (unrelatedOldFailuresOnly(facts, kind) ? FAILED_ON_OLD : OLD_CODE_DOES_NOT_BUILD);
+
+/** D5: B's failure is a new test's assertion, and C's failures are unrelated and the same on head (the guards above). */
+function unrelatedOldFailuresOnly(facts: CheckFacts, kind: CheckClass["kind"]): boolean {
+  const suite = facts.oldSuite;
+  if (suite === undefined || !needsHeadControl(facts) || facts.base.noTestRan === true || !(kind === "assertion" || kind === "ran")) return false;
+  if (!sameFailures(suite.controlFailed, suite.headFailed)) return false;
+  const asserted = new Set(facts.base.assertionFailures ?? []);
+  const failed = facts.base.failedTests ?? [];
+  const fresh = failed.filter((id) => !suite.controlFailed.has(id));
+  const freshOk = fresh.length > 0 && fresh.every((id) => asserted.has(id) && facts.headPassed!.has(id) && !suite.controlIds.has(id));
+  const unrelatedOk = failed.filter((id) => suite.controlFailed.has(id)).every((id) => (asserted.has(id) ? "failed" : "error") === suite.controlFailed.get(id));
+  return freshOk && unrelatedOk;
+}
+
+// ---- Batch P, P1 (DEEP-DIVE-PROVEN-RATE C5, cell L2): BH in B's place when the check needs the change's build files
+//
+// L2: the check is a Gradle task the change ADDS to its build file. On B (the old build) the task does not exist, so every reading is "could not run", and C (the same old build) cannot answer either. BH (the original SOURCE with
+// the change's test AND build files) differs from H only in the change's code files, so it can: a test that ran there and failed, or a compile failure naming only code the change added, can come only from those code files, and a BH
+// that passes reads "passes without the change" (the safe direction: the build change alone carried it). Read with no control (C ran the old build, not BH's), so only what needs no control credits, exactly as for a B with no build
+// change. Never when the old suite itself fails here (C failed), when the build-file guard's BH already decided, or when B already measured something (any reading that is not "could not run" stays B's).
+
+/** Whether BH must run in B's place: a build file and a code file changed, C did not show the old suite failing, no BH ran yet, and every reading of B (the whole check, and each new test when read per test) is "could not run". */
+export function headBuildReplacesBase(facts: CheckFacts): boolean {
+  if (!facts.buildChanged || !facts.sourceChanged || facts.headBuild !== undefined || controlOf(facts) === "failed") return false;
+  const readings = [decideCheck(facts), ...(perTestMode(facts) ? facts.newTests!.map((id) => decideTest(facts, id)) : [])];
+  return readings.every((value) => value.verdict === "could_not_run_on_old");
+}
+
+/** The facts read on BH in B's place: BH holds head's build files, so the build is no difference any more (`buildChanged` false), and C, a run of the OLD build, is no control for it. */
+export function headBuildAsBase(facts: CheckFacts, run: SideRun, newTests: readonly string[] | undefined): CheckFacts {
+  return {
+    base: run, newTests, buildChanged: false, sourceChanged: facts.sourceChanged,
+    ...(facts.testFilesOnlyAdded === undefined ? {} : { testFilesOnlyAdded: facts.testFilesOnlyAdded }), ...(facts.headPassed === undefined ? {} : { headPassed: facts.headPassed }),
+  };
 }
 
 // ---- which changed files are build files, and which are test support

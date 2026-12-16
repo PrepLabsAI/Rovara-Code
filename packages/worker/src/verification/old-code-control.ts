@@ -8,7 +8,7 @@
 // Only words that name an added test file are dropped, and only for a command the stack table knows as a test runner (its arguments are selections). A word that names an existing file, a test-name filter (`-k`, `-run`,
 // `--test-name-pattern`), a wildcard or anything else is kept as it is. Nothing to drop: no plan, and C runs the check's command as before.
 import { posix } from "node:path";
-import type { ProjectCommand } from "@agentx/contracts";
+import { TEST_PROOF_CONTROL_IDS_MAX, type ProjectCommand, type TestProofControlRun } from "@agentx/contracts";
 import type { RunnerId } from "@agentx/stacks";
 
 /** A selector word as a path relative to the command's folder (`./a/b_test.go` -> `a/b_test.go`); a pytest node id's file (`tests/t.py::test_x` -> `tests/t.py`). */
@@ -97,4 +97,102 @@ export function controlCommandOf(command: ProjectCommand, runner: RunnerId | und
   if (runner === undefined || added.length === 0) return undefined;
   const { args, dropped } = wordsAfter(runner, command.args, added);
   return dropped ? { ...command, args } : undefined;
+}
+
+// ---- Batch P, P1 (DEEP-DIVE-PROVEN-RATE C3b, C5, D5): C read per test beside head's own report, for the broker's keep reading (one-plan-1210/BATCH-P-FIELDS.md).
+//
+// For a requirement to KEEP behaviour the right "before" is the old code with the old tests (C), not B (the old code with the change's tests: a Go package holding a new test file does not even compile there). So the clean round runs
+// C for every compared check and keeps, per check, the tests that PASSED in C and PASSED in H, in no test file the change touched. Facts only: nothing here is a verdict, and a keep requirement still needs the independent review.
+// NEVER A FALSE KEEP: a list is given only from two trusted reports that list every test of the status read (a cut list could leave out a failure); a test the change EDITED passes in C as its old self and in H as its new self, so
+// when the change edited or deleted any old test file a test is kept only when its id names a test file of head's tree that the change did not touch (a test whose id names no file, a Go package, a JUnit class, is then left out).
+
+/** One run's report as the control reading takes it (a `CommandRunReport` that was read). */
+export interface ReadReport { digest: string; truncated: boolean; totals: { passed: number; failed: number; skipped: number; error: number }; tests: ReadonlyArray<{ id: string; status: "passed" | "failed" | "skipped" | "error" }> }
+
+export interface ControlRunInput {
+  checkId: string;
+  planned: boolean;
+  after: TestProofControlRun["after"];
+  exitCode: number | null | undefined;
+  /** C's own structured report, when one was read (state "read"); "none" when the runner wrote none. */
+  control: ReadReport | "none" | undefined;
+  /** H's own report of the same check (the clean round's head row). */
+  head: ReadReport | undefined;
+  /** The reports are Rovara's own (the clean round), not the coding run's sandbox's. */
+  trusted: boolean;
+  /** Every test file the change added, changed or deleted (paths relative to the workspace or the repository). */
+  touchedTests: readonly string[];
+  /** The change only ADDED test files. */
+  testFilesOnlyAdded: boolean;
+  /** Head's test files (needed only when the change edited or deleted an old test file). */
+  headTestFiles: readonly string[];
+  /** The change edited or deleted a file an old test may run with that no test id names (`changesOldTests`): then no test is kept. */
+  harnessTouched?: boolean;
+  /** The id as the proof writes it (redacted part by part), or undefined to leave it out. */
+  idOut: (id: string) => string | undefined;
+}
+
+/** The ids a report lists with one of these statuses, or undefined when the list is not all of them (a report cut at its test limit keeps failures first and drops passed tests). */
+export function listedAll(report: ReadReport, statuses: ReadonlyArray<"passed" | "failed" | "skipped" | "error">): string[] | undefined {
+  const listed = report.tests.filter((test) => statuses.includes(test.status)).map((test) => test.id);
+  const total = statuses.reduce((sum, status) => sum + report.totals[status], 0);
+  return listed.length === total ? listed : undefined;
+}
+
+/** A path matches a test id's file part: the same path, or one ends with the other at a folder boundary (a check run in a subfolder, a workspace path with the repository's folder in front). */
+const fileMatches = (file: string, path: string): boolean => file === path || path.endsWith(`/${file}`) || file.endsWith(`/${path}`);
+const fileOfId = (id: string): string | undefined => { const at = id.indexOf("::"); const file = at < 0 ? "" : posix.normalize(id.slice(0, at).replaceAll("\\", "/")).replace(/^\.\//u, ""); return file === "" || file === "." ? undefined : file; };
+
+// Review of #2245: an old test can pass on head's broken code with its own file untouched, when the change rewrote what it checks against or runs with: a stored expected output (a snapshot or golden file), test support (a fixture,
+// mock, helper, `conftest.py`), or a helper file in a test folder. A test id names only its own file, so none of these can be tied to a test: when the change edited or deleted one, NO test is kept. An ADDED file cannot change
+// an old test, except one the runner loads by itself (`conftest.py`, a runner setup file).
+const EXPECTED_OUTPUT = /(?:^|\/)__snapshots__\/|\.(?:snap|golden)$|\.approved\.[^./]+$/u;
+const LOADED_BY_RUNNER = /(?:^|\/)(?:conftest\.py|(?:setupTests|jest\.setup|vitest\.setup)\.[cm]?[jt]sx?)$/u;
+const TEST_FILE_NAME = /\.(?:test|spec)\.[^./]+$|_(?:test|spec)\.[^./]+$|^test_.+\.py$/u;
+
+/** Whether a changed path can change how an OLD test behaves without being that test's own file (`isTestPath`/`isSupport` are the caller's: `contracts/test-paths.ts`, `fails-without-change.ts` `isTestSupportPath`). */
+export function changesOldTests(path: string, added: boolean, kind: { test: boolean; support: boolean }): boolean {
+  if (added) return kind.support && LOADED_BY_RUNNER.test(path);
+  return kind.support || EXPECTED_OUTPUT.test(path) || (kind.test && !TEST_FILE_NAME.test(path.split("/").at(-1) ?? ""));
+}
+
+/** Whether a test is surely one the change did not edit: nothing it may run with was rewritten (`harnessTouched`), and every old test file is untouched, or its id names a head test file and no touched one. */
+export function untouchedTest(id: string, input: Pick<ControlRunInput, "touchedTests" | "testFilesOnlyAdded" | "headTestFiles" | "harnessTouched">): boolean {
+  if (input.harnessTouched === true) return false;
+  const file = fileOfId(id);
+  if (file !== undefined && input.touchedTests.some((path) => fileMatches(file, path))) return false;
+  if (input.testFilesOnlyAdded) return true;
+  return file !== undefined && input.headTestFiles.some((path) => fileMatches(file, path));
+}
+
+type TestsState = TestProofControlRun["tests"];
+
+/** Why C's and H's lists cannot be read, or the lists. */
+function listsOf(input: ControlRunInput): { state: Exclude<TestsState, "read"> } | { state: "read"; controlPassed: string[]; controlFailed: string[]; headPassed: string[] } {
+  if (!input.trusted) return { state: "not_trusted" };
+  if (input.head === undefined) return { state: "no_head_report" };
+  const control = input.control;
+  if (control === undefined || control === "none" || control.digest === input.head.digest) return { state: "no_control_report" };
+  const controlPassed = listedAll(control, ["passed"]);
+  const controlFailed = listedAll(control, ["failed", "error"]);
+  const headPassed = listedAll(input.head, ["passed"]);
+  if (control.truncated || controlPassed === undefined || controlFailed === undefined || headPassed === undefined) return { state: "report_cut" };
+  return { state: "read", controlPassed, controlFailed, headPassed };
+}
+
+/** Ids as the proof writes them, at most the cap, with how many there were. */
+function written(ids: readonly string[], idOut: ControlRunInput["idOut"]): { ids: string[]; count: number } {
+  const out = [...new Set(ids)].flatMap((id) => { const shown = idOut(id); return shown === undefined ? [] : [shown]; });
+  return { ids: out.slice(0, TEST_PROOF_CONTROL_IDS_MAX), count: new Set(ids).size };
+}
+
+/** One check's control reading (`TestProofControlRun`). */
+export function controlRunOf(input: ControlRunInput): TestProofControlRun {
+  const base = { checkId: input.checkId, command: input.planned ? "planned" as const : "check" as const, after: input.after, exitCode: input.exitCode ?? null };
+  const lists = listsOf(input);
+  if (lists.state !== "read") return { ...base, tests: lists.state, keptPassed: [], keptPassedCount: 0, controlPassedCount: 0, headPassedCount: 0, controlFailed: [], controlFailedCount: 0 };
+  const head = new Set(lists.headPassed);
+  const kept = written(lists.controlPassed.filter((id) => head.has(id) && untouchedTest(id, input)), input.idOut);
+  const failed = written(lists.controlFailed, input.idOut);
+  return { ...base, tests: "read", keptPassed: kept.ids, keptPassedCount: kept.count, controlPassedCount: lists.controlPassed.length, headPassedCount: lists.headPassed.length, controlFailed: failed.ids, controlFailedCount: failed.count };
 }
