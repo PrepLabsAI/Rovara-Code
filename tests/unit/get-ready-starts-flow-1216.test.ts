@@ -8,6 +8,7 @@ import { queuedSetupStarterOf, routeHostedEnvironmentSession } from "../../packa
 import { createGetReadyStarts } from "../../packages/broker/src/core-host/get-ready-starts.js";
 import { createSessionStartExtras } from "../../packages/broker/src/core-host/app/session-start.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { startIdempotencyKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMPANY, createHarness, definition, type Harness } from "../support/task-flow-harness.js";
 
 const HEADS: Record<string, string> = { demo: "a".repeat(40) };
@@ -85,6 +86,19 @@ describe("a pass over the rows a create made, through the real start and line", 
     expect((JSON.parse(first.body) as { taskId: string }).taskId).toBe(await taskOf(row!.project));
     const again = await starts.pass({ budgetMs: 600_000 });
     expect(again).toMatchObject({ found: 0 });
+  });
+
+  it("a repeat whose idempotency record (the person's own, no company in its key) names another company's run never answers with that run", async () => {
+    const { h, session, wiring } = await world(1, { member: 10, organization: 100 });
+    const [row] = await listPendingStarts(h.store, COMPANY);
+    const foreign = "task_foreign_company_run";
+    await h.store.put({ item: { ...startIdempotencyKey(h.owner.principal.personId, row!.requestId), entityType: "IDEMPOTENCY", taskId: foreign, payloadHash: "x" } });
+    await h.store.put({ item: { ...taskKey(foreign), entityType: "DEVTASK", taskId: foreign, companyId: "org_another_company", project: row!.project, sessionId: "sess_foreign", environmentRun: { repos: [{ repo: "demo", startedFrom: "none" }] } } });
+    const path = `/v1/dev/projects/${row!.project}/environment/session`;
+    const answer = await routeHostedEnvironmentSession({ request: { method: "POST", path, headers: {}, body: JSON.stringify({ requestId: row!.requestId }) }, path, principal: h.owner.principal, companyId: COMPANY, flow: h.deps, wiring, session, audit: h.deps.audit, now: () => h.clock.now });
+    expect(answer.statusCode).not.toBe(200);
+    expect(answer.body).not.toContain(foreign);
+    expect(answer.body).not.toContain("sess_foreign");
   });
 
   it("a person who is no longer a member starts nothing, and the row is dropped with its reason", async () => {

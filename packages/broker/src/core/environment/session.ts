@@ -218,7 +218,8 @@ function draftOf(row: Record<string, unknown> | undefined, earlierTaskId: string
 /** The run a task is, as the start answers it; undefined for a task that is not a session of this project (a request id used for something else is the start's own conflict). */
 async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: string): Promise<EnvironmentSessionStarted | undefined> {
   const task = await readTaskRecord(deps, taskId);
-  if (task?.environmentRun === undefined || task.project !== project) return undefined;
+  // The idempotency record is the person's alone (no company in its key), so a run another company holds is never this company's answer (C5 review: the repeat lookup is live now).
+  if (task?.environmentRun === undefined || task.project !== project || (task.companyId ?? task.orgId) !== deps.companyId) return undefined;
   const carried = task.environmentRun.carried;
   const queued = await queuedOf(deps, task);
   return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })), ...(carried === undefined ? {} : { carried: carried.map((entry) => ({ repo: entry.repo })) }), ...(queued === undefined ? {} : { queued }) };
