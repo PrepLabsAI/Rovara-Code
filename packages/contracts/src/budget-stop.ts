@@ -1,12 +1,14 @@
 // W-STOP (b): a run that a spending limit stopped says which limit in a typed `stop: { limit }` beside its error text, from the worker to the broker, and nothing reads the text to find out. `limit` is a string union
 // (the limits that have words, `BUDGET_LIMIT_KINDS`, plus `other` for a stop no customer-set limit explains: an agent's, a chain's, a reviewer's ceiling, an eval stage's own budget, or a limit this release does not know) so the
-// limits table (LIMITS-1) can extend it. The words of every limit come from one table (`budgetExhaustedWords`).
+// limits table (LIMITS-1) can extend it. The words of every kind come from one function (`stopReasonWords`, stop-reason.ts).
 import { z } from "zod";
-import { BUDGET_LIMIT_KINDS, budgetExhaustedWords, type BudgetLimitKind } from "./developer-tasks-node.js";
+import { BUDGET_LIMIT_KINDS, type BudgetLimitKind } from "./limit-words.js";
 import { formatUsdMicros } from "./model-egress/cost.js";
 import { isMoneyMicros, limitAmountWords, nextStepAmountWords, spentAmountWords, spentOfLimitWords, withFigureWords } from "./money-words.js";
+import { STOP_REASON_KINDS, stopReasonWords } from "./stop-reason.js";
 
-export const STOP_LIMITS = [...BUDGET_LIMIT_KINDS, "other"] as const;
+/** B3: every kind a stop reason names (stop-reason.ts): the spending limits, the pauses that are no limit, and `other`. The field keeps its W-STOP name `limit`, so every reader and record of it stays valid. */
+export const STOP_LIMITS = STOP_REASON_KINDS;
 export type StopLimit = (typeof STOP_LIMITS)[number];
 export const StopLimitSchema = z.enum(STOP_LIMITS);
 /**
@@ -38,7 +40,7 @@ export function readStop(value: unknown): Stop | undefined {
 export const stopLimitOfScope = (scope: string | undefined): StopLimit => (isBudgetLimitKind(scope) ? scope : "other");
 
 /** The words a stop ends a run with: its limit's own, or the generic ones for `other`. */
-export const stopWords = (stop: Stop): string => (stop.overMicros === undefined ? withFigureWords(budgetExhaustedWords(stop.limit), STOP_FIGURE_LIMITS.includes(stop.limit) ? spentOfLimitWords(stop.spentMicros, stop.limitMicros) : undefined) : afterSpendWords(stop.limit, stop.overMicros));
+export const stopWords = (stop: Stop): string => (stop.overMicros === undefined ? withFigureWords(stopReasonWords(stop.limit), STOP_FIGURE_LIMITS.includes(stop.limit) ? spentOfLimitWords(stop.spentMicros, stop.limitMicros) : undefined) : afterSpendWords(stop.limit, stop.overMicros));
 
 /**
  * The line a task held at its own spending limit says on the task page, Slack and Linear (beta 2026-12-13: "The task is blocked. Retry it, or ask for changes." never named the limit): "Stopped: reached this task's $0.10 spending limit
@@ -72,7 +74,7 @@ const AFTER_SPEND_ACTION: Readonly<Partial<Record<StopLimit, string>>> = {
  */
 export function afterSpendWords(limit: StopLimit, overMicros: number): string {
   const action = AFTER_SPEND_ACTION[limit];
-  if (action === undefined || !validOver(overMicros)) return budgetExhaustedWords(limit);
+  if (action === undefined || !validOver(overMicros)) return stopReasonWords(limit);
   const amount = formatUsdMicros(overMicros);
   return limit === "task" || limit === "keep_going"
     ? `Stopped: this task went ${amount} over its limit because the last call's cost wasn't known in advance. ${action}`

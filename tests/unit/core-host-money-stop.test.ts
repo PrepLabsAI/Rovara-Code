@@ -109,14 +109,14 @@ describe("the admission's gate before each model run (run.start)", () => {
     expect(await ask(task)).toEqual({ allowed: true });
     expect(await w.store.get(companyDayKey(A, DAY))).toEqual(before);
     await w.book(A, task, 5_000_000);
-    expect(await ask(task)).toEqual({ allowed: false, code: "task_cap", message: withFigureWords(TASK_CAP_REACHED, spentOfLimitWords(5_000_000, 5_000_000)), figures: { spentMicros: 5_000_000, limitMicros: 5_000_000 } });
+    expect(await ask(task)).toEqual({ allowed: false, code: "task_cap", message: withFigureWords(TASK_CAP_REACHED, spentOfLimitWords(5_000_000, 5_000_000)), figures: { spentMicros: 5_000_000, limitMicros: 5_000_000 }, stop: { limit: "task" } });
     const unheld = randomUUID();
     await w.book(A, unheld, 1);
     const full = setup({ ...SETTINGS, companyDayCapMicros: 1 });
     await full.book(A, unheld, 1);
-    expect(await full.admission.admit({ companyId: A, idempotencyKey: "r", action: RUN_START_ACTION, subject: { type: "task", id: unheld } })).toEqual({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED });
+    expect(await full.admission.admit({ companyId: A, idempotencyKey: "r", action: RUN_START_ACTION, subject: { type: "task", id: unheld } })).toEqual({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED, stop: { limit: "company_day" } });
     // No task named: refused, never let through.
-    expect(await w.admission.admit({ companyId: A, idempotencyKey: "r2", action: RUN_START_ACTION })).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+    expect(await w.admission.admit({ companyId: A, idempotencyKey: "r2", action: RUN_START_ACTION })).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN, stop: { limit: "spend_unknown" } });
     // The laptop's implicit company: refused before anything is read (a deployed company has its own id).
     expect((await w.admission.admit({ companyId: IMPLICIT_COMPANY_ID, idempotencyKey: "r3", action: RUN_START_ACTION, subject: { type: "task", id: task } })).allowed).toBe(false);
   });

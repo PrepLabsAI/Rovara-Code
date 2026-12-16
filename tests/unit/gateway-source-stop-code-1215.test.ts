@@ -10,7 +10,7 @@ import {
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
 import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
-import { limitStopOfWords } from "../../packages/broker/src/core/task-flow/step-stops.js";
+import { legacyStopOfWords as limitStopOfWords } from "../../packages/broker/src/core/task-flow/step-stops.js";
 import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE } from "../../packages/model-gateway/src/source-stop.js";
 
 const NOW = "2026-12-15T12:00:00.000Z";

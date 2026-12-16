@@ -7,6 +7,9 @@ import type { TaskViewAction } from "./task-view-action.js";
 import { ROVARA_AI_PAUSED_MESSAGE } from "./model-sources.js";
 import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE } from "./run-price-rose.js";
 import { CUSTOMER_SOURCE_HELD_CAUSE, CUSTOMER_SOURCE_STOP_CAUSE } from "./customer-source-stop.js";
+import { budgetExhaustedWords } from "./limit-words.js";
+import { legacyWorkflowStopOf, stopSentence, workflowStopOf, type StopLimit } from "./budget-stop.js";
+import { INSTALL_PAUSED_WORDS, SPEND_READ_FAILED_STOP_REASON, SPEND_UNKNOWN_STOP_REASON } from "./stop-reason.js";
 
 /** AI-ALLOWANCE 1214: the `reason` of the AI_NOT_SET_UP stop a task paused at the company's used-up one-time Rovara AI allowance carries (the stop limit `rovara_allowance`). */
 export const ROVARA_ALLOWANCE_REASON = "allowance_used";
@@ -60,13 +63,8 @@ const MODEL_COMPANY_CAUSE: Readonly<Record<string, (model: string) => string>> =
  */
 export const SPEND_LIMIT_STATES = ["org", "project", "member", "company_day", "upkeep"] as const;
 export type SpendLimitState = (typeof SPEND_LIMIT_STATES)[number];
-export const SPEND_LIMIT_CAUSE: Readonly<Record<SpendLimitState, string>> = Object.freeze({
-  org: "Your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
-  project: "This project reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
-  member: "Your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
-  company_day: "Your company reached today's AI spending limit. It starts again tomorrow (UTC); until then, ask whoever runs the install to raise it. Then choose Continue to resume.",
-  upkeep: "This project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
-});
+/** B3: rendered from the limits' own words (one table, `BUDGET_LIMIT_WORDS`), so the task page, Slack and Linear can never say two different sentences for one limit. */
+export const SPEND_LIMIT_CAUSE: Readonly<Record<SpendLimitState, string>> = Object.freeze(Object.fromEntries(SPEND_LIMIT_STATES.map((state) => [state, stopSentence(budgetExhaustedWords(state))])) as Record<SpendLimitState, string>);
 const spendLimitOf = (params: StopParams): SpendLimitState | undefined => SPEND_LIMIT_STATES.find((state) => state === param(params, "state"));
 /** The stop in a few words for each of those limits (the kicker, the Today row): which limit, never "the company limit" for a project's, a person's, the day's or upkeep's. */
 export const SPEND_LIMIT_SHORT: Readonly<Record<SpendLimitState, string>> = Object.freeze({
@@ -84,21 +82,81 @@ const customerSourceCauseOf = (params: StopParams): string | undefined => CUSTOM
 const isCustomerSourceStop = (code: StopCode, params: StopParams): boolean => code === "COMPANY_LIMIT_REACHED" && customerSourceCauseOf(params) !== undefined;
 /** Its few words (the kicker, the Today row): never "the company limit". */
 export const CUSTOMER_SOURCE_SHORT = "your own AI account is paused";
-const shortOf = (code: StopCode, params: StopParams): string => { if (isCustomerSourceStop(code, params)) return CUSTOMER_SOURCE_SHORT; const limit = code === "COMPANY_LIMIT_REACHED" ? spendLimitOf(params) : undefined; return limit === undefined ? STOP_SHORT_WORDS[code] : SPEND_LIMIT_SHORT[limit]; };
+/** B3: the few words of the stops a reason names that are no spending limit: Rovara's AI paused (by the operator or the emergency stop), and a budget no customer sets. */
+const PAUSED_SHORT = "Rovara's AI is paused";
+const BUDGET_SHORT = "the AI budget ran out";
+const shortOf = (code: StopCode, params: StopParams): string => {
+  if (isCustomerSourceStop(code, params)) return CUSTOMER_SOURCE_SHORT;
+  if (code === "AI_NOT_SET_UP" && (param(params, "reason") === "paused" || param(params, "reason") === MAINTENANCE_REASON)) return PAUSED_SHORT;
+  if (code === "COMPANY_LIMIT_REACHED" && param(params, "state") === BUDGET_STATE) return BUDGET_SHORT;
+  const limit = code === "COMPANY_LIMIT_REACHED" ? spendLimitOf(params) : undefined;
+  return limit === undefined ? STOP_SHORT_WORDS[code] : SPEND_LIMIT_SHORT[limit];
+};
 /** The label of the link to where a spending limit is raised. */
 export const OPEN_SPENDING_LIMITS_LABEL = "Open spending limits";
 
+/** B3: the `reason` of the AI_NOT_SET_UP stop the staff emergency stop is (stop kind `install_paused`): new AI work is paused on the install. Not a limit: no admin raises anything, the person tries again later. */
+export const MAINTENANCE_REASON = "maintenance";
+/** B3: the `state` of the COMPANY_LIMIT_REACHED stop a budget no customer sets is (stop kind `other`: an agent's, a chain's, a reviewer's ceiling, an eval stage's own budget, or a limit this release does not know). */
+export const BUDGET_STATE = "budget";
+/** B3: the `reason` of the PLATFORM_ERROR stops of the two money reads that fail closed (Rovara's side, with an incident ref): the pricing service did not answer, or the spend read is not usable. */
+export const PRICING_UNREACHABLE_REASON = "pricing_unreachable";
+export const SPEND_UNKNOWN_REASON = "spend_unknown";
+
+/** What a stop reason is about (B3: code + scope + params): the task's own limit, its project's, the company's, a person's, the install's, the company's own AI account, or the one run. */
+export const STOP_SCOPES = ["task", "project", "company", "member", "install", "source", "run"] as const;
+export type StopScope = (typeof STOP_SCOPES)[number];
+/** One row of the reason table: its scope, and either the planned gate it is (`wait`: the task's own limit is the "Keep going?" decision, never a stop) or the typed stop it renders as. */
+type ReasonRow = { scope: StopScope; wait: "TASK_LIMIT_REACHED"; stop?: undefined } | { scope: StopScope; wait?: undefined; stop: { code: StopCode; params: StopParams } };
+const waitRow = (scope: StopScope): ReasonRow => ({ scope, wait: "TASK_LIMIT_REACHED" });
+const stopRow = (scope: StopScope, code: StopCode, params: StopParams = {}): ReasonRow => ({ scope, stop: { code, params } });
+
 /**
- * The typed stop a spending-limit stop stands for (`workflow.stop`, read by `workflowStopOf`): the company's month, the project's, a person's, the install's day or upkeep's limit is COMPANY_LIMIT_REACHED (which limit, how it is raised, the
- * link to Spending limits), and the used-up one-time Rovara AI allowance is AI_NOT_SET_UP (connect your own AI key). Neither is a Rovara fault, so neither carries an incident reference. Undefined for any other stop: the task's own limit is
- * the "Keep going?" question, and a limit no customer sets is the generic words.
+ * B3: the ONE table from a stop reason's kind (`Stop.limit`, the closed list in stop-reason.ts) to what it is: its scope and the typed stop every surface renders (or the planned gate). A `Record` over every kind, so a kind
+ * added without its row (an L2 money state) fails the build. Whatever the source (the worker's terminal stop, the gateway's refusal, the admission's refusal, the broker's own run stop), the kind decides the stop here and nowhere else.
  */
-export function limitStopOf(stop: { limit: string } | undefined): TypedStop | undefined {
-  if (stop === undefined) return undefined;
-  if (stop.limit === "rovara_allowance") return stopOf("AI_NOT_SET_UP", { reason: ROVARA_ALLOWANCE_REASON });
-  if (stop.limit === CUSTOMER_SOURCE_STATE || stop.limit === CUSTOMER_SOURCE_HELD_STATE) return stopOf("COMPANY_LIMIT_REACHED", { state: stop.limit });
-  const state = SPEND_LIMIT_STATES.find((limit) => limit === stop.limit);
-  return state === undefined ? undefined : stopOf("COMPANY_LIMIT_REACHED", { state });
+export const STOP_REASON_ROWS: Readonly<Record<StopLimit, ReasonRow>> = Object.freeze({
+  task: waitRow("task"), project_task: waitRow("project"), keep_going: waitRow("task"), planning: waitRow("task"),
+  org: stopRow("company", "COMPANY_LIMIT_REACHED", { state: "org" }), project: stopRow("project", "COMPANY_LIMIT_REACHED", { state: "project" }), member: stopRow("member", "COMPANY_LIMIT_REACHED", { state: "member" }),
+  company_day: stopRow("company", "COMPANY_LIMIT_REACHED", { state: "company_day" }), upkeep: stopRow("project", "COMPANY_LIMIT_REACHED", { state: "upkeep" }),
+  rovara_allowance: stopRow("company", "AI_NOT_SET_UP", { reason: ROVARA_ALLOWANCE_REASON }),
+  customer_source: stopRow("source", "COMPANY_LIMIT_REACHED", { state: CUSTOMER_SOURCE_STATE }), customer_source_held: stopRow("source", "COMPANY_LIMIT_REACHED", { state: CUSTOMER_SOURCE_HELD_STATE }),
+  ai_paused: stopRow("install", "AI_NOT_SET_UP", { reason: "paused" }), install_paused: stopRow("install", "AI_NOT_SET_UP", { reason: MAINTENANCE_REASON }),
+  limit_not_set: stopRow("company", "COMPANY_LIMIT_REACHED", { state: "not_set" }), ai_not_confirmed: stopRow("company", "AI_NOT_SET_UP"),
+  price_rose: stopRow("run", "COMPANY_LIMIT_REACHED", { state: "price_rose" }), price_changed: stopRow("run", "COMPANY_LIMIT_REACHED", { state: "price_changed" }),
+  spend_unknown: stopRow("run", "PLATFORM_ERROR", { reason: SPEND_UNKNOWN_REASON }), spend_read_failed: stopRow("run", "PLATFORM_ERROR", { reason: PRICING_UNREACHABLE_REASON }),
+  other: stopRow("run", "COMPANY_LIMIT_REACHED", { state: BUDGET_STATE }),
+});
+/** The row of a kind read off a record or the wire (a string): a kind this release does not know reads as `other`, never as no stop. */
+const rowOf = (kind: string): ReasonRow => (Object.hasOwn(STOP_REASON_ROWS, kind) ? STOP_REASON_ROWS[kind as StopLimit] : STOP_REASON_ROWS.other);
+/** The scope of a stop reason's kind. */
+export const stopReasonScopeOf = (kind: string): StopScope => rowOf(kind).scope;
+/** Whether a stop reason is the task's own limit (the "Keep going?" decision, a planned gate): it renders as no stop. */
+export const isWaitReason = (stop: { limit: string }): boolean => rowOf(stop.limit).wait !== undefined;
+
+/**
+ * B3: the typed stop a stop reason renders as, the ONE renderer every surface uses (the task page, Slack, Linear, the web notice, the ticket): the code and params from the reason table, the cause and the action from the words
+ * table. Undefined for the task's own limit (a planned gate) and for no reason. `incidentRef`: the ref support looks up, for the reasons that are Rovara's side (PLATFORM_ERROR).
+ */
+export function typedStopOfReason(stop: { limit: string } | undefined, extras: { incidentRef?: string | undefined } = {}): TypedStop | undefined {
+  const row = stop === undefined ? undefined : rowOf(stop.limit);
+  return row?.stop === undefined ? undefined : stopOf(row.stop.code, row.stop.params, row.stop.code === "PLATFORM_ERROR" && extras.incidentRef !== undefined ? { incidentRef: extras.incidentRef } : {});
+}
+
+/**
+ * The typed stop a stopped step's reason stands for (`workflow.stop`, read by `workflowStopOf`): every kind but the task's own limit (the "Keep going?" question). Kept under its old name for its callers; it is `typedStopOfReason`.
+ */
+export const limitStopOf = (stop: { limit: string } | undefined): TypedStop | undefined => typedStopOfReason(stop);
+
+/**
+ * The cause of a Rovara-side stop. B3: a money read that failed closed says which (the pricing service did not answer; the spend could not be read), never only "something failed"; every one carries the incident ref when there is one.
+ */
+function platformCause(reason: string | undefined, incidentRef: string | undefined): string {
+  const ref = incidentRef === undefined ? "" : ` (ref ${incidentRef})`;
+  const withRef = incidentRef === undefined ? "" : " with that ref";
+  if (reason === PRICING_UNREACHABLE_REASON) return `${SPEND_READ_FAILED_STOP_REASON.replace(/\. Try again\.$/u, "")}${ref}. Try again, or contact support${withRef}.`;
+  if (reason === SPEND_UNKNOWN_REASON) return `${stopSentence(SPEND_UNKNOWN_STOP_REASON)}, so Rovara stopped the run to be safe${ref}. Try again, or contact support${withRef}.`;
+  return `Something failed on Rovara's side${ref}. Retry, or contact support${withRef}.`;
 }
 
 /** The words table: one row per code (Appendix A.2). */
@@ -125,6 +183,8 @@ export const STOP_TABLE: Record<StopCode, Row> = {
       // A spending limit a run was stopped at (the limit's own state): the words say WHICH limit and how it is raised, the same sentences every surface says for that limit (`budgetExhaustedWords`, without its "Stopped:").
       const limit = spendLimitOf(p);
       if (limit !== undefined) return SPEND_LIMIT_CAUSE[limit];
+      // B3: a budget no customer sets (an agent's, a chain's, a reviewer's ceiling): the generic budget words, never "your company's monthly limit".
+      if (param(p, "state") === BUDGET_STATE) return stopSentence(budgetExhaustedWords(undefined));
       return param(p, "state") === "not_set" ? "No monthly AI limit is set for your company. The company owner can set one in Admin, AI and spending." : "Your company reached its monthly AI limit. The company owner can raise it in Admin, AI and spending.";
     },
     shape: (p) => {
@@ -138,9 +198,9 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   },
   AI_NOT_SET_UP: {
     fixer: "owner", action: { whose: "owner" },
-    cause: (p) => (param(p, "reason") === "paused" ? ROVARA_AI_PAUSED_MESSAGE : param(p, "reason") === ROVARA_ALLOWANCE_REASON ? ROVARA_AI_ALLOWANCE_CAUSE : "Your company has not chosen how Rovara pays for AI yet. The company owner can choose in Admin, AI and spending."),
-    // A paused install is nobody's setup to finish: the person tries again later. A used-up Rovara AI allowance is a company admin's to fix (connect the company's own AI key); the task's owner then presses Continue.
-    shape: (p) => (param(p, "reason") === "paused" ? { fixer: "rovara", action: button("step.retry", "Try again") } : param(p, "reason") === ROVARA_ALLOWANCE_REASON ? { fixer: "admin", action: { whose: "admin" } } : undefined),
+    cause: (p) => (param(p, "reason") === "paused" ? ROVARA_AI_PAUSED_MESSAGE : param(p, "reason") === MAINTENANCE_REASON ? INSTALL_PAUSED_WORDS : param(p, "reason") === ROVARA_ALLOWANCE_REASON ? ROVARA_AI_ALLOWANCE_CAUSE : "Your company has not chosen how Rovara pays for AI yet. The company owner can choose in Admin, AI and spending."),
+    // A paused install (by the operator, or the staff emergency stop) is nobody's setup to finish: the person tries again later. A used-up Rovara AI allowance is a company admin's to fix (connect the company's own AI key); the task's owner then presses Continue.
+    shape: (p) => (param(p, "reason") === "paused" || param(p, "reason") === MAINTENANCE_REASON ? { fixer: "rovara", action: button("step.retry", "Try again") } : param(p, "reason") === ROVARA_ALLOWANCE_REASON ? { fixer: "admin", action: { whose: "admin" } } : undefined),
   },
   MODEL_UNAVAILABLE: {
     fixer: "rovara", action: button("step.retry", "Retry now"),
@@ -169,7 +229,7 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   ACCOUNT_NOT_LINKED: { fixer: "requester", action: { whose: "requester" }, cause: () => "Rovara does not know you yet. Link your account from the link Rovara sends you." },
   NOT_ALLOWED: { fixer: "admin", action: { whose: "admin" }, cause: () => "You are not allowed to do this here. Ask an admin." },
   NO_PROGRESS: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The task made no progress for a long time." },
-  PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (_p, extras) => `Something failed on Rovara's side${extras.incidentRef === undefined ? "" : ` (ref ${extras.incidentRef})`}. Retry, or contact support${extras.incidentRef === undefined ? "" : ` with that ref`}.` },
+  PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p, extras) => platformCause(param(p, "reason"), extras.incidentRef) },
 };
 
 /** What a reader needs to be given a link to the page that fixes a stop: the task's project (the addresses are the web app's own paths). */
@@ -194,8 +254,9 @@ export function stopFixLinkOf(code: StopCode, links: StopLinkFacts, params: Stop
   const href = fix === undefined ? undefined : FIX_PATH[fix.page](links);
   // A used-up Rovara AI allowance is fixed by connecting the company's own AI: the link says so.
   const label = code === "AI_NOT_SET_UP" && param(params, "reason") === ROVARA_ALLOWANCE_REASON ? CONNECT_OWN_AI_LABEL : code === "COMPANY_LIMIT_REACHED" && spendLimitOf(params) !== undefined ? OPEN_SPENDING_LIMITS_LABEL : fix?.label;
-  // The install's day limit is raised by whoever runs the install, not on a page of the company's: no link.
-  if (code === "COMPANY_LIMIT_REACHED" && param(params, "state") === "company_day") return undefined;
+  // The install's day limit is raised by whoever runs the install, not on a page of the company's: no link. B3: nor is a budget no customer sets (an agent's, a chain's ceiling), nor the staff emergency stop.
+  if (code === "COMPANY_LIMIT_REACHED" && (param(params, "state") === "company_day" || param(params, "state") === BUDGET_STATE)) return undefined;
+  if (code === "AI_NOT_SET_UP" && param(params, "reason") === MAINTENANCE_REASON) return undefined;
   // GATEWAY-LIMIT-1215: a paused own AI account is no page's to fix (it ends by itself): no link, never "Open spending limits".
   if (isCustomerSourceStop(code, params)) return undefined;
   return fix === undefined || href === undefined || label === undefined ? undefined : { label, href };
@@ -236,6 +297,14 @@ export type BlockStop = z.infer<typeof BlockStopSchema>;
 export function typedStopOf(workflow: { state: string; blockReason?: string | undefined; blockStop?: BlockStop | undefined }): TypedStop | undefined {
   if (workflow.state !== "BLOCKED" || workflow.blockStop === undefined || workflow.blockStop.reason !== workflow.blockReason) return undefined;
   return workflow.blockStop.stop;
+}
+
+/**
+ * B3: the ONE stop of a blocked workflow every surface reads: the typed stop written where the block happened, else the typed stop its stop reason renders as (`workflow.stop`, only while blocked with that reason's own words; a task
+ * blocked before the one ceiling by the older words is read by them, `legacyWorkflowStopOf`). Undefined for no stop, and for the task's own limit (the "Keep going?" decision is a planned gate).
+ */
+export function stopOfWorkflow(workflow: Parameters<typeof workflowStopOf>[0] & { blockStop?: BlockStop | undefined }): TypedStop | undefined {
+  return typedStopOf(workflow) ?? typedStopOfReason(workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow));
 }
 
 // ---- the review stop

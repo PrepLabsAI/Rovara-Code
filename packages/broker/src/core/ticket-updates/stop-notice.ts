@@ -3,7 +3,7 @@
 //
 // A ticket is a shared place: a stop is worded from its code alone, plus the few parameters that are plain words (a state, a step, a role, a count). The ones that can name a secret, a check, a host, a service or a model
 // are dropped (the table then says "a project secret", "A check"), and a spending limit is told by its fixed words, never a figure. The only address is the task's own page.
-import { budgetExhaustedWords, legacyWorkflowStopOf, stopOf, typedStopOf, workflowStopOf, type StopParams, type TypedStop, type WorkflowSnapshot } from "@agentx/contracts";
+import { stopReasonWords, legacyWorkflowStopOf, stopOf, stopOfWorkflow, workflowStopOf, type StopParams, type TypedStop, type WorkflowSnapshot } from "@agentx/contracts";
 import { renderLinearStop } from "../notifier/ack.js";
 import { NEEDS_YOU_SENTENCE } from "../notifier/words.js";
 import { plainHttpsLink } from "./text.js";
@@ -21,13 +21,15 @@ export type TicketStop =
 /** The stop of a blocked workflow as a ticket may hear it, or undefined when the workflow is not blocked (or not any more). */
 export function ticketStopOf(workflow: Blocked | undefined): TicketStop | undefined {
   if (workflow === undefined || workflow.state !== "BLOCKED") return undefined;
-  const typed = typedStopOf(workflow);
+  // B3: the one stop of the block (`stopOfWorkflow`): the typed stop written there, or the typed stop its stop reason renders as (a company limit, the emergency stop, a moved price), so the ticket says what the task page and Slack say.
+  const typed = stopOfWorkflow(workflow);
   if (typed !== undefined) {
     const params: StopParams = Object.fromEntries(PLAIN_PARAMS.flatMap((name) => (typed.params[name] === undefined ? [] : [[name, typed.params[name]] as const])));
     return { kind: "typed", stop: stopOf(typed.code, params, typed.incidentRef === undefined ? {} : { incidentRef: typed.incidentRef }) };
   }
+  // The task's own limit (the "Keep going?" decision) is no typed stop: its fixed words.
   const limit = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow);
-  if (limit !== undefined) return { kind: "limit", words: budgetExhaustedWords(limit.limit) };
+  if (limit !== undefined) return { kind: "limit", words: stopReasonWords(limit.limit) };
   return { kind: "needs_you" };
 }
 

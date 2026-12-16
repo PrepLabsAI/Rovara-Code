@@ -259,7 +259,12 @@ export function isKnownReason(reason: string): reason is ErrorReason {
 }
 
 /** `said`: words for the person that say more than the reason's fixed line (a refused reminder says when the next is allowed); in-process only (never put on the wire by `errorShapeOf`): a surface that draws a refusal shows them instead of the reason's line, and the door sends them as the sentence. */
-export interface AgentXErrorDetail { reason?: ErrorReason; writes?: TaskActionWrites; said?: string }
+/**
+ * B3 (one typed stop reason): the kind of stop a refusal is (`limit`: `company_day`, `install_paused`, `org`, ... the closed list in contracts stop-reason.ts), as data beside the code, so a reader (the worker's key mint, the broker's
+ * dispatch, Cloud's Start) never tells two causes of one code apart by the sentence. A plain string on read: a kind a newer Code adds still reads.
+ */
+export interface RefusalStop { limit: string }
+export interface AgentXErrorDetail { reason?: ErrorReason; writes?: TaskActionWrites; said?: string; stop?: RefusalStop }
 
 export class AgentXError extends Error {
   constructor(
@@ -362,6 +367,8 @@ export const ErrorEnvelopeSchema = z.object({
     message: z.string(),
     reason: z.string().optional(),
     writes: ErrorWritesSchema.optional(),
+    /** B3: the typed stop reason of a refusal that stops work (`AgentXErrorDetail.stop`). Optional and additive. */
+    stop: z.object({ limit: z.string().min(1).max(40) }).optional(),
   }),
 });
 export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
@@ -374,13 +381,13 @@ export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
 export function errorBody(error: AgentXErrorShape | PlainRefusal): ErrorEnvelope {
   // Duck-typed, not `instanceof`: an AgentXError built by another copy of this module (or any object shaped like one: a string `code` and `message`, a numeric `statusCode`, an optional `detail`) is read the same way.
   const parts: PlainRefusal = isAgentXErrorShape(error)
-    ? { code: error.code, message: errorMessageOf(error), ...(error.detail?.reason === undefined ? {} : { reason: error.detail.reason }), ...(error.detail?.writes === undefined ? {} : { writes: error.detail.writes }) }
+    ? { code: error.code, message: errorMessageOf(error), ...(error.detail?.reason === undefined ? {} : { reason: error.detail.reason }), ...(error.detail?.writes === undefined ? {} : { writes: error.detail.writes }), ...(error.detail?.stop === undefined ? {} : { stop: { limit: error.detail.stop.limit } }) }
     : error;
-  return { error: { code: parts.code, message: parts.message, ...(parts.reason === undefined ? {} : { reason: parts.reason }), ...(parts.writes === undefined ? {} : { writes: parts.writes }) } };
+  return { error: { code: parts.code, message: parts.message, ...(parts.reason === undefined ? {} : { reason: parts.reason }), ...(parts.writes === undefined ? {} : { writes: parts.writes }), ...(parts.stop === undefined ? {} : { stop: parts.stop }) } };
 }
 
 /** A refusal that is not an AgentXError, as errorBody takes it. */
-export interface PlainRefusal { code: string; message: string; reason?: ErrorReason; writes?: ErrorWrites }
+export interface PlainRefusal { code: string; message: string; reason?: ErrorReason; writes?: ErrorWrites; stop?: RefusalStop }
 
 function isAgentXErrorShape(error: AgentXErrorShape | PlainRefusal): error is AgentXErrorShape {
   return typeof (error as { statusCode?: unknown }).statusCode === "number";

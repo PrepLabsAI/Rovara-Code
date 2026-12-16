@@ -74,7 +74,7 @@ describe("booking a core operation's usage events", () => {
     expect(entries.map((e) => [e["provider"], e["micros"]])).toEqual([[UNREADABLE_USAGE_PROVIDER, undefined], [UNREADABLE_USAGE_PROVIDER, undefined]]);
     const admission = createHostedAdmission({ settings: { taskCapMicros: 5_000_000, companyDayCapMicros: 25_000_000 }, store: w.store, ledger: w.ledger, now: () => NOW });
     // A report with no readable usage names no call, so it is not counted at a hold: the day stays unknown (PRICING-REVIEW-1202 B4 covers calls that are known to have started).
-    expect(await admission.admit({ companyId: ORG, idempotencyKey: "next", action: "task.start", subject: { type: "task", id: randomUUID() } })).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+    expect(await admission.admit({ companyId: ORG, idempotencyKey: "next", action: "task.start", subject: { type: "task", id: randomUUID() } })).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN, stop: { limit: "spend_unknown" } });
   });
 
   it("fails, in fixed words, a batch with usage whose operation names no task; a batch with no usage reads nothing", async () => {

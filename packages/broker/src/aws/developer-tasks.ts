@@ -59,7 +59,7 @@ import { LIST_ROW_WINDOW, isListReadBudget, readRowsInWindow } from "../core/ord
 import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf, type TaskRowView } from "@agentx/contracts";
 import { doneViewCore } from "../core/task-view/view.js";
-import { type WorkflowSnapshot, clientNameOfRecord, typedStopOf } from "@agentx/contracts";
+import { type WorkflowSnapshot, clientNameOfRecord, stopOfWorkflow } from "@agentx/contracts";
 import { STATUS_LABEL, actionWords } from "../core/notifier/words.js";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
 import { workflowPullRequestUpdateDue } from "@agentx/contracts";
@@ -1780,7 +1780,8 @@ export function taskPageStage(workflow: WorkflowSnapshot | undefined, closed: bo
   if (closed || workflow?.stage === "CLOSED") return { status: "Closed", nextStep: "Nothing; this task is closed." };
   if (workflow === undefined) return { status: "In progress", nextStep: "Follow the task where it was started." };
   // A block that carries a TYPED stop says what the words table says (its cause and its one action), as Slack, Linear and the web do; the stage copy below is for a block nobody typed.
-  const stop = typedStopOf(workflow);
+  // B3: a step stopped at a stop reason (a company limit, the emergency stop, a failed money read) is that reason's typed stop too (`stopOfWorkflow`), never "Coding stopped before it finished".
+  const stop = stopOfWorkflow(workflow);
   if (stop !== undefined) return { status: `${STATUS_LABEL.stopped}: ${stop.cause}`, nextStep: actionWords(stop.action) };
   const name = workflowDocumentName(workflow);
   // After approved PR feedback the pull requests are already open: the fix is pushed to them.

@@ -340,15 +340,22 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     expect((await h.flow.get(h.owner, run.taskId)).workflow).toMatchObject({ state: "BLOCKED", stop: { limit: "company_day" } });
   });
 
-  it("spend that could not be read is no limit: its words are shown, and no limit is named", async () => {
+  it("spend that could not be read is no limit: its words are shown, and (B3) its own stop reason is kept, a Rovara-side stop with an incident ref, never a spending limit", async () => {
     const { h } = world();
     const run = await runningPlan(h);
     await requestSpendStop(h.deps, await operationOf(h, run), "spend_unknown");
     await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
     expect(await eventLines(h, run)).toEqual([SPEND_UNKNOWN_STOP_REASON]);
     const view = await h.flow.get(h.owner, run.taskId);
-    expect(view.workflow).not.toHaveProperty("stop");
-    expect(view.operations.find((operation) => operation.id === run.operationId)).not.toHaveProperty("stopLimit");
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: SPEND_UNKNOWN_STOP_REASON, stop: { limit: "spend_unknown" } });
+    expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ stopLimit: "spend_unknown" });
+    const task = (await readTask(h.deps, run.taskId))!;
+    const facts = await standingFactsOf(h.deps, task);
+    const core = projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [], readerIsAdmin: true, readerIsOwner: true, incidentSeed: run.taskId, project: "payments" });
+    expect(core.stop).toMatchObject({ code: "PLATFORM_ERROR", params: { reason: "spend_unknown" } });
+    expect(core.stop!.incidentRef).toMatch(/\S/u);
+    expect(core.stop!.cause).toContain(core.stop!.incidentRef!);
+    expect(core.stop!.cause).not.toMatch(/limit/iu);
   });
 
   it("a person's Stop names no limit", async () => {
@@ -442,7 +449,8 @@ describe("a run stopped for money says which limit, wherever the task is read", 
   });
 
   it("beta 2026-12-15: a run the install refused at the company's DAY cap before it started ends with the day's stop, and the step says today's limit", async () => {
-    const dayCap: Admission = { ...createAllowAllAdmission(), admit: async (request) => (request.action === "machine.start" ? { allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED } : { allowed: true }) };
+    // B3: the adapter names the stop as data (`stop`); the words are only shown.
+    const dayCap: Admission = { ...createAllowAllAdmission(), admit: async (request) => (request.action === "machine.start" ? { allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED, stop: { limit: "company_day" } } : { allowed: true }) };
     const { h } = world({ admission: dayCap });
     await h.registerProject();
     const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Rename the flag", workflow: true, workflowPath: "FULL" });

@@ -226,19 +226,30 @@ const retryBeside = (typed: TypedStop): string | undefined => {
 };
 
 /** The stop of a failed preparation: a spending limit that refused it (the company's day cap refuses a machine start) is that limit's stop, not a repository that could not be prepared. */
-function failedPrepareStopOf(facts: StandingFacts, state: TaskState): StopDraft {
-  const limit = facts.prepareLimit === undefined ? undefined : limitStopOf({ limit: facts.prepareLimit });
+function failedPrepareStopOf(input: ViewInput): StopDraft {
+  const { facts, state } = input;
+  const limit = withIncidentRef(facts.prepareLimit === undefined ? undefined : limitStopOf({ limit: facts.prepareLimit }), input);
   return limit === undefined ? { code: "INSTALL_FAILED", cause: causeOf(state.status, undefined), moves: "STOP_INSTALL" } : { code: limit.code, cause: clip(sentence(limit.cause), VIEW_STOP_CAUSE_MAX), moves: "STOP", typed: limit };
 }
 
-function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
+/**
+ * B3: a typed Rovara-side stop (PLATFORM_ERROR: a money read that failed closed, written from its stop reason) carries the incident ref support looks up, as every other platform stop on the page does; the cause is rendered again with it.
+ */
+function withIncidentRef(typed: TypedStop | undefined, input: ViewInput): TypedStop | undefined {
+  if (typed?.code !== "PLATFORM_ERROR" || typed.incidentRef !== undefined || input.incidentSeed === undefined) return typed;
+  const incidentRef = stopRefOf(`${input.incidentSeed}:${String(input.facts.workflow?.revision ?? "")}`);
+  return { ...typed, incidentRef, cause: stopWordsOf(typed.code, typed.params, { incidentRef }).cause };
+}
+
+function stopOf(input: ViewInput): StopDraft | undefined {
+  const { facts, state } = input;
   if (state.pill === "merged" || state.pill === "closed" || facts.queued !== undefined) return undefined;
-  if (facts.failedPrepare) return failedPrepareStopOf(facts, state);
+  if (facts.failedPrepare) return failedPrepareStopOf(input);
   if (state.status.state === "failed") return { code: "PLATFORM_ERROR", cause: causeOf(state.status, undefined), moves: "STOP" };
   const workflow = facts.workflow;
   if (state.pill !== "decision" || workflow?.state !== "BLOCKED" || blockedIsGate(facts)) return undefined;
   // The stop the engine typed where the block happened (or the missing secret a failed check names) is the stop the page shows: the same code, params, cause and fixer as the `blocked` record's, never re-guessed from where the step is.
-  const typed = knownStopOf(facts, workflow);
+  const typed = withIncidentRef(knownStopOf(facts, workflow), input);
   const moves = isLoginBypassHold(workflow.blockReason) && workflow.stage === "VERIFY" ? "STOP_HOLD" : "STOP";
   if (typed !== undefined) return { code: typed.code, cause: clip(sentence(typed.cause), VIEW_STOP_CAUSE_MAX), moves, typed };
   const code = blockedCodeOf(facts);
