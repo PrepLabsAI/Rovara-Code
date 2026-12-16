@@ -10,7 +10,7 @@ import {
   EMPTY_PROOF, mergeAskOf, mergeAskOfStanding, rovaraCheckOf, type CodeHost, type TaskViewCore, type ProofCheck, type ProofRequirement, type ProofSummary,
 } from "../../packages/contracts/src/index.js";
 import {
-  checkInputOf, computeMergeStanding, mergeAskForPerson, mergeAskOfStoredStanding, taskStandingOf, mergeNoticeHeld, observedOwnCheck, readTaskStandings, summaryCheckKey, summaryCheckRecordOf, syncSummaryCheck,
+  READY_NOTICE_CONFIRM_MAX_MS, checkInputOf, computeMergeStanding, demotedStanding, mergeAskForPerson, mergeAskOfStoredStanding, taskStandingOf, mergeNoticeHeld, observedOwnCheck, readTaskStandings, summaryCheckKey, summaryCheckRecordOf, syncSummaryCheck,
   type MergeStandingFacts, type MergeStandingProof,
 } from "../../packages/broker/src/core/merge/index.js";
 import { mergeRowOf } from "../../packages/broker/src/core/task-view/view-more.js";
@@ -150,8 +150,12 @@ async function simulation() {
   const passOnce = async () => {
     // What GitHub shows at the start of the pass (the sweep's own status read); a budget cut may stop even that.
     const seen = faults.has("budget_cut") ? undefined : await observed();
+    const facts = api.factsNow();
+    const { proof: _proof, noCi: _noCi, ...rest } = facts;
+    void _proof; void _noCi;
     await syncSummaryCheck({ store, now: () => w.now.value, source: { enabled: () => true }, stillWaits: async () => state.waits }, {
-      task, pullRequest: pr, codeHost, repositoryUrl: home.url, scope: { orgId: ORG }, status: { headRevision: state.head, draft: false, state: "open" }, standing: computeMergeStanding(api.factsNow()), observed: seen,
+      task, pullRequest: pr, codeHost, repositoryUrl: home.url, scope: { orgId: ORG }, status: { headRevision: state.head, draft: false, state: "open" }, standing: computeMergeStanding(facts),
+      demote: (prior) => demotedStanding(prior, { ...rest, taskFactsRead: true }), observed: seen,
     });
     w.now.value += 60_000;
   };
@@ -202,6 +206,8 @@ describe("generated sequences: the card, the Check, the notice and readyAt agree
       for (let step = 0; step < STEPS; step += 1) {
         const event = eventOf(next);
         await sim.apply(event);
+        // A pass whose record write was refused (or cut) keeps the record as it was: the next pass stores it.
+        const faultedPass = sim.faults.has("record_refused") || sim.faults.has("budget_cut");
         await sim.pass();
         if (process.env["SEQ_DEBUG"] === String(seed)) console.log(JSON.stringify({ step, event, readers: await sim.readers(), facts: { ...sim.factsNow(), proof: sim.state.proof } }));
         // A fault lasts one pass.
@@ -214,6 +220,8 @@ describe("generated sequences: the card, the Check, the notice and readyAt agree
           expect(now.github?.conclusion === "success").toBe(now.stored.ready);
         }
         if (now.card?.oneTap === true) expect(now.stored?.ready).toBe(true);
+        // A stored Ready never outlives a fact the pass read that withdraws it, even while the proof cannot be read (review of #2237).
+        if (now.stored?.ready === true && !faultedPass) expect(sim.state.waits && sim.state.prReady && !sim.state.growth && !sim.state.hostHold && (sim.state.ci === "passing" || sim.state.ci === "none")).toBe(true);
       }
       for (let n = 0; n < CONVERGE_PASSES; n += 1) await sim.pass();
       const expected = computeMergeStanding(sim.factsNow());
@@ -257,6 +265,50 @@ describe("fault injection, named", () => {
     await sim.pass();
     // Unread: the green Check stays green (it is the last standing that was read), and the notice still says the stored one.
     expect((await sim.readers()).github).toEqual({ status: "completed", conclusion: "success" });
+  });
+  it("review of #2237: an unread proof never keeps a Ready that CI, the pull request's readiness or the task withdraw; it never turns one Ready", async () => {
+    for (const change of [{ kind: "ci", ci: "failing" }, { kind: "pr_ready", on: false }, { kind: "close" }, { kind: "host_hold", on: true }, { kind: "growth", on: true }] as const) {
+      const sim = await simulation();
+      await sim.pass();
+      await sim.pass();
+      expect((await sim.readers())).toMatchObject({ held: false, card: { oneTap: true }, github: { conclusion: "success" } });
+      sim.faults.add("unread");
+      await sim.apply(change);
+      await sim.pass();
+      await sim.pass();
+      const after = await sim.readers();
+      expect(after.stored?.ready, change.kind).toBe(false);
+      expect(after.card?.oneTap === true, change.kind).toBe(false);
+      expect(after.github?.conclusion === "success", change.kind).toBe(false);
+    }
+    // Back to passing with the proof still unread: the stored standing stays withdrawn (only a proof that was read makes it Ready again).
+    const sim = await simulation();
+    await sim.pass();
+    sim.faults.add("unread");
+    await sim.apply({ kind: "ci", ci: "failing" });
+    await sim.pass();
+    await sim.apply({ kind: "ci", ci: "passing" });
+    await sim.pass();
+    expect((await sim.readers()).stored?.ready).toBe(false);
+    sim.faults.clear();
+    await sim.pass();
+    await sim.pass();
+    expect((await sim.readers()).stored?.ready).toBe(true);
+  });
+  it("review of #2237: a Check GitHub can never be confirmed to show holds the notice at most READY_NOTICE_CONFIRM_MAX_MS after the standing was stored", async () => {
+    const sim = await simulation();
+    sim.faults.add("github_refused");
+    await sim.pass();
+    const stored = (await sim.readers()).stored!;
+    expect(stored.ready).toBe(true);
+    expect(await mergeNoticeHeld(sim.store, ORG, TASK_ID, READY_VIEW, { nowMs: stored.at + READY_NOTICE_CONFIRM_MAX_MS - 1 })).toBe(true);
+    const lines: string[] = [];
+    expect(await mergeNoticeHeld(sim.store, ORG, TASK_ID, READY_VIEW, { nowMs: stored.at + READY_NOTICE_CONFIRM_MAX_MS, log: (event) => { lines.push(event); } })).toBe(false);
+    expect(lines).toEqual(["merge_standing.notice_unconfirmed"]);
+  });
+  it("checks GitHub could not list are not known: never read as 'no Rovara Check on the head'", () => {
+    expect(observedOwnCheck({ checks: [], checksUnavailable: true }, FAKE_ROVARA_SOURCE)).toBeUndefined();
+    expect(observedOwnCheck({ checks: [] }, FAKE_ROVARA_SOURCE)).toBeNull();
   });
   it("a hand edit on GitHub is repaired by the next pass, from what GitHub showed, not from Rovara's own record", async () => {
     const sim = await simulation();

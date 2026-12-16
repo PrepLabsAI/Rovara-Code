@@ -15,7 +15,7 @@ import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
-import { TRACKING_SAFETY_NET_MS, forgetFeedbackCollections, forgetRateThrottle, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
+import { TRACKING_QUIET_MAX_MS, TRACKING_SAFETY_NET_MS, forgetFeedbackCollections, forgetRateThrottle, quietCapOf, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
 
 beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
 
@@ -48,7 +48,7 @@ async function world(tasks: number) {
   }
   for (const id of ids) await w.h.store.update({ key: taskKey(id), ops: [change.set("history", "h".repeat(BETA_RECORD_PAD))] });
   // The rows of an install whose webhooks reach Rovara (each has been woken once).
-  for (const id of ids) await w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("lastHintAt", 1)] });
+  for (const id of ids) await w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("lastHintAt", 1), change.set("lastHintKind", "pull_request")] });
   // Store operations take simulated time from here on.
   for (const method of ["get", "getMany", "query", "put", "update", "delete", "transact"] as const) {
     const original = (w.h.store[method] as (...args: unknown[]) => Promise<unknown>).bind(w.h.store);
@@ -125,6 +125,22 @@ describe("the merge sweep under load", () => {
 // B4: GitHub's events drive the sweep; polling is the safety net. A webhook delivery wakes the row (`wakeMergeTracking`: the same monotonic update `hintTrackingRow` makes from a delivery, after the delivery id is
 // reserved so a redelivery is no second wake: `aws/github-core-webhooks.ts`).
 describe("event-driven sweep", () => {
+  it("only a row a webhook has woken gets the slower safety net: a person's press, a Merge or a tier run (no `lastHintKind`) keeps the five-minute poll", () => {
+    expect(quietCapOf({ hookWoken: true }, TRACKING_QUIET_MAX_MS)).toBe(TRACKING_SAFETY_NET_MS);
+    expect(quietCapOf({ hookWoken: false }, TRACKING_QUIET_MAX_MS)).toBe(TRACKING_QUIET_MAX_MS);
+    expect(TRACKING_SAFETY_NET_MS).toBeGreaterThan(TRACKING_QUIET_MAX_MS);
+  });
+  it("an install with no webhooks: a row woken only by in-process wakes is still polled every five minutes", async () => {
+    const w = await world(3);
+    const id = w.ids[1]!;
+    await w.h.store.update({ key: recoveryRowKey(id), ops: [change.remove("lastHintKind")] });
+    await wakeMergeTracking(w.h.store, id, w.clock.ms);
+    for (let n = 0; n < 12; n += 1) { w.clock.ms += MINUTE; await w.services["merge-tracking"].pass({ budgetMs: 20_000 }); }
+    const row = (await w.h.store.get(recoveryRowKey(id)))!;
+    expect(row["lastHintKind"]).toBeUndefined();
+    expect(Number(row["nextAttemptAt"]) - Number(row["lastAttemptAt"])).toBeLessThanOrEqual(TRACKING_QUIET_MAX_MS);
+  }, 300_000);
+
   const lastAttempt = async (w: Awaited<ReturnType<typeof world>>, id: string): Promise<number> => Number((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] ?? 0);
   /** Passes once a simulated minute until the rows are quiet (a row read three times with nothing new waits longer than a minute). */
   async function settle(w: Awaited<ReturnType<typeof world>>) {

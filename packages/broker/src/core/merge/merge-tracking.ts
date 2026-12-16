@@ -53,10 +53,10 @@ import { noteBranchHead } from "../branch-sync/branch-writers.js";
 import { branchSyncFacts } from "../branch-sync/sync-facts.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 import { PROOF_READ_MAX_MS, observedOwnCheck, ownCheckSourceOf, readVerdict, stopSummaryChecks, syncSummaryCheck, type SummaryCheckSource } from "./summary-check.js";
-import { computeMergeStanding, type MergeStanding, type MergeStandingFacts, type MergeStandingProof } from "./merge-standing.js";
+import { computeMergeStanding, demotedStanding, type MergeStanding, type MergeStandingFacts, type MergeStandingProof } from "./merge-standing.js";
 
 /** The task-wide facts of a merge standing (`MergeTrackingDependencies.standingFacts`). */
-export type StandingTaskFacts = Pick<MergeStandingFacts, "pullRequestsReady" | "growthOwed" | "noCi" | "hostHold"> & { proof: MergeStandingProof };
+export type StandingTaskFacts = Pick<MergeStandingFacts, "pullRequestsReady" | "growthOwed" | "noCi" | "hostHold"> & { proof: MergeStandingProof; /** None of them could be read (only the proof is `unread` otherwise). */ unreadAll?: true };
 import { ciFixComment, postCiFixComment } from "./pr-comments.js";
 import { SWEEP_INTERVAL_MS, type MergeReadBudget, type MergeRecoveryResult } from "./budget.js";
 import { approvalStandingOf, humanApprovalOf, latestReviewers, requesterHostIds, type RepositoryPermission } from "./approval.js";
@@ -743,7 +743,7 @@ async function stillWaitsFresh(deps: Pick<MergeTrackingDependencies, "loadTask" 
 
 /** The source of a host that stores the standing but writes no Check (the `summaryCheck` gate off). */
 const STANDING_ONLY: SummaryCheckSource = { enabled: () => false };
-const UNREAD_FACTS: StandingTaskFacts = { proof: { kind: "unread" }, pullRequestsReady: false, growthOwed: true, noCi: false };
+const UNREAD_FACTS: StandingTaskFacts = { proof: { kind: "unread" }, pullRequestsReady: false, growthOwed: true, noCi: false, unreadAll: true };
 
 /** A rerun of the builder's own tests for the candidate that did not all pass: the standing is never Ready. Nothing for a rerun that passed, none, or one for an earlier candidate. */
 export function agentRerunOf(workflow: WorkflowSnapshot): "failed" | "partly" | undefined {
@@ -769,19 +769,23 @@ async function withinProofTime<T>(read: () => Promise<T>, fallback: T): Promise<
 async function headStandingOf(
   deps: MergeTrackingDependencies,
   input: { task: TrackedTask & { workflow: WorkflowSnapshot; orgId: OrgId }; pullRequest: { repositoryId: string; number: number }; status: ChangeRequestStatus; ci: MergeTrackingItem["ci"]; ciMode: ProjectCiMode; judged: boolean; headByRovara: boolean },
-): Promise<MergeStanding | undefined> {
+): Promise<{ standing: MergeStanding | undefined; demote?: (prior: MergeStanding) => MergeStanding | undefined }> {
   const { task, pullRequest, status } = input;
-  if (deps.standingFacts === undefined) return undefined;
+  if (deps.standingFacts === undefined) return { standing: undefined };
   const taskFacts = await withinProofTime(() => deps.standingFacts!(task), UNREAD_FACTS);
   const asked = deps.summaryCheck?.facts === undefined ? undefined
     : await withinProofTime<{ read: Awaited<ReturnType<NonNullable<SummaryCheckSource["facts"]>>> } | "failed">(async () => ({ read: await deps.summaryCheck!.facts!({ task, repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: status.headRevision }) }), "failed");
   const extra = asked === undefined || asked === "failed" ? undefined : asked.read;
   const problem = asked === "failed" ? "rovara_problem" as const : extra?.problem ?? (input.headByRovara ? undefined : "not_run" as const);
   const taskWaits = task.closedAt === undefined && task.releasedAt === undefined && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
-  return computeMergeStanding({
-    ...taskFacts, taskWaits, judged: input.judged, ci: input.ci, ciMode: input.ciMode, fullSuite: extra?.fullSuite ?? "not_needed",
+  const { unreadAll, ...readFacts } = taskFacts;
+  const facts: MergeStandingFacts = {
+    ...readFacts, taskWaits, judged: input.judged, ci: input.ci, ciMode: input.ciMode, fullSuite: extra?.fullSuite ?? "not_needed",
     ...(problem === undefined ? {} : { problem }), ...(agentRerunOf(task.workflow) === undefined ? {} : { agentRerun: agentRerunOf(task.workflow) }),
-  });
+  };
+  const standing = computeMergeStanding(facts);
+  // The proof could not be read: a stored Ready of this head is still withdrawn by what was read (the task-wide facts only when they were read: `unreadAll`: a failed read of all of them).
+  return standing !== undefined ? { standing } : { standing, demote: (prior) => demotedStanding(prior, { ...facts, taskFactsRead: unreadAll !== true }) };
 }
 
 /**
@@ -1114,13 +1118,13 @@ async function trackOne(
     }
     // Batch A L1: the head's ONE merge standing, computed once from what this pass wrote, stored on the head's record, and the "Rovara" Check kept showing it (best effort: it never fails the pass).
     const judged = (readyToSay || fields.readyAt !== undefined) && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
-    const standing = await headStandingOf(deps, { task, pullRequest, status, ci: ci.ci, ciMode, judged, headByRovara: fields.headByRovara });
+    const { standing, demote } = await headStandingOf(deps, { task, pullRequest, status, ci: ci.ci, ciMode, judged, headByRovara: fields.headByRovara });
     await syncSummaryCheck({
       store: deps.bookStore ?? deps.store, now: deps.now, source: deps.summaryCheck ?? STANDING_ONLY,
       stillWaits: () => stillWaitsFresh(deps, task.taskId),
       ...(deps.log === undefined ? {} : { log: (event: string, logged: Record<string, unknown>) => deps.log?.(event, logged) }),
     }, {
-      task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state }, standing, observed: observedCheck,
+      task, pullRequest, codeHost, repositoryUrl: url, scope, budget, status: { headRevision: status.headRevision, draft: status.draft && !markedReady, state: status.state }, standing, ...(demote === undefined ? {} : { demote }), observed: observedCheck,
     });
   };
 

@@ -170,13 +170,18 @@ export interface SummaryCheckPass {
   status: Pick<ChangeRequestStatus, "headRevision" | "draft" | "state">;
   /** The head's merge standing as the pass computed it (`computeMergeStanding`); undefined when its facts could not be read (no answer: the stored standing and the Check stay as they were). */
   standing: MergeStanding | undefined;
+  /**
+   * Where `standing` is undefined (the proof could not be read): the stored READY standing of this head withdrawn by what the pass did read (`demotedStanding`), or undefined when it can still be Ready. Never makes one Ready.
+   */
+  demote?: ((prior: MergeStanding) => MergeStanding | undefined) | undefined;
   /** Rovara's own Check on this head as GitHub showed it at the start of the pass: what the stored intent is compared with, so a Check that drifted (a write that did not land, a hand edit) is repaired. */
   observed?: ObservedCheck;
 }
 
 /** The own Check of Rovara on a status's head, as GitHub shows it (`null`: none; `undefined`: its source is not known). */
-export function observedOwnCheck(status: Pick<ChangeRequestStatus, "checks">, ownSource: string | undefined): ObservedCheck {
-  if (ownSource === undefined) return undefined;
+export function observedOwnCheck(status: Pick<ChangeRequestStatus, "checks" | "checksUnavailable">, ownSource: string | undefined): ObservedCheck {
+  // Checks that could not be read are not known: never "no Check of Rovara's on the head" (that would rewrite the Check every pass and never confirm it).
+  if (ownSource === undefined || status.checksUnavailable === true) return undefined;
   const ours = status.checks.find((check) => check.name === ROVARA_CHECK_NAME && check.source === ownSource);
   if (ours === undefined) return null;
   return ours.state === "completed" ? { status: "completed", ...(ours.conclusion === "success" || ours.conclusion === "failure" || ours.conclusion === "neutral" ? { conclusion: ours.conclusion } : {}) } : { status: "in_progress" };
@@ -202,17 +207,27 @@ async function putRecord(deps: SummaryCheckDependencies, key: { pk: string; sk: 
 }
 
 /**
+ * The standing this pass answers: the computed one, or, where the proof could not be read, the stored Ready of this head withdrawn by what the pass did read (review of #2237: a Ready outlived a failing CI while the
+ * proof stayed unread). Undefined: no answer, the stored standing stays.
+ */
+function answeredStanding(deps: SummaryCheckDependencies, pass: SummaryCheckPass, prior: StoredMergeStanding | undefined, head: string): MergeStanding | undefined {
+  if (pass.standing !== undefined) return pass.standing;
+  deps.log?.("merge_standing.unread", fieldsOf(pass, head));
+  const demoted = prior === undefined ? undefined : pass.demote?.(prior);
+  if (demoted !== undefined) deps.log?.("merge_standing.demoted", fieldsOf(pass, head));
+  return demoted;
+}
+
+/**
  * The head's standing stored on its record, when it changed. A READY standing is stored only after a fresh read says the task still waits (a task closed seconds ago is never stored ready). Returns the standing as stored
  * (the prior one when this pass computed none, or the write did not apply).
  */
 async function storeStanding(deps: SummaryCheckDependencies, pass: SummaryCheckPass, record: { key: { pk: string; sk: string }; stored: SummaryCheckRecord | undefined; head: string; now: number; checkOff: boolean }): Promise<{ standing: StoredMergeStanding | undefined; record: SummaryCheckRecord | undefined }> {
   const { key, stored, head, now, checkOff } = record;
   const same = stored?.headSha === head ? stored : undefined;
-  if (pass.standing === undefined) {
-    deps.log?.("merge_standing.unread", fieldsOf(pass, head));
-    return { standing: same?.standing, record: stored };
-  }
-  let computed = pass.standing;
+  const answered = answeredStanding(deps, pass, same?.standing, head);
+  if (answered === undefined) return { standing: same?.standing, record: stored };
+  let computed = answered;
   if (computed.ready && deps.stillWaits !== undefined && !(await deps.stillWaits().catch(() => false))) {
     // The task moved on (closed, stopped, a new round) between the pass's read and now: nothing ready is stored from the old read.
     deps.log?.("merge_standing.moved_on", fieldsOf(pass, head));

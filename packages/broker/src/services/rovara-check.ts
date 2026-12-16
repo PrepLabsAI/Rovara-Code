@@ -29,7 +29,7 @@ export function rovaraCheckSource(options: RovaraCheckSourceOptions = {}): Summa
  * (`mergeHostHoldOf`), over ONE read of the tracking items. The task record is the row's (`readTask`: the sweep's one read of it). Another company's task, and any read that fails, are `unread`: no answer, never a guess.
  */
 export function createStandingFactsSource(flow: TaskFlowDeps): (task: MergeTask) => Promise<StandingTaskFacts> {
-  const unread: StandingTaskFacts = { proof: { kind: "unread" }, pullRequestsReady: false, growthOwed: true, noCi: false };
+  const unread: StandingTaskFacts = { proof: { kind: "unread" }, pullRequestsReady: false, growthOwed: true, noCi: false, unreadAll: true };
   return async (input) => {
     if (input.orgId !== flow.companyId) return unread;
     const task = await readTask(flow, input.taskId);
@@ -39,9 +39,14 @@ export function createStandingFactsSource(flow: TaskFlowDeps): (task: MergeTask)
     const [pullRequestsReady, growthOwed, noCi, hostHold] = await Promise.all([pullRequestReadyOf(flow.store, flow.companyId, task, tracked), growthOwedFor(flow.store, flow.companyId, task, tracked), mergeNoCiOf(flow.store, flow.companyId, task, tracked), mergeHostHoldOf(flow.store, flow.companyId, task, tracked)]);
     const facts = { pullRequestsReady: pullRequestsReady === true, growthOwed: growthOwed !== undefined, noCi: noCi.noCi === true, ...(hostHold === undefined ? {} : { hostHold: hostHold.hostHold }) };
     if (!taskHasProofRecord(workflow)) return { ...facts, proof: { kind: "no_record" } };
-    if (await proofCountAwaitsFileList(flow, task, workflow)) return { ...facts, proof: { kind: "count_held" } };
-    const summary = await proofSummaryOfTask(flow, task, workflow);
-    return { ...facts, proof: summary === undefined ? { kind: "unread" } : { kind: "summary", summary } };
+    // A proof read that fails is the proof unread, not every fact: what was read still withdraws a stored Ready (`demotedStanding`).
+    try {
+      if (await proofCountAwaitsFileList(flow, task, workflow)) return { ...facts, proof: { kind: "count_held" } };
+      const summary = await proofSummaryOfTask(flow, task, workflow);
+      return { ...facts, proof: summary === undefined ? { kind: "unread" } : { kind: "summary", summary } };
+    } catch {
+      return { ...facts, proof: { kind: "unread" } };
+    }
   };
 }
 

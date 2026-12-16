@@ -106,7 +106,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
     },
     // Batch A L1: a notice about a pull request that waits to be merged is said from the stored merge standing only once GitHub was confirmed to show it (no timer: beta 2026-12-15 Slack said "Ready" before the Check, and a
     // 10-minute hold let a neutral Check written after readiness through). Owed until then; the sweep tells the notifier when the standing or its Check changes.
-    holdReady: (taskId, view) => mergeNoticeHeld(store, companyId, taskId, view),
+    holdReady: (taskId, view) => mergeNoticeHeld(store, companyId, taskId, view, { nowMs: inputs.now(), log: inputs.log }),
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {
       const record = await readTask(flow, taskId);

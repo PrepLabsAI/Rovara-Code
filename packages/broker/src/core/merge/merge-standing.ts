@@ -73,12 +73,35 @@ export function computeMergeStanding(facts: MergeStandingFacts): MergeStanding |
   if (facts.proof.kind === "unread" || facts.proof.kind === "count_held") return undefined;
   const notReady = !facts.taskWaits || !facts.pullRequestsReady || facts.growthOwed;
   const proof = rovaraProofOf(facts.proof.kind === "summary" ? facts.proof.summary : undefined, { noCi: facts.noCi, noRecord: facts.proof.kind === "no_record", hostHold: facts.hostHold !== undefined, notReady });
+  return standingOf(proof, facts.hostHold, facts);
+}
+
+/** The standing of a proof standing with the rest of the facts: `ready` read off the Check's own table. */
+function standingOf(proof: RovaraCheckProofStanding, hostHold: MergeHostHold | undefined, facts: Pick<MergeStandingFacts, "taskWaits" | "judged" | "ci" | "ciMode" | "fullSuite" | "problem" | "agentRerun">): MergeStanding {
   const check = { ci: facts.ci, ciMode: facts.ciMode, fullSuite: facts.fullSuite, ...(facts.problem === undefined ? {} : { problem: facts.problem }), ...(facts.agentRerun === undefined ? {} : { agentRerun: facts.agentRerun }) };
   const judged = facts.judged && facts.taskWaits;
-  const draft = { proof, judged, ready: false, ...(facts.hostHold === undefined ? {} : { hostHold: facts.hostHold }), check };
+  const draft = { proof, judged, ready: false, ...(hostHold === undefined ? {} : { hostHold }), check };
   const ready = judged && rovaraCheckOf(checkInputOf({ ...draft, digest: "" }, { firstSeenAtMs: 0, nowMs: 0 })).conclusion === "success";
   const standing = { ...draft, ready };
   return { ...standing, digest: digestOfStanding(standing) };
+}
+
+/** The facts of a pass whose proof could not be read: everything else it read. `taskFactsRead` false: the task-wide facts (the pull requests ready, a grown change, no CI, the host's hold) could not be read either. */
+export type UnreadProofFacts = Omit<MergeStandingFacts, "proof" | "noCi"> & { taskFactsRead: boolean };
+
+/**
+ * Review of #2237: a proof that cannot be read is no answer about the PROOF, but the pass read everything else. A stored READY standing of the same head is withdrawn when what this pass did read says it can no longer
+ * be Ready (the task stopped waiting, CI no longer passing, a Rovara problem, a full suite, a failed rerun, the pull requests no longer ready, a grown change owing reviews, the code host's hold): the last proof read is kept,
+ * the rest is this pass's. Without it a Ready (and a green Check) outlived a failing CI for as long as the proof could not be read. It never makes a standing Ready: undefined when nothing changes.
+ */
+export function demotedStanding(prior: MergeStanding, facts: UnreadProofFacts): MergeStanding | undefined {
+  if (!prior.ready) return undefined;
+  const notReady = !facts.taskWaits || (facts.taskFactsRead && (!facts.pullRequestsReady || facts.growthOwed));
+  const hostHold = facts.taskFactsRead ? facts.hostHold : prior.hostHold;
+  const held = hostHold !== undefined && prior.proof.state !== "checking" && prior.proof.state !== "failed";
+  const proof: RovaraCheckProofStanding = { ...prior.proof, ...(held ? { state: "host_blocked" as const } : {}), ...(notReady ? { notReady: true as const } : {}) };
+  const standing = standingOf(proof, hostHold, facts);
+  return standing.ready ? undefined : standing;
 }
 
 /** The same standing for a task that no longer waits (closed, stopped, moved on): not judged, never ready. */
@@ -200,13 +223,25 @@ export const CHECKING_HEADLINE = "Checking: Rovara is confirming the result on G
  * request has no stored standing for its current head, or its Check is not confirmed yet. The notice is owed and said on a later pass (the sweep tells the notifier when the standing or its Check changes). A read that fails holds
  * (a notice is never said from nothing): the notifier comes back for it.
  */
-export async function mergeNoticeHeld(store: Pick<DocumentStore, "query">, orgId: OrgId, taskId: string, view: Pick<TaskView, "wait">): Promise<boolean> {
+export async function mergeNoticeHeld(store: Pick<DocumentStore, "query">, orgId: OrgId, taskId: string, view: Pick<TaskView, "wait">, clock?: { nowMs: number; log?(event: string, fields: Record<string, unknown>): void }): Promise<boolean> {
   if (view.wait?.code !== "READY_TO_MERGE") return false;
   try {
     const read = await readTaskStandings(store, orgId, taskId);
     if (read.open === 0) return false;
-    return !read.complete || read.standings.some((entry) => !entry.checkConfirmed);
+    if (!read.complete) return true;
+    const unconfirmed = read.standings.filter((entry) => !entry.checkConfirmed);
+    if (unconfirmed.length === 0) return false;
+    // Review of #2237: a Check GitHub can never be confirmed to show (writes failing for good, a read that never sees it) must not silence the notice for good. The notice says the STORED standing (the card's), so past
+    // `READY_NOTICE_CONFIRM_MAX_MS` after the newest unconfirmed standing was stored it is said, and logged.
+    if (clock !== undefined && unconfirmed.every((entry) => clock.nowMs - entry.standing.at >= READY_NOTICE_CONFIRM_MAX_MS)) {
+      clock.log?.("merge_standing.notice_unconfirmed", { taskId, unconfirmed: unconfirmed.length });
+      return false;
+    }
+    return true;
   } catch {
     return true;
   }
 }
+
+/** The longest a notice waits for GitHub to be confirmed showing a stored standing (the standing is stored: the card already says it). */
+export const READY_NOTICE_CONFIRM_MAX_MS = 15 * 60_000;
