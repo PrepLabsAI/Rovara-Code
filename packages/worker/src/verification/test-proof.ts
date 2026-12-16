@@ -35,7 +35,7 @@ import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type Origin
 import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
 import { exceptionFromChangedCode } from "./changed-code-exception.js";
 import { controlCommandOf, controlRunOf } from "./old-code-control.js";
-import { controlBuiltNothingMatched, decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
+import { controlBuiltNothingMatched, decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, needsHeadControl, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
 export const TEST_PROOF_CAP_MS = 10 * 60_000;
@@ -289,8 +289,9 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const everyCheck = controlForEveryCheck(options, views);
   const controls = await addControl(pending, onOriginal, { signal: options.signal, runnerOf, controlOf: (index, runner) => controlCommandOf(commands[index]!, runner, addedFromFolder(perRepository, options.rootPath, commands[index]!.cwd)), passedOf: (index, report) => trustedTestsOf(views, index, report, (status) => status === "passed"), reportsTrusted, everyCheck });
   await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor, changedSources });
+  const sameOnHead = await addHeadControl(pending, controls, { options, commands, reports, deadline, now, views, reportsTrusted });
   const readOnHeadBuild = await replaceWithHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor, changedSources });
-  const controlRuns = await controlRunsOf(pending, controls, { views, perRepository, testFilesOnlyAdded, reportsTrusted });
+  const controlRuns = await controlRunsOf(pending, controls, { views, perRepository, testFilesOnlyAdded, reportsTrusted, sameOnHead });
   const { perCheck, perTest } = readingsOf(runIndexes, pending, settledItems, options.signal.aborted);
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
   const weakening: Weakened = { compared: [], notCompared: [] };
@@ -452,7 +453,9 @@ function noTestRanOf(context: ViewContext, index: number, side: CommandRunReport
 function baseSideOf(views: ViewContext, index: number, entry: CheckEntry, text: SideRun["text"], view: TestsView | undefined, report: CommandRunReport | undefined): SideRun {
   const noTestRan = noTestRanOf(views, index, report);
   const failedTests = trustedTestsOf(views, index, report, (status) => status === "failed" || status === "error");
-  return { after: entry.after, exitCode: entry.exitCode, text, tests: view?.tests ?? NO_TESTS, ...(noTestRan ? { noTestRan } : {}), ...(failedTests === undefined ? {} : { failedTests: [...failedTests] }) };
+  // D5: the failures that were assertions (status `failed`), not errors, from the same trusted report.
+  const assertionFailures = failedTests === undefined ? undefined : trustedTestsOf(views, index, report, (status) => status === "failed");
+  return { after: entry.after, exitCode: entry.exitCode, text, tests: view?.tests ?? NO_TESTS, ...(noTestRan ? { noTestRan } : {}), ...(failedTests === undefined ? {} : { failedTests: [...failedTests] }), ...(assertionFailures === undefined ? {} : { assertionFailures: [...assertionFailures] }) };
 }
 
 /** B1: the facts read from the reports' test ids: whether the change only added test files, and the tests head passed. */
@@ -576,7 +579,7 @@ interface ControlContext {
 }
 
 /** One check's C run as it was made: its entry, its own report, and whether its command was planned (B1). */
-interface ControlRun { entry: CheckEntry; report: CommandRunReport | undefined; planned: boolean }
+interface ControlRun { entry: CheckEntry; report: CommandRunReport | undefined; planned: boolean; command: ProjectCommand | undefined }
 
 /**
  * Runs C and returns each run by plan index. Batch P, P1: with `everyCheck` it runs for every compared check, but a check whose B answer did not need C never READS it (its facts get no control): the extra run feeds only the
@@ -593,7 +596,7 @@ async function addControl(pending: readonly PendingCheck[], onOriginal: OnOrigin
   for (const [position, one] of wanted.entries()) {
     const entry = run.entries[position];
     if (entry === undefined) continue;
-    runs.set(one.index, { entry, report: run.structured.get(one.index), planned: planned.has(one.index) });
+    runs.set(one.index, { entry, report: run.structured.get(one.index), planned: planned.has(one.index), command: planned.get(one.index) });
     if (!needed.has(one.index)) continue;
     const control = await controlFactOf(one, entry, run.structured.get(one.index), planned.has(one.index), { runnerOf, passedOf, reportsTrusted });
     if (control !== undefined) one.facts.control = control;
@@ -707,8 +710,41 @@ async function replaceWithHeadBuild(pending: readonly PendingCheck[], onOriginal
   return replaced;
 }
 
+/** The code as it is (the candidate): H' runs C's command on head with nothing swapped. */
+const CANDIDATE_AS_IS: OriginalCode = { run: (work) => work() };
+
+/** A trusted report's failing tests by id and status, and every test it lists; undefined when it is not one that lists every failing test (cut, or head's very bytes, or not read). */
+function failuresOf(views: ViewContext, index: number, report: CommandRunReport | undefined): { failed: Map<string, TestResultStatus>; ids: Set<string> } | undefined {
+  const failedIds = trustedTestsOf(views, index, report, (status) => status === "failed" || status === "error");
+  if (failedIds === undefined || report?.state !== "read" || report.truncated) return undefined;
+  return { failed: new Map(report.tests.filter((test) => failedIds.has(test.id)).map((test) => [test.id, test.status])), ids: new Set(report.tests.map((test) => test.id)) };
+}
+
+/**
+ * D5 (owner 2026-12-16): for each check whose C failed by the old suite's own tests while B's failure is one D5 can read (`needsHeadControl`), C's PLANNED command (the old suite, without the change's added test files) runs once more on
+ * head (H'), so the old failures can be compared with the new code's: the same ones on both sides are the environment's. Only with the clean round's trusted reports; a check whose C ran its own command has H already (it passed,
+ * so nothing failed there: never the same failures). A run that could not be made leaves the old refusal. Returns the checks whose failures were the same.
+ */
+async function addHeadControl(pending: readonly PendingCheck[], controls: ReadonlyMap<number, ControlRun>, context: { options: RunTestProofOptions; commands: readonly ProjectCommand[]; reports: ReadonlyMap<number, ReportFile>; deadline: number; now: () => number; views: ViewContext; reportsTrusted: boolean }): Promise<Set<string>> {
+  const same = new Set<string>();
+  const wanted = pending.filter((one) => context.reportsTrusted && controls.get(one.index)?.command !== undefined && needsHeadControl(one.facts));
+  if (wanted.length === 0 || context.options.signal.aborted) return same;
+  const shown = context.commands.map((command, index) => controls.get(index)?.command ?? command);
+  const run = await runOnOriginal({ options: context.options, commands: shown, reports: context.reports, indexes: wanted.map((one) => one.index), originalCode: CANDIDATE_AS_IS, budgetMs: Math.max(0, context.deadline - context.now()) }).catch(unlessUnsafe);
+  if (run === undefined) return same;
+  for (const [position, one] of wanted.entries()) {
+    const entry = run.entries[position];
+    const control = failuresOf(context.views, one.index, controls.get(one.index)?.report);
+    const head = entry === undefined || entry.after !== "failed" ? undefined : failuresOf(context.views, one.index, run.structured.get(one.index));
+    if (control === undefined || head === undefined) continue;
+    one.facts.oldSuite = { controlFailed: control.failed, headFailed: head.failed, controlIds: control.ids };
+    if (control.failed.size > 0 && control.failed.size === head.failed.size && [...control.failed].every(([id, status]) => head.failed.get(id) === status)) same.add(one.base.checkId);
+  }
+  return same;
+}
+
 /** Batch P, P1: each C run read per test beside head's report (`old-code-control.ts` `controlRunOf`). */
-async function controlRunsOf(pending: readonly PendingCheck[], controls: ReadonlyMap<number, ControlRun>, context: { views: ViewContext; perRepository: ReadonlyArray<{ repository: TestProofRepository; changed: ChangedTests }>; testFilesOnlyAdded: boolean; reportsTrusted: boolean }): Promise<TestProofControlRun[]> {
+async function controlRunsOf(pending: readonly PendingCheck[], controls: ReadonlyMap<number, ControlRun>, context: { views: ViewContext; perRepository: ReadonlyArray<{ repository: TestProofRepository; changed: ChangedTests }>; testFilesOnlyAdded: boolean; reportsTrusted: boolean; sameOnHead: ReadonlySet<string> }): Promise<TestProofControlRun[]> {
   if (controls.size === 0) return [];
   const touchedTests = context.perRepository.flatMap(({ repository, changed }) => changed.paths.map((path) => workspacePath(context.views.options.rootPath, repository.directory, path)));
   const headTestFiles = context.testFilesOnlyAdded ? [] : await headTestFilesOf(context.views.options.rootPath, context.perRepository.map(({ repository }) => repository));
@@ -716,11 +752,12 @@ async function controlRunsOf(pending: readonly PendingCheck[], controls: Readonl
     const run = controls.get(one.index);
     if (run === undefined) return [];
     const report = run.report;
-    return [controlRunOf({
+    const read = controlRunOf({
       checkId: one.base.checkId, planned: run.planned, after: run.entry.after, exitCode: run.entry.exitCode, trusted: context.reportsTrusted,
       control: report === undefined ? undefined : report.state === "read" ? report : "none", head: context.views.headReports.get(one.base.checkId),
       touchedTests, testFilesOnlyAdded: context.testFilesOnlyAdded, headTestFiles, idOut: (id) => (isValidTestId(id) ? redactedTestId(id) : undefined),
-    })];
+    });
+    return [context.sameOnHead.has(one.base.checkId) ? { ...read, unrelatedFailuresSameOnHead: true as const } : read];
   });
 }
 
