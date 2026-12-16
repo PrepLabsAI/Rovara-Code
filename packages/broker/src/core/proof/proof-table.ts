@@ -700,10 +700,16 @@ const suiteSkips = (claim: PlanClaim): boolean => wordTextFilesOf(claim) !== und
  * An implementation-detail requirement (owner 2026-12-14): a leaf that says how the code is written, not what it does, by the SAME classifier as the plan check's `implementation-claim-test-linked` (`namesCodeStructure`). Never one
  * about the text of a file (a comment, a docstring, a documentation line: reading the file is its proof), one that asks for a process, or any in a change with no runtime behaviour (there every requirement names a file).
  */
+/**
+ * The guards no detail reading may pass, whoever reads the row as a detail (the words, or a planner's `detail` tag the reviewer confirmed, P3): a requirement about access or safety (`ACCESS_OR_SAFETY`), permissions, or a refusal is
+ * behaviour and always decides its parent. Combine review (controller decision): a confirmed tag can never take such a row out of its parent's decision; this only ever tightens.
+ */
+export const detailSafetyFloor = (claim: PlanClaim): boolean => !ACCESS_OR_SAFETY.test(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text);
+
 export function isImplementationDetail(claim: PlanClaim, contentOnly: boolean): boolean {
   return !contentOnly && (claim.children ?? []).length === 0 && wordTextFilesOf(claim) === undefined && !isRunRecordRequirement(claim.text)
     && (namesCodeStructure(claim.text) || describesPlacementOrStyle(claim.text)) && !OBSERVABLE_BEHAVIOUR.test(claim.text)
-    && !ACCESS_OR_SAFETY.test(claim.text) && !statesValue(claim.text) && !isPermissionWords(claim) && !isServerRefusalClaim(claim) && !isRefusalRequirement(claim.text)
+    && detailSafetyFloor(claim) && !statesValue(claim.text)
     // Integration review 1214c: a requirement to KEEP behaviour ("src/app.js behaves as before", "The parseDuration function in src/duration.ts keeps working as before") is behaviour, whatever file or code name it carries. With
     // N4 its test failing on the unchanged code reads "not shown unchanged" (the behaviour changed): never left out of its parent's decision.
     && !isKeepBehaviourRequirement(claim.text);
@@ -1487,9 +1493,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const notTested: NotTestedItem[] = [];
   // P3 (owner D3): a detail the reviewer confirmed (tag detail, reviewer detail) is one whatever its words; a disputed one never; an unconfirmed tagged row by its tag AND its words (Batch B2), an untagged row by its words alone.
   // A confirmed detail counts as a detail in the words' reading too, so `decidingByKind` (left out only when both readings leave it out) leaves it out.
-  const confirmedDetail = (claim: PlanClaim): boolean => confirmedKindOf(claim, reviewed) === "detail";
+  // Combine review: the safety floor (`detailSafetyFloor`) holds for a confirmed detail too, so an access, safety, permission or refusal row always decides.
+  const confirmedDetail = (claim: PlanClaim): boolean => confirmedKindOf(claim, reviewed) === "detail" && detailSafetyFloor(claim);
   const wordsDetail = (claim: PlanClaim): boolean => confirmedDetail(claim) || isImplementationDetail(claim, contentOnly);
-  const isDetail = (claim: PlanClaim): boolean => looserRuleWithReview(claim, "detail", isImplementationDetail(claim, contentOnly), reviewed);
+  const isDetail = (claim: PlanClaim): boolean => looserRuleWithReview(claim, "detail", isImplementationDetail(claim, contentOnly), reviewed) && detailSafetyFloor(claim);
   // A part is left out of its parent's decision only when the tags AND the words both leave it out: a part tagged behaviour beside word details never turns the words' "every part decides" (all parts details) into leaving the others out.
   const decidingOf = <T extends { child: PlanClaim }>(parts: readonly T[], ownProof: boolean): readonly T[] => decidingByKind(parts, isDetail, wordsDetail, ownProof);
   // The rule proved the requirement itself (not from its parts).

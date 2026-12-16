@@ -155,6 +155,31 @@ describe("detail rows (C2, D2): a confirmed detail leaves its parent's decision 
   });
 });
 
+// Combine review (controller decision, tighten-only): a confirmed detail still passes `isImplementationDetail`'s safety floor (`detailSafetyFloor`): a part about access or safety, permissions or a refusal always decides its parent,
+// whatever the planner tagged and the reviewer confirmed.
+describe("detail safety floor: a confirmed detail never takes an access, safety, permission or refusal part out of its parent's decision", () => {
+  const SAFETY_PARTS = [
+    "In src/app.js, wire the admin route through requireRole so other members are denied.",
+    "In src/auth.js, compare password hashes with timingSafeEqual.",
+    "In src/upload.js, call sanitizeName before the file is written.",
+    "In src/app.js, return 403 when the caller lacks permission.",
+    "In src/api.js, never log the session token.",
+  ];
+  it("for every safety part, confirmed as a detail by the kind review, the part keeps deciding and is never flagged", () => {
+    for (const text of SAFETY_PARTS) {
+      const claims: PlanClaim[] = [{ ...W4[0]!, children: [W4[0]!.children![0]!, W4[0]!.children![1]!, { id: "1.3", text, kind: "detail" }] }];
+      const built = rows({ claims, failed: ["1.3"], kindReviews: { "1.3": kindReview("detail") } });
+      expect(resultOf(built, "1"), text).not.toBe("proven");
+      expect(rowOf(built, "1.3").implementationDetail, text).toBeUndefined();
+    }
+  });
+  it("the floor only tightens: a confirmed detail with no safety words is still left out (W4 1.3)", () => {
+    const built = rows({ claims: W4, failed: ["1.3"], kindReviews: { "1.3": kindReview("detail") } });
+    expect(resultOf(built, "1")).toBe("proven");
+    expect(rowOf(built, "1.3").implementationDetail).toBe(true);
+  });
+});
+
 describe("keep rows (C3d): the planner's keep tag, confirmed by the reviewer, needs no word list", () => {
   const W4_KEEP: PlanClaim[] = [{ id: "4", text: "Existing order endpoints keep working as they do now.", kind: "keep" }];
   it("the word 'now' no longer vetoes the reading the reviewer is told", () => {
