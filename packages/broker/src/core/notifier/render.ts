@@ -10,7 +10,7 @@ import { inertTicketLine } from "../ticket-updates/text.js";
 import { approveOnPageWords } from "./plan-note-words.js";
 import type { TicketFacts } from "./ticket-facts.js";
 import type { WebNote } from "./web-people.js";
-import { STAGE_LABEL, STAGE_ORDER, actionWords, stageActionOf, statusWordOf, stopRefWords } from "./words.js";
+import { STAGE_LABEL, STAGE_ORDER, actionWords, saidHeadlineOf, stageActionOf, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -103,7 +103,7 @@ const prLine = (view: Pick<TaskView, "prs">): string | undefined => {
  * stopped view is "Stopped." and the cause, clipped to its own length, so "<status>: <headline>" said "Stopped: Stopped. A call on …" and the detail line then said the whole cause again (beta 2026-12-16). The status word is the view's own, once.
  */
 function leadOf(view: TaskView, status: string, counter: Counter): string {
-  return `${status}: ${fit(view.status === "stopped" && view.stop !== undefined ? view.stop.cause : view.headline, counter)}`;
+  return `${status}: ${fit(saidHeadlineOf(view), counter)}`;
 }
 
 /** The sentence under the lead of a stopped task: the tries and the incident ref support looks up. The cause itself is the lead's, never repeated here. */
@@ -328,5 +328,5 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
 /** The line the web notice and the list show: the same word, headline and action id. */
 export function renderWebLine(view: TaskView): { status: string; headline: string; actionId: string | undefined; actionLabel: string | undefined } {
   // A stopped task's line says its typed cause, not the view's "Stopped." headline: the status word is its own field, so it is said once (the same cause every chat says).
-  return { status: statusWordOf(view), headline: view.status === "stopped" && view.stop !== undefined ? view.stop.cause : view.headline, actionId: view.action?.id, actionLabel: view.action?.label };
+  return { status: statusWordOf(view), headline: saidHeadlineOf(view), actionId: view.action?.id, actionLabel: view.action?.label };
 }

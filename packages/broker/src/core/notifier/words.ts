@@ -3,7 +3,7 @@
 //
 // There is ONE stop table, the contracts' (`STOP_TABLE`): it has a row for every code of the closed list (`STOP_CODES`), so a typed stop always has a cause and an action even when no task view exists yet (a stop raised
 // before the task started: the ack path). This file only reads it.
-import { OUTCOME_LABEL, STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, STATUS_LABEL, stageActionOf, statusWordOf, stopOf, type StopCode, type StopFixer, type StopParams, type TaskViewAction, type TypedStop } from "@agentx/contracts";
+import { OUTCOME_LABEL, STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, STATUS_LABEL, stageActionOf, statusWordOf, stopOf, type StopCode, type StopFixer, type StopParams, type TaskView, type TaskViewAction, type TypedStop } from "@agentx/contracts";
 
 // JOURNEY-CODE (J14): the status words, the outcome words and the step names are the contracts' ONE tables (`task-words.ts`); they are re-exported here so Slack, Linear and the web notice keep their imports.
 export { OUTCOME_LABEL, STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, STATUS_LABEL, stageActionOf, statusWordOf };
@@ -35,6 +35,12 @@ export function actionWords(action: Pick<TaskViewAction, "id" | "label" | "allow
   if (url === undefined) return `To ${action.label.toLowerCase()}, open the task in Rovara.`;
   return options.format === "slack" ? `<${url}|${action.label}>` : `${action.label}: ${url}`;
 }
+
+/**
+ * The words that follow a task's status word in the first line of any message about it. A stopped view's own headline is "Stopped." and its cause CLIPPED to the headline's length, so a line that says the status word and then the
+ * headline says both twice; a stopped task is worded from its typed stop (the cause, whole), once. Every other view says its headline.
+ */
+export const saidHeadlineOf = (view: Pick<TaskView, "status" | "stop" | "headline">): string => (view.status === "stopped" && view.stop !== undefined ? view.stop.cause : view.headline);
 
 /** The incident reference of a stop as its own words, or nothing when the cause already names it (the last-resort stop's cause says "(ref INC-...)", so the reference is not printed a second time). */
 export function stopRefWords(stop: Pick<TypedStop, "cause" | "incidentRef">): string | undefined {

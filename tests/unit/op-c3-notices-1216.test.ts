@@ -10,7 +10,7 @@ import {
   type ModelRefusal, type TaskView, type TypedStop,
 } from "@agentx/contracts";
 import {
-  createNotifier, decideNotices, documentSeenStore, renderLinearActivity, renderMessage, renderWebLine, seenOf, typedStopFor,
+  createNotifier, decideNotices, documentSeenStore, renderAck, renderLinearActivity, renderMessage, renderWebLine, seenOf, typedStopFor,
   type Binding, type Notice, type Sink,
 } from "../../packages/broker/src/core/notifier/index.js";
 import { mergeAskKindOf } from "../../packages/broker/src/core/notifier/decide.js";
@@ -92,6 +92,22 @@ describe("Ready to merge is its own kind of notice, and each kind is said once",
     expect(loudOf(notices)).toEqual([]);
   });
 
+  it("a place told before the kind was kept learns it on its first quiet pass, so the first Ready after a deploy is still said once (and the pass itself says nothing)", async () => {
+    const sent: Array<{ why: string; key: string }> = [];
+    const sink: Sink = { async send(_b, notice) { await Promise.resolve(); if (notice.target === "slack") sent.push({ why: notice.why, key: notice.key }); } };
+    const binding: Binding = { kind: "slack", ref: "T1/C1/1.1", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" }, ctx: slackCtx };
+    const seen = documentSeenStore(new MemoryDocumentStore(), () => 1_000);
+    const told = seenOf(mergeView(2, "review"), 1, { overrides: "-" });
+    delete (told as { ask?: unknown }).ask;
+    await seen.write(TASK, binding, told);
+    const timeline = [mergeView(2, "review"), mergeView(3, "ready")];
+    let step = 0;
+    const notifier = createNotifier({ viewOf: async () => timeline[step], bindings: async () => [binding], seen, sinks: { slack: sink }, now: () => 1_000, log: () => undefined });
+    for (step = 0; step < timeline.length; step += 1) await notifier.notify(TASK);
+    expect((await seen.read(TASK, binding))?.ask).toBe("ready");
+    expect(sent.filter((entry) => entry.why === "loud").map((entry) => entry.key)).toEqual([`reply:${TASK}:needs_you:READY_TO_MERGE/ready:3`]);
+  });
+
   it("another gate's notices are unchanged by the kind (a plan waiting, a stop, done)", () => {
     const plan = at({ version: 2, status: "needs_you", stage: "plan", wait: { code: "PLAN_APPROVAL" } as never, headline: "The plan is ready for your approval." });
     const noticed = decideNotices({ prev: seenOf(base, 1), next: plan, target: "slack", ctx: slackCtx, now: 2 });
@@ -146,6 +162,12 @@ describe("a stopped task says the status word once and its typed cause once, on 
     // The same in the parts a chat draws: no section repeats another.
     const sections = message.parts.flatMap((part) => (part.type === "section" ? [part.text] : []));
     expect(new Set(sections).size).toBe(sections.length);
+  });
+
+  it.each(allStops)("%s: the ack of a task first seen already stopped says it once too (its status line is the typed cause, not the clipped headline)", (_name, stop) => {
+    const ack = renderAck(stoppedView(stop), { taskUrl: PAGE });
+    const status = ack.parts.flatMap((part) => (part.type === "context" ? [part.text] : []));
+    expect(status).toEqual([`Stopped: ${stop.cause}`]);
   });
 
   it.each(allStops)("%s: Linear and the web say it once too", (_name, stop) => {

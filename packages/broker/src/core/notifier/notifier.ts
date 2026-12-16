@@ -9,7 +9,7 @@
 //   - One place failing does not stop the others: a Linear outage never holds back the Slack thread.
 import { channelEventId, type ChannelAdapter, type ConversationRef, type OrgId, type TaskView, type Tracker } from "@agentx/contracts";
 import { createHash } from "node:crypto";
-import { decideNotices, overrideIdsOf, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
+import { decideNotices, mergeAskKindOf, overrideIdsOf, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
 import type { RenderContext } from "./render.js";
 import { sendChatEvent } from "./sender.js";
 import type { WebNote, WebRole } from "./web-people.js";
@@ -233,7 +233,9 @@ async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, 
   // It stays owed (`held`), so the notices pass comes back: a holder that died before its send leaves a claim that goes stale (NOTICE_CLAIM_STALE_MS), and the next run then takes it and sends the reply and the pointer.
   if (done.held === true) return { sent: done.sent, failed: false, held: true };
   // A chat's Seen written before overrides were kept has none: it is rewritten once with the overrides that exist now, as told (see `overrideNotices`), even when nothing else is owed.
-  const baseline = styleOf(binding) === "slack" && prev !== undefined && prev.overrides === undefined;
+  // The same for the kind of merge ask (`Seen.ask`): a place told before it was kept learns, at its first pass with nothing owed, what kind the view it stands in is, so the NEXT move between Review needed and Ready to merge is a move (a
+  // `Seen` without a kind can never say one: that is what keeps a deploy from repeating a notice, and it must not also make the first Ready after the deploy silent).
+  const baseline = styleOf(binding) === "slack" && prev !== undefined && (prev.overrides === undefined || (prev.ask === undefined && mergeAskKindOf(view) !== undefined));
   const seen = await keepSeen(ports, view, binding, prev, ctx, notices.length > 0 || baseline);
   return { sent: done.sent, failed: false, seen };
 }

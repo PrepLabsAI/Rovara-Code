@@ -15,7 +15,7 @@ import { renderReplies, renderRoot, visibleEntries } from "../ticket-updates/thr
 import type { MomentWords, Notice, Seen } from "./decide.js";
 import type { TicketFacts } from "./ticket-facts.js";
 import { answerLines, proofLine } from "./render.js";
-import { RESUMED_SENTENCE, statusWordOf } from "./words.js";
+import { RESUMED_SENTENCE, saidHeadlineOf, statusWordOf } from "./words.js";
 
 type TicketNotice = Extract<Notice, { target: "ticket" }>;
 const sha = (text: string, length = 24): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, length);
@@ -101,7 +101,7 @@ function threadNotices(draft: Draft): TicketNotice[] {
   const entries = visibleEntries(facts.level, withViewPullRequests(facts.entries, next), facts.since);
   const root: TicketNotice = {
     target: "ticket", mode: "root", why: draft.why, key: "thread_root",
-    text: renderRoot({ title: facts.title, level: facts.level, entries, taskUrl: page, proof, state: { words: `${statusWordOf(next)}: ${next.headline}`, at: next.updatedAt }, ...(next.card === undefined ? {} : { card: next.card }) }),
+    text: renderRoot({ title: facts.title, level: facts.level, entries, taskUrl: page, proof, state: { words: `${statusWordOf(next)}: ${saidHeadlineOf(next)}`, at: next.updatedAt }, ...(next.card === undefined ? {} : { card: next.card }) }),
   };
   const planReady = next.wait?.code === "PLAN_APPROVAL" || next.card !== undefined ? { key: `plan_ready#v${String(next.version)}`, at: next.updatedAt, ...(next.card === undefined ? {} : { card: next.card }), ...(next.adminWait === undefined ? {} : { adminWait: true }) } : undefined;
   const replies = renderReplies({ title: facts.title, level: facts.level, entries, taskUrl: page, proof, planReady }).filter((reply) => facts.since === undefined || reply.at >= facts.since);
