@@ -2,6 +2,7 @@
 // environment's own tool prefix (`uv run`, `poetry run`, `.venv/bin/`), because a system Python is often externally managed and refuses a global pip install. Moved from the worker's env-detect/python.ts.
 import { parseCommandLine } from "@agentx/contracts";
 import { findLine } from "../reader.js";
+import { declaredTestDeps, requirementArgs, type DeclaredTestDeps } from "./python-test-deps.js";
 import type { BuildContext, BuildDetector } from "./types.js";
 
 async function firstExisting(context: BuildContext, names: readonly string[]): Promise<{ path: string; text: string } | undefined> {
@@ -18,17 +19,45 @@ type Setup = NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>;
 /** The tool prefix of the environment the install lines make: `uv run ` with a uv lockfile, `poetry run ` with a poetry one, else the virtual environment's own `.venv/bin/`. */
 export const pythonToolPrefix = (paths: readonly string[]): string => (paths.includes("uv.lock") ? "uv run " : paths.includes("poetry.lock") ? "poetry run " : ".venv/bin/");
 
-/** The install line(s) for what the repository has (uv, poetry, requirements, or the project itself), pushed onto `setup`; the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`). */
-function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup, interpreter: string): string {
+/**
+ * The install line(s) for what the repository has (uv, poetry, requirements, setup.py or the project itself), pushed onto `setup`, then the project's DECLARED test dependencies (tox.ini deps, a test extra or group, a test
+ * requirements file: python-test-deps.ts), so the test runner is in the environment the recorded test command uses. Returns the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`).
+ */
+function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup, interpreter: string, tests: DeclaredTestDeps): string {
   const venv = `${interpreter} -m venv .venv`;
-  if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return pythonToolPrefix(paths); }
-  if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return pythonToolPrefix(paths); }
-  if (paths.includes("requirements.txt")) {
-    setup.push({ value: command(`${venv} && .venv/bin/pip install -r requirements.txt`, 900), source: { path: "requirements.txt", line: 1 } });
-    if (paths.includes("requirements-dev.txt")) setup.push({ value: command(".venv/bin/pip install -r requirements-dev.txt", 900), source: { path: "requirements-dev.txt", line: 1 } });
-  } else if (pyproject !== undefined && /^\[(?:project|tool\.poetry)\]/mu.test(pyproject.text)) {
-    setup.push({ value: command(`${venv} && .venv/bin/pip install -e .`, 900), source: { path: "pyproject.toml", line: findLine(pyproject.text, /^\[(?:project|tool\.poetry)\]/mu) ?? 1 } });
+  const projectAt = pyproject !== undefined && /^\[(?:project|tool\.poetry)\]/mu.test(pyproject.text) ? { path: "pyproject.toml", line: findLine(pyproject.text, /^\[(?:project|tool\.poetry)\]/mu) ?? 1 } : undefined;
+  const push = (line: string, source: { path: string; line: number }): void => { setup.push({ value: command(line, 900), source }); };
+  const specLine = tests.specs.length === 0 ? undefined : requirementArgs(tests.specs);
+  // pip reads a test dependency group as plain requirements (its `--group` needs a newer pip than the image's); uv and Poetry ask for the group by name.
+  const pipSpecLine = tests.specs.length + tests.groupSpecs.length === 0 ? undefined : requirementArgs([...tests.specs, ...tests.groupSpecs]);
+  const specsAt = tests.specsAt ?? { path: tests.groupSpecs.length > 0 ? "pyproject.toml" : "tox.ini", line: 1 };
+  if (paths.includes("uv.lock")) {
+    // `uv sync` installs the `dev` group by itself; the test extras and the other test groups are asked for by name.
+    const flags = [...tests.extras.map((name) => ` --extra ${name}`), ...tests.groups.filter((name) => name !== "dev").map((name) => ` --group ${name}`)].join("");
+    push(`uv sync${flags}`, { path: "uv.lock", line: 1 });
+    for (const file of tests.files) push(`uv pip install -r ${file.path}`, { path: file.path, line: file.line });
+    if (specLine !== undefined) push(`uv pip install ${specLine}`, specsAt);
+    return pythonToolPrefix(paths);
   }
+  if (paths.includes("poetry.lock")) {
+    push(`poetry install${tests.groups.length === 0 ? "" : ` --with ${tests.groups.join(",")}`}`, { path: "poetry.lock", line: 1 });
+    for (const file of tests.files) push(`poetry run pip install -r ${file.path}`, { path: file.path, line: file.line });
+    if (specLine !== undefined) push(`poetry run pip install ${specLine}`, specsAt);
+    return pythonToolPrefix(paths);
+  }
+  let made = false;
+  // One `pip` line each; the virtual environment is made with the first of them.
+  const pip = (line: string, source: { path: string; line: number }): void => { push(`${made ? "" : `${venv} && `}.venv/bin/pip install ${line}`, source); made = true; };
+  const extras = tests.extras.length === 0 || projectAt === undefined ? "" : `'.[${tests.extras.join(",")}]'`;
+  if (paths.includes("requirements.txt")) {
+    pip("-r requirements.txt", { path: "requirements.txt", line: 1 });
+    if (paths.includes("requirements-dev.txt")) pip("-r requirements-dev.txt", { path: "requirements-dev.txt", line: 1 });
+    if (extras !== "") pip(`-e ${extras}`, { ...projectAt! });
+  } else if (projectAt !== undefined) pip(`-e ${extras === "" ? "." : extras}`, projectAt);
+  // A setup.py project is installed only when there are test dependencies to install next to it (a unittest project with a bare setup.py needs no environment: its tests run with the system Python).
+  else if (paths.includes("setup.py") && (pipSpecLine !== undefined || tests.files.length > 0)) pip("-e .", { path: "setup.py", line: 1 });
+  for (const file of tests.files) if (file.path !== "requirements.txt" && file.path !== "requirements-dev.txt") pip(`-r ${file.path}`, { path: file.path, line: file.line });
+  if (pipSpecLine !== undefined) pip(pipSpecLine, specsAt);
   return pythonToolPrefix(paths);
 }
 
@@ -115,7 +144,8 @@ export const detectPythonBuild: BuildDetector = async (context) => {
 
   // A Pipfile with nothing else to install from: pipenv is not in the image, so no install or Python command is proposed (they would run without the project's packages). Said plainly, never guessed.
   if (pipfileOnly(repo.paths, pyproject)) return { ...found, notes: ["A Pipfile was found, and pipenv projects are not supported yet: no install or test command is proposed. Add the install and test commands by hand, or add a requirements.txt."] };
-  const prefix = pythonInstall(repo.paths, pyproject, command, found.setupCommands, venvInterpreter(pyproject?.text, (await firstExisting(context, [".python-version"]))?.text));
+  const tests = await declaredTestDeps({ paths: repo.paths, pyproject: pyproject?.text, tox: (await firstExisting(context, ["tox.ini"]))?.text, read: (path) => repo.read(path) });
+  const prefix = pythonInstall(repo.paths, pyproject, command, found.setupCommands, venvInterpreter(pyproject?.text, (await firstExisting(context, [".python-version"]))?.text), tests);
   const run = (tool: string, args: string[], timeoutSeconds: number) => command(`${prefix}${tool}${args.length === 0 ? "" : ` ${args.join(" ")}`}`, timeoutSeconds);
 
   // pytest
@@ -128,6 +158,8 @@ export const detectPythonBuild: BuildDetector = async (context) => {
     const line = findLine(requirements.text, /^[ \t]*pytest(?:[<>=!~\s[]|$)/mu);
     if (line !== undefined) pytestAt = { path: requirements.path, line };
   }
+  // pytest named only among the test dependencies Get ready installs (tox.ini deps, a test extra or group, a test requirements file) is declared too.
+  pytestAt ??= tests.pytestAt;
   await pythonTestCheck(context, { found, pytestAt, configs, prefix, run, command });
 
   // linters and type checkers
