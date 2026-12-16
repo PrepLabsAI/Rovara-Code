@@ -1704,6 +1704,8 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
   const enqueueAnswer = (answer: Parameters<SlackRouterTransport["enqueueAnswer"]>[0]) => transport.enqueueAnswer(answer);
   return {
     ...company,
+    // B6: the one record per Slack message, in the threads table the router already holds.
+    messageClaims: slackMessageClaims(documentClient, threadsTableName),
     appPosted: { accept: settings.acceptAppPosted, checkMember },
     turnLimit: {
       perMinute: settings.turnsPerMinute,
@@ -1940,8 +1942,7 @@ export function brokerChannelShared(lambda?: Pick<LambdaClient, "send">): { chan
 
 export function createAwsSlackIngressHandler(company: SlackCompanyDependencies = {}) {
   const secrets = cachedSlackSecrets(process.env);
-  const messageClaims = slackMessageClaims(DynamoDBDocumentClient.from(new DynamoDBClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION })), requiredEnvironment("SLACK_THREADS_TABLE_NAME"));
-  return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved), ...brokerChannelShared(), messageClaims });
+  return createSlackIngressHandler({ secrets, ...awsSlackRouterDependencies(slackDirectTransport(secrets, company), company), ...brokerWorkspaceRemoved(company.onWorkspaceRemoved), ...brokerChannelShared() });
 }
 
 /** Slack's interactivity request URL path (spec 014): button presses, and 14d's Details view. */

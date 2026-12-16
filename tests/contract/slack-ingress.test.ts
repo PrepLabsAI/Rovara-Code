@@ -101,7 +101,7 @@ function harness(options: {
   // #1650: the workspace reaches Rovara through its company (tests/support/slack-company-fake.ts).
   const handler = createSlackIngressHandler({
     ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
-    // B6: a plain copy that names the bot does not wait for its app_mention twin here; the orders of arrival are slack-message-dedupe-1216.test.ts's.
+    // B6: a plain copy that names the bot does not wait for its mention-event twin here; the orders of arrival are slack-message-dedupe-1216.test.ts's.
     sleep: async () => undefined,
     secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
     getBinding: async (teamId, channelId) =>
@@ -504,12 +504,12 @@ describe("Slack mention ingress", () => {
       expect(refused.ephemerals.map((entry) => entry.text)).toEqual(["I couldn't save this reply for the task. It may be closed, or it already has as many replies as I keep."]);
     });
 
-    it("saves a plain message only, and routes a lone plain copy of a mention as the mention it is (B6: its app_mention never came)", async () => {
+    it("saves a plain message only, and routes a lone plain copy of a mention as the mention it is (B6: its mention event never came)", async () => {
       const h = harness({ shared: { threads }, threadNote: {}, routing: {} });
       await send(h.handler, reply("EvTq0007", "1695500002.000013", "Agreed, thanks", { type: "message", channel_type: "channel" }));
       expect(h.routed).toEqual([]);
       await send(h.handler, reply("EvTq0008", "1695500002.000014", `<@${bot}> Why?`, { type: "message", channel_type: "channel" }));
-      // Its app_mention twin, later: the same message, handled once.
+      // Its mention-event twin, later: the same message, handled once.
       await send(h.handler, reply("EvTq0018", "1695500002.000014", `<@${bot}> Why?`));
       expect(h.threadNotes.map((note) => [note.messageTs, note.mention === true])).toEqual([["1695500002.000013", false], ["1695500002.000014", true]]);
       expect(h.routed).toHaveLength(1);
@@ -1382,7 +1382,7 @@ describe("starting a task from a Slack mention (gap 3)", () => {
     expect(waiting.workflowSelections).toHaveLength(1);
     expect(waiting.claimedEvents()).toEqual(["EvPlainPick1"]);
     expect(waiting.pendingLookups).toEqual(["1695500000.000100", "1695500000.000100"]);
-    // B6: the plain copy of an @AgentX answer whose app_mention never came is that mention, so it is read as one (not as a plain reply).
+    // B6: the plain copy of an @AgentX answer whose mention event never came is that mention, so it is read as one (not as a plain reply).
     await send(waiting.handler, plain("EvPlainPick4", `<@${bot}> quick`));
     expect(waiting.workflowSelections.at(-1)).toEqual({ thread: choiceThread, userId: pratik, workflowPath: "QUICK" });
     expect(waiting.claimedEvents()).toEqual(["EvPlainPick1", "EvPlainPick4"]);

@@ -56,7 +56,7 @@ function front(rovaraThreads: string[] = []) {
     getBinding: async () => binding,
     isRovaraThread: async (where) => rovaraThreads.includes(where.threadTs),
     handOff: async (message) => { handedOff.push(message); },
-    // A plain copy that names the bot waits for its app_mention twin; the test lets it go when the twin has arrived (slack-message-dedupe-1216.test.ts has the orders).
+    // A plain copy that names the bot waits for its mention-event twin; the test lets it go when the twin has arrived (slack-message-dedupe-1216.test.ts has the orders).
     sleep: () => twinArrived,
     now: () => NOW,
   });
