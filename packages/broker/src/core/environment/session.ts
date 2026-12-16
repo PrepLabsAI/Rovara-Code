@@ -19,6 +19,7 @@ import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
 import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "./run-state.js";
 import { queuedRunKey, queuedRunTaskId } from "./queued-run.js";
+import { readGetReady, settlePendingStart } from "./pending-start.js";
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "./keys.js";
 import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
@@ -119,6 +120,8 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
     if (error instanceof Error && "code" in error && (error as { code?: unknown }).code === "WORKSPACE_BUSY") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
     throw error;
   }
+  // The run exists: the project's owed start (or its "not started" record) is done with.
+  await settlePendingStart(deps.store, deps.companyId, project);
   return { status: 202, started: (await startedOf(deps, project, taskId))! };
 }
 
@@ -308,6 +311,9 @@ const queueStopOf = (task: Partial<TaskRecord>): string => (typeof task.queueSto
 const standingOfRun = async (deps: EnvironmentSessionDeps, project: string, task: StoredDocument & Partial<TaskRecord>, isCurrent: boolean, waiting: boolean): ReturnType<typeof statusOf> =>
   waiting ? { status: "running" } : statusOf(deps, project, task, isCurrent);
 
+/** A project with no run says whether its Get ready is waiting to start by itself or was not started and why (`getReady`); a project with a run says nothing of it. */
+const withGetReady = (view: EnvironmentRunView, getReady: Awaited<ReturnType<typeof readGetReady>>): EnvironmentRunView => (getReady === undefined ? view : { ...view, getReady: { ...getReady } });
+
 /** `GET .../environment/session?task=<id>`: ONE read of a run (the current or last one when no task is named). */
 export async function readEnvironmentSession(deps: EnvironmentSessionDeps, project: string, taskId?: string): Promise<EnvironmentRunView> {
   const orgId = deps.companyId;
@@ -316,7 +322,7 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
   // A run waiting in line is the project's newest run: a read that names none reads it (the page then says where it stands).
   const id = taskId ?? (await waitingRunOf(deps, project))?.taskId ?? currentId;
   const none: EnvironmentRunView = EnvironmentRunViewSchema.parse({ status: "none", failure: undefined, todos: [], repos: [], cost: { aiCents: 0 } });
-  if (id === undefined) return none;
+  if (id === undefined) return withGetReady(none, await readGetReady(deps.store, orgId, project).catch(() => undefined));
   const task = await readTaskRecord(deps, id);
   // Another project's, another company's or a non-session task reads as no run (never a hint that it exists).
   if (task === undefined || (task.companyId ?? task.orgId) !== orgId || task.project !== project || task.purpose !== "setup_agent" || task.environmentRun === undefined) return none;

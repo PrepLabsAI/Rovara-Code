@@ -130,7 +130,7 @@ import { runWikiAuto, type WikiAutoDeps } from "../core/wiki-build/auto.js";
 import type { PluginKind } from "@agentx/contracts";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { tellSetupBroken } from "../core/setup-agent/broken-notice.js";
-import { webTeller } from "../core/notifier/index.js";
+import { tellAdminNotice, webTeller } from "../core/notifier/index.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
 import { projectPageUrl } from "../core/decisions/open-path.js";
 import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
@@ -893,6 +893,15 @@ export function hostedDisplayNameOf(documentClient: DynamoSender, signInTableNam
   };
 }
 
+/** Whether a person's sign-in is in force now: their sign-in record exists and is not revoked (the same fact the create's own start reads). A read that fails throws. */
+export function hostedSignInActive(documentClient: DynamoSender, signInTableName: string | undefined): (personId: string) => Promise<boolean> {
+  return async (personId) => {
+    if (signInTableName === undefined || signInTableName === "" || /[#\s]/u.test(personId) || personId === "") return false;
+    const response = await documentClient.send(new GetCommand({ TableName: signInTableName, Key: { pk: `DEVELOPER#${personId}`, sk: "META" }, ConsistentRead: true })) as { Item?: Record<string, unknown> };
+    return response?.Item !== undefined && response.Item["revoked"] !== true;
+  };
+}
+
 // ---- the root
 
 function readCoreRootSettings(env: NodeJS.ProcessEnv, log: BrokerCoreRootInputs["log"]): { settingsBlocked: boolean; hookSettings: HostedPolicyHookSettings | undefined; hookProblem: boolean } {
@@ -1515,6 +1524,13 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             wiring: { standing: setupRunStanding, modelAccessConfigured: modelConfigured, displayName: displayNameOf },
             session: { repositories: sessionRepositories({ companyId, projects: flow.deps.projects, registry }), image: workerImageSource({ env, read: inputs.gatewayParameters }) },
             principalOf: async (personId) => (await deployedCallerFromMembership(membershipOf, displayNameOf)({ developerId: personId, sessionId: "get-ready-starts", name: "" }))?.principal,
+            signInActive: hostedSignInActive(inputs.documentClient, inputs.signInTableName),
+            // The person who made the projects is told once, in the one notifier's admin notice (fixed words), that some were not started; the project page says which and why.
+            tell: async (personId) => {
+              const noticeTo = developerIdOf({ provider: HOSTED_IDENTITY_PROVIDER, personId });
+              await tellAdminNotice({ store: registry.require("storage"), orgId: companyId, now: () => now().getTime(), canNotify: () => true, realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.get_ready_not_started", ...entry }) },
+                { developerIds: [noticeTo], noticeId: `grns-${noticeTo.slice(0, 32)}`, kind: "get_ready_not_started" });
+            },
           }),
           // The admission's own hold sweep (lane L8) is always this one: a deployment's services never replace the sweep of the holds this admission takes.
           "admission-hold-sweep": coreMoneyWiring(registry, companyId, now).holdSweep,

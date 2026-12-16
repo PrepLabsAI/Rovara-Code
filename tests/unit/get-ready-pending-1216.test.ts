@@ -6,7 +6,8 @@ import { INDEX_EXPIRY_ATTRIBUTE } from "@agentx/contracts";
 import { EnvironmentSessionStartRequestSchema } from "@preplabsai/rovara-code-api";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
-  PENDING_START_ATTEMPTS_MAX, PENDING_START_KEEP_SECONDS, listPendingStarts, pendingAnswerOf, pendingRequestId, pendingStartKey, recordPendingStarts, runPendingStarts,
+  NOT_STARTED_KEEP_SECONDS, NOT_STARTED_WORDS, PENDING_START_ATTEMPTS_MAX, PENDING_START_KEEP_SECONDS, PENDING_START_WAIT_MAX_MS, isNotStartedReason, listPendingStarts, notStartedKey, notStartedReasonOf, pendingAnswerOf, pendingRequestId,
+  pendingStartKey, readGetReady, recordNotStarted, recordPendingStarts, runPendingStarts, settlePendingStart,
   type PendingStart, type PendingStartAnswer,
 } from "../../packages/broker/src/core/environment/pending-start.js";
 
@@ -45,10 +46,10 @@ describe("recording the rows", () => {
   it("a project whose row cannot be written is left out of the answer, never an error; a company never reads another's rows", async () => {
     const store = new MemoryDocumentStore();
     const put = store.put.bind(store);
-    store.put = async (request: Parameters<typeof put>[0]) => { if (request.item["sk"] === "PROJECT#proj-02") throw new Error("the store is down"); return put(request); };
-    const kept = await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(3), nowMs: 1 });
+    store.put = async (request: Parameters<typeof put>[0]) => { if (request.item["sk"] === "WAIT#proj-02") throw new Error("the store is down"); return put(request); };
+    const kept = await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(3), nowMs: Date.now() });
     expect([...kept.keys()]).toEqual(["proj-01", "proj-03"]);
-    await recordPendingStarts(store, { orgId: OTHER_ORG, personId: BEN, projects: ["theirs"], nowMs: 1 });
+    await recordPendingStarts(store, { orgId: OTHER_ORG, personId: BEN, projects: ["theirs"], nowMs: Date.now() });
     expect(await rowsOf(store)).toEqual(["proj-01", "proj-03"]);
     expect(await rowsOf(store, OTHER_ORG)).toEqual(["theirs"]);
   });
@@ -56,16 +57,20 @@ describe("recording the rows", () => {
 
 describe("what the start's answer means", () => {
   const answer = (statusCode: number, code?: string) => pendingAnswerOf({ statusCode, body: code === undefined ? "not json" : JSON.stringify({ error: { code, message: "words that are never read" } }) });
-  it("200 and 202 are a run; a full line waits; a busy project, an unavailable core and any 5xx may pass; every other refusal is final", () => {
+  it("200 and 202 are a run; a full line and a rate limit wait; a busy project, an unavailable core and any 5xx may pass; every other refusal is final", () => {
     expect(answer(202)).toEqual({ kind: "started" });
     expect(answer(200)).toEqual({ kind: "started" });
     expect(answer(409, "WORKSPACE_LIMIT")).toEqual({ kind: "waiting" });
     expect(answer(409, "WORKSPACE_BUSY")).toEqual({ kind: "retry", reason: "WORKSPACE_BUSY" });
     expect(answer(503, "RUNTIME_UNAVAILABLE")).toEqual({ kind: "retry", reason: "RUNTIME_UNAVAILABLE" });
     expect(answer(500)).toEqual({ kind: "retry", reason: "error" });
-    expect(answer(403, "FORBIDDEN")).toEqual({ kind: "gone", reason: "FORBIDDEN" });
-    expect(answer(404, "NOT_FOUND")).toEqual({ kind: "gone", reason: "NOT_FOUND" });
-    expect(answer(400)).toEqual({ kind: "gone", reason: "error" });
+    expect(answer(429)).toEqual({ kind: "waiting" });
+    expect(answer(429, "RATE_LIMITED")).toEqual({ kind: "waiting" });
+    expect(answer(408)).toEqual({ kind: "retry", reason: "error" });
+    expect(answer(502)).toEqual({ kind: "retry", reason: "error" });
+    expect(answer(403, "FORBIDDEN")).toEqual({ kind: "gone", reason: "no_access", code: "FORBIDDEN" });
+    expect(answer(404, "NOT_FOUND")).toEqual({ kind: "gone", reason: "project_gone", code: "NOT_FOUND" });
+    expect(answer(400)).toEqual({ kind: "gone", reason: "refused", code: "error" });
   });
 });
 
@@ -94,7 +99,7 @@ const pass = (store: MemoryDocumentStore, start: ReturnType<typeof fakeStart>, s
 describe.each([15, 40])("%i projects made at once", (count) => {
   it("each pass starts a few within its time and leaves the rest; passes go on until every project has been started exactly once and no row is left", async () => {
     const store = new MemoryDocumentStore();
-    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(count), nowMs: 1 });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(count), nowMs: Date.now() });
     const start = fakeStart();
     const { sink } = quiet();
     let passes = 0;
@@ -119,7 +124,7 @@ describe.each([15, 40])("%i projects made at once", (count) => {
 describe("a pass is bounded by its own time", () => {
   it("never begins a start with less than a start needs left, and answers by its budget even when a start never answers (the project's row stays, the try is counted)", async () => {
     const store = new MemoryDocumentStore();
-    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(6), nowMs: 1 });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(6), nowMs: Date.now() });
     const { sink, log } = quiet();
     const hung = fakeStart({ answer: () => "never" });
     const began = Date.now();
@@ -148,8 +153,8 @@ describe("a pass is bounded by its own time", () => {
 describe("how a row ends", () => {
   it("a person whose line is full waits, uncounted, and is not asked again in the same pass; another person's projects go on", async () => {
     const store = new MemoryDocumentStore();
-    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["a-1", "a-2", "a-3"], nowMs: 1 });
-    await recordPendingStarts(store, { orgId: ORG, personId: BEN, projects: ["b-1", "b-2"], nowMs: 2 });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["a-1", "a-2", "a-3"], nowMs: Date.now() });
+    await recordPendingStarts(store, { orgId: ORG, personId: BEN, projects: ["b-1", "b-2"], nowMs: Date.now() + 1 });
     const start = fakeStart({ answer: (row) => (row.personId === ADA ? { kind: "waiting" } : { kind: "started" }) });
     const { sink } = quiet();
     const report = await pass(store, start, sink, { atOnce: 1, budgetMs: 1_000, needsMs: 10 });
@@ -159,28 +164,136 @@ describe("how a row ends", () => {
     expect((await listPendingStarts(store, ORG)).map((row) => row.attempts)).toEqual([0, 0, 0]);
   });
 
-  it("a failure a retry may fix is counted and the row waits; at the most tries it is dropped and logged, and the project keeps its Get ready button", async () => {
+  it("a failure a retry may fix is counted and the row waits; at the most tries the project is recorded as not started (gave_up), logged, and told to its person once", async () => {
     const store = new MemoryDocumentStore();
-    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["p-1"], nowMs: 1 });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["p-1"], nowMs: Date.now() });
     const { sink, log } = quiet();
+    const told: Array<[string, number]> = [];
     const start = fakeStart({ answer: (_row, times) => (times % 2 === 0 ? "throw" : { kind: "retry", reason: "RUNTIME_UNAVAILABLE" }) });
+    const tell = async (personId: string, count: number) => { told.push([personId, count]); };
     for (let tried = 1; tried < PENDING_START_ATTEMPTS_MAX; tried += 1) {
-      expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10 })).toMatchObject({ retried: 1, gaveUp: 0 });
+      expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10, tell })).toMatchObject({ retried: 1, notStarted: 0 });
       expect((await listPendingStarts(store, ORG))[0]?.attempts).toBe(tried);
+      expect(await readGetReady(store, ORG, "p-1")).toMatchObject({ state: "waiting" });
     }
-    expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10 })).toMatchObject({ retried: 0, gaveUp: 1 });
+    expect(told).toEqual([]);
+    expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10, tell })).toMatchObject({ retried: 0, notStarted: 1 });
     expect(await rowsOf(store)).toEqual([]);
-    expect(log.filter((entry) => entry["event"] === "project.get_ready_auto_start_gave_up")).toEqual([{ event: "project.get_ready_auto_start_gave_up", project: "p-1", reason: "RUNTIME_UNAVAILABLE" }]);
+    expect(await readGetReady(store, ORG, "p-1")).toMatchObject({ state: "not_started", reason: "gave_up", words: NOT_STARTED_WORDS.gave_up });
+    expect(told).toEqual([[ADA, 1]]);
+    expect(log.filter((entry) => entry["event"] === "project.get_ready_not_started")).toEqual([{ event: "project.get_ready_not_started", project: "p-1", reason: "gave_up", code: "RUNTIME_UNAVAILABLE" }]);
   });
 
-  it("a refusal no retry changes drops the row at once with its code in the log; a start that worked deletes only its own row", async () => {
+  it("a refusal no retry changes is recorded as not started at once with its typed reason; a start that worked deletes only its own rows; each person is told once for all their projects", async () => {
     const store = new MemoryDocumentStore();
-    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["ok-1", "no-1", "ok-2"], nowMs: 1 });
-    const start = fakeStart({ answer: (row) => (row.project === "no-1" ? { kind: "gone", reason: "FORBIDDEN" } : { kind: "started" }) });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["ok-1", "no-1", "no-2", "ok-2"], nowMs: Date.now() });
+    const start = fakeStart({ answer: (row) => (row.project === "no-1" ? { kind: "gone", reason: "no_access", code: "FORBIDDEN" } : row.project === "no-2" ? { kind: "gone", reason: "project_gone" } : { kind: "started" }) });
     const { sink, log } = quiet();
-    expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10 })).toMatchObject({ started: 2, gone: 1 });
+    const told: Array<[string, number]> = [];
+    expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10, tell: async (personId, count) => { told.push([personId, count]); } })).toMatchObject({ started: 2, notStarted: 2 });
     expect(await rowsOf(store)).toEqual([]);
-    expect(log).toContainEqual({ event: "project.get_ready_auto_start_failed", project: "no-1", reason: "FORBIDDEN", by: "pending" });
+    expect(await readGetReady(store, ORG, "no-1")).toMatchObject({ state: "not_started", reason: "no_access" });
+    expect(await readGetReady(store, ORG, "no-2")).toMatchObject({ state: "not_started", reason: "project_gone" });
+    expect(await readGetReady(store, ORG, "ok-1")).toBeUndefined();
+    expect(told).toEqual([[ADA, 2]]);
+    expect(log).toContainEqual({ event: "project.get_ready_not_started", project: "no-1", reason: "no_access", code: "FORBIDDEN" });
     expect(start.timesOf.get("no-1")).toBe(1);
+  });
+
+  it("a person whose notice cannot be told does not fail the pass; the project's record stands", async () => {
+    const store = new MemoryDocumentStore();
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["no-1"], nowMs: Date.now() });
+    const { sink, log } = quiet();
+    const start = fakeStart({ answer: () => ({ kind: "gone", reason: "refused" }) });
+    expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10, tell: async () => { throw new Error("the notifier is down"); } })).toMatchObject({ notStarted: 1 });
+    expect(await readGetReady(store, ORG, "no-1")).toMatchObject({ state: "not_started", reason: "refused" });
+    expect(log).toContainEqual({ event: "project.get_ready_not_started_untold" });
+  });
+
+  it("a record that could not be written leaves the project's row, so the next pass records it again (never silently lost)", async () => {
+    const store = new MemoryDocumentStore();
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["no-1"], nowMs: Date.now() });
+    const transact = store.transact.bind(store);
+    let down = true;
+    store.transact = async (items) => { if (down) throw new Error("the store is down"); return transact(items); };
+    const start = fakeStart({ answer: () => ({ kind: "gone", reason: "refused" }) });
+    const { sink } = quiet();
+    await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10 });
+    expect(await rowsOf(store)).toEqual(["no-1"]);
+    down = false;
+    await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10 });
+    expect(await rowsOf(store)).toEqual([]);
+    expect(await readGetReady(store, ORG, "no-1")).toMatchObject({ state: "not_started" });
+  });
+
+  it("a start that waited more than a day (a full line, a rate limit) is recorded as not started (expired) without asking for a start", async () => {
+    const store = new MemoryDocumentStore();
+    const day = PENDING_START_WAIT_MAX_MS;
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["old-1"], nowMs: Date.now() - day - 1_000 });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["new-1"], nowMs: Date.now() });
+    const start = fakeStart();
+    const { sink } = quiet();
+    expect(await pass(store, start, sink, { budgetMs: 1_000, needsMs: 10 })).toMatchObject({ started: 1, notStarted: 1 });
+    expect(start.asked).toEqual(["new-1"]);
+    expect(await readGetReady(store, ORG, "old-1")).toMatchObject({ state: "not_started", reason: "expired" });
+  });
+});
+
+describe("the person-visible state", () => {
+  it("every reason is a typed one with fixed words, and every refusal code reads as one of them", () => {
+    for (const reason of Object.keys(NOT_STARTED_WORDS)) expect(isNotStartedReason(reason)).toBe(true);
+    for (const words of Object.values(NOT_STARTED_WORDS)) expect(words.length).toBeGreaterThan(20);
+    for (const code of ["FORBIDDEN", "NOT_FOUND", "PROJECT_NOT_FOUND", "PROJECT_ARCHIVED", "CONFIG_INVALID", "anything else", ""]) expect(isNotStartedReason(notStartedReasonOf(code)), code).toBe(true);
+    expect(isNotStartedReason("made up")).toBe(false);
+  });
+
+  it("a project reads waiting while its row stands, not_started (with reason, words, time) after, and nothing once a person's own start settled it; another company reads nothing", async () => {
+    const store = new MemoryDocumentStore();
+    const at = Date.parse("2026-12-16T12:00:00.000Z");
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["web"], nowMs: at });
+    expect(await readGetReady(store, ORG, "web")).toEqual({ state: "waiting", since: "2026-12-16T12:00:00.000Z" });
+    expect(await readGetReady(store, OTHER_ORG, "web")).toBeUndefined();
+    expect(await recordNotStarted(store, { orgId: ORG, project: "web", personId: ADA, reason: "revoked", nowMs: at + 5_000, hadRow: true })).toBe(true);
+    expect(await readGetReady(store, ORG, "web")).toEqual({ state: "not_started", reason: "revoked", words: NOT_STARTED_WORDS.revoked, since: "2026-12-16T12:00:05.000Z" });
+    expect(await rowsOf(store)).toEqual([]);
+    expect((await store.get(notStartedKey(ORG, "web")))?.["indexExpiresAt"]).toBe(Math.floor((at + 5_000) / 1000) + NOT_STARTED_KEEP_SECONDS);
+    expect(NOT_STARTED_KEEP_SECONDS).toBeGreaterThan(86_400);
+    await settlePendingStart(store, ORG, "web");
+    expect(await readGetReady(store, ORG, "web")).toBeUndefined();
+  });
+
+  it("a new row for a project clears its old not-started record (the start is owed again)", async () => {
+    const store = new MemoryDocumentStore();
+    await recordNotStarted(store, { orgId: ORG, project: "web", personId: ADA, reason: "refused", nowMs: 1_000, hadRow: false });
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["web"], nowMs: 2_000 });
+    expect(await readGetReady(store, ORG, "web")).toMatchObject({ state: "waiting" });
+  });
+});
+
+describe("the order of the starts", () => {
+  it("is oldest first across more rows than one page holds, whatever the projects are called", async () => {
+    const store = new MemoryDocumentStore();
+    const count = 250;
+    // The oldest project has the name that sorts LAST; a key-ordered read of the first page would start the wrong ones.
+    const made = Array.from({ length: count }, (_, index) => ({ project: `p-${String(count - index).padStart(3, "0")}`, at: 1_000_000 + index }));
+    for (const entry of made) await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: [entry.project], nowMs: entry.at });
+    expect((await listPendingStarts(store, ORG)).map((row) => row.project)).toEqual(made.map((entry) => entry.project));
+    const start = fakeStart({ ms: 1 });
+    const { sink } = quiet();
+    await runPendingStarts({ store, orgId: ORG, now: () => 1_000_000 + count, budgetMs: 1_000, needsMs: 1, atOnce: 1, start: start.run, log: sink });
+    expect(start.asked.slice(0, 5)).toEqual(made.slice(0, 5).map((entry) => entry.project));
+  });
+});
+
+describe("a row that cannot be written", () => {
+  it("a failed write is tried once more; a store that takes none leaves the project out of the answer (the create says so), and nothing throws", async () => {
+    const store = new MemoryDocumentStore();
+    const put = store.put.bind(store);
+    let failures = 1;
+    store.put = async (request) => { if (failures > 0) { failures -= 1; throw new Error("blip"); } return put(request); };
+    const kept = await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["one"], nowMs: 5 });
+    expect([...kept.keys()]).toEqual(["one"]);
+    store.put = async () => { throw new Error("the store is down"); };
+    expect((await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["two"], nowMs: 5 })).size).toBe(0);
   });
 });

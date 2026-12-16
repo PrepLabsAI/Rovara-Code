@@ -143,6 +143,11 @@ export async function bulkCreate(repositories: readonly string[], options: {
   return { results };
 }
 
+/** The bulk answer with the company it was made for (the one the create read from the person's membership), so what the route does next (the Get ready rows) is for that company and no other. */
+export async function withCompany(companyId: string, answer: Promise<BulkCreateClientProjectsResponse>): Promise<BulkCreateClientProjectsResponse & { companyId: string }> {
+  return { ...await answer, companyId };
+}
+
 /**
  * The company's projects that hold each repository (`owner/name`, lower case): its own catalog, then each project's latest revision, kept only when
  * that revision is the company's. #1650: a missing or built-in company is refused. Bounded; anything malformed or too large throws, so no partial mark is ever shown.

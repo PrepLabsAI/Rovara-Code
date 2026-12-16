@@ -158,6 +158,40 @@ describe("creating a project starts Get ready, once, on each path", () => {
     expect(await w.rows()).toEqual(names);
   });
 
+  it("bulk: the rows are for the company the create itself used, not another read of the person's company", async () => {
+    const w = world();
+    const other = "org_otherco0000000000000";
+    w.deps.createClientProjectsBulk = async (): Promise<BulkCreateClientProjectsResponse & { companyId: string }> => ({ companyId: other, results: [{ repository: "acme/demo", outcome: "created", project: "demo" }] });
+    const answer = await w.post("/v1/dev/client/projects/bulk", { repositories: ["acme/demo"] });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    expect(await listPendingStarts(w.pending, other as never)).toHaveLength(1);
+    expect(await w.rows()).toEqual([]);
+    // The answer to the web is the rows alone, as before (no company in it).
+    expect(Object.keys(answer.body as object)).toEqual(["results"]);
+  });
+
+  it("bulk: when no row can be written the projects are started in the request (one bounded round) and any that did not start are answered not_started, never left with neither", async () => {
+    const w = world();
+    const names = Array.from({ length: 6 }, (_, index) => `proj-${String(index + 1).padStart(2, "0")}`);
+    w.deps.createClientProjectsBulk = async (): Promise<BulkCreateClientProjectsResponse> => ({ results: names.map((name) => ({ repository: `acme/${name}`, outcome: "created" as const, project: name })) });
+    w.pending.put = async () => { throw new Error("the store is down"); };
+    w.pending.transact = async () => { throw new Error("the store is down"); };
+    const answer = await w.post("/v1/dev/client/projects/bulk", { repositories: names.map((name) => `acme/${name}`) });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    const rows = (answer.body as BulkCreateClientProjectsResponse).results;
+    // One round of 4 starts was made; the other 2 have no row and no run, so the answer says so.
+    expect(starts(w.coreCalls)).toHaveLength(4);
+    expect(rows.filter((row) => row.outcome === "created").map((row) => row.repository)).toEqual(names.slice(0, 4).map((name) => `acme/${name}`));
+    expect(rows.filter((row) => row.outcome === "refused")).toEqual(names.slice(4).map((name) => ({ repository: `acme/${name}`, outcome: "refused", reason: "not_started" })));
+  });
+
+  it("an install with no core has no Get ready: a bulk create answers its rows as they are (none is called not started) and records nothing", async () => {
+    const w = world({ core: "none" });
+    const answer = await w.post("/v1/dev/client/projects/bulk", { repositories: ["acme/demo", "acme/gone", "acme/docs", "acme/api"] });
+    expect((answer.body as BulkCreateClientProjectsResponse).results.map((row) => row.outcome)).toEqual(["created", "refused", "created", "created"]);
+    expect(await w.rows()).toEqual([]);
+  });
+
   it("a repeat of the same row's start (an earlier start timed out) is made with the row's own request id, so the core can answer it as the first one's duplicate", async () => {
     const w = world();
     expect((await w.post("/v1/dev/client/projects", { repository: "acme/demo" })).status).toBe(200);
@@ -185,7 +219,7 @@ describe("creating a project starts Get ready, once, on each path", () => {
     expect((await w.post("/v1/dev/client/projects/bulk", { repositories: ["acme/demo", "acme/gone", "acme/docs", "acme/api"] })).status).toBe(200);
     w.registered.mockResolvedValueOnce({ project: { definition: { name: "demo", revision: 1 } }, duplicate: false });
     expect((await w.post("/v1/dev/projects", { definition: {} })).status).toBe(200);
-    // A start that did not work leaves its project's row, so the one-minute pass makes it again (never "nothing").
-    expect(await w.rows()).toEqual(["api", "demo", "docs"]);
+    // A start that did not work leaves its project's row, so the one-minute job makes it again (never "nothing"). An install with no core has no Get ready at all: nothing is owed, so no row.
+    expect(await w.rows()).toEqual(core === "none" ? [] : ["api", "demo", "docs"]);
   });
 });
