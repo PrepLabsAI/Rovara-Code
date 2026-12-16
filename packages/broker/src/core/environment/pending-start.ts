@@ -6,7 +6,7 @@
 //   WAIT#<project>        the start is still owed. Written with "only if absent" (a retry of the create changes nothing). Deleted when the start answered (started, queued in the person's line, or already running).
 //                         Kept, without counting, while the person's line is full or they are rate limited; kept and counted when a failure a retry may fix happens (at most `PENDING_START_ATTEMPTS_MAX` tries).
 //   NOTSTARTED#<project>  the start will not happen by itself. It is the DURABLE record that a project was not started and why (a typed reason with fixed words), kept for 30 days, read by the environment read so the page can say
-//                         so, and told to the person who made the project once in their inbox. A project is never dropped without one.
+//                         so, and told once in the inbox: to the person who made the project, or to the company's admins when that person left the company or their sign-in was revoked. A project is never dropped without one.
 // The start is the core's own `POST .../environment/session`, as the person who created the project, with their standing read live; its request id is made from the row, so a second try of the same project is the first run's
 // duplicate (200), never a second run. Every project therefore ends in exactly one of: a run (started or queued in the line), a WAIT row, a NOTSTARTED row; the one case with none of them (the store would not take any row) is
 // answered to the creator in the create's own answer (core: the bulk answer says `not_started`).
@@ -214,8 +214,11 @@ export interface PendingStartsDeps {
   budgetMs: number;
   /** Makes the start for one row as the person who made the project. Throws are read as a failure a retry may fix. */
   start(row: PendingStart): Promise<PendingStartAnswer>;
-  /** Tells a person, once for a pass, that `count` of the projects they made were recorded as not started. Never throws into the pass. */
-  tell?(personId: string, count: number): Promise<void>;
+  /**
+   * Tells, once for a pass, that `count` of the projects a person made were recorded as not started, for the `reasons` given (each once). The host decides who hears it: a person who left the company or whose sign-in was
+   * revoked cannot be told, so their notice goes to the company's admins. Never throws into the pass.
+   */
+  tell?(personId: string, count: number, reasons: readonly NotStartedReason[]): Promise<void>;
   log: (entry: Record<string, unknown>) => void;
   /** Tests only: how many starts run at once (default `PENDING_START_AT_ONCE`) and the time one needs (default `PENDING_START_NEEDS_MS`). */
   atOnce?: number;
@@ -235,13 +238,18 @@ export async function runPendingStarts(deps: PendingStartsDeps): Promise<Pending
   const begun = deps.now();
   const needs = deps.needsMs ?? PENDING_START_NEEDS_MS;
   const full = new Set<string>();
-  const told = new Map<string, number>();
+  const told = new Map<string, { count: number; reasons: Set<NotStartedReason> }>();
   const drop = async (row: PendingStart, reason: NotStartedReason, code?: string): Promise<void> => {
     const written = await recordNotStarted(deps.store, { orgId: row.orgId, project: row.project, personId: row.personId, reason, nowMs: deps.now(), hadRow: true });
     report.notStarted += 1;
     deps.log({ event: written ? "project.get_ready_not_started" : "project.get_ready_not_started_unrecorded", project: row.project, reason, ...(code === undefined ? {} : { code }) });
     // A record that could not be written leaves the WAIT row, so the next pass drops it again: the project is never silently lost.
-    if (written) told.set(row.personId, (told.get(row.personId) ?? 0) + 1);
+    if (written) {
+      const entry = told.get(row.personId) ?? { count: 0, reasons: new Set<NotStartedReason>() };
+      entry.count += 1;
+      entry.reasons.add(reason);
+      told.set(row.personId, entry);
+    }
   };
   let next = 0;
   const settle = async (row: PendingStart, answer: PendingStartAnswer): Promise<void> => {
@@ -275,6 +283,6 @@ export async function runPendingStarts(deps: PendingStartsDeps): Promise<Pending
   };
   await Promise.all(Array.from({ length: Math.min(deps.atOnce ?? PENDING_START_AT_ONCE, Math.max(live.length, 1)) }, worker));
   report.notReached += Math.max(0, live.length - next);
-  if (deps.tell !== undefined) for (const [personId, count] of told) { try { await deps.tell(personId, count); } catch { deps.log({ event: "project.get_ready_not_started_untold" }); } }
+  if (deps.tell !== undefined) for (const [personId, { count, reasons }] of told) { try { await deps.tell(personId, count, [...reasons]); } catch { deps.log({ event: "project.get_ready_not_started_untold" }); } }
   return report;
 }

@@ -2,7 +2,7 @@ import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
 import { queuedSetupStarterOf } from "../core-host/environment-session-routes.js";
-import { createGetReadyStarts } from "../core-host/get-ready-starts.js";
+import { createGetReadyStarts, notStartedTeller } from "../core-host/get-ready-starts.js";
 import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
@@ -1525,12 +1525,13 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             session: { repositories: sessionRepositories({ companyId, projects: flow.deps.projects, registry }), image: workerImageSource({ env, read: inputs.gatewayParameters }) },
             principalOf: async (personId) => (await deployedCallerFromMembership(membershipOf, displayNameOf)({ developerId: personId, sessionId: "get-ready-starts", name: "" }))?.principal,
             signInActive: hostedSignInActive(inputs.documentClient, inputs.signInTableName),
-            // The person who made the projects is told once, in the one notifier's admin notice (fixed words), that some were not started; the project page says which and why.
-            tell: async (personId) => {
-              const noticeTo = developerIdOf({ provider: HOSTED_IDENTITY_PROVIDER, personId });
-              await tellAdminNotice({ store: registry.require("storage"), orgId: companyId, now: () => now().getTime(), canNotify: () => true, realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.get_ready_not_started", ...entry }) },
-                { developerIds: [noticeTo], noticeId: `grns-${noticeTo.slice(0, 32)}`, kind: "get_ready_not_started" });
-            },
+            // Told once, in the one notifier's admin notice (fixed words), that some projects were not started; the project page says which and why. To the person who made them, or, when that person is no longer a member
+            // or their sign-in was revoked (they cannot be told), to the company's live owners and admins (Batch C integration).
+            tell: notStartedTeller({
+              noticeIdOf: (personId) => developerIdOf({ provider: HOSTED_IDENTITY_PROVIDER, personId }),
+              admins: companyAdminsOf === undefined ? undefined : companyAdminsOf(companyId, registry.require("identity")),
+              tell: async (notice) => await tellAdminNotice({ store: registry.require("storage"), orgId: companyId, now: () => now().getTime(), canNotify: () => true, realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.get_ready_not_started", ...entry }) }, notice),
+            }),
           }),
           // The admission's own hold sweep (lane L8) is always this one: a deployment's services never replace the sweep of the holds this admission takes.
           "admission-hold-sweep": coreMoneyWiring(registry, companyId, now).holdSweep,
