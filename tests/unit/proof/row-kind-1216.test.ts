@@ -151,8 +151,8 @@ describe("keep reading with tags", () => {
 
   it("a keep tag with a pass prediction is one to keep; behaviour, detail and file-text tags never are (the W1/X3 shape is fixed by the tag)", () => {
     expect(keepReadingOf(plan("keep", "slugify output stays the same for existing callers", "pass"), proves, "1").keeps).toBe(true);
-    // Kills: the keep tag alone granting the keep reading where the words' reading does not (here the words ask for something new).
-    expect(keepReadingOf(plan("keep", "Callers now get a slug for new titles", "pass"), proves, "1").keeps).toBe(false);
+    // P3 (owner D3, C3d): the keep tag alone picks the keep reading the reviewer is told, whatever the words ("now"); a Proven of it stands only where the reviewer reads the row as keep too (row-kind-confirmed-1216.test.ts).
+    expect(keepReadingOf(plan("keep", "Callers now get a slug for new titles", "pass"), proves, "1").keeps).toBe(true);
     // Kills: a "passes today" prediction alone reading as keep for a row tagged behaviour (W1, W4, X3: new behaviour with a name filter that matched nothing).
     for (const kind of ["behaviour", "detail", "file-text"] as const) expect(keepReadingOf(plan(kind, "Callers can turn text into a slug", "pass"), proves, "1").keeps, kind).toBe(false);
   });
@@ -179,16 +179,18 @@ describe("keep reading with tags", () => {
     expect(keepReadingOf(plan("keep", "The behaviour of truncate callers is unchanged.", "fail"), proves, "1", new Set(["proposed-1"]), new Set())).toEqual({ keeps: false, predictionWrong: false });
   });
 
-  // Kills: the tag overruling the words that ask for something new (the fail-safe demotion stays).
-  it("a keep tag on a row that asks for something new is not one to keep", () => {
-    expect(keepReadingOf(plan("keep", "The API is unchanged but adds a total field.", "pass"), proves, "1").keeps).toBe(false);
+  // Kills: the tag overruling the words that ask for something new without the reviewer's confirmation (the fail-safe demotion now sits in ruleVerdictsOf, P3).
+  it("a keep tag on a row that asks for something new is not Proven by a pass before and after unless the reviewer confirms keep", () => {
+    expect(keepReadingOf(plan("keep", "The API is unchanged but adds a total field.", "pass"), proves, "1").keeps).toBe(true);
+    const claims: PlanClaim[] = [{ id: "1", text: "The API is unchanged but adds a total field.", kind: "keep" }];
+    expect(resultOf(rows({ claims, expect: "pass", measured: "passed_on_old" }), "1")).not.toBe("proven");
   });
 });
 
 describe("file-text reading with tags", () => {
   const README: PlanClaim[] = [{ id: "1", text: "A comment 'Run the tests with npm test.' is at the top of README.md" }];
-  it("a file-text row (tag and words agree) is proven by the passing reader of its file", () => {
-    expect(resultOf(rows({ claims: tagged(README, { "1": "file-text" }), testProves: [], readerProves: ["1"] }), "1")).toBe("proven");
+  it("a file-text row (tag and words agree) is proven by the passing reader of its file only with a text review (D4); untagged by the reader alone", () => {
+    expect(resultOf(rows({ claims: tagged(README, { "1": "file-text" }), testProves: [], readerProves: ["1"] }), "1")).not.toBe("proven");
     expect(resultOf(rows({ claims: README, testProves: [], readerProves: ["1"] }), "1")).toBe("proven");
   });
   // Kills: the words still granting the reading rule to a row the planner tagged behaviour.

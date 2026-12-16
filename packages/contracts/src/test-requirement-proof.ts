@@ -109,6 +109,11 @@ export interface TestRequirementClaim {
   keepsBehaviour?: boolean | undefined;
   /** `keepsBehaviour` holds although the plan predicted a linked check would FAIL on the unchanged code: the requirement says behaviour stays the same, and that check was measured passing there (the plan's prediction was wrong, not the test). Said on the verdict. */
   predictionWrong?: boolean | undefined;
+  /**
+   * Batch P (P3, owner D3, C3d): the keep reading came from the planner's `keep` tag, not the words. The words' veto (`asksForNewBehaviour`: "as they do NOW") is then not applied here: the proof table reads a tagged plan twice and keeps
+   * this reading's Proven only where the independent reviewer read the requirement as `keep` too (`proof-table.ts` `ruleVerdictsOf`), else the words' strict reading stands.
+   */
+  keepTagged?: true | undefined;
   /** The plan says no check can prove the requirement and a person judges it from before and after pictures (`noCheck` kind `appearance`), or only a page check of its own can prove it, and no check or test of the plan names it directly (`judgedOnlyFromPictures`, proof-table.ts). With no pictures, a visual test that does not name it reads "couldn't check: no pictures", not a fault of the test. */
   judgedFromPictures?: boolean | undefined;
   /**
@@ -649,6 +654,9 @@ function kindVerdict(claim: TestRequirementInput["claims"][number], input: TestR
 const provenReasonOf = (claim: TestRequirementInput["claims"][number], unchanged: boolean): TestRequirementReason =>
   !unchanged ? "test_failed_before_passes_now" : claim.predictionWrong === true ? "test_unchanged_prediction_wrong" : "test_unchanged_passes_both";
 
+/** The plan's keep reading as the rule takes it: the words' veto (`asksForNewBehaviour`) applies unless the reading is the planner's keep tag (P3: the table then needs the reviewer's own `keep` for a Proven). */
+const keepsByPlan = (claim: TestRequirementClaim): boolean => claim.keepsBehaviour === true && (claim.keepTagged === true || !asksForNewBehaviour(claim.text));
+
 /**
  * One verdict per claim that a check carrying Rovara's own tests is linked to, in the order of `claims`. Any other claim has none here (its proof is the proof table's own reading). The checks of one
  * claim are judged together: the claim is only as proven as its weakest link (`measuredVerdict`), and a failure of any is the claim's failure.
@@ -661,7 +669,7 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
     // The same guard as the plan reading, kept here so no caller can lift it: a requirement that asks for something new is never one to keep, whatever the prediction.
-    const keeps = claim.keepsBehaviour === true && !asksForNewBehaviour(claim.text);
+    const keeps = keepsByPlan(claim);
     const early = measuredVerdict(claim.claimId, checkIds, input, keeps) ?? kindVerdict(claim, input);
     const { items, scopedChecks } = itemsOfClaim(claim.claimId, checkIds, input);
     // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.

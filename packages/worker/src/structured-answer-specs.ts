@@ -95,6 +95,9 @@ export function planCritiqueAnswerSpec(): AnswerChannelSpec {
       claimId: z.string().regex(PLAIN_CLAIM_ID).optional(),
       // The proposed check the point is about, by its id in the plan (`proposed-2`): a blocking point that names one flags that check, which still runs but does not count as proof unless a person trusts it.
       checkId: z.string().regex(PLAIN_CHECK_ID).optional(),
+      // P3 (owner D1): what a point about a check doubts: cannot_prove (with claimIds: only those claims lose that check's proof), convention (placement or style: a note, never a doubt of proof), broken (it will not run).
+      doubt: z.enum(["cannot_prove", "convention", "broken"]).optional(),
+      claimIds: z.array(z.string().regex(PLAIN_CLAIM_ID)).max(32).optional(),
     }).strict()).max(PLAN_CRITIC_POINTS_MAX * 2),
   }).strict();
   return {

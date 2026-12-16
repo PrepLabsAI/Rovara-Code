@@ -3,6 +3,7 @@
 // point is redacted, put on one line and cut, the points are counted, and the result can only be advice. It has no way to say "approve".
 import { PLAN_CRITIC_POINTS_MAX } from "./rovara-code.js";
 import { redactText } from "./redaction.js";
+import { PLAN_CHECK_DOUBT_TYPES, type PlanCheckDoubtType } from "./task-workflow.js";
 import { lastFencedBlock } from "./workflow-proposed-checks.js";
 
 export const PLAN_CRITIQUE_INFO_STRING = "rovara-plan-critique";
@@ -18,6 +19,10 @@ export interface ReadPlanCritiquePoint {
   claimId?: string;
   /** The proposed check the point is about, by its id in the plan. */
   checkId?: string;
+  /** P3 (owner D1): what a point about a check doubts (`cannot_prove`, `convention`, `broken`). Absent: untyped, read as `cannot_prove` for every claim of the check. */
+  doubt?: PlanCheckDoubtType;
+  /** With `doubt: "cannot_prove"`: the claims the check cannot show (plain claim ids only; others are left out). */
+  claimIds?: string[];
 }
 export type ReadPlanCritique = { ok: true; verdict: "ok" | "revise"; points: ReadPlanCritiquePoint[] } | { ok: false; error: string };
 
@@ -31,6 +36,13 @@ export const PLAIN_CHECK_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
 
 /** A point's reference to a claim or a check, kept only when it is written the plain way. */
 const plainRef = (key: "claimId" | "checkId", value: unknown, plain: RegExp): { claimId?: string; checkId?: string } => (typeof value === "string" && plain.test(value) ? { [key]: value } : {});
+
+/** A point's doubt type, kept only when it is one of the three, with its plain claim ids (unique, at most 32); an unknown type is left out (the point reads untyped: the safe default). */
+function doubtOf(doubt: unknown, claimIds: unknown): { doubt?: PlanCheckDoubtType; claimIds?: string[] } {
+  if (typeof doubt !== "string" || !(PLAN_CHECK_DOUBT_TYPES as readonly string[]).includes(doubt)) return {};
+  const ids = Array.isArray(claimIds) ? [...new Set(claimIds.filter((value): value is string => typeof value === "string" && PLAIN_CLAIM_ID.test(value)))].slice(0, 32) : [];
+  return { doubt: doubt as PlanCheckDoubtType, ...(ids.length === 0 ? {} : { claimIds: ids }) };
+}
 
 function oneLine(value: string): string {
   const flat = redactText(value).replace(BIDI_CONTROLS, "").replace(CONTROL_CHARACTERS, " ").replace(/\s+/gu, " ").trim();
@@ -59,13 +71,13 @@ export function readPlanCritique(answer: string): ReadPlanCritique {
   const kept: ReadPlanCritiquePoint[] = [];
   for (const [index, entry] of (Array.isArray(points) ? points : []).entries()) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const { id, severity, text, claimId, checkId } = entry as Record<string, unknown>;
+    const { id, severity, text, claimId, checkId, doubt, claimIds } = entry as Record<string, unknown>;
     if ((severity !== "blocking" && severity !== "note") || typeof text !== "string") continue;
     const clean = oneLine(text);
     if (clean === "") continue;
     kept.push({
       id: typeof id === "string" && PLAIN_ID.test(id) ? id : `p${index + 1}`, severity, text: clean,
-      ...plainRef("claimId", claimId, PLAIN_CLAIM_ID), ...plainRef("checkId", checkId, PLAIN_CHECK_ID),
+      ...plainRef("claimId", claimId, PLAIN_CLAIM_ID), ...plainRef("checkId", checkId, PLAIN_CHECK_ID), ...doubtOf(doubt, claimIds),
     });
   }
   const ordered = [...kept.filter((entry) => entry.severity === "blocking"), ...kept.filter((entry) => entry.severity === "note")];
