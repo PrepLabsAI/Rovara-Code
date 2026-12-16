@@ -314,6 +314,16 @@ describe("batch reads under the budget", () => {
     expect([...rows.keys()].length).toBe(2);
     const stuck = { send: async (command: unknown) => ({ Responses: { State: [] }, UnprocessedKeys: { State: { Keys: (command as { input: { RequestItems: { State: { Keys: unknown[] } } } }).input.RequestItems.State.Keys } } }) };
     await expect(batchGetRows(stuck, "State", keys)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    // A partial batch: every row but one comes back each time, and the one never does. The read fails; the rows that came are never handed on as the whole answer.
+    let partialCalls = 0;
+    const partial = { send: async (command: unknown) => {
+      partialCalls += 1;
+      const answer = await w.db.send(command as never) as { Responses: Record<string, Array<{ pk: string; sk: string }>> };
+      const held = projectMetaKey(A, "alpha");
+      return { Responses: { State: answer.Responses.State!.filter((row) => row.sk !== held.sk || row.pk !== held.pk) }, UnprocessedKeys: { State: { Keys: [held] } } };
+    } };
+    await expect(batchGetRows(partial, "State", keys)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(partialCalls).toBe(4);
   });
 
   it("the company read budget counts every row a batch read returns", async () => {
