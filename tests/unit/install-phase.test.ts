@@ -406,7 +406,7 @@ describe("an install that could not reach its package registry stops at setup, b
     expect(task.workflow.blockReason?.toLowerCase()).not.toContain("test");
     expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "no coding round").toEqual([]);
     expect(await workspaceOf(w)).toMatchObject({ status: "READY", installPending: true, activeOperationId: null });
-    expect(logsOf(w)).toEqual([expect.objectContaining({ taskId: w.taskId, registry: "NuGet", host: "api.nuget.org", stepDue: true })]);
+    expect(logsOf(w)).toEqual([expect.objectContaining({ taskId: w.taskId, registry: "NuGet", host: "api.nuget.org", stepDue: true, installPendingMarked: true })]);
     const view = await viewOf(w);
     expect(JSON.stringify(view)).toContain("Rovara could not reach the NuGet package registry (api.nuget.org)");
   });

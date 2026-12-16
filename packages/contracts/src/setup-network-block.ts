@@ -35,14 +35,16 @@ interface Ecosystem {
   marks: readonly RegExp[];
 }
 
+// D3 review (combine): a mark is the manager's RESTORE or INSTALL (its verb, or output only a restore prints), never just its name or a build or test verb: a `dotnet test`, `go test` or `mvn verify` whose own test could not reach a
+// database must not read as the registry. A known registry host on the line still decides first, whatever the command.
 const ECOSYSTEMS: readonly Ecosystem[] = [
-  { name: "NuGet", hosts: ["nuget.org"], marks: [/\bNU\d{4}\b/u, /\bnuget\b/iu, /\bdotnet\s+(?:restore|build|test|publish)\b/iu] },
+  { name: "NuGet", hosts: ["nuget.org"], marks: [/\bNU\d{4}\b/u, /\bdotnet\s+(?:restore|add\s+package|tool\s+(?:install|restore))\b/iu, /\bnuget(?:\.exe)?\s+(?:restore|install)\b/iu] },
   { name: "npm", hosts: ["registry.npmjs.org", "registry.yarnpkg.com", "npm.pkg.github.com"], marks: [/\bnpm\s+(?:ERR!|error)\b/iu, /\bERR_PNPM_\w+/u, /\bYN\d{4}\b/u, /\b(?:npm|pnpm|yarn)\s+(?:install|ci|add|i)\b/iu] },
   { name: "PyPI", hosts: ["pypi.org", "files.pythonhosted.org"], marks: [/\b(?:pip3?|uv|poetry|pipenv)\s+(?:install|sync|add|lock)\b/iu, /\bpip\._vendor\b/u] },
-  { name: "Maven", hosts: ["repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "services.gradle.org"], marks: [/\b(?:mvn|mvnw|gradle|gradlew)\b/iu, /Could not transfer artifact/u, /org\.apache\.maven/u] },
-  { name: "Go", hosts: ["proxy.golang.org", "sum.golang.org"], marks: [/\bgo\s+(?:mod|get|install|build|test)\b/u] },
-  { name: "crates.io", hosts: ["crates.io"], marks: [/\bcargo\s+(?:fetch|build|test|install|update)\b/u] },
-  { name: "Packagist", hosts: ["packagist.org"], marks: [/\bcomposer\b/iu] },
+  { name: "Maven", hosts: ["repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "services.gradle.org"], marks: [/Could not transfer artifact/u, /Could not resolve dependencies for project/u, /\bmvnw?\b[^\n]{0,80}\bdependency:(?:resolve|go-offline|resolve-plugins)\b/iu, /\bgradlew?\b[^\n]{0,80}(?:\bdependencies\b|--refresh-dependencies)/iu] },
+  { name: "Go", hosts: ["proxy.golang.org", "sum.golang.org"], marks: [/\bgo\s+(?:mod\s+(?:download|tidy|vendor)|get|install)\b/u] },
+  { name: "crates.io", hosts: ["crates.io"], marks: [/\bcargo\s+(?:fetch|install|update|vendor|generate-lockfile)\b/u] },
+  { name: "Packagist", hosts: ["packagist.org"], marks: [/\bcomposer\s+(?:install|update|require)\b/iu] },
   { name: "RubyGems", hosts: ["rubygems.org"], marks: [/\b(?:bundle|bundler)\s+(?:install|update)\b/iu, /Could not fetch specs from/u] },
 ];
 

@@ -853,10 +853,11 @@ async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer:
  */
 async function stopAtSetupNetworkBlock(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, block: SetupNetworkBlock): Promise<void> {
   const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
-  await deps.store.update({ key: workspace, ops: [change.set("installPending", true), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "READY"), when.eq("activeOperationId", null)) });
+  // D3 review (combine): the mark is a condition write. Not applied (the workspace is busy or not ready), the next step does not ask for the install again: that is logged, and a due step is still stopped below.
+  const marked = await deps.store.update({ key: workspace, ops: [change.set("installPending", true), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "READY"), when.eq("activeOperationId", null)) });
   const workflow = task.workflow;
   const due = workflow === undefined || workflow.state === "COMPLETE" ? undefined : await deps.store.get(dispatchRowKey(deps.companyId, task.taskId, workflow.revision));
-  log(deps, { event: "task_flow.setup_registry_unreachable", taskId: task.taskId, operationId: operation.id, registry: block.registry, ...(block.host === undefined ? {} : { host: block.host }), stepDue: due !== undefined });
+  log(deps, { event: "task_flow.setup_registry_unreachable", taskId: task.taskId, operationId: operation.id, registry: block.registry, ...(block.host === undefined ? {} : { host: block.host }), stepDue: due !== undefined, installPendingMarked: marked.applied });
   if (workflow === undefined || due === undefined) return;
   const typedStop = stopOf("INSTALL_FAILED", { registry: block.registry, ...(block.host === undefined ? {} : { host: block.host }) });
   await blockTaskWorkflow(deps, task.taskId, workflow.revision, typedStop.cause, undefined, typedStop);

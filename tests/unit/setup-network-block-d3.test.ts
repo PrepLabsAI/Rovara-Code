@@ -71,6 +71,25 @@ describe("a restore that could not reach its package registry", () => {
   });
 });
 
+// D3 review (combine): only a restore or install names the registry when the line names no registry host. A build or test step of the same manager whose own code could not reach an address is not a registry failure.
+describe("only a restore or install verb names the registry", () => {
+  const LINES = ["getaddrinfo EAI_AGAIN db.example.com", "Could not resolve host: cache.example.net", "Failed to establish a new connection: [Errno -2] Name or service not known (https://api.example.org/v1)"];
+  const BUILD_OR_TEST = ["dotnet test", "dotnet build", "go test ./...", "go build ./...", "cargo test", "cargo build", "mvn -B verify", "./gradlew test", "composer run test", "nuget", "npm test", "pytest -q"];
+  const RESTORE: ReadonlyArray<readonly [string, string]> = [
+    ["dotnet restore", "NuGet"], ["dotnet tool restore", "NuGet"], ["go mod download", "Go"], ["go get ./...", "Go"], ["cargo fetch", "crates.io"], ["composer install", "Packagist"],
+    ["mvn -B dependency:go-offline", "Maven"], ["./gradlew --refresh-dependencies dependencies", "Maven"], ["npm ci", "npm"], ["pip install -r requirements.txt", "PyPI"], ["bundle install", "RubyGems"],
+  ];
+  it("property: every build or test command with every unreachable line that names no registry host is no registry failure", () => {
+    for (const command of BUILD_OR_TEST) for (const line of LINES) expect(networkBlockOfText(line, command), `${command} | ${line}`).toBeUndefined();
+  });
+  it("every restore or install command with a name failure reads as its registry", () => {
+    for (const [command, registry] of RESTORE) expect(networkBlockOfText(LINES[0]!, command)?.registry, command).toBe(registry);
+  });
+  it("a known registry host on the line still decides whatever the command", () => {
+    expect(networkBlockOfText("dial tcp: lookup proxy.golang.org: no such host", "go test ./...")).toEqual({ registry: "Go", host: "proxy.golang.org" });
+  });
+});
+
 describe("the stop for a registry that could not be reached", () => {
   const stop = stopOf("INSTALL_FAILED", { registry: "NuGet", host: "api.nuget.org" });
 
