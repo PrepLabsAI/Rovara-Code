@@ -91,6 +91,11 @@ export async function namedCompanyLatestRevisionRow(client: Client, tableName: s
 export async function namedCompanyProjectArchived(client: Client, tableName: string, company: OrgId, project: string): Promise<boolean> {
   const key = projectMetaKey(company, project);
   const row = (await client.send(new GetCommand({ TableName: tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> } | undefined)?.Item;
+  return projectMetaArchived(row, company);
+}
+
+/** namedCompanyProjectArchived's rule on a META row already read (no row: not archived), so a reader that fetched the row once decides exactly as it does. */
+export function projectMetaArchived(row: Record<string, unknown> | undefined, company: OrgId): boolean {
   if (row === undefined) return false;
   return row.status === "archived" || row.status === "deleted" || !ownPartitionRow(row, company);
 }

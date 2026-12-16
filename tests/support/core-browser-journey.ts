@@ -100,8 +100,27 @@ function wireClient(db: FakeDynamoDb) {
     return [key, value];
   }));
   db.send = async (command) => {
-    const name = command.constructor.name.replace("TransactWriteCommand", "TransactWriteItemsCommand").replace(/^(Get|Put|Update|Delete)Command$/u, "$1ItemCommand");
     const constructors = dynamo as unknown as Record<string, new (input: unknown) => Parameters<typeof wire.send>[0]>;
+    if (command.constructor.name === "BatchGetCommand") {
+      // E2E-C alarm 1: the wire fake has no BatchGetItem, so each key is one consistent GetItem on its table, answered as one batch. DynamoDB's own refusals
+      // (more than 100 keys, a key named twice) are kept, as fake-dynamodb.ts keeps them; nothing is ever left unprocessed here.
+      const requests = Object.entries(command.input.RequestItems as Record<string, { Keys: Array<Record<string, unknown>>; ConsistentRead?: boolean }>);
+      const keys = requests.flatMap(([table, request]) => request.Keys.map((key) => JSON.stringify([table, key.pk, key.sk])));
+      if (keys.length === 0 || keys.length > 100) throw Object.assign(new Error("Too many items requested for the BatchGetItem call"), { name: "ValidationException", $metadata: {} });
+      if (new Set(keys).size !== keys.length) throw Object.assign(new Error("Provided list of item keys contains duplicates"), { name: "ValidationException", $metadata: {} });
+      const responses: Record<string, Array<Record<string, unknown>>> = {};
+      for (const [tableName, request] of requests) {
+        const table = tableName === "signin" ? signInWire : wire;
+        const rows: Array<Record<string, unknown>> = [];
+        for (const key of request.Keys) {
+          const answer = await table.send(new constructors.GetItemCommand!({ TableName: tableName, Key: marshall(key, { removeUndefinedValues: true }), ...(request.ConsistentRead === undefined ? {} : { ConsistentRead: request.ConsistentRead }) })) as { Item?: Record<string, dynamo.AttributeValue> };
+          if (answer.Item !== undefined) rows.push(unmarshall(answer.Item));
+        }
+        responses[tableName] = rows;
+      }
+      return { Responses: responses, UnprocessedKeys: {} };
+    }
+    const name = command.constructor.name.replace("TransactWriteCommand", "TransactWriteItemsCommand").replace(/^(Get|Put|Update|Delete)Command$/u, "$1ItemCommand");
     const Constructor = constructors[name];
     if (Constructor === undefined) throw new Error(`unsupported SDK command ${name}`);
     const table = command.input.TableName === "signin" ? signInWire : wire;

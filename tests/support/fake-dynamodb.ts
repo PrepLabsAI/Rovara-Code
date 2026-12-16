@@ -208,6 +208,18 @@ export class FakeDynamoDb {
       }
       case "QueryCommand":
         return this.queryPage(input);
+      case "BatchGetCommand": {
+        // DynamoDB's BatchGetItem: at most 100 keys, no key named twice (both refused before any read), rows in no promised order. This one-table fake answers every key.
+        const requests = Object.entries(input.RequestItems as Record<string, { Keys: Array<{ pk: string; sk: string }>; ConsistentRead?: boolean }>);
+        const keys = requests.flatMap(([, request]) => request.Keys.map((key) => JSON.stringify([key.pk, key.sk])));
+        if (keys.length === 0 || keys.length > 100) throw Object.assign(new Error("Too many items requested for the BatchGetItem call"), { name: "ValidationException", $metadata: {} });
+        if (new Set(keys).size !== keys.length) throw Object.assign(new Error("Provided list of item keys contains duplicates"), { name: "ValidationException", $metadata: {} });
+        const responses: Record<string, Item[]> = {};
+        for (const [table, request] of requests) {
+          responses[table] = request.Keys.flatMap((key) => { const item = this.get(key.pk, key.sk); return item === undefined ? [] : [this.readClone(item)]; }).reverse();
+        }
+        return { Responses: responses, UnprocessedKeys: {} };
+      }
       case "PutCommand":
       case "UpdateCommand":
       case "DeleteCommand":
