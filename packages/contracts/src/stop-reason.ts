@@ -41,6 +41,11 @@ const PAUSE_WORDS: Readonly<Record<StopPauseKind, string>> = Object.freeze({
 });
 
 export const isStopPauseKind = (value: unknown): value is StopPauseKind => typeof value === "string" && (STOP_PAUSE_KINDS as readonly string[]).includes(value);
+/**
+ * Whether a run's end stopped at a budget (a spending limit, or `other`: a budget no customer sets), as opposed to a pause that is no limit (the emergency stop, paused AI, a failed money read, a moved price). A reader that treats
+ * "the run had a stop" as "it reached its cap" (the design review's `stopped_at_cap`, the plan check's "stopped") asks this, so a pause is never told as a cap.
+ */
+export const isBudgetStop = (stop: { limit: string } | undefined): boolean => stop !== undefined && !isStopPauseKind(stop.limit);
 
 /** The words a run stopped for `kind` ends with (and the step is blocked with): a pause's own sentence, a limit's own words, or the generic budget words for any other kind. The ONE place a stop reason becomes its sentence. */
 export const stopReasonWords = (kind: string | undefined): string => (isStopPauseKind(kind) ? PAUSE_WORDS[kind] : budgetExhaustedWords(kind));

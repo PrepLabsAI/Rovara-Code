@@ -10,6 +10,9 @@
 import { createHash } from "node:crypto";
 import { SOURCE_STOP_ASK_ADMIN, agentXError, isProjectSourceStop, stopOfWorkflow } from "@agentx/contracts";
 import type { TaskRecord } from "../../task-flow/records.js";
+import { readTask } from "../../task-flow/reads.js";
+import { retryActorOf } from "../../task-flow/retry.js";
+import type { OwnerLoad } from "../../task-flow/owner-round.js";
 import type { PressContext, SourceStopHost, SourceStopRow, Standing } from "../types.js";
 
 /** How many times a `settling` answer is asked again, and how long between (the calls of the project still in flight usually settle within seconds). */
@@ -46,6 +49,17 @@ export const continueRequestIdOf = (pressRequestId: string, stop: SourceStopRow)
 
 const sameRow = (left: SourceStopRow, right: SourceStopRow): boolean => left.source === right.source && left.routeClass === right.routeClass && left.project === right.project;
 
+/**
+ * After a `conflict`, the stop read again: gone, it was cleared already (by another request) and the step may go on (true). Another stop id: a new pause latched since; it is shown, nothing is retried (throws). The SAME stop still on:
+ * it was not cleared (a call of it was in flight when the gateway looked), never read as cleared: false, so it is asked again like `settling`, a bounded number of times.
+ */
+async function clearedSince(host: SourceStopHost, stop: SourceStopRow): Promise<boolean> {
+  const now = (await host.list()).find((row) => sameRow(row, stop));
+  if (now === undefined) return true;
+  if (now.stopId !== stop.stopId) throw agentXError("CHANGE_STALE", SOURCE_STOP_NEW_PAUSE, { reason: "stale", writes: "maybe", said: SOURCE_STOP_NEW_PAUSE });
+  return false;
+}
+
 /** Clears one stop: `settling` is asked again (same id), `conflict` is read again. Throws with fixed words when it cannot be cleared now. */
 async function continueOne(host: SourceStopHost, stop: SourceStopRow, by: string, requestId: string): Promise<void> {
   const wait = host.wait ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
@@ -54,12 +68,7 @@ async function continueOne(host: SourceStopHost, stop: SourceStopRow, by: string
     if (outcome === "continued" || outcome === "duplicate") return;
     // Operator-only (B5 e0610bc40): never asked again here.
     if (outcome === "held") throw agentXError("FORBIDDEN", SOURCE_STOP_HELD, { reason: "not_yours", writes: "none", said: SOURCE_STOP_HELD });
-    if (outcome === "conflict") {
-      const now = (await host.list()).find((row) => sameRow(row, stop));
-      // Gone: cleared already (by another request); the step may go on. Another stop id: a new pause latched since; it is shown, nothing is retried.
-      if (now === undefined || now.stopId === stop.stopId) return;
-      throw agentXError("CHANGE_STALE", SOURCE_STOP_NEW_PAUSE, { reason: "stale", writes: "maybe", said: SOURCE_STOP_NEW_PAUSE });
-    }
+    if (outcome === "conflict" && await clearedSince(host, stop)) return;
     if (attempt >= SOURCE_STOP_SETTLING_TRIES) throw agentXError("RUNTIME_UNAVAILABLE", SOURCE_STOP_STILL_SETTLING, { said: SOURCE_STOP_STILL_SETTLING });
     await wait(SOURCE_STOP_SETTLING_WAIT_MS);
   }
@@ -82,4 +91,26 @@ export async function continueSourceStops(ctx: PressContext): Promise<void> {
     });
     await continueOne(host, stop, by, requestId);
   }
+}
+
+/**
+ * Owner decision 2026-12-16: a live company owner or admin who does not own the task restarts the step at a project's paused own AI account. The step's retry then reads the task with THIS loader in place of the owner's: only while
+ * the caller's live standing for this press is a company owner's or admin's, only while the task (read again now) is still at that stop, never with a script token, and the step runs as the task's owner's (the acting key is the
+ * owner's, as the broker's own retries use: `retryActorOf`). Any other retry keeps `loadTaskAsOwner`.
+ */
+export const sourceStopAdminLoad = (ctx: PressContext): OwnerLoad => async (deps, caller, taskId) => {
+  const task = await readTask(deps, taskId);
+  if (!companyAdmin(ctx.standing) || caller.scriptToken !== undefined || caller.principal.companyId !== deps.companyId || task === undefined || task.companyId !== deps.companyId || !atProjectSourceStop(task)) throw askAdminRefusal();
+  return { task, acting: { actorId: await retryActorOf(deps, task) } };
+};
+
+/** The audit record of a company owner's or admin's restart of a step that is not theirs (the actor is the person who pressed), written before the step is started; a refused write starts nothing. */
+export async function recordSourceStopRestart(ctx: PressContext): Promise<void> {
+  if (!companyAdmin(ctx.standing)) throw askAdminRefusal();
+  const by = ctx.caller.principal.personId;
+  await ctx.deps.audit.record({
+    eventId: `company.source_stop_continued:${ctx.task.companyId}:restart:${ctx.requestId}`, companyId: ctx.task.companyId, at: new Date(ctx.deps.now?.() ?? Date.now()).toISOString(),
+    actor: { type: "person", id: by }, action: "company.source_stop_continued", subject: { type: "task", id: ctx.task.taskId },
+    details: { requestId: ctx.requestId, outcome: "step_restarted", project: ctx.task.project, basis: ctx.caller.companyRole === "owner" ? "company-owner" : "company-admin" },
+  });
 }

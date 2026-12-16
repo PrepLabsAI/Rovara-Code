@@ -136,6 +136,15 @@ describe("an owner's or admin's Continue", () => {
     expect(w.asked).toHaveLength(1);
   });
 
+  it("conflict, and the SAME stop is still on: it was not cleared, so it is asked again (bounded), never read as cleared", async () => {
+    const w = world(["conflict", "continued"], [[STOP], [STOP]]);
+    await expect(continueSourceStops(w.ctx(ADMIN_OWNER))).resolves.toBeUndefined();
+    expect(w.log).toEqual(["list", "audit", "continue", "list", "wait", "continue"]);
+    const stuck = world(Array.from({ length: 10 }, () => "conflict" as const), [[STOP]]);
+    await expect(continueSourceStops(stuck.ctx(ADMIN_OWNER))).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", detail: { said: SOURCE_STOP_STILL_SETTLING } });
+    expect(stuck.asked).toHaveLength(SOURCE_STOP_SETTLING_TRIES);
+  });
+
   it("held (an operator-only stop, B5 e0610bc40): ask Rovara's team, asked once, never retried", async () => {
     const w = world(["held", "continued"]);
     await expect(continueSourceStops(w.ctx(ADMIN_OWNER))).rejects.toMatchObject({ code: "FORBIDDEN", detail: { said: SOURCE_STOP_HELD } });

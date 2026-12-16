@@ -73,6 +73,9 @@ export interface OwnerActing { actorId: string; authority?: WorkflowOwnerAuthori
  * The task, when the caller is its owner or a co-owner, and who the engine records as acting. A task the caller may not act on is "no such task" (the task flow's own answer); a caller who may act on it but is
  * not an owner of it is refused the same way, so a task's existence is not told to someone who cannot move it. Never believes an id from a body.
  */
+/** How an owner move reads its task and who acts: `loadTaskAsOwner` everywhere, except the one move a company owner or admin may make on a task that is not theirs (B3 + B5-HOLDS: Continue at a paused own AI account). */
+export type OwnerLoad = (deps: TaskFlowDeps, caller: TaskCaller, taskId: string) => Promise<{ task: TaskRecord; acting: OwnerActing }>;
+
 export async function loadTaskAsOwner(deps: TaskFlowDeps, caller: TaskCaller, taskId: string): Promise<{ task: TaskRecord; acting: OwnerActing }> {
   const task = await loadOwnedTask(deps, caller, taskId);
   // A script token is scoped to reading and starting tasks; it is never the owner acting on one.
