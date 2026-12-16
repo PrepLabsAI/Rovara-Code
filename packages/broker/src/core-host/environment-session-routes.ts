@@ -6,11 +6,15 @@
 //   GET  .../journal    the commands the run ran, redacted, with the last 4 KiB of each one's output (`?after=<n>`): the read-only Terminal.
 // Who: the same people who may Save an Environment (a live company owner or admin, or the project's administrator) start and stop; any other member reads. Another company's person, a missing project and a
 // malformed name all answer the same 404. The run is a `setup_agent` task, so its start goes through the task flow (the admission, the open-workspace limits and the audit row in the start's own transaction).
-import { AgentXError, INDEX_EXPIRY_ATTRIBUTE, RUN_MESSAGE_WORDS, SessionMessageSchema, agentSessionKey, agentXError, cleanSessionName, errorBody, when, type AuditSink, type OrgId, type TransactItem } from "@agentx/contracts";
+import { AgentXError, INDEX_EXPIRY_ATTRIBUTE, RUN_MESSAGE_WORDS, SessionMessageSchema, agentSessionKey, agentXError, cleanSessionName, errorBody, when, type AuditSink, type JsonValue, type OrgId, type TransactItem } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
-import { startTask } from "../core/task-flow/start.js";
+import { startTask, type SetupAgentStart } from "../core/task-flow/start.js";
+import { cancelWaitingOnStop, QueuedEntryBlocked } from "../core/task-flow/task-queue.js";
+import { readTask } from "../core/task-flow/reads.js";
+import { readState, SETUP_AGENT_BUSY } from "../core/environment/run-state.js";
+import type { QueuedSetupRun } from "../core/environment/queued-run.js";
 import { cancelTask } from "../core/task-flow/cancel.js";
 import { readSetupJournal } from "../core/environment/journal.js";
 import { listHostAsks } from "../core/environment/host-ask.js";
@@ -71,6 +75,70 @@ const bodyOf = (request: BrokerRequest): unknown => {
 };
 const queryOf = (request: BrokerRequest): URLSearchParams => new URLSearchParams(request.path.split("?")[1] ?? "");
 
+/** What the start of a Get ready run needs of the host: the company's live standing rule, the audit record and the clock. The route and the line's later start of a queued run both use it. */
+export interface SetupStartHost { companyId: OrgId; flow: TaskFlowDeps; wiring: Pick<HostedSetupRunWiring, "standing">; audit: AuditSink; now: () => number }
+
+/** The request a Get ready run is started with (the same for the press and for the line's later start of it). */
+const setupRequestOf = (run: QueuedSetupRun) => ({ requestId: run.requestId, project: run.project, instructions: run.text, title: `Get ${run.project} ready` });
+const setupAgentOf = (run: QueuedSetupRun, seenTaskId: string | undefined): SetupAgentStart => ({ limits: { ...SESSION_LIMITS }, seenTaskId, environment: run.environment });
+
+/**
+ * The flow a Get ready run starts under: the person must still manage the project (read live at the start, so a run that waited in line is checked again when it starts), and the start's own transaction also carries the audit row,
+ * the rows a Continue keeps and the person's note.
+ */
+function setupRunDeps(host: SetupStartHost, principal: TaskStartCaller["principal"], run: QueuedSetupRun, fromLine = false): TaskFlowDeps {
+  const { flow, companyId } = host;
+  const actor = { companyId, now: host.now, principal };
+  return {
+    ...flow,
+    access: {
+      ...flow.access,
+      async checkStart(who, name) {
+        if (who.companyId !== companyId) return { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
+        let now: Awaited<ReturnType<HostedSetupRunWiring["standing"]>>;
+        try { now = await host.wiring.standing(who.personId, companyId, name); } catch {
+          // A run waiting in line whose standing cannot be read just now keeps its place and is tried again without holding up the entries behind it (`QueuedEntryBlocked`, thrown before any write); only a real "no access" stops it. A press is refused in words, as before.
+          if (fromLine) throw new QueuedEntryBlocked(SETUP_RUN_UNREADABLE);
+          return { allowed: false, code: "RUNTIME_UNAVAILABLE", message: SETUP_RUN_UNREADABLE };
+        }
+        return now?.access === "manage" ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
+      },
+    },
+    startExtras: (extras) => {
+      const own = flow.startExtras?.(extras);
+      const event = auditEvent(actor, run.rerun ? "setup_run.rerun_started" : "setup_run.started", `setup_run.started:${extras.taskId}`, run.project, run.basis, { requestId: run.requestId, taskId: extras.taskId });
+      // A Continue's kept rows are copied under the new task, and a note is kept as the person's message, in this same transaction (nothing is kept for a start that does not commit).
+      const kept = carryItems({ orgId: companyId, project: run.project, taskId: extras.taskId }, run.carried, host.now());
+      const note = run.environment.note === undefined ? [] : noteItems(companyId, own?.sessionId, actor, run.environment.note.text);
+      return { ...(own ?? {}), items: [...(own?.items ?? []), ...host.audit.stage(event), ...kept, ...note] };
+    },
+  };
+}
+
+/**
+ * The start of a Get ready run that waited in line (`TaskFlowDeps.queuedSetupStart`): the same start the press makes, now that a place is free. The project's pointer is read again (a run of the project that is going now stops this one with
+ * the reason in words), and the person's standing is checked live by the start itself. Anything that cannot start stops the run with its reason, as a task's does; it never starts over a limit.
+ */
+export function queuedSetupStarterOf(host: SetupStartHost): NonNullable<TaskFlowDeps["queuedSetupStart"]> {
+  return async (caller, _value, { fromQueue, setup }) => {
+    const run = queuedRunOf(setup);
+    const state = await readState({ store: host.flow.store, companyId: host.companyId, now: host.now }, run.project, 0);
+    // Another run of the project is going: this one keeps its place without holding up the entries behind it (`QueuedEntryBlocked`); it starts when that run ends and gives its place back.
+    if (state.view.status === "running") throw new QueuedEntryBlocked(SETUP_AGENT_BUSY);
+    return startTask(setupRunDeps(host, caller.principal, run, true), caller, setupRequestOf(run), { setupAgent: setupAgentOf(run, state.pointer?.taskId), fromQueue });
+  };
+}
+
+
+/** What a line entry kept, read back; an entry that does not read is stopped with a sentence, never started. */
+function queuedRunOf(setup: JsonValue): QueuedSetupRun {
+  const run = setup as Partial<QueuedSetupRun> | null;
+  if (run === null || typeof run !== "object" || typeof run.requestId !== "string" || typeof run.project !== "string" || typeof run.text !== "string" || run.environment === undefined || !Array.isArray(run.carried) || typeof run.basis !== "string") {
+    throw agentXError("CONFIG_INVALID", "This Get ready run could not be read, so it did not start. Press Get ready again.");
+  }
+  return run as QueuedSetupRun;
+}
+
 export async function routeHostedEnvironmentSession(input: HostedSessionInput): Promise<BrokerResponse> {
   try {
     const match = SESSION_PATH.exec(input.path);
@@ -94,34 +162,21 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
       // GET READY LOCAL AWS: the services plan each repository's test check runs against, pinned now; absent when the install has no test environment.
       ...servicesPlanOf(flow),
       stopperName: async (by) => input.wiring.displayName?.(by),
+      limits: flow.limits,
       starter: {
         async start(request) {
-          const rerun = request.environment.reason === "again";
-          const setupDeps: TaskFlowDeps = {
-            ...flow,
-            access: {
-              ...flow.access,
-              async checkStart(principal, name) {
-                if (principal.companyId !== companyId) return { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
-                let now: Awaited<ReturnType<typeof standingOf>>;
-                try { now = await input.wiring.standing(principal.personId, companyId, name); } catch { return { allowed: false, code: "RUNTIME_UNAVAILABLE", message: SETUP_RUN_UNREADABLE }; }
-                return now?.access === "manage" ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
-              },
-            },
-            startExtras: (extras) => {
-              const own = flow.startExtras?.(extras);
-              const event = auditEvent(setupInput, rerun ? "setup_run.rerun_started" : "setup_run.started", `setup_run.started:${extras.taskId}`, request.project, basis, { requestId: request.requestId, taskId: extras.taskId });
-              // A Continue's kept rows are copied under the new task, and a note is kept as the person's message, in this same transaction (nothing is kept for a start that does not commit).
-              const kept = carryItems({ orgId: companyId, project: request.project, taskId: extras.taskId }, request.carried, input.now());
-              const note = request.environment.note === undefined ? [] : noteItems(companyId, own?.sessionId, input, request.environment.note.text);
-              return { ...(own ?? {}), items: [...(own?.items ?? []), ...input.audit.stage(event), ...kept, ...note] };
-            },
-          };
+          const run: QueuedSetupRun = { requestId: request.requestId, project: request.project, text: request.text, environment: request.environment, carried: request.carried, basis, rerun: request.environment.reason === "again" };
           const caller: TaskStartCaller = { principal: input.principal, client: input.client ?? "app", origin: "app" };
-          const started = await startTask(setupDeps, caller, { requestId: request.requestId, project: request.project, instructions: request.text, title: `Get ${request.project} ready` }, { setupAgent: { limits: { ...SESSION_LIMITS }, seenTaskId: request.seenTaskId, environment: request.environment } });
+          // A press at the open-workspace limit waits in line like a task (owner decision 8): the run carries its own facts (`queuedRun`), and the host starts it from the line (`queuedSetupStart`).
+          const started = await startTask(setupRunDeps(input, input.principal, run), caller, setupRequestOf(run), { setupAgent: { ...setupAgentOf(run, request.seenTaskId), queuedRun: JSON.parse(JSON.stringify(run)) as JsonValue } });
           return { taskId: started.task.taskId, duplicate: started.duplicate };
         },
-        async cancel(request) { await cancelTask(flow, request.taskId); },
+        // A run that waits in line leaves the line (free); one that started is cancelled as a task is.
+        async cancel(request) {
+          const task = await readTask(flow, request.taskId);
+          if (task?.queued !== undefined && await cancelWaitingOnStop(flow, task, input.principal.personId) !== undefined) return;
+          await cancelTask(flow, request.taskId);
+        },
       },
     };
     if (tail === undefined && input.request.method === "POST") { const started = await startEnvironmentSession(deps, project, bodyOf(input.request)); return json(started.status, started.started); }
@@ -136,7 +191,7 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
 }
 
 /** What the person typed with the press, kept in the session as their message (delivered with the first prompt), so the session's log shows what Rovara was told. Nothing when the install has no session for the run. */
-function noteItems(companyId: OrgId, sessionId: string | undefined, input: HostedSessionInput, text: string): TransactItem[] {
+function noteItems(companyId: OrgId, sessionId: string | undefined, input: Pick<HostedSessionInput, "now" | "principal">, text: string): TransactItem[] {
   if (sessionId === undefined) return [];
   const at = new Date(input.now()).toISOString();
   const messageId = `msg_${createHash("sha256").update(`${sessionId}\u0000note`, "utf8").digest("hex").slice(0, 20)}`;

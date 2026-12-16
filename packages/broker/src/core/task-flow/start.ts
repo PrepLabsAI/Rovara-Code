@@ -48,6 +48,7 @@ import { assertRepositoryHostsKnown } from "../../plugins/routing.js";
 import { codeHostMetaHeadReader } from "../meta-repo/head-reader.js";
 import { META_PREPARE_FEATURE, metaPrepareFor } from "../meta-repo/prepare-meta.js";
 import { setupAgentPointerItem } from "../environment/run-state.js";
+import { queuedRunLeaveItem, queuedRunPutItem, queuedRunTaskId } from "../environment/queued-run.js";
 import { developerIdOf } from "../sessions/create.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
 import { setupDriftAtStart } from "../setup-agent/recheck.js";
@@ -78,7 +79,7 @@ function parseRequest(value: unknown): StartDeveloperTaskRequest {
  * What a setup run adds to a start (`core/setup-agent`): the task is made for setting the project up by running its commands, with these limits, and the project's pointer to its current run is written in the start's own
  * transaction. It holds only while the pointer is the one the caller read (`seenTaskId`), so two runs of one project cannot both start.
  */
-export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string | undefined; /** SESSION-1: the Get ready session's descriptor. The preparation only clones, at exactly these commits (the wiki build's mode). */ environment?: NonNullable<TaskRecord["environmentRun"]> | undefined; /** DEC 254zzz431: what the project's last ended run found (a re-run only), kept on the task and sent to the worker. */ carryOver?: SetupCarryOver | undefined }
+export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string | undefined; /** SESSION-1: the Get ready session's descriptor. The preparation only clones, at exactly these commits (the wiki build's mode). */ environment?: NonNullable<TaskRecord["environmentRun"]> | undefined; /** DEC 254zzz431: what the project's last ended run found (a re-run only), kept on the task and sent to the worker. */ carryOver?: SetupCarryOver | undefined; /** Owner decision 8 (2026-12-15): the run's own facts a line entry keeps (`QueuedSetupRun`, plain data), so the run waits in line at a workspace limit and is started later by the host. Absent: the run is refused at a limit, as it was. */ queuedRun?: JsonValue | undefined }
 
 /**
  * What a preparation that only CLONES (a wiki build, a Get ready session: SESSION-1) adds to the prepare payload, pinned to the commits the broker read; anything else runs in best effort (W-PREP: a task never
@@ -124,6 +125,24 @@ async function modelGate(deps: Pick<TaskFlowDeps, "startModelCheck" | "markInUse
 function setupRunFields(start: SetupAgentStart | undefined, aiOff: boolean): Pick<TaskRecord, "purpose" | "setupAgentLimits" | "setupAgentCarryOver" | "environmentRun"> | Record<string, never> {
   return start === undefined ? {} : { purpose: "setup_agent", setupAgentLimits: start.limits, ...(start.carryOver === undefined ? {} : { setupAgentCarryOver: start.carryOver }), ...(start.environment === undefined ? {} : { environmentRun: aiOff ? { ...start.environment, ai: "off" as const } : start.environment }) };
 }
+
+/** Whether a start that finds no room waits in line: a task does, a Get ready run does when it brings its own facts, a wiki build never does. */
+const isQueueable = (run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined): boolean => run?.wikiBuild === undefined && (run?.setupAgent === undefined || run.setupAgent.queuedRun !== undefined);
+
+/** What a queued Get ready run keeps in the line (`QueueFacts.setup`): its facts, the task's setup fields, the project's queued-run marker and the check for a run already waiting. Nothing for any other start. */
+function queuedSetupFacts(deps: TaskFlowDeps, run: { setupAgent?: SetupAgentStart } | undefined, project: string, aiOff: boolean): Pick<QueueFacts, "setup"> {
+  const queuedRun = run?.setupAgent?.queuedRun;
+  if (queuedRun === undefined || run?.setupAgent === undefined) return {};
+  return { setup: {
+    run: queuedRun, fields: setupRunFields(run.setupAgent, aiOff),
+    items: (queuedTaskId, at) => [queuedRunPutItem({ orgId: deps.companyId, project, taskId: queuedTaskId, at })],
+    taken: async () => (await queuedRunTaskId(deps.store, deps.companyId, project)) !== undefined,
+  } };
+}
+
+/** A queued Get ready run that starts leaves the project's queued-run marker in the start's own transaction (the project's pointer takes its place). */
+const queuedRunLeaveItems = (deps: TaskFlowDeps, run: { setupAgent?: SetupAgentStart; fromQueue?: QueuedStart } | undefined, project: string): TransactItem[] =>
+  run?.setupAgent !== undefined && run.fromQueue !== undefined ? [queuedRunLeaveItem(deps.companyId, project)] : [];
 
 /**
  * What a wiki build run adds to a start (`core/wiki-build`, W3b): the task is made for building the project's wiki, with these limits and these pinned commits (the preparation carries the same pins, read-only,
@@ -251,7 +270,9 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   const ownerKey = taskOwnerKey(developerId, taskId);
   const requestText = storedRequestText(request.instructions);
   const queueFacts: QueueFacts = { caller, value, taskId, payloadHash, idempotencyKey, project: request.project, title, revision: project.definition.revision, ownerKey, requestText, client, origin: origin.data, share, charge, quote, limitFor: (comparison) => limitFor(comparison).task };
-  const queueGate = { limits, queueable: run?.setupAgent === undefined && run?.wikiBuild === undefined, facts: queueFacts, refuse: refused };
+  // A wiki build is never queued. A Get ready run queues when it brings its own facts (`queuedRun`, owner decision 8, 2026-12-15): the same line, the same fence and the same limit as a task.
+  Object.assign(queueFacts, queuedSetupFacts(deps, run, request.project, aiOff));
+  const queueGate = { limits, queueable: isQueueable(run), facts: queueFacts, refuse: refused };
   // The person's places: a full one waits in line (the task is made, queued, and answered as such); the install being full refuses.
   const gated = await limitGate(deps, { ...queueGate, charge, fromQueue: run?.fromQueue });
   if (gated !== undefined) return gated;
@@ -372,6 +393,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...driftItems,
     ...(testEnvironment?.pin === undefined ? [] : [testEnvironment.pin]),
     ...(testEnvironment?.extra ?? []),
+    // A queued Get ready run that starts leaves the project's queued-run marker in this same transaction (the pointer takes its place).
+    ...queuedRunLeaveItems(deps, run, request.project),
     ...(run?.setupAgent === undefined ? [] : [setupAgentPointerItem({ orgId: deps.companyId, project: request.project, taskId, requestId: request.requestId, requestedBy: developerIdOf(principal), basedOnRevision: revision, startedAt: receivedAt, limits: run.setupAgent.limits, seenTaskId: run.setupAgent.seenTaskId })]),
     ...(run?.wikiBuild === undefined ? [] : run.wikiBuild.itemsFor(taskId)),
   ];

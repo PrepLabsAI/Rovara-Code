@@ -74,7 +74,7 @@ export async function writeSweepCursor(deps: Pick<TaskFlowDeps, "store" | "compa
 }
 
 /** One place in a person's line: a start that waits (`request` and `caller` are what it starts with) or, when `resume` is set, a run of an open task that waits for a place after its task waited on a person (`resume-line.ts`). */
-export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue; resume?: { workspaceId: string; operationId: string; kind: string } }
+export interface QueueEntry extends StoredDocument { taskId: string; title: string; queuedAt: string; request: JsonValue; caller: JsonValue; /** A Get ready run's own facts (`QueuedSetupRun`): the host that serves Get ready starts the entry from these. */ setup?: JsonValue; resume?: { workspaceId: string; operationId: string; kind: string } }
 
 /** The most entries of a person's line one read looks at: the starts that may wait and the parked tasks whose runs may wait. */
 export const LINE_READ_MAX = QUEUE_PER_PERSON_MAX + 25 + 1;
