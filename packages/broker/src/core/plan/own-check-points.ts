@@ -56,19 +56,41 @@ export const oneLineCut = (value: string, max: number): string => { const flat =
 
 /**
  * The proposed checks the plan check doubted: each has a BLOCKING point that names it (`checkId`), whatever the checking model's rating (a doubt about a check is information, not a block), except a check whose dry run was broken
- * (that one is left out). The first point about a check is its doubt. These checks run; they do not count as proof unless a person trusts them at approval.
+ * (that one is left out). These checks run; a doubted check does not count as proof for the claims the doubt covers unless a person trusts it at approval.
+ * TYPED DOUBTS (Batch P, P3, owner D1; beta E2E C W4): a point the plan check typed `convention` (where the test lives, a style) is about placement, not proof: it stays a note and is never a doubt (one such point took proof
+ * from all of a check's requirements, though the independent review passed four of them). A `cannot_prove` point that names claims (`claimIds`, else its `claimId`) is a doubt of those claims only. Every other point (untyped,
+ * `broken`, or a `cannot_prove` naming no claim) is a doubt of the whole check, as before: the safe default. Several points about one check join: their claim scopes add up, and one whole-check point makes it whole.
  */
 export function doubtedChecksOf(workflow: WorkflowSnapshot, points: readonly Point[], brokenIds: ReadonlySet<string> = new Set()): WorkflowDoubtedCheck[] {
   const proposed = workflow.checkPolicy?.proposed ?? [];
   const found = new Map<string, WorkflowDoubtedCheck>();
   for (const point of points) {
-    const check = point.severity === "blocking" ? namedCheck(point, proposed) : undefined;
-    if (check === undefined || brokenIds.has(check.id) || found.has(check.id)) continue;
+    const check = point.severity === "blocking" && point.doubt !== "convention" ? namedCheck(point, proposed) : undefined;
+    if (check === undefined || brokenIds.has(check.id)) continue;
+    const scope = doubtScopeOf(point);
+    const before = found.get(check.id);
+    if (before !== undefined) { found.set(check.id, joinedDoubt(before, scope)); continue; }
     const text = oneLineCut(point.text, 500);
     if (text === "") continue;
-    found.set(check.id, { checkId: check.id, label: oneLineCut(check.label, 80) || check.id, text, ...(point.claimId === undefined ? {} : { claimId: point.claimId }) });
+    found.set(check.id, { checkId: check.id, label: oneLineCut(check.label, 80) || check.id, text, ...(point.claimId === undefined ? {} : { claimId: point.claimId }), ...scope });
   }
   return [...found.values()].slice(0, 8);
+}
+
+/** A point's doubt type and claim scope as the record keeps it: `cannot_prove` with the claims it names; anything else (untyped, `broken`, naming no claim) is a doubt of the whole check (no `claimIds`). */
+function doubtScopeOf(point: Point): Pick<WorkflowDoubtedCheck, "type" | "claimIds"> {
+  if (point.doubt === "broken") return { type: "broken" };
+  if (point.doubt !== "cannot_prove") return {};
+  const named = [...new Set([...(point.claimIds ?? []), ...(point.claimId === undefined ? [] : [point.claimId])])].slice(0, 32);
+  return named.length === 0 ? {} : { type: "cannot_prove", claimIds: named };
+}
+
+/** Two doubts of one check joined: both scoped to claims, the union of the claims; any whole-check doubt makes the join whole (the type and claims are dropped, read as every claim). The first point's words are kept. */
+function joinedDoubt(before: WorkflowDoubtedCheck, next: Pick<WorkflowDoubtedCheck, "type" | "claimIds">): WorkflowDoubtedCheck {
+  const { type: _type, claimIds: _claims, ...rest } = before;
+  void _type; void _claims;
+  if (before.type !== "cannot_prove" || next.type !== "cannot_prove") return rest;
+  return { ...rest, type: "cannot_prove", claimIds: [...new Set([...(before.claimIds ?? []), ...(next.claimIds ?? [])])].slice(0, 32) };
 }
 
 /** The workflow with the doubted checks recorded in its check policy (the field is left out when there are none). A task with no check policy has no checks to doubt. */

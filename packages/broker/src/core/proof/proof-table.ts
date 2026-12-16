@@ -7,8 +7,8 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
-import { looserRuleApplies, tagOf, taggedOtherThan } from "./row-kind.js";
-import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, testRequirementControlRunsOf, controlKeptChecksOf, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
+import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
+import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -180,6 +180,12 @@ export interface ProofTableInput {
   droppedCheckIds?: readonly string[] | undefined;
   /** Proposed checks the plan check doubted that no person trusted (D3): they ran, and a passing one is shown as "ran and passed; the plan check doubted this check", never as proof. */
   doubtedCheckIds?: readonly string[] | undefined;
+  /**
+   * P3 (owner D1): the untrusted doubts with their scope (`untrustedDoubtsOf`). A doubt that names claims (a typed `cannot_prove`) holds back that check's passes only for those claims (and the requirements above and below them), and is
+   * answered for a claim when the independent reviewer, shown the doubt, passed the claim and answered the doubt (`verdict.doubt.pass`); any other doubt holds back every claim of the check until a person trusts it, as before.
+   * A check in `doubtedCheckIds` and not here is a whole-check doubt.
+   */
+  doubts?: readonly UntrustedDoubt[] | undefined;
   checkResults: readonly ProofCheckResult[];
   /** Dependencies actually used by these recorded check results, keyed by check id (not readiness index). Absent: legacy behaviour exactly. Dependency ids are never displayed. */
   checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance; /** The service of an APPROVED fake drafted from its public API docs (owner decision 12-13): added evidence, not a lesser one. */ docsFake?: string }[]> | undefined;
@@ -484,8 +490,55 @@ function mappedReplyStatuses(proof: TestProof | undefined, provenance: ProofProv
 /** CLEAN-PROOF-2: the check's proof note as an evidence member, made inert (a package name's `@scope` never pings anyone). */
 const noteOfResult = (result: Pick<ProofCheckResult, "proofNote"> | undefined): { note?: string } => (result?.proofNote === undefined ? {} : { note: inertEvidenceText(result.proofNote, 160) });
 
-/** A passing check the plan check doubted that no person trusted (D3). */
-const isDoubtedPass = (state: ProofEvidenceState, doubted: ReadonlySet<string>, checkId: string): boolean => state === "passed" && doubted.has(checkId);
+/** A passing check the plan check doubted, for this requirement, that no person trusted and the reviewer did not answer (D3; P3 typed doubts, `doubtHoldsFor`). */
+const isDoubtedPass = (state: ProofEvidenceState, doubtHolds: (checkId: string) => boolean, checkId: string): boolean => state === "passed" && doubtHolds(checkId);
+
+/**
+ * The claims a scoped doubt reaches from one row: the row's own claim, the requirements above it and the ones under it. A doubt that check C cannot show claim 1.1 also holds back C's evidence on requirement 1 (which 1.1 is part of)
+ * and on 1.1.1 (a part of it). Nothing wider: a sibling 1.2 keeps C's proof.
+ */
+export function doubtReaches(doubt: Pick<UntrustedDoubt, "claimIds">, row: { claimId: string; ancestors: readonly string[]; covered: ReadonlySet<string> }): boolean {
+  if (doubt.claimIds === undefined) return true;
+  return doubt.claimIds.some((id) => id === row.claimId || row.ancestors.includes(id) || row.covered.has(id));
+}
+
+/**
+ * Whether the reviewer answered a scoped doubt for this requirement (P3, owner D1): the review of THIS check for THIS requirement ran, passed all three questions, and answered the doubt it was shown with a pass. A review kept
+ * before the doubt was shown has no answer: the doubt holds. Only a doubt that names claims can be answered so (an untyped or broken doubt waits for a person's trust).
+ */
+export function doubtAnsweredBy(reviews: Readonly<Record<string, TestReviewOutcome | undefined>> | undefined, checkId: string, claimId: string): boolean {
+  const outcome = reviews?.[testReviewKeyForRequirement(checkId, claimId)];
+  return outcome?.ran === true && testReviewPasses(outcome.verdict) && outcome.verdict.doubt?.pass === true;
+}
+
+/** The doubts as the table reads them: the scoped list, and a whole-check doubt for every doubted id that is not in it (an older caller). */
+const doubtsOfInput = (input: Pick<ProofTableInput, "doubts" | "doubtedCheckIds">): UntrustedDoubt[] => {
+  const scoped = [...(input.doubts ?? [])];
+  const known = new Set(scoped.map((doubt) => doubt.checkId));
+  return [...scoped, ...(input.doubtedCheckIds ?? []).filter((checkId) => !known.has(checkId)).map((checkId) => ({ checkId, text: "" }))];
+};
+
+/**
+ * The plan-check doubt the reviewer of `checkId` for `claimId` is shown (P3, owner D1): the text of the first scoped (`cannot_prove`) doubt of that check that reaches the claim. Undefined when none does, or the only doubt is a whole-check
+ * one (the reviewer cannot answer those; a person's trust does).
+ */
+export function doubtTextFor(plan: Pick<PlanDocument, "claims">, doubts: readonly UntrustedDoubt[], checkId: string, claimId: string): string | undefined {
+  const path = claimPathOf(plan.claims, claimId);
+  if (path === undefined) return undefined;
+  const claim = path[path.length - 1]!;
+  const row = { claimId, ancestors: path.slice(0, -1).map((entry) => entry.id), covered: new Set(flatClaims(claim.children ?? []).map((child) => child.id)) };
+  return doubts.find((doubt) => doubt.checkId === checkId && doubt.claimIds !== undefined && doubtReaches(doubt, row))?.text;
+}
+
+/** The claims from the top of the plan down to `claimId` (the claim last); undefined when the plan has no such claim. */
+function claimPathOf(claims: readonly PlanClaim[], claimId: string): PlanClaim[] | undefined {
+  for (const claim of claims) {
+    if (claim.id === claimId) return [claim];
+    const inner = claimPathOf(claim.children ?? [], claimId);
+    if (inner !== undefined) return [claim, ...inner];
+  }
+  return undefined;
+}
 
 /** Why a passing check is not Proven: a Rovara-made mock first, then the plan check's doubt, then the scripted replies. */
 function notProvenReasonOf(madeByRovara: boolean, doubtedPass: boolean, replyReason: ProofEvidence["notProvenReason"]): ProofEvidence["notProvenReason"] {
@@ -602,13 +655,24 @@ function wordTextFilesOf(claim: PlanClaim): string[] | undefined {
 }
 
 /**
- * The files a text-only requirement names, as its RULE reads it (Batch B2, `row-kind.ts`): reading a file proves it only when its tag says file-text (or it has none) AND its words name the file (`wordTextFilesOf`), and, for a parent, when
- * every part under it reads so too. A row tagged behaviour, keep or detail is never proven by reading, whatever its words: the tag only ever picks the stricter rule on its own.
+ * The files a text-only requirement names, as its RULE reads it (Batch B2, P3 `row-kind.ts`): a row the reviewer CONFIRMED as file-text is one whatever its words (the files its words name, if any, are extra readers); an unconfirmed row
+ * only when its tag says file-text (or it has none) AND its words name the file (`wordTextFilesOf`); a row a reviewer read as another kind never. A parent also needs every part under it to read so. A row tagged behaviour, keep or
+ * detail is never proven by reading, whatever its words.
  */
-function textFilesOf(claim: PlanClaim): string[] | undefined {
+function textFilesOf(claim: PlanClaim, reviewed: ReadonlyMap<string, ReviewedKind>): string[] | undefined {
   const words = wordTextFilesOf(claim);
-  if (!looserRuleApplies(claim, "file-text", words !== undefined)) return undefined;
-  return (claim.children ?? []).every((child) => textFilesOf(child) !== undefined) ? words : undefined;
+  if (!looserRuleWithReview(claim, "file-text", words !== undefined, reviewed)) return undefined;
+  return (claim.children ?? []).every((child) => textFilesOf(child, reviewed) !== undefined) ? words ?? [] : undefined;
+}
+
+/**
+ * D4 (owner 2026-12-16, P3): a row the planner tagged file-text is proven by reading only after an independent read of the text the change added said it holds what the requirement asks (the kind review, `kind-review.ts`, kept
+ * under `kindReviewKeyFor`): its review ran, read the row as file-text, and passed. A heading grep alone never proves "three question-and-answer bullets" any more. This is ON TOP of the reading rule (a reader that failed on the
+ * unchanged code and passes now), never instead of it. An untagged row (an older plan) keeps the reading rule alone.
+ */
+export function textReviewPassed(claim: Pick<PlanClaim, "id" | "kind">, reviews: Readonly<Record<string, TestReviewOutcome | undefined>> | undefined, reviewed: ReadonlyMap<string, ReviewedKind>): boolean {
+  const outcome = reviews?.[kindReviewKeyFor(claim.id)];
+  return confirmedKindOf(claim, reviewed) === "file-text" && outcome?.ran === true && outcome.verdict.kind === "file-text" && outcome.verdict.checks.pass;
 }
 
 /**
@@ -742,12 +806,17 @@ export function decidingByKind<T extends { child: PlanClaim }>(parts: readonly T
 export const leftOutNotProven = <T extends { result: ProofResult }>(parts: readonly T[], deciding: readonly T[]): T[] => parts.filter((part) => !deciding.includes(part) && part.result !== "proven" && part.result !== "failed");
 
 /** `evidenceProves` for one claim: a text-only requirement (a comment, a docstring, a documentation line) is proven by a passing check that reads a file it names, in any change; anything else keeps the rule of its change. */
-function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; staticChecks: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }> }): boolean {
-  const files = textFilesOf(claim);
-  const readers = files === undefined ? input.readers : new Set([...input.readers, ...input.proposed.filter((check) => readsOneOf(check.command, files)).map((check) => check.id)]);
+function evidenceProvesText(claim: PlanClaim, input: { contentOnly: boolean; evidence: readonly ProofEvidence[]; checksUsed: readonly string[]; readers: ReadonlySet<string>; staticChecks: ReadonlySet<string>; proposed: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; childResults: ReadonlyArray<{ result: ProofResult }>; reviewed: ReadonlyMap<string, ReviewedKind>; textReviewed: boolean }): boolean {
+  const files = textFilesOf(claim, input.reviewed);
+  // A row the reviewer confirmed as file-text may be carried by any of the plan's readers that failed on the unchanged code (`proposed` here is exactly those), whatever file its words name: the text review then says whether the
+  // text the change added holds what it asks. An unconfirmed row keeps the readers of the files its words name.
+  const confirmed = confirmedKindOf(claim, input.reviewed) === "file-text";
+  const readers = files === undefined ? input.readers : new Set([...input.readers, ...input.proposed.filter((check) => confirmed || readsOneOf(check.command, files)).map((check) => check.id)]);
   // In a change with no runtime behaviour every row may be proven by reading, unless the planner tagged it as something other than file text (Batch B2: the tag picks the stricter rule on its own).
   const byReading = (input.contentOnly && !taggedOtherThan(claim, "file-text")) || files !== undefined;
-  return evidenceProves(byReading, input.evidence, input.checksUsed, { readers, staticChecks: input.staticChecks }, input.childResults);
+  // D4: a row tagged file-text is proven by reading only with a passing text review besides (`textReviewPassed`); a proof by a test that failed on the original code is not reading and keeps its own rule.
+  const proves = evidenceProves(byReading, input.evidence, input.checksUsed, { readers, staticChecks: input.staticChecks }, input.childResults);
+  return proves && (tagOf(claim) !== "file-text" || input.textReviewed || input.evidence.some((item) => item.state === "proven"));
 }
 
 /**
@@ -771,8 +840,8 @@ const readsChangedDocument = (command: Parameters<typeof isStaticReaderCommand>[
  * Why the passing checks of a requirement that is "checked, not proven" do not prove it (owner 2026-12-08), from the check's command and the requirement's words, never from model text: a check that always passes; a reader that also passes without the change; a check that runs code
  * for a requirement about the text of a file; or a check that reads a file other than the changed one. Anything else: it passed, but nothing shows it fails without the change.
  */
-function whyNotProven(claim: PlanClaim, input: { checks: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; documents: readonly string[]; namedDocuments: readonly string[]; passesWithoutChange: (checkId: string) => boolean }): NotProvenWhy {
-  const files = textFilesOf(claim) ?? [];
+function whyNotProven(claim: PlanClaim, input: { checks: ReadonlyArray<{ id: string; command: Parameters<typeof isStaticReaderCommand>[0] }>; documents: readonly string[]; namedDocuments: readonly string[]; passesWithoutChange: (checkId: string) => boolean; reviewed: ReadonlyMap<string, ReviewedKind> }): NotProvenWhy {
+  const files = textFilesOf(claim, input.reviewed) ?? [];
   const named = fileTextRequirementFiles(claim.text);
   const isText = files.length > 0 || named.length > 0;
   const reasons = new Set<NotProvenWhy>(input.checks.map((check): NotProvenWhy => {
@@ -909,12 +978,13 @@ export function keepReadingOf(plan: PlanDocument, checkProves: Readonly<Record<s
   const words = wordKeepReadingOf(plan, linked, claimId, asksNew, passedOnOld, failedOnOld);
   const tag = tagOf(claim);
   if (tag === undefined) return words;
-  // Batch B2: a tagged row takes the STRICTER of its tag's reading and the words' reading. Which is stricter depends on what was measured on the unchanged code: where a linked check FAILED there, reading the row as one to keep is
-  // stricter (its behaviour was not shown unchanged), so either reading makes it one; anywhere else, reading it as one to keep is looser (a pass before and after may prove it), so it needs both: the keep tag with every linked check
-  // predicted to pass, none to fail, nothing new asked, AND the words' reading. A tag therefore never makes a row Proven that the words would not (`row-kind.ts`); "keep" rows keep their strict rule.
+  // Where a linked check FAILED on the unchanged code, reading the row as one to keep is the stricter reading (its behaviour was not shown unchanged), so either reading makes it one (Batch B2).
+  // Anywhere else the keep reading is the looser one (a pass before and after may prove it). P3 (owner D3, C3d): the planner's keep tag alone picks it here (every linked check predicted to pass, none to fail), no word list
+  // vetoes it ("keep working as they do NOW" read as asking for something new): the reviewer is told the row is one to keep and answers its kind, and the table keeps a Proven of this reading only where the reviewer read it as keep
+  // too (`ruleVerdictsOf`, over the words' strict reading). So a tag still never makes a row Proven that the words would not unless the independent reviewer confirms it.
   const measuredFailing = failedOnOld !== undefined && linked.some((entry) => failedOnOld.has(entry.checkId));
-  const tagKeeps = tag === "keep" && predicted.includes("pass") && !predicted.includes("fail") && !asksNew;
-  const keeps = measuredFailing ? tag === "keep" || words.keeps : tagKeeps && words.keeps;
+  const tagKeeps = tag === "keep" && predicted.includes("pass") && !predicted.includes("fail");
+  const keeps = measuredFailing ? tag === "keep" || words.keeps : tagKeeps;
   return { keeps, predictionWrong: keeps && words.predictionWrong };
 }
 
@@ -1139,8 +1209,9 @@ export function ruleCheckProves(plan: PlanDocument, suite: Pick<SuiteFacts, "che
 /** `ruleCheckProves` from the plan alone (the suite runs are the plan's own): the checks the rule reads for each requirement, for a caller with no table input (the test review asks only these). */
 export const planRuleCheckProves = (plan: PlanDocument): Record<string, string[]> => ruleCheckProves(plan, { checks: suiteRunsOf(plan) });
 
-/** The rule's two keep fields from the reading; `predictionWrong` only when it holds. */
-const keepFieldsOf = (reading: { keeps: boolean; predictionWrong: boolean }): { keepsBehaviour: boolean; predictionWrong?: true } => ({ keepsBehaviour: reading.keeps, ...(reading.predictionWrong ? { predictionWrong: true as const } : {}) });
+/** The rule's keep fields from the reading; `predictionWrong` only when it holds; `keepTagged` when the reading is the planner's keep tag (`keepTag`), so the rule does not put the words' veto back (P3, C3d). */
+const keepFieldsOf = (reading: { keeps: boolean; predictionWrong: boolean }, keepTag = false): { keepsBehaviour: boolean; predictionWrong?: true; keepTagged?: true } =>
+  ({ keepsBehaviour: reading.keeps, ...(reading.predictionWrong ? { predictionWrong: true as const } : {}), ...(reading.keeps && keepTag ? { keepTagged: true as const } : {}) });
 
 /**
  * Whether pictures are the ONLY evidence the plan intends for a requirement: it says a person judges it from pictures (`noCheck` kind `appearance`) or a page check of its own proves it, AND no check of the plan names it directly
@@ -1176,7 +1247,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld), tagOf(flatClaims(keepPlan.claims).find((entry) => entry.id === claim.id)) === "keep") };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -1198,12 +1269,17 @@ export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefi
   const tagged = ruleVerdictsWith(input, proof, input.plan);
   if (!flatClaims(input.plan.claims).some((claim) => tagOf(claim) !== undefined)) return tagged;
   // Batch B2, review 1216: a requirement to keep and one of new behaviour are proven by OPPOSITE measurements (a test that passed on the unchanged code, or one that failed there), so no single keep reading is the stricter one for
-  // every measurement (a check read per test can hold both). The rule therefore reads a tagged plan twice, with the tags' keep reading and with the words' alone, and a requirement is Proven only where BOTH readings prove it: a tag can
-  // never make a row Proven that the words would not.
+  // every measurement (a check read per test can hold both). The rule therefore reads a tagged plan twice, with the tags' keep reading and with the words' alone.
+  // P3 (owner D3): the tags' reading stands alone where the independent reviewer read the requirement as the planner tagged it (`confirmedKindOf`); anywhere else a requirement is Proven only where BOTH readings prove it, so a tag the
+  // reviewer did not confirm never makes a row Proven that the words would not. Both readings rest on the same measurement and the same review: a confirmed kind only picks which measured fact proves the row.
   const words = ruleVerdictsWith(input, proof, withoutKinds(input.plan));
+  const reviewed = reviewedKindsOf(input.testRules?.reviews);
+  const byId = new Map(flatClaims(input.plan.claims).map((claim) => [claim.id, claim]));
   return new Map([...tagged].map(([claimId, verdict]) => {
     const other = words.get(claimId);
-    return [claimId, verdict.result === "proven" && other !== undefined && other.result !== "proven" ? other : verdict] as const;
+    const claim = byId.get(claimId);
+    const confirmed = claim !== undefined && confirmedKindOf(claim, reviewed) !== undefined;
+    return [claimId, verdict.result === "proven" && other !== undefined && other.result !== "proven" && !confirmed ? other : verdict] as const;
   }));
 }
 
@@ -1325,6 +1401,12 @@ function claimGapOf(id: string, text: string, result: ProofResult, reason: strin
   return result === "not_tested" || result === "partly_tested" ? { kind: "claim", id, text, reason } : undefined;
 }
 
+/** P2 (C3b/C3c), moved out of `buildProofTable` for its size: the checks that passed on the unchanged code, and those a trusted control run shows a requirement to keep by (passed in C and in H). */
+function keptBeforeOf(proof: TestProof | undefined, recorded: readonly string[] | undefined, passedBefore: ReadonlySet<string>): ReadonlySet<string> {
+  const runs = proof !== undefined && proofMatchesRecorded(proof, recorded) ? testRequirementControlRunsOf(proof.controlRuns, (checkId) => checkIdOfProofItem(checkId, recorded)) : [];
+  return new Set([...passedBefore, ...controlKeptChecksOf(runs)]);
+}
+
 export function buildProofTable(input: ProofTableInput): ProofTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
@@ -1340,7 +1422,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // For a requirement to keep, the test proof's measurement that a check also passed on the unchanged code is the proof (`keepsBehaviour`).
   const passedBefore = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "does_not_prove", new Set(["passed_on_old"]));
   // Batch P (P2, C3b/C3c): a check a trusted control run shows a requirement to keep by (passed in C and in H) is one that passed on the unchanged code too; it proves only a requirement the rule PROVED to keep (`reviewedKeep`, after the review).
-  const keptBefore = new Set([...passedBefore, ...controlKeptChecksOf(proof !== undefined && proofMatchesRecorded(proof, input.recordedCheckIds) ? testRequirementControlRunsOf(proof.controlRuns, (checkId) => checkIdOfProofItem(checkId, input.recordedCheckIds)) : [])]);
+  const keptBefore = keptBeforeOf(proof, input.recordedCheckIds, passedBefore);
   const failedBefore = failedOnOldChecksOf(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds);
   const replyStatuses = mappedReplyStatuses(proof, input);
   const checkOrder = [...new Set([...proposed.map((check) => check.id), ...Object.keys(proves)])];
@@ -1380,12 +1462,20 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const contentOnly = input.docsOnly === true;
   const staticChecks = new Set(proposed.filter((check) => isStaticReaderCommand(check.command)).map((check) => check.id));
   const dropped = new Set(input.droppedCheckIds);
-  const doubted = new Set(input.doubtedCheckIds ?? []);
+  const doubts = doubtsOfInput(input);
+  // P3 (owner D3): what the independent reviewers read each requirement's kind as (test reviews and the kind review): a confirmed tag decides the row's rule, a disputed one keeps the strict rule.
+  const reviews = input.testRules?.reviews;
+  const reviewed = reviewedKindsOf(reviews);
+  // P3 (owner D1): a doubt holds back check C's pass on this row when it reaches the row (`doubtReaches`) and, for a doubt that names claims, the reviewer of C for this requirement did not answer it.
+  const doubtHoldsFor = (claimId: string, ancestors: readonly string[], covered: ReadonlySet<string>) => (checkId: string): boolean =>
+    doubts.some((doubt) => doubt.checkId === checkId && doubtReaches(doubt, { claimId, ancestors, covered }) && !(doubt.claimIds !== undefined && doubtAnsweredBy(reviews, checkId, claimId)));
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
-  // Batch B2: a detail by its tag AND its words (`row-kind.ts`); a row with no tag by its words alone, as before. A row tagged anything else always decides its parent.
-  const wordsDetail = (claim: PlanClaim): boolean => isImplementationDetail(claim, contentOnly);
-  const isDetail = (claim: PlanClaim): boolean => looserRuleApplies(claim, "detail", wordsDetail(claim));
+  // P3 (owner D3): a detail the reviewer confirmed (tag detail, reviewer detail) is one whatever its words; a disputed one never; an unconfirmed tagged row by its tag AND its words (Batch B2), an untagged row by its words alone.
+  // A confirmed detail counts as a detail in the words' reading too, so `decidingByKind` (left out only when both readings leave it out) leaves it out.
+  const confirmedDetail = (claim: PlanClaim): boolean => confirmedKindOf(claim, reviewed) === "detail";
+  const wordsDetail = (claim: PlanClaim): boolean => confirmedDetail(claim) || isImplementationDetail(claim, contentOnly);
+  const isDetail = (claim: PlanClaim): boolean => looserRuleWithReview(claim, "detail", isImplementationDetail(claim, contentOnly), reviewed);
   // A part is left out of its parent's decision only when the tags AND the words both leave it out: a part tagged behaviour beside word details never turns the words' "every part decides" (all parts details) into leaving the others out.
   const decidingOf = <T extends { child: PlanClaim }>(parts: readonly T[], ownProof: boolean): readonly T[] => decidingByKind(parts, isDetail, wordsDetail, ownProof);
   // The rule proved the requirement itself (not from its parts).
@@ -1403,10 +1493,15 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   };
 
   // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
-  const whyNotProvenOf = (claim: PlanClaim, ancestors: readonly string[], result: ProofResult, ruleSaidNo: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[]): NotProvenWhy | undefined => {
+  // The input of `evidenceProvesText` for one row (all but whether its text review passed).
+  const textInputOf = (claim: PlanClaim, ancestors: readonly string[], evidence: readonly ProofEvidence[], checksUsed: readonly string[], childResults: ReadonlyArray<{ result: ProofResult }>) =>
+    ({ contentOnly, evidence, checksUsed, readers: readersOf(claim, ancestors), staticChecks, proposed: readingProofs, childResults, reviewed });
+  const whyNotProvenOf = (claim: PlanClaim, ancestors: readonly string[], result: ProofResult, ruleSaidNo: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[], childResults: ReadonlyArray<{ result: ProofResult }>): NotProvenWhy | undefined => {
     if (result !== "passed" || ruleSaidNo || evidence.some((item) => item.notProvenReason !== undefined)) return undefined;
     const passing = proposed.filter((check) => checksUsed.includes(check.id) && stateOfCheck(check.id) === "passed");
-    const why = passing.length === 0 ? undefined : whyNotProven(claim, { checks: passing, documents: input.changedDocuments ?? [], namedDocuments: namedDocumentsOf(claim, ancestors), passesWithoutChange });
+    // D4: a row tagged file-text that reading would have proven but no passing text review stands behind says so (`text_not_confirmed`).
+    if (tagOf(claim) === "file-text" && !textReviewPassed(claim, reviews, reviewed) && evidenceProvesText(claim, { ...textInputOf(claim, ancestors, evidence, checksUsed, childResults), textReviewed: true })) return "text_not_confirmed";
+    const why = passing.length === 0 ? undefined : whyNotProven(claim, { checks: passing, documents: input.changedDocuments ?? [], namedDocuments: namedDocumentsOf(claim, ancestors), passesWithoutChange, reviewed });
     // `no_failing_run` is what the row says when nothing more is known, so it is not recorded.
     return why === "no_failing_run" ? undefined : why;
   };
@@ -1455,7 +1550,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       const { madeByRovara, docsFake, field: docsField } = fakeReadingOf(input.checkDependencies?.get(checkId), state === "passed");
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
       const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
-      const doubtedPass = isDoubtedPass(state, doubted, checkId);
+      const doubtedPass = isDoubtedPass(state, doubtHoldsFor(claim.id, ancestors, covered), checkId);
       const reason = notProvenReasonOf(madeByRovara, doubtedPass, replyReason);
       const label = labelOfCheck.get(checkId) ?? checkId;
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
@@ -1483,7 +1578,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     settleSetAside(setAsideChecks, provenWithoutSetAside(evidence, ruled), { evidence, notes });
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
     // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.
-    const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers: readersOf(claim, ancestors), staticChecks, proposed: readingProofs, childResults });
+    const provenOnEvidence = evidenceProvesText(claim, { ...textInputOf(claim, ancestors, evidence, checksUsed, childResults), textReviewed: textReviewPassed(claim, reviews, reviewed) });
     // A failure is never hidden by a proof beside it.
     const ordinaryBase: ProofResult = provenOnEvidence || suiteProves ? "proven"
       : evidence.length > 0 && staticOnly.has(claim.id) ? "not_tested"
@@ -1509,7 +1604,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const rowNotes = rowNotesOf(notes, ruled);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
-    const notProvenWhy = whyNotProvenOf(claim, ancestors, result, heldByRule, evidence, checksUsed);
+    const notProvenWhy = whyNotProvenOf(claim, ancestors, result, heldByRule, evidence, checksUsed, childResults);
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
     rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...notesField(rowNotes) });
