@@ -576,6 +576,27 @@ function pinnedFor(task: (StoredDocument & Partial<TaskRecord>) | undefined, bod
   return pinned;
 }
 
+const TEST_COMMAND_SHOWN_CHARS = 120;
+/**
+ * C10, the test-command step: a test command Get ready recorded is saved as VERIFIED only when it ran to the end. The worker runs each check once and reports `result`; here a `test` check counts as run when it passed, or when it
+ * failed AND its own report counted tests (some tests failed: the command ran, and that is what the baseline is for). No result (never run) or a timeout is not verified. A failure with no test count (the runner is missing, the path
+ * does not exist, the command stopped before any test) is not verified either, but ONLY for a command whose runner writes a report the run counts (the scan names a `reportPath` for this check's id and text: pytest, Maven, Gradle,
+ * gotestsum). A command with no such report (npm test, cargo, make...) has no count to expect, so a failure there cannot be told from failing tests and stays a recorded result, as before. The row says so in plain words, and
+ * everything that reads `verified` (auto-save, the baseline, the profile's Test step, so the planner's verified test commands) follows.
+ */
+export function testCommandProblems(checks: RepoResultBody["checks"], scanChecks?: ReadonlyArray<{ id: string; text: string; reportPath?: string | undefined }>): string[] {
+  return checks.flatMap((check) => {
+    if (check.kind !== "test") return [];
+    const counted = SetupTestSummarySchema.safeParse(check.tests);
+    const countExpected = scanChecks?.some((found) => found.id === check.id && found.text === check.text && found.reportPath !== undefined) === true;
+    const ran = check.result?.status === "passed" || (check.result?.status === "failed" && (!countExpected || (counted.success && counted.data.total > 0 && counted.data.failed > 0)));
+    if (ran) return [];
+    const why = check.result === undefined ? "was not run" : check.result.status === "slow" ? "ran out of time" : "failed without running any tests (the test runner may not be installed)";
+    const shown = redactText(check.text).replace(/\s+/gu, " ").slice(0, TEST_COMMAND_SHOWN_CHARS);
+    return [`The test command \`${shown}\` ${why}, so it is not saved as verified. Make it run (install what it needs), then run Get ready again.`];
+  });
+}
+
 /** The row to keep: the reported lines with the broker's sources, how they compare with the saved record the run was pinned to, and what the row was made against. */
 async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined, plannedServices: readonly string[] | undefined): Promise<Record<string, unknown>> {
   // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
@@ -583,6 +604,9 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
   const base = await baseRecordOf(deps.store, run, body.repo, pinned.base);
   const earlier = pinned.draftFrom === undefined ? undefined : await earlierLinesOf(deps.store, { ...run, taskId: pinned.draftFrom }, body.repo);
   const { install, checks, notes, refused } = assignSources({ scan, base, earlier }, body, `repo/${body.repo}`);
+  // A test command that did not run is not verified (the notes say which): only a row the worker called verified is turned down, so a failed install keeps its own words.
+  const testProblems = body.verified ? testCommandProblems(body.checks, scan?.checks) : [];
+  notes.push(...testProblems);
   const change = changeOf(base, install, checks);
   const review = reviewOf({ scan, base, install, checks, noAutomatedTests: body.noAutomatedTests !== undefined, why: whyOf(body) });
   const at = new Date(deps.now()).toISOString();
@@ -591,7 +615,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
-    verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
+    verified: body.verified && !refused && testProblems.length === 0, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
     ...reportedFacts(body, refused, plannedServices),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
