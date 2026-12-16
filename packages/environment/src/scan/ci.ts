@@ -159,6 +159,8 @@ const INSTALL_RULES: Readonly<Record<string, (words: readonly string[]) => boole
   pipenv: ([, first = ""]) => first === "install",
   bundle: ([, first = ""]) => first === "install",
   composer: ([, first = ""]) => first === "install",
+  // A tool install (P4, line-rules.ts `stepKindOf`): Bundler at the version a lock file names. Any other `gem install` is not an install the scan proposes.
+  gem: (words) => words[1] === "install" && words[2] === "bundler" && words.slice(3).every((word, index, rest) => /^--no-(?:document|ri|rdoc)$/u.test(word) || ((word === "-v" || word === "--version") && /^["']?[~<>=!]{0,2}\d+(?:\.\d+){0,3}["']?$/u.test(rest[index + 1] ?? "")) || /^["']?[~<>=!]{0,2}\d+(?:\.\d+){0,3}["']?$/u.test(word)),
   go: ([, first = "", second = ""]) => first === "mod" && second === "download",
   cargo: ([, first = ""]) => first === "fetch",
   dotnet: ([, first = ""]) => first === "restore",

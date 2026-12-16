@@ -30,10 +30,10 @@ const INSTALL_SECONDS = 15 * 60;
 const KEY_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const WALK_MAX_ENTRIES = 2_000_000;
 
-export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "uv" | "poetry" | "pyproject" | "go" | "cargo" | "maven" | "gradle";
+export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "uv" | "poetry" | "pyproject" | "go" | "cargo" | "maven" | "gradle" | "composer" | "bundler";
 
 /** Files that name a tool version for a repository (the selector reads them: runtime-select.ts). They are part of the key: another pin is another entry. */
-const PIN_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt"];
+const PIN_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt", ".ruby-version", ".php-version"];
 
 interface Recipe {
   ecosystem: Ecosystem;
@@ -128,6 +128,37 @@ export const POETRY_INSTALL_SCRIPT = [
   `&& { uv pip install --offline --python .venv/bin/python --no-deps -e . || true; }`,
 ].join(" ");
 
+/**
+ * Composer (clean round, P4): the install goes through `--prefer-source`, because a Packagist package's `dist` address is almost always `https://api.github.com/repos/<owner>/<name>/zipball/<ref>`, a host the default allow list keeps closed on purpose
+ * (it is GitHub's API and upload host), and Composer does NOT fall back to the source when a dist cannot be fetched without a TTY (measured: `curl error 7 ... api.github.com`, exit 1). `github.com` itself is on the list, so the git clone of the
+ * package's repository works; Composer keeps the clones as bare mirrors in its cache (`cache/vcs`), and the round installs from them with the network disabled (`COMPOSER_DISABLE_NETWORK`, measured). `--no-scripts --no-plugins`: no code of the
+ * project or of a dependency runs while the network is on (the same rule as npm's `--ignore-scripts`); the round runs the same words, so the tree is the same. The cache folder is the entry's whole data (`composer`); Composer's home (its
+ * config) is not kept. `${UV_CACHE_DIR%/*}` is the workspace cache folder every sandbox command is given (home-cache.ts). A test asserts `packages/stacks/src/clean-round.ts` holds the same text.
+ */
+export const COMPOSER_PREFETCH_SCRIPT = [
+  `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1;`,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+].join(" ");
+export const COMPOSER_INSTALL_SCRIPT = [
+  `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1 COMPOSER_DISABLE_NETWORK=1;`,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+].join(" ");
+
+/**
+ * Bundler (clean round, P4): `bundle cache --no-install` downloads every gem of the lock (the .gem files, never an installed tree) into a folder of the entry, and the round installs from it with `bundle install --local`, into the checkout's own
+ * `vendor/bundle` (the image's gem folder is read-only for the user a task runs as; `bundle config set --local path` records it in `.bundle/config`, which `bundle exec` in every later check reads). `BUNDLE_VERSION=system` keeps Bundler (2.3 and
+ * later) from reinstalling itself at the lock's BUNDLED WITH before it runs: that is a download the sealed round cannot make. The Gemfile is Ruby: it runs in the prefetch with the network, so an entry is ONE COMMIT's alone (`entryScope`).
+ * A test asserts `packages/stacks/src/clean-round.ts` holds the same text.
+ */
+export const BUNDLER_PREFETCH_SCRIPT = [
+  `c="\${UV_CACHE_DIR%/*}"; export BUNDLE_USER_HOME="$c/bundle-home" BUNDLE_CACHE_PATH="$c/bundler-gems" BUNDLE_VERSION=system;`,
+  `bundle cache --no-install`,
+].join(" ");
+export const BUNDLER_INSTALL_SCRIPT = [
+  `c="\${UV_CACHE_DIR%/*}"; export BUNDLE_USER_HOME="$c/bundle-home" BUNDLE_CACHE_PATH="$c/bundler-gems" BUNDLE_VERSION=system;`,
+  `bundle config set --local path vendor/bundle && bundle install --local`,
+].join(" ");
+
 const RECIPES: readonly Recipe[] = [
   { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages", steering: [".npmrc"],
     prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
@@ -155,6 +186,12 @@ const RECIPES: readonly Recipe[] = [
   { ecosystem: "pyproject", lockfiles: [], manifests: ["pyproject.toml"], data: ["uv-cache"], words: "Python packages (pyproject)", steering: ["uv.toml", "setup.py", "setup.cfg"],
     prefetch: () => [{ executable: "uv", args: ["sync"] }],
     install: () => [{ executable: "uv", args: ["sync", "--offline"] }] },
+  { ecosystem: "composer", lockfiles: ["composer.lock"], manifests: ["composer.json"], data: ["composer"], words: "PHP packages", steering: ["auth.json"],
+    prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, COMPOSER_PREFETCH_SCRIPT] }],
+    install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, COMPOSER_INSTALL_SCRIPT] }] },
+  { ecosystem: "bundler", lockfiles: ["Gemfile.lock"], manifests: ["Gemfile"], data: ["bundler-gems"], words: "Ruby gems", steering: [".bundle/config"],
+    prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, BUNDLER_PREFETCH_SCRIPT] }],
+    install: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, BUNDLER_INSTALL_SCRIPT] }] },
   { ecosystem: "go", lockfiles: ["go.sum"], manifests: ["go.mod"], data: [join("go", "pkg", "mod")], words: "Go modules",
     prefetch: () => [{ executable: "go", args: ["mod", "download"] }], install: () => [] },
   { ecosystem: "cargo", lockfiles: ["Cargo.lock"], manifests: ["Cargo.toml"], data: [join("cargo", "registry", "index"), join("cargo", "registry", "cache"), join("cargo", "git", "db")], words: "Rust crates", steering: [join(".cargo", "config.toml"), join(".cargo", "config")],
@@ -263,6 +300,8 @@ function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockByte
   // Gradle's prefetch RUNS the project's build logic with the network (its scripts, but also buildSrc's and an included build's Java/Kotlin sources, an in-project annotation processor, the test sources testClasses compiles), and that code
   // can write anything into modules-2. No file list can key all of it, so an entry is ONE COMMIT's alone: the candidate's build logic never fills the entry the original code's side (or another task) reads, whatever files it left alone.
   if (ecosystem === "gradle") return commit ?? randomUUID();
+  // A Gemfile is Ruby: `bundle cache` evaluates it with the network on, so the same holds for Bundler.
+  if (ecosystem === "bundler") return commit ?? randomUUID();
   // The same for uv, Poetry and a pyproject-only project: the prefetch installs the project itself (its build backend, a `setup.py`, a build hook) with the network, which can write anything into the cache.
   if (ecosystem === "uv" || ecosystem === "poetry" || ecosystem === "pyproject") return commit ?? randomUUID();
   // pnpm too: `pnpm fetch` loads the project's pnpmfile hooks (`.pnpmfile.cjs`, or the file `.npmrc`/pnpm-workspace.yaml names), which can require any of the checkout's files, and the entry now carries the pnpm that the offline line RUNS
@@ -292,7 +331,7 @@ async function privateLibrariesFor(folder: string, chosenNode: Ecosystem | undef
 type KeyFile = { name: string; bytes: Buffer };
 const NODE: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["npm", "yarn1", "pnpm"]);
 /** The files of a stack the clean round has no install recipe for (Bun's lockfiles too: package.json alone would be installed with npm, unpinned, which is not the project's install). */
-const UNSUPPORTED_LOCKS = ["Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
+const UNSUPPORTED_LOCKS = ["Pipfile.lock", "bun.lockb", "bun.lock"];
 
 /** The words of a repository whose stack the clean round cannot install: its checks do not run there (couldn't run), never run without their dependencies and read as failing code. */
 export const unsupportedStackRefusal = (file: string): string => `uses ${file}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;

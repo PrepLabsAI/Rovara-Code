@@ -66,10 +66,10 @@ describe("the disagreements, one by one", () => {
     expect(result.plans).toEqual([]);
   });
 
-  it("get-ready-installs-what-clean-round-refuses: bun, yarn berry, composer and bundler have an install line and a refusal; .NET has a line and is ignored", async () => {
+  it("get-ready-installs-what-clean-round-refuses: bun and yarn berry have an install line and a refusal (Composer and Bundler have recipes since 16 Dec); .NET has a line and is ignored", async () => {
     const lockOf: Record<string, Record<string, string>> = {
       bun: { "package.json": "{}", "bun.lock": "x" },
-      "yarn-berry": { "package.json": "{}", "yarn.lock": "__metadata:\n  version: 8\n" }, composer: { "composer.json": "{}", "composer.lock": "{}" }, bundler: { Gemfile: "x", "Gemfile.lock": "x" },
+      "yarn-berry": { "package.json": "{}", "yarn.lock": "__metadata:\n  version: 8\n" },
     };
     for (const [id, files] of Object.entries(lockOf)) {
       const row = stackRowOf(id as StackId);
@@ -104,19 +104,21 @@ describe("the disagreements, one by one", () => {
     expect((await plan({ Pipfile: "x", "Pipfile.lock": "{}" })).refused).toBe(`this repository ${cleanRoundRefusalWords("Pipfile.lock")}`);
   });
 
-  it("manifest-only-unsupported: composer.json, a Gemfile, a pyproject.toml with no project table, a Pipfile and a .NET project with no lockfile are neither installed nor refused", async () => {
-    for (const files of [{ "composer.json": "{}" }, { Gemfile: "source 'x'\n" }, { "pyproject.toml": "[tool.ruff]\nline-length = 100\n" }, { Pipfile: "x" }, { "App.csproj": "<Project/>" }]) {
+  it("manifest-only-unsupported: a pyproject.toml with no project table, a Pipfile and a .NET project with no lockfile are neither installed nor refused (composer.json and a Gemfile are planned since 16 Dec)", async () => {
+    for (const files of [{ "pyproject.toml": "[tool.ruff]\nline-length = 100\n" }, { Pipfile: "x" }, { "App.csproj": "<Project/>" }]) {
       const result = await plan(files);
       expect(result.plans, JSON.stringify(files)).toEqual([]);
       expect(result.refused, JSON.stringify(files)).toBeUndefined();
     }
   });
 
-  it("no-host-for-composer-dotnet: Get ready proposes their installs and no Packagist or NuGet host is on the allow list", () => {
-    expect(DEFAULT_AGENT_ALLOW_DOMAINS.filter((host) => /packagist|nuget/iu.test(host))).toEqual([]);
-    expect(stackRowOf("composer").hosts).toEqual({ fetch: [], redirectsTo: [], workerOnly: [] });
-    expect(stackRowOf("dotnet").hosts).toEqual({ fetch: [], redirectsTo: [], workerOnly: [] });
-    expect(stackRowOf("composer").install.online({ paths: [] })).toEqual(["composer install"]);
+  it("no-host-for-composer-dotnet: closed 16 Dec (P4), Packagist's metadata host and NuGet's package host are on the allow list and named by their rows", () => {
+    expect(DEFAULT_AGENT_ALLOW_DOMAINS.filter((host) => /packagist|nuget/iu.test(host))).toEqual(["repo.packagist.org", "api.nuget.org"]);
+    expect(stackRowOf("composer").hosts).toEqual({ fetch: ["repo.packagist.org"], redirectsTo: [], workerOnly: [] });
+    expect(stackRowOf("dotnet").hosts).toEqual({ fetch: ["api.nuget.org", "builds.dotnet.microsoft.com"], redirectsTo: [], workerOnly: [] });
+    // A Packagist `dist` is an api.github.com zipball and that host stays closed, so Composer installs from the package's git repository.
+    expect(DEFAULT_AGENT_ALLOW_DOMAINS).not.toContain("api.github.com");
+    expect(stackRowOf("composer").install.online({ paths: [] })).toEqual(["composer install --prefer-source --no-interaction"]);
     expect(stackRowOf("dotnet").install.online({ paths: [] })).toEqual(["dotnet restore"]);
   });
 

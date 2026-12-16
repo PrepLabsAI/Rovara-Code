@@ -2,13 +2,13 @@
 //
 // Every entry is one official release archive, named by URL, exact size and SHA-256. The store installs an archive only when the bytes it downloaded hash to `sha256`; there is no other way a tool gets in, and nothing in this file
 // is read from a repository, a task or a person's message. Adding a tool is a reviewed change to this file: copy the checksum from the vendor's own page (Adoptium's API, `static.rust-lang.org/dist/<file>.sha256`, the
-// python-build-standalone release's SHA256SUMS), and check it against a download once. The image's own tools (Temurin 21, Rust 1.100, Python 3.12, Go 1.26.12, Node) are baked and pinned in environments/base/Dockerfile and are
+// python-build-standalone release's SHA256SUMS), and check it against a download once. The image's own tools (Temurin 21, Rust 1.100, Python 3.12, Go 1.26.12, Ruby 3.4, PHP 8.3, .NET 10, Node) are baked and pinned in environments/base/Dockerfile and are
 // not repeated here.
 //
 // Linux x86-64 only (the universal x86 image decision): a host of another architecture finds no entry and the tool reads as not offered.
 
-/** The tools the store holds as manifest lines. The key of an entry is a JDK major (`17`), a Python minor (`3.10`), or a full Rust version (`1.85.1`). Gradle, Maven and Go releases are installed by version (tool-store.ts, tool-store-go.ts). */
-export type StoreTool = "jdk" | "python" | "rust";
+/** The tools the store holds as manifest lines. The key of an entry is a JDK major (`17`), a Python minor (`3.10`), a full Rust or Ruby version (`1.85.1`, `3.3.14`), or a .NET SDK major (`8`). Gradle, Maven and Go releases are installed by version (tool-store.ts, tool-store-go.ts). */
+export type StoreTool = "jdk" | "python" | "rust" | "ruby" | "dotnet";
 
 export interface ToolEntry {
   tool: StoreTool;
@@ -31,6 +31,8 @@ export interface ToolEntry {
 const ADOPTIUM = "https://github.com/adoptium";
 const PBS = "https://github.com/astral-sh/python-build-standalone/releases/download";
 const RUST = "https://static.rust-lang.org/dist";
+const JDX_RUBY = "https://github.com/jdx/ruby/releases/download";
+const DOTNET = "https://builds.dotnet.microsoft.com/dotnet/Sdk";
 
 export const TOOL_MANIFEST: readonly ToolEntry[] = [
   // Temurin 8, 11 and 17 (Adoptium; the checksums are the ones api.adoptium.net publishes and were checked against the downloads). Java 21 is the image's own.
@@ -45,6 +47,13 @@ export const TOOL_MANIFEST: readonly ToolEntry[] = [
   // Rust: the standalone installers (rustc, cargo and the x86-64 standard library only). 1.100.0 is the image's own. The pin file of a repository names a version; rustup is never involved in a round.
   { tool: "rust", version: "1.75.0", release: "rust-1.75.0", url: `${RUST}/rust-1.75.0-x86_64-unknown-linux-gnu.tar.xz`, bytes: 156_249_584, sha256: "6bf166ddcad545aa26aa2d12a186454d7697133b52b7fbbd271ce3ee1ecfedc6", strip: 1, install: "rust-install-sh" },
   { tool: "rust", version: "1.85.1", release: "rust-1.85.1", url: `${RUST}/rust-1.85.1-x86_64-unknown-linux-gnu.tar.xz`, bytes: 182_566_732, sha256: "912c76f602f5f630138fca2388b2688c2c1aabcf823d71890b2b9155f743792e", strip: 1, install: "rust-install-sh" },
+  // Ruby (P4): the precompiled builds mise's `ruby` installs (jdx/ruby; the checksums are the ones GitHub publishes for the release assets and were checked against the downloads). 3.4 is the image's own; a Ruby minor is never swapped for another, so a
+  // repository that pins 3.3 gets exactly this one. The `.rovara-tool.json` marker records the checksum it was installed from.
+  { tool: "ruby", version: "3.3.14", release: "ruby-3.3.14-1", url: `${JDX_RUBY}/3.3.14-1/ruby-3.3.14.x86_64_linux.tar.gz`, bytes: 84_704_117, sha256: "0d9eeb16d9a962fd5ff3e2bf7f2c2df7017e7ffe98fb2af5418381429f3ee333", strip: 1 },
+  // .NET SDKs (P4): Microsoft's own archives, whose SHA-512 the release metadata publishes (checked equal); the SHA-256 here was computed from the same bytes. 10 is the image's own. Each SDK carries the runtime of its major (a test host starts on it).
+  // The archive holds the SDK at its top (no folder in front), so nothing is stripped.
+  { tool: "dotnet", version: "8", release: "dotnet-sdk-8.0.428", url: `${DOTNET}/8.0.428/dotnet-sdk-8.0.428-linux-x64.tar.gz`, bytes: 217_266_728, sha256: "6f8b64ef9644b11bcab6748ebfec088d2ae4868df26204bb2354c3ada0f09cbe", strip: 0 },
+  { tool: "dotnet", version: "9", release: "dotnet-sdk-9.0.321", url: `${DOTNET}/9.0.321/dotnet-sdk-9.0.321-linux-x64.tar.gz`, bytes: 218_714_762, sha256: "67f2b75c347b0fda115fa6c0d72f6ba4e05b9e96824ccc5ce835879a3f053875", strip: 0 },
   // Go is not a line here: a go.mod can name any release newer than the image's (1.26.12), so the store installs the exact release a go.mod names from go.dev's own release list, with the SHA-256 it publishes (tool-store-go.ts).
 ];
 
