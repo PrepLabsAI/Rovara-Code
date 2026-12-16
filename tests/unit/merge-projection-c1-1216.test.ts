@@ -150,13 +150,14 @@ describe("the two observed cases", () => {
 describe("the notice's hold has a time cap, for every reason it holds", () => {
   const judgedProven = (): ReturnType<typeof computeMergeStanding> => computeMergeStanding({ proof: PROVEN, taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: false, judged: true, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed" });
   const unjudged = (): ReturnType<typeof computeMergeStanding> => computeMergeStanding({ proof: NONE_OF_TWO, taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: false, judged: false, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed" });
-  const reasons: Array<{ name: string; reason: string; build: () => Promise<{ world: Awaited<ReturnType<typeof worldWith>>; since: number; store?: Parameters<typeof mergeNoticeHeld>[0] }> }> = [
-    { name: "no standing stored for the head", reason: "no_standing", build: async () => { const readyAt = "2026-11-09T10:00:00.000Z"; return { world: await worldWith(undefined, { readyAt }), since: Date.parse(readyAt) }; } },
-    { name: "a Check GitHub is never confirmed to show", reason: "unconfirmed_or_checking", build: async () => ({ world: await worldWith(judgedProven(), { confirmed: false, at: 50_000 }), since: 50_000 }) },
-    { name: "a Check still in progress (the head was never judged)", reason: "unconfirmed_or_checking", build: async () => ({ world: await worldWith(unjudged(), { at: 70_000, firstSeenAtMs: 70_000 }), since: 70_000 }) },
-    { name: "a store that keeps failing", reason: "read_failed", build: async () => { const world = await worldWith(judgedProven()); return { world, since: Date.parse("2026-11-09T10:00:00.000Z"), store: wrapStore(world.store, { query: async () => { throw new Error("spent"); } }) }; } },
+  // `said`: what the notice says once the cap lets it go (the card's own view): Ready only where every Check is completed and green; "Checking" everywhere else.
+  const reasons: Array<{ name: string; reason: string; said: "checking" | "ready"; build: () => Promise<{ world: Awaited<ReturnType<typeof worldWith>>; since: number; store?: Parameters<typeof mergeNoticeHeld>[0] }> }> = [
+    { name: "no standing stored for the head", reason: "no_standing", said: "checking", build: async () => { const readyAt = "2026-11-09T10:00:00.000Z"; return { world: await worldWith(undefined, { readyAt }), since: Date.parse(readyAt) }; } },
+    { name: "a Check GitHub is never confirmed to show", reason: "unconfirmed_or_checking", said: "ready", build: async () => ({ world: await worldWith(judgedProven(), { confirmed: false, at: 50_000 }), since: 50_000 }) },
+    { name: "a Check still in progress (the head was never judged)", reason: "unconfirmed_or_checking", said: "checking", build: async () => ({ world: await worldWith(unjudged(), { at: 70_000, firstSeenAtMs: 70_000 }), since: 70_000 }) },
+    { name: "a store that keeps failing", reason: "read_failed", said: "checking", build: async () => { const world = await worldWith(judgedProven()); return { world, since: Date.parse("2026-11-09T10:00:00.000Z"), store: wrapStore(world.store, { query: async () => { throw new Error("spent"); } }) }; } },
   ];
-  for (const { name, reason, build } of reasons) {
+  for (const { name, reason, said, build } of reasons) {
     it(`${name}: held just before the cap, said at the cap, and logged with its reason`, async () => {
       const { world, since, store } = await build();
       // The failing-store case has no stamp in the failed read: the view carries when the task began to wait.
@@ -168,6 +169,11 @@ describe("the notice's hold has a time cap, for every reason it holds", () => {
       expect(logs).toEqual([]);
       expect(await mergeNoticeHeld(held, ORG, TASK_ID, view, { nowMs: since + READY_NOTICE_CONFIRM_MAX_MS, log })).toBe(false);
       expect(logs).toEqual([{ event: "merge_standing.notice_hold_expired", fields: { taskId: TASK_ID, reason } }]);
+      // What is then said is the card's view at that moment (`personMergeView`, as the notifier reads it): never Ready while the Check is not completed and green.
+      const nowMs = since + READY_NOTICE_CONFIRM_MAX_MS;
+      const view_ = personMergeView(await readTaskStandings(held, ORG, TASK_ID).catch(() => undefined), { nowMs });
+      expect(view_.kind).toBe(said);
+      if (view_.kind !== "ready") expect(view_.ask).toMatchObject({ state: "checking", oneTap: false, primary: false });
     });
   }
   it("a task that does not wait to be merged is never held", async () => {

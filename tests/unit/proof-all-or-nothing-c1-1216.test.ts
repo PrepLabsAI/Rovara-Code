@@ -23,7 +23,7 @@ import { hostedKeepEvidence } from "../../packages/broker/src/core-host/hosted-e
 import { createHarness, newRequestId } from "../support/task-flow-harness.js";
 import { planDocument } from "../support/plan-documents.js";
 import { watchedReads } from "../../packages/broker/src/core/build-step/watched-reads.js";
-import { STORED_PROOF_MAX_AGE_MS, finalProofOf, proofInputsKeyOf, readStoredProof, storeFinalProof } from "../../packages/broker/src/core/merge/proof-store.js";
+import { STORED_PROOF_MAX_AGE_MS, STORED_PROOF_MAX_BYTES, finalProofOf, proofInputsKeyOf, readStoredProof, storeFinalProof } from "../../packages/broker/src/core/merge/proof-store.js";
 import { createStandingFactsSource } from "../../packages/broker/src/services/rovara-check.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { EMPTY_PROOF, type ProofSummary } from "../../packages/contracts/src/index.js";
@@ -177,6 +177,15 @@ describe("watchedReads", () => {
     const root = { a: { b: () => 1 } };
     expect(watchedReads(root, listener).a).toBe(watchedReads(root, listener).a);
   });
+  it("a frozen object reads through the watch without a TypeError (the proxy invariant), its members as they are", async () => {
+    const failures: string[] = [];
+    const inner = Object.freeze({ read: async () => 1 });
+    const watched = watchedReads({ frozen: Object.freeze({ inner, get: () => 2 }) }, (path) => { failures.push(path); });
+    expect(watched.frozen.get()).toBe(2);
+    expect(watched.frozen.inner).toBe(inner);
+    expect(await watched.frozen.inner.read()).toBe(1);
+    expect(failures).toEqual([]);
+  });
 });
 
 describe("a final proof is stored once", () => {
@@ -193,6 +202,12 @@ describe("a final proof is stored once", () => {
     expect(await readStoredProof(store, { ...key, orgId: "org_cccccccccccccccccccc", nowMs: 2_000 })).toBeUndefined();
     // A clock that went backwards never reads a record "from the future".
     expect(await readStoredProof(store, { ...key, nowMs: 500 })).toBeUndefined();
+  });
+  it("a summary over the size bound is never kept (it is read in full each time)", async () => {
+    const store = new MemoryDocumentStore({ ttlAttribute: "indexExpiresAt" });
+    const big = { ...summary(), requirements: [{ ...summary().requirements[0]!, text: "x".repeat(STORED_PROOF_MAX_BYTES) }] };
+    expect(await storeFinalProof(store, { ...key, summary: big, nowMs: 1_000 })).toBe(false);
+    expect(await readStoredProof(store, { ...key, nowMs: 1_001 })).toBeUndefined();
   });
   it("a store that fails is no stored proof and no failure", async () => {
     const broken = { get: async () => { throw new Error("spent"); }, put: async () => { throw new Error("spent"); } };

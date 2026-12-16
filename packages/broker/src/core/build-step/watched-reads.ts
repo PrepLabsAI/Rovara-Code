@@ -28,13 +28,16 @@ function watchObject<T extends object>(target: T, path: string, failed: (path: s
   const known = proxies.get(target)?.get(failed);
   if (known !== undefined) return known as T;
   const proxy = new Proxy(target, {
-    get(real, key, receiver) {
+    get(real, key) {
       const value: unknown = Reflect.get(real, key, real);
       if (typeof key === "symbol") return value;
+      // A property that is neither configurable nor writable (a frozen object's) must read as itself through a proxy, or the language throws a TypeError at the read, which a reader's own `catch` would take for
+      // "missing". Such a member is handed back unwatched.
+      const own = Object.getOwnPropertyDescriptor(real, key);
+      if (own !== undefined && own.configurable === false && own.writable === false) return value;
       const here = path === "" ? key : `${path}.${key}`;
       if (typeof value === "function") return watchFunction(value as (...args: unknown[]) => unknown, real, here, failed);
       if (depth < DEPTH_MAX && watchable(value)) return watchObject(value, here, failed, depth + 1);
-      void receiver;
       return value;
     },
   });

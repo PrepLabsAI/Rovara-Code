@@ -1125,7 +1125,7 @@ async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewC
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
   const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, task).catch(() => undefined);
-  // Batch A L1: the row's merge ask is read from the stored merge standing, as the card's is (`mergeAskForPerson`).
+  // Batch A L1: the row's merge ask is read from the stored merge standing, as the card's is (`personMergeView`).
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, task.taskId).catch(() => undefined);
   return mergeRowOf(core, proof, { noCi, ...host, stored });
 }

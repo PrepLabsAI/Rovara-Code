@@ -8,7 +8,7 @@
 //     host's own hold, a Rovara problem, the full suite, a failed rerun) and answers `{ proof, ready }`. `ready` IS "the Check is green": it is read off the same table (`rovaraCheckOf`), so the two can never differ.
 //   - The merge sweep computes it once per pull request per pass (`readStandingFacts` reads the facts once, with the task record the row already holds) and stores it on the head's record (`MergeStandingRecord`, the
 //     `ROVARA_CHECK` partition, in the store the pass's bookkeeping uses). A proof that cannot be read is no answer: the stored standing stays as it was (owner decision 3).
-//   - The card, the Check, the notice and the merge-ready stamp READ that record. None of them computes readiness on its own (`mergeAskOfStoredStanding`, `syncSummaryCheck`, `mergeNoticeHeld`, `readyAt` on the record).
+//   - The card, the Check, the notice and the merge-ready stamp READ that record. None of them computes readiness on its own (`personMergeView`, `syncSummaryCheck`, `mergeNoticeHeld`, `readyAt` on the record).
 //   - A notice that says the pull request is ready (or what Review is needed) waits until the Check on GitHub was confirmed to show the stored standing (the Check was read back, or seen on the next pass): no timer.
 import { createHash } from "node:crypto";
 import {
