@@ -31,7 +31,7 @@ async function world(admins: (() => Promise<readonly { noticeId: string }[]>) | 
   const tell = notStartedTeller({ noticeIdOf: (personId) => personId, admins, tell: async (notice) => { told.push(notice); return await tellAdminNotice({ store, orgId: ORG, now: () => clock.ms, canNotify: () => true }, notice); } });
   const pass = async (answers: Record<string, PendingStartAnswer>) => await runPendingStarts({ store, orgId: ORG, now: () => clock.ms, budgetMs: 30_000, needsMs: 1, log: (entry) => log.push(entry), tell, start: async (row) => answers[row.personId]! });
   const drain = async () => await drainWebSink({ store, registry, now: () => clock.ms, log: () => undefined, adminNotice: async (_org, developerId) => adminIds.has(developerId) });
-  const reached = (person: string) => adapter.delivered.filter((event) => event.conversation.thread === threadOf(person).thread);
+  const reached = (person: string) => adapter.delivered.filter((event) => "conversation" in event && event.conversation.thread === threadOf(person).thread);
   const pending = async () => (await store.query({ pk: PENDING_PK })).items.map((row) => row["developerId"]);
   return { store, told, log, pass, drain, reached, pending };
 }
