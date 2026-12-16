@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { BUCKETS, bucketOf, buildScorecard, oracleStateOf, readProofWords, renderScorecard, scorecardFromFiles, scorecardMain, type ScorecardCellInput } from "../../scripts/matrix/scorecard.js";
+import { BUCKETS, CAUSES, CAUSE_TITLES, HONEST_CAUSES, bucketOf, buildCauseSection, buildScorecard, oracleStateOf, readProofWords, renderScorecard, scorecardFromFiles, scorecardMain, type ScorecardCellInput } from "../../scripts/matrix/scorecard.js";
 
 const cell = (cellId: string, proofWords: string, oracle: string | undefined, extra: Partial<ScorecardCellInput> = {}): ScorecardCellInput =>
   ({ cellId, title: `cell ${cellId}`, proofWords, outcome: "pr_opened", minutes: 10, ...(oracle === undefined ? {} : { oracle }), ...extra });
@@ -166,5 +166,53 @@ describe("the command", () => {
   it("renders one line per cell", () => {
     const text = renderScorecard(buildScorecard([cell("A", "Proven (1 of 1)", "PASS"), cell("B", "Not proven (0 of 1)", "PASS")]));
     expect(text.split("\n").filter((line) => /^[AB]\s/u.test(line))).toHaveLength(2);
+  });
+});
+
+describe("the per-cause reading of requirement rows (T3)", () => {
+  const rows = (...states: Array<[string, "proven" | "not_proven" | "couldnt_check", (typeof CAUSES)[number]?]>): ScorecardCellInput["rows"] =>
+    states.map(([id, state, cause]) => ({ id, state, ...(cause === undefined ? {} : { cause }) }));
+
+  it("has a title for every cause and keeps the honest refusals (secret, implementation detail, weaker test) apart", () => {
+    expect(Object.keys(CAUSE_TITLES)).toEqual([...CAUSES]);
+    expect(HONEST_CAUSES).toEqual(["C6", "C7", "C9"]);
+  });
+
+  it("counts proven rows and puts each not-proven row on correct work under its cause; a row with no cause is unattributed", () => {
+    const section = buildCauseSection([
+      cell("A", "Partly proven (1 of 4)", "PASS", { rows: rows(["1", "proven"], ["2", "not_proven", "C3"], ["3", "couldnt_check", "C1"], ["4", "not_proven"]) }),
+      cell("B", "Not proven (0 of 2)", "PASS", { rows: rows(["1", "couldnt_check", "C6"], ["2", "not_proven", "C3"]) }),
+    ]);
+    expect(section).toMatchObject({ rowsOnCorrectWork: 6, provenOnCorrectWork: 1 });
+    expect(section?.provenRowRate).toBeCloseTo(1 / 6);
+    expect(section?.gaps.map((gap) => [gap.cause, gap.rows, gap.couldntCheck, gap.cells, gap.honest])).toEqual([
+      ["C1", 1, 1, ["A"], false], ["C3", 2, 0, ["A", "B"], false], ["C6", 1, 1, ["B"], true], ["unattributed", 1, 0, ["A"], false],
+    ]);
+  });
+
+  it("rows on a cell the hidden suite fails or never ran are not gaps; a Proven row on a failing cell is a false Proven row", () => {
+    const section = buildCauseSection([
+      cell("T", "Partly proven (1 of 2)", "FAIL 3/2", { rows: rows(["1", "proven"], ["2", "not_proven", "C3"]) }),
+      cell("U", "Not proven (0 of 1)", "not run", { rows: rows(["1", "not_proven", "C1"]) }),
+    ]);
+    expect(section).toMatchObject({ rowsOnCorrectWork: 0, provenRowRate: undefined, gaps: [], falseProvenRows: [{ cellId: "T", rowId: "1" }] });
+  });
+
+  it("is absent when no cell carries rows, an oracle override applies, and the render and the file reader show it", () => {
+    expect(buildScorecard([cell("A", "Proven (1 of 1)", "PASS")]).causes).toBeUndefined();
+    const withRows = [cell("A", "Not proven (0 of 1)", "not run", { rows: rows(["1", "not_proven", "C2"]) })];
+    expect(buildCauseSection(withRows, { A: "pass" })?.gaps[0]?.cause).toBe("C2");
+    const text = renderScorecard(buildScorecard(withRows, { A: "pass" }));
+    expect(text).toContain("Requirement rows on correct work, by cause");
+    expect(text).toContain("C2 row kind: 1 rows, 0 couldn't check (A)");
+    expect(text).not.toContain("C6");
+    const dir = mkdtempSync(join(tmpdir(), "causes-"));
+    try {
+      const file = join(dir, "r.json");
+      writeFileSync(file, JSON.stringify({ cells: [{ cellId: "A", proofWords: "Not proven (0 of 1)", outcome: "pr_opened", oracle: "PASS 1/0", rows: [{ id: "1", state: "not_proven", cause: "C9" }] }] }));
+      expect(scorecardFromFiles(file).causes?.gaps[0]).toMatchObject({ cause: "C9", honest: true });
+      writeFileSync(file, JSON.stringify({ cells: [{ cellId: "A", proofWords: "x", outcome: "done", rows: [{ id: "1", state: "not_proven", cause: "C11" }] }] }));
+      expect(() => scorecardFromFiles(file)).toThrow(/not a matrix result file/u);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
