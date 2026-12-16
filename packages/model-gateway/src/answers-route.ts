@@ -44,7 +44,7 @@ export const ANSWERS_PAUSE_MESSAGES: Readonly<Record<AnswersPauseReason, string>
   // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance is used up.
   allowance_used: "Rovara AI allowance used. Answers are paused until a company admin connects your own AI key.",
   // GATEWAY-LIMIT-1215: a stop on the company's own provider account (source-stop.ts): not a spending limit.
-  source_stopped: "Answers are paused because the company's own AI account billed more than Rovara reserved for a call. Rovara paused this project's use of that account for up to 24 hours. No spending limit was reached.",
+  source_stopped: "Answers are paused because a call on the company's own AI account cost more than the most Rovara reserved for it. Rovara paused this project's use of that account until a company owner or admin chooses Continue. No spending limit was reached.",
   // A stop only the operator clears (the company's OpenRouter account, or an unexpected write): no time is promised.
   source_held: "Answers are paused because a call on the company's own AI account was billed in a way Rovara did not reserve for. Rovara paused this project's use of that account until Rovara's team clears it. No spending limit was reached.",
 });

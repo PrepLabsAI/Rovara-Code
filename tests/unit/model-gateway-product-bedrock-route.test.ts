@@ -111,7 +111,7 @@ describe("Bedrock product route: Converse", () => {
     expect(await spent(g)).toEqual([550, 550, 550]);
     expect((await g.productMeter.read(productScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550, reservedMicros: 0 });
     expect(g.productMeter.billedCalls(iss, A)).toEqual([]); expect(g.meter.billedCalls(iss, A)).toEqual([]);
-    expect(g.logs).toContainEqual({ event: "settled", costMicros: 550, estimated: false, appliedMaxOutputTokens: 50, route: "product" });
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", costMicros: 550, estimated: false, appliedMaxOutputTokens: 50, route: "product", payer: "bedrock_byo" }));
   });
 
   it("a model with no agent name (a product model) is priced at its Bedrock row alone; a model with none is estimated, never free", async () => {

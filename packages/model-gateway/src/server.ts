@@ -1,5 +1,5 @@
 import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
-import { customerSourceOverage, sourceStopTolerance } from "./charge-settlement.js";
+import { customerSourceOverage } from "./charge-settlement.js";
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_PAUSED, type RovaraAllowanceReader } from "./rovara-ai-stop.js";
 import { taskFiguresOf } from "./limits.js";
@@ -77,8 +77,8 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { /** `..._within_tolerance` (GATEWAY-LIMIT-1215): an own-Bedrock bill over its hold by no more than the tolerance; it latches no stop and is not counted by the settle-failure alarm. */ event: "customer_source_over_reservation" | "customer_source_over_reservation_within_tolerance"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number; /** GATEWAY-LIMIT-1215 */ iss?: string; pid?: string; routeClass?: "product" | "agent" | "answers" | "learning"; stopId?: string; toleranceMicros?: number; latched?: boolean }
-  | { event: "source_stop_refused"; iss: string; cid: string; pid: string; source: "bedrock_byo" | "openrouter"; routeClass: "product" | "agent" | "answers" | "learning"; stopClass: "product" | "agent" | "answers" | "learning" | "legacy"; stopPid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number; overageMicros?: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { /** `customer_source_over_estimate` (B5-HOLDS): a bill over its hold (the fair estimate) but not over the call's ceiling; it latches no stop and is not counted by the settle-failure alarm. */ event: "customer_source_over_reservation" | "customer_source_over_estimate"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number; /** GATEWAY-LIMIT-1215 */ iss?: string; pid?: string; routeClass?: "product" | "agent" | "answers" | "learning"; stopId?: string; /** B5-HOLDS */ ceilingMicros?: number; latched?: boolean }
+  | { event: "source_stop_refused"; iss: string; cid: string; pid: string; source: "bedrock_byo" | "openrouter"; routeClass: "product" | "agent" | "answers" | "learning"; stopClass: "product" | "agent" | "answers" | "learning" | "legacy"; stopPid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number; overageMicros?: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers"; /** B5-HOLDS, customer-paid calls only (own Bedrock, OpenRouter): the hold, the ceiling, the text size and the input tokens billed, so hold accuracy is one log query. */ payer?: "bedrock_byo" | "openrouter"; heldMicros?: number; ceilingMicros?: number; textBytes?: number; inputTokens?: number } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -935,14 +935,34 @@ function fitOf(route: GatewayRoute, paid: ChargeSource | undefined): Fit {
   const ownKey = route.ownKey === true || (paid?.billing === "external_provider" && paid.source.kind === "company_key");
   return ownKey ? "spend-first" : "reserve";
 }
-/** A customer-paid call whose bill passed its own hold (own Bedrock, OpenRouter at a listed price): something unexpected, logged with the figures (and the source stop latches in the meter). */
-function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route: GatewayRoute, receipt: ChargeReceiptV1, company: string, observed: number, held: number): void {
+/**
+ * A customer-paid call whose bill passed its own hold (own Bedrock, OpenRouter at a listed price), logged with the figures. `latched` (event `customer_source_over_reservation`): the bill passed the call's
+ * ceiling too, and the meter latches the source stop from the same receipt and ceiling. Otherwise (`customer_source_over_estimate`) the fair estimate was low and nothing stops.
+ */
+function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route: GatewayRoute, receipt: ChargeReceiptV1, company: string, observed: number, held: number, ceiling: number | undefined): void {
   if (receipt.billing !== "external_provider" || (route.payer !== "bedrock_byo" && route.provider !== "openrouter") || observed <= held) return;
-  // GATEWAY-LIMIT-1215: who and where (issuer, project, class), the stop id it would latch under, and whether it is beyond the tolerance (the meter latches exactly then, from the same receipt).
-  const stopHeld = chargeValue(receipt.originalReservationMicros) ?? held;
-  const latched = customerSourceOverage(receipt);
-  log({ event: latched ? "customer_source_over_reservation" : "customer_source_over_reservation_within_tolerance", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held,
-    iss: receipt.issuer, pid: receipt.project, routeClass: routeClassOf(route), stopId: `${receipt.callId}:${receipt.revision}`, ...(route.payer === "bedrock_byo" ? { toleranceMicros: sourceStopTolerance(stopHeld) } : {}), latched });
+  const latched = customerSourceOverage(receipt, ceiling);
+  log({ event: latched ? "customer_source_over_reservation" : "customer_source_over_estimate", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held,
+    iss: receipt.issuer, pid: receipt.project, routeClass: routeClassOf(route), stopId: `${receipt.callId}:${receipt.revision}`, ...(ceiling === undefined ? {} : { ceilingMicros: ceiling }), latched });
+}
+/**
+ * B5-HOLDS: the most an own-Bedrock call held at the size-based estimate (`sizedHold`) can cost, or undefined when its hold already is that most (byte-counted holds, OpenRouter's own policy hold) or no most
+ * can be proven (input not bounded, inline media). The same pricing as the hold (`estimateCall`: the dearest rate of every tier the input can reach, cache rates unless the input is plain, the tool
+ * allowance, the whole output cap) with the text counted at ONE token per UTF-8 byte instead of `REQUEST_SIZE_PER_TOKEN` bytes: no tokenizer emits more tokens than the bytes it reads (byte-level BPE, and
+ * byte fallback, emit at least one byte per token), and a message's JSON framing is longer than its framing tokens. That is family-independent, so no per-model table or margin is needed.
+ */
+function ceilingOf(route: GatewayRoute, sized: boolean, guarded: { bytes: Buffer; maxTokens: number; hasTools: boolean; inputBounded: boolean; usesPromptCache?: boolean; images?: { dataBytes: number; tokens: number } | undefined; media?: { dataBytes: number } | undefined }, price: ResolvedPrice, estimate: number): number | undefined {
+  if (route.payer !== "bedrock_byo" || !sized || !guarded.inputBounded || guarded.media !== undefined) return undefined;
+  let ceiling: number;
+  try { ceiling = estimateCall(holdInputTokens(guarded, false), guarded.maxTokens, price, guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, guarded.usesPromptCache !== true); } catch { return undefined; }
+  return ceiling > estimate && ceiling < Number.MAX_SAFE_INTEGER ? ceiling : undefined;
+}
+/** B5-HOLDS: what a customer-paid call's `settled` line adds so hold accuracy can be measured from the log alone (amounts and counts only). */
+const ceilingInput = (ceiling: number | undefined): { ceilingMicros?: number } => ceiling === undefined ? {} : { ceilingMicros: ceiling };
+function holdAccuracyFields(route: GatewayRoute, held: number, ceiling: number | undefined, input: { bytes: number } | undefined, usage: TokenUsage | undefined): Pick<Extract<GatewayLogEvent, { event: "settled" }>, "payer" | "heldMicros" | "ceilingMicros" | "textBytes" | "inputTokens"> {
+  const payer = route.payer === "bedrock_byo" ? "bedrock_byo" as const : route.provider === "openrouter" ? "openrouter" as const : undefined;
+  if (payer === undefined) return {};
+  return { payer, heldMicros: held, ...(ceiling === undefined ? {} : { ceilingMicros: ceiling }), ...(input === undefined ? {} : { textBytes: input.bytes }), ...(usage === undefined ? {} : { inputTokens: usage.input + usage.cacheRead + usage.cacheWrite }) };
 }
 /** The meter's class of a route (GATEWAY-LIMIT-1215): product, the side-call purposes, else agent. */
 const routeClassOf = (route: GatewayRoute): "product" | "agent" | "answers" | "learning" => route.product ? "product" : route.purpose ?? "agent";
@@ -1032,6 +1052,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   let estimated = true;
   let appliedMaxOutputTokens = 0;
   let reservedMicros = 0;
+  /** B5-HOLDS: the call's ceiling when it is above its hold (`ceilingOf`), else undefined. */
+  let reservedCeiling: number | undefined;
   let charge: ChargeReceiptV1 | undefined;
   let customerReview = false;
   // How this call must fit its limits (meter.ts `Fit`): decided once from who pays the provider, before the hold, and followed by every later step (the settle, the hold sweep, a correction).
@@ -1123,13 +1145,13 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         // Record the customer's true bill, even above the hold. The meter atomically latches overrun.
         const observed = chargeValue(receipt.amountMicros)!;
         // A model with no known price has no worst case: its bill is always "over" the one-micro hold, so it is neither logged as an over-reservation nor a reason to stop the company's key (server.ts, source-stop.ts).
-        if (unpriced !== "unknown" && callClaims !== undefined) logCustomerOverReservation(log, route, receipt, callClaims.cid, observed, reservedMicros);
+        if (unpriced !== "unknown" && callClaims !== undefined) logCustomerOverReservation(log, route, receipt, callClaims.cid, observed, reservedMicros, reservedCeiling);
         const actualInputTokens = usage?.actualInputTokens?.();
         await route.meter.settleV2({ reservationId: reservation.id, receipt, ...(actualInputTokens === undefined ? {} : { actualInputTokens }), ...(cacheWritesForbidden ? { noWriteRoute: true } : {}) });
         cost = chargeValue(receipt.amountMicros)!; estimated = receipt.status !== "final";
         if (route.provider === "openrouter" && unpriced !== "unknown" && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
         if (customerReview && sessionCall !== undefined && await deps.reviewerGrants?.charge(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, cost) === false) log({ event: "settle_failed" });
-      } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, pendingEstimate(route, estimateRecord)); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }) });
+      } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, pendingEstimate(route, estimateRecord)); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }), ...holdAccuracyFields(route, reservedMicros, reservedCeiling, failureInput, settlementUsage) });
       settled = { ok: true, micros: cost, estimated };
       if (route.overReservation !== undefined && callClaims !== undefined && cost > reservedMicros) {
         log({ event: "product_over_reservation" });
@@ -1295,6 +1317,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const sized = sizedHold(route, fit, claims);
     let estimate: number;
     try { estimate = estimateCall(holdInputTokens(guarded, sized), guarded.maxTokens, price, guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, guarded.inputBounded && !guarded.usesPromptCache, guarded.media); } catch { await respond(400, "invalid_request", "request not allowed"); return; }
+    reservedCeiling = ceilingOf(route, sized, guarded, price, estimate);
     if (route.provider === "openrouter") {
       const held = openRouterHoldOf(orPolicy, deps.openRouter?.unpricedAdmitted, price, estimate, inputCeiling, guarded.maxTokens);
       if ("refuse" in held) { await respond(held.refuse, "invalid_request", "request not allowed"); return; }
@@ -1350,6 +1373,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     }
     if (rovaraPurpose && charge === undefined) { await respond(503, "unavailable", "model access unavailable"); return; }
     const reserved = grant !== undefined && !customerReview && session?.bind === bind ? { ok: true as const, reservation: undefined } : await route.meter.reserve({ scope, caps, estimateMicros: grant === undefined || customerReview ? estimate : ceilingMicros, appliedMaxOutputTokens,
+      // B5-HOLDS: the call's provable worst case, above its fair-estimate hold: its source stop latches only on a bill above it.
+      ...ceilingInput(reservedCeiling),
       ...(fit === "spend-first" ? { fit } : {}),
       // LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key (the app-test limit of the product routes stays checked after).
       ...taskHold(route),

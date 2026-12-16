@@ -131,5 +131,5 @@ it.each([false, true].flatMap(stream => [false, true].flatMap(durable => [
  expect(settle.mock.calls[0]?.[0].receipt).toMatchObject({ status: 'final', amountMicros: { value: expected }, providerCostMicros: { value: Math.ceil(debit * 1_000_000) }, usage: { value: { input: 10, output: 5 } } });
  expect((await meter.read(scope)).every(row => row.spentMicros === expected && row.estimatedMicros === 0)).toBe(true);
  expect((await meter.sourceStop(claims.iss, claims.cid, 'openrouter', 'agent', claims.pid))?.stopped ?? false).toBe(false);
- expect(w.logs).toContainEqual({ event: 'settled', estimated: false, costMicros: expected, appliedMaxOutputTokens: 1280 });
+ expect(w.logs).toContainEqual(expect.objectContaining({ event: 'settled', estimated: false, costMicros: expected, appliedMaxOutputTokens: 1280, payer: 'openrouter' }));
 });

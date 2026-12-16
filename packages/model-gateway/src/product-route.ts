@@ -189,7 +189,7 @@ export const PRODUCT_PREFIX: Readonly<Record<MeterItem, string>> = {
   allowance: "Product AI budget has been exceeded! Allowance=company",
   // GATEWAY-LIMIT-1215: a stop on the project's own provider account, not a budget.
   customer_source: CUSTOMER_SOURCE_STOP_MESSAGE,
-  // An OpenRouter or unexpected-write stop: until the operator clears it, never "24 hours".
+  // An old company-wide stop: until the operator clears it.
   customer_source_held: CUSTOMER_SOURCE_HELD_MESSAGE,
 };
 const unavailable: RouteRefusal = { ok: false, status: 503, code: "unavailable", message: "model access unavailable" };
