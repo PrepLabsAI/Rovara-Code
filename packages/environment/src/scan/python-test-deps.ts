@@ -8,6 +8,8 @@ const SAFE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/u;
 /** The most requirements one install line carries, and the most characters it may have (the Environment's line limit is 1024). */
 const MAX_SPECS = 30;
 const MAX_LINE_CHARS = 900;
+/** The longest single requirement read (the install line itself is cut at MAX_LINE_CHARS). */
+const MAX_REQUIREMENT_CHARS = 200;
 
 /** The extras and groups a project keeps its test tools in. `dev` is only used when the project has none of the others. */
 const TEST_NAMES = /^(?:tests?|testing)$/u;
@@ -32,6 +34,8 @@ export interface DeclaredTestDeps {
 
 /** A requirement with its spaces removed, or undefined when it is not a plain requirement. */
 export function plainRequirement(raw: string): string | undefined {
+  // A real requirement is short; refusing a long one first keeps the space-stripping below linear (a line of 200 000 spaces would otherwise take it a minute: it backtracks over every run of spaces).
+  if (raw.length > MAX_REQUIREMENT_CHARS) return undefined;
   // Spaces around a version operator or a comma are dropped (`pytest >= 7`); a space anywhere else means it is not one requirement.
   const spec = raw.trim().replace(/\s*(===?|>=|<=|~=|!=|<|>|,)\s*/gu, "$1");
   return REQUIREMENT.test(spec) ? spec : undefined;

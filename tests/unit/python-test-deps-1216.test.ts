@@ -93,6 +93,13 @@ describe("pytest declared nowhere", () => {
 describe("what is read from the files is only ever a plain requirement", () => {
   it.each(["pytest", "pytest>=7", "pytest[extra]==7.*", "pytest-cov>=4,<5", "Django>=3.2.1"])("%s is plain", (spec) => expect(plainRequirement(spec)).toBe(spec));
   it.each(["git+https://example.com/x.git", "./local", "-e .", "pytest; python_version<'3.9'", "pytest>=7 --index-url http://x", "$(touch x)", "a b c", "pytest @ https://x/y.whl", "`id`"])("%s is left out", (spec) => expect(plainRequirement(spec)).toBeUndefined());
+  it("an enormous line is refused fast, not read", () => {
+    const started = Date.now();
+    expect(plainRequirement(`pytest${" ".repeat(250_000)}x`)).toBeUndefined();
+    expect(toxDeps(`[testenv]\ndeps =\n    pytest${" ".repeat(250_000)}x\n`, [])).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(plainRequirement(`${"a".repeat(201)}`)).toBeUndefined();
+  });
   it("a requirement list is cut at the line limit and a repeat is dropped", () => {
     const many = Array.from({ length: 200 }, (_, index) => `package-number-${String(index)}>=1.0`);
     const args = requirementArgs([...many, "package-number-0>=1.0"]);

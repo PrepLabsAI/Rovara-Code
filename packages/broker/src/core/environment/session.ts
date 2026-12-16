@@ -577,14 +577,17 @@ function pinnedFor(task: (StoredDocument & Partial<TaskRecord>) | undefined, bod
 const TEST_COMMAND_SHOWN_CHARS = 120;
 /**
  * C10, the test-command step: a test command Get ready recorded is saved as VERIFIED only when it ran to the end. The worker runs each check once and reports `result`; here a `test` check counts as run when it passed, or when it
- * failed AND its own report counted tests (some tests failed: the command ran, and that is what the baseline is for). No result (never run), a timeout, or a failure with no test count (the runner is missing, the path does not exist,
- * the command stopped before any test) is not verified: the row says so in plain words, and everything that reads `verified` (auto-save, the baseline, the profile's Test step, so the planner's verified test commands) follows.
+ * failed AND its own report counted tests (some tests failed: the command ran, and that is what the baseline is for). No result (never run) or a timeout is not verified. A failure with no test count (the runner is missing, the path
+ * does not exist, the command stopped before any test) is not verified either, but ONLY for a command whose runner writes a report the run counts (the scan names a `reportPath` for this check's id and text: pytest, Maven, Gradle,
+ * gotestsum). A command with no such report (npm test, cargo, make...) has no count to expect, so a failure there cannot be told from failing tests and stays a recorded result, as before. The row says so in plain words, and
+ * everything that reads `verified` (auto-save, the baseline, the profile's Test step, so the planner's verified test commands) follows.
  */
-export function testCommandProblems(checks: RepoResultBody["checks"]): string[] {
+export function testCommandProblems(checks: RepoResultBody["checks"], scanChecks?: ReadonlyArray<{ id: string; text: string; reportPath?: string | undefined }>): string[] {
   return checks.flatMap((check) => {
     if (check.kind !== "test") return [];
     const counted = SetupTestSummarySchema.safeParse(check.tests);
-    const ran = check.result?.status === "passed" || (check.result?.status === "failed" && counted.success && counted.data.total > 0 && counted.data.failed > 0);
+    const countExpected = scanChecks?.some((found) => found.id === check.id && found.text === check.text && found.reportPath !== undefined) === true;
+    const ran = check.result?.status === "passed" || (check.result?.status === "failed" && (!countExpected || (counted.success && counted.data.total > 0 && counted.data.failed > 0)));
     if (ran) return [];
     const why = check.result === undefined ? "was not run" : check.result.status === "slow" ? "ran out of time" : "failed without running any tests (the test runner may not be installed)";
     const shown = redactText(check.text).replace(/\s+/gu, " ").slice(0, TEST_COMMAND_SHOWN_CHARS);
@@ -600,7 +603,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
   const earlier = pinned.draftFrom === undefined ? undefined : await earlierLinesOf(deps.store, { ...run, taskId: pinned.draftFrom }, body.repo);
   const { install, checks, notes, refused } = assignSources({ scan, base, earlier }, body, `repo/${body.repo}`);
   // A test command that did not run is not verified (the notes say which): only a row the worker called verified is turned down, so a failed install keeps its own words.
-  const testProblems = body.verified ? testCommandProblems(body.checks) : [];
+  const testProblems = body.verified ? testCommandProblems(body.checks, scan?.checks) : [];
   notes.push(...testProblems);
   const change = changeOf(base, install, checks);
   const review = reviewOf({ scan, base, install, checks, noAutomatedTests: body.noAutomatedTests !== undefined, why: whyOf(body) });
