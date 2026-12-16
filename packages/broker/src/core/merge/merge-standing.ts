@@ -180,6 +180,14 @@ export function mergeAskOfStoredStanding(read: TaskStandings, pullRequestUrl?: s
   return mergeAskOfStanding(task.proof, { ready: task.ready, ...(task.hostHold === undefined ? {} : { hostHold: task.hostHold }), ...(pullRequestUrl === undefined ? {} : { pullRequestUrl }) });
 }
 
+/**
+ * THE merge ask every surface a person sees Ready on shows (the task card, the notice's view, the Home and list rows): read from the stored standing; before one is stored for every open pull request (or when the read
+ * failed: `stored` undefined), the live proof's words without the one-press Merge. One function, so the card and Home can never disagree.
+ */
+export function mergeAskForPerson<T extends { state: string; oneTap: boolean; primary: boolean; headline: string }>(stored: TaskStandings | undefined, live: T, pullRequestUrl?: string): T | ReturnType<typeof mergeAskOfStanding> {
+  return (stored === undefined ? undefined : mergeAskOfStoredStanding(stored, pullRequestUrl)) ?? notReadyAsk(live);
+}
+
 /** A live ask (no standing stored yet) can never say Ready: it keeps its words but loses the one-press Merge and the primary look. */
 export function notReadyAsk<T extends { state: string; oneTap: boolean; primary: boolean; headline: string }>(ask: T): T {
   return ask.state === "proven" ? { ...ask, oneTap: false, primary: false, headline: CHECKING_HEADLINE } : ask;

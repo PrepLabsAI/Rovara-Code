@@ -7,12 +7,13 @@
 //      the notice and readyAt agree with the standing the facts give within CONVERGE_PASSES passes.
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_PROOF, mergeAskOfStanding, rovaraCheckOf, type CodeHost, type ProofCheck, type ProofRequirement, type ProofSummary,
+  EMPTY_PROOF, mergeAskOf, mergeAskOfStanding, rovaraCheckOf, type CodeHost, type TaskViewCore, type ProofCheck, type ProofRequirement, type ProofSummary,
 } from "../../packages/contracts/src/index.js";
 import {
-  checkInputOf, computeMergeStanding, mergeAskOfStoredStanding, mergeNoticeHeld, observedOwnCheck, readTaskStandings, summaryCheckKey, summaryCheckRecordOf, syncSummaryCheck,
+  checkInputOf, computeMergeStanding, mergeAskForPerson, mergeAskOfStoredStanding, taskStandingOf, mergeNoticeHeld, observedOwnCheck, readTaskStandings, summaryCheckKey, summaryCheckRecordOf, syncSummaryCheck,
   type MergeStandingFacts, type MergeStandingProof,
 } from "../../packages/broker/src/core/merge/index.js";
+import { mergeRowOf } from "../../packages/broker/src/core/task-view/view-more.js";
 import { FAKE_ROVARA_SOURCE } from "../../packages/broker/src/plugins/fake/model.js";
 import { changeRequestRef } from "../../packages/broker/src/core/merge/host-port.js";
 import { ORG, TASK_ID, mergeWorld, wrapStore } from "../support/merge-world.js";
@@ -143,7 +144,7 @@ async function simulation() {
     ...(state.hostHold ? { hostHold: "needs_review" as const } : {}), judged: state.prReady, ci: state.ci, ciMode: "their_ci_fix", fullSuite: "not_needed",
   });
   const seed = async () => { await w.seedTracking({ headSha: state.head }); };
-  const api = { factsNow, apply: async (event: Event) => { await applyEvent(event); }, pass: async () => { await passOnce(); }, readers: async () => await readersNow(), faults, state, reads: () => reads };
+  const api = { factsNow, apply: async (event: Event) => { await applyEvent(event); }, pass: async () => { await passOnce(); }, readers: async () => await readersNow(), faults, state, store: w.store, reads: () => reads };
   await seed();
   const observed = async () => observedOwnCheck(await home.codeHost.changeRequestStatus(changeRequestRef(home.url, pr.number), { orgId: ORG }), FAKE_ROVARA_SOURCE);
   const passOnce = async () => {
@@ -274,5 +275,45 @@ describe("fault injection, named", () => {
     sim.factsNow = () => ({ ...before(), taskWaits: true });
     await sim.pass();
     expect((await sim.readers()).stored?.ready).toBe(false);
+  });
+});
+
+// Batch A L1 (follow-up): the Home and list rows read the stored standing exactly as the task card does. For the same task, at every step of generated sequences (faults included), the row's merge ask and its
+// one-press Merge equal the card's, and neither is Ready unless the stored standing is (even where the live proof alone would read proven).
+/** The live proof each surface would otherwise work out on its own: fully proven. */
+const provenSummary = (): ProofSummary => { const proven = PROOFS["proven"]!; if (proven.kind !== "summary") throw new Error("the proven fixture is a summary"); return proven.summary; };
+describe("Home and the card agree for the same task", () => {
+  const core = (): TaskViewCore => ({
+    stage: "pull_request", status: "needs_you", headline: "Ready to merge: review the pull request and merge it.", move: { who: "you" },
+    action: { id: "task.merge", label: "Merge", allowed: true, binding: { revision: 7, digest: "a".repeat(16) } },
+    secondary: [{ id: "task.close", label: "Close the task", allowed: true }], wait: { code: "READY_TO_MERGE", role: "task owner" } as never, firstStepStarted: true,
+  });
+  for (let seed = 1; seed <= 40; seed += 1) {
+    it(`sequence ${String(seed)}: the row's ask is the card's at every step`, async () => {
+      const next = rng(1_000 + seed);
+      const sim = await simulation();
+      for (let step = 0; step < 8; step += 1) {
+        await sim.apply(eventOf(next));
+        await sim.pass();
+        sim.faults.clear();
+        const stored = await readTaskStandings(sim.store, ORG, TASK_ID);
+        // A proven live proof, to show it never decides.
+        const live = provenSummary();
+        const card = mergeAskForPerson(stored, mergeAskOf(live));
+        const row = mergeRowOf(core(), live, { stored }).view.mergeAsk;
+        expect(row).toEqual({ state: card.state, ask: card.ask, oneTap: card.oneTap, openLabel: card.openLabel });
+        expect(row?.oneTap === true).toBe(taskStandingOf(stored)?.ready === true);
+        // The Merge button itself follows the same ask on both (primary only where Ready).
+        expect(mergeRowOf(core(), live, { stored }).view.action?.kind).toBe(card.primary ? "primary" : "secondary");
+      }
+    });
+  }
+  it("before any standing is stored, neither says Ready, however proven the live proof reads", async () => {
+    const sim = await simulation();
+    const stored = await readTaskStandings(sim.store, ORG, TASK_ID);
+    const live = provenSummary();
+    expect(mergeAskOf(live).oneTap).toBe(true);
+    expect(mergeAskForPerson(stored, mergeAskOf(live)).oneTap).toBe(false);
+    expect(mergeRowOf(core(), live, { stored }).view.mergeAsk?.oneTap).toBe(false);
   });
 });

@@ -97,7 +97,7 @@ import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js"
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
 import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
-import { mergeAskOfStoredStanding, notReadyAsk, readTaskStandings } from "../core/merge/merge-standing.js";
+import { mergeAskForPerson, readTaskStandings } from "../core/merge/merge-standing.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -782,7 +782,7 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   // Batch A L1: the card's ask is READ from the stored merge standing (the one the "Rovara" Check shows and the notice waits for), never worked out here. Before the sweep stored one for every open pull request, the proof's
   // own words, never Ready (`notReadyAsk`).
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, record.taskId).catch(() => undefined);
-  const ask = (stored === undefined ? undefined : mergeAskOfStoredStanding(stored, host?.pullRequestUrl)) ?? notReadyAsk(mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }));
+  const ask = mergeAskForPerson(stored, mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }), host?.pullRequestUrl);
   return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask };
 }
 
@@ -1115,7 +1115,9 @@ async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewC
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
   const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
   const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, task).catch(() => undefined);
-  return mergeRowOf(core, proof, { noCi, ...host });
+  // Batch A L1: the row's merge ask is read from the stored merge standing, as the card's is (`mergeAskForPerson`).
+  const stored = await readTaskStandings(flow.store, target.runtime.companyId, task.taskId).catch(() => undefined);
+  return mergeRowOf(core, proof, { noCi, ...host, stored });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {

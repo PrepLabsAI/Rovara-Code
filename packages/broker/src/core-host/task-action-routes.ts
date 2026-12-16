@@ -25,6 +25,7 @@ import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read
 import { readsOwnQueue } from "./app/task-view.js";
 import { mergeHostHoldOf, mergeNoCiOf, taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { mergeRowOf } from "../core/task-view/view-more.js";
+import { readTaskStandings } from "../core/merge/merge-standing.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { ChatThreads } from "./chat-threads.js";
@@ -439,13 +440,15 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     if (served === undefined || standingOptions?.rowProof !== true || !rowWaitsForMerge(served.view)) return served;
     // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
     // TODAY-SPEED 1214: every row that waits to be merged reads it (the chips show the counts to every reader), once per task for a request: the proof and the no-CI mark are the task's, whoever asks.
-    const { proof, noCi, host } = await memoizedRead(rowProofMemoName(task), async () => ({
+    const { proof, noCi, host, stored } = await memoizedRead(rowProofMemoName(task), async () => ({
       proof: await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined),
       noCi: (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true,
       // #2177: what the code host's own merge rules say (the row never reads "Ready to merge" while the host holds the pull request); the task's too, whoever asks.
       host: await mergeHostHoldOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined),
+      // Batch A L1: the stored merge standing the card and the "Rovara" Check read: the row's merge ask and its one press come from it (`mergeAskForPerson`), never worked out here.
+      stored: await readTaskStandings(target.runtime.flow.deps.store, target.runtime.companyId, task.taskId).catch(() => undefined),
     }));
-    const row = mergeRowOf(served.view, proof, { noCi, ...host });
+    const row = mergeRowOf(served.view, proof, { noCi, ...host, stored });
     return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
   }
 

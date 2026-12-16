@@ -13,7 +13,7 @@ import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js
 import type { ChannelMemberRule } from "../core/channel/company.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { mergeAskOfStoredStanding, mergeNoticeHeld, notReadyAsk, readTaskStandings } from "../core/merge/merge-standing.js";
+import { mergeAskForPerson, mergeNoticeHeld, notReadyAsk, readTaskStandings } from "../core/merge/merge-standing.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
 import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
@@ -80,7 +80,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
   const storedMergeAskOf = async (record: Parameters<typeof mergeHostHoldOf>[2], proof: Parameters<typeof mergeAskOf>[0]): Promise<ReturnType<typeof mergeAskOf> | undefined> => {
     try {
       const host = await mergeHostHoldOf(store, companyId, record);
-      return mergeAskOfStoredStanding(await readTaskStandings(store, companyId, record.taskId), host?.pullRequestUrl) ?? notReadyAsk(mergeAskOf(proof, host ?? {}));
+      return mergeAskForPerson(await readTaskStandings(store, companyId, record.taskId), mergeAskOf(proof, host ?? {}), host?.pullRequestUrl);
     } catch {
       // A read that fails is never Ready: the proof's words, without the one-press Merge.
       return notReadyAsk(mergeAskOf(proof));
