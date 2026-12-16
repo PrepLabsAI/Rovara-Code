@@ -171,7 +171,7 @@ export function untouchedTest(id: string, input: Pick<ControlRunInput, "touchedT
 type TestsState = TestProofControlRun["tests"];
 
 /** Why C's and H's lists cannot be read, or the lists. */
-function listsOf(input: ControlRunInput): { state: Exclude<TestsState, "read"> } | { state: "read"; controlPassed: string[]; controlFailed: string[]; headPassed: string[] } {
+function listsOf(input: ControlRunInput): { state: Exclude<TestsState, "read"> } | { state: "read"; controlPassed: string[]; controlFailed: string[]; headPassed: string[]; headFailed: string[] } {
   if (!input.trusted) return { state: "not_trusted" };
   if (input.head === undefined) return { state: "no_head_report" };
   const control = input.control;
@@ -179,8 +179,9 @@ function listsOf(input: ControlRunInput): { state: Exclude<TestsState, "read"> }
   const controlPassed = listedAll(control, ["passed"]);
   const controlFailed = listedAll(control, ["failed", "error"]);
   const headPassed = listedAll(input.head, ["passed"]);
-  if (control.truncated || controlPassed === undefined || controlFailed === undefined || headPassed === undefined) return { state: "report_cut" };
-  return { state: "read", controlPassed, controlFailed, headPassed };
+  const headFailed = listedAll(input.head, ["failed", "error"]);
+  if (control.truncated || controlPassed === undefined || controlFailed === undefined || headPassed === undefined || headFailed === undefined) return { state: "report_cut" };
+  return { state: "read", controlPassed, controlFailed, headPassed, headFailed };
 }
 
 /** Ids as the proof writes them, at most the cap, with how many there were. */
@@ -197,5 +198,8 @@ export function controlRunOf(input: ControlRunInput): TestProofControlRun {
   const head = new Set(lists.headPassed);
   const kept = written(lists.controlPassed.filter((id) => head.has(id) && untouchedTest(id, input)), input.idOut);
   const failed = written(lists.controlFailed, input.idOut);
-  return { ...base, tests: "read", keptPassed: kept.ids, keptPassedCount: kept.count, controlPassedCount: lists.controlPassed.length, headPassedCount: lists.headPassed.length, controlFailed: failed.ids, controlFailedCount: failed.count };
+  // Combine review (P1/P2): the tests that passed in C and failed or errored in H. Head broke behaviour the old code had (or the runner exits 0 with failing tests): the keep reading must never show this check unchanged.
+  const headFailed = new Set(lists.headFailed);
+  const regressedCount = new Set(lists.controlPassed.filter((id) => headFailed.has(id))).size;
+  return { ...base, tests: "read", keptPassed: kept.ids, keptPassedCount: kept.count, controlPassedCount: lists.controlPassed.length, headPassedCount: lists.headPassed.length, controlFailed: failed.ids, controlFailedCount: failed.count, regressedCount };
 }

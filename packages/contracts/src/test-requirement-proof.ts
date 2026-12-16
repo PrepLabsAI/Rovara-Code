@@ -314,20 +314,21 @@ export interface TestRequirementInput {
 }
 
 /** One control run under the plan's check id: the parts of `TestProofControlRun` the keep reading uses. */
-export type TestRequirementControlRun = Pick<TestProofControlRun, "after" | "tests" | "keptPassed" | "controlFailedCount" | "unrelatedFailuresSameOnHead"> & { checkId: string };
+export type TestRequirementControlRun = Pick<TestProofControlRun, "after" | "tests" | "keptPassed" | "controlFailedCount" | "unrelatedFailuresSameOnHead" | "regressedCount"> & { checkId: string };
 
 /** The proof's control runs under the plan's check ids (`planCheckIdOf` maps `readiness:<n>`); a run whose check id does not map is left out (it speaks for no check of the plan). */
 export function testRequirementControlRunsOf(runs: ReadonlyArray<Omit<TestRequirementControlRun, "checkId"> & { checkId: string }> | undefined, planCheckIdOf: (checkId: string) => string | undefined): TestRequirementControlRun[] {
   return (runs ?? []).flatMap((run) => {
     const checkId = planCheckIdOf(run.checkId);
-    return checkId === undefined ? [] : [{ checkId, after: run.after, tests: run.tests, keptPassed: [...run.keptPassed], controlFailedCount: run.controlFailedCount, ...(run.unrelatedFailuresSameOnHead === true ? { unrelatedFailuresSameOnHead: true as const } : {}) }];
+    return checkId === undefined ? [] : [{ checkId, after: run.after, tests: run.tests, keptPassed: [...run.keptPassed], controlFailedCount: run.controlFailedCount, ...(run.unrelatedFailuresSameOnHead === true ? { unrelatedFailuresSameOnHead: true as const } : {}), ...(run.regressedCount === undefined ? {} : { regressedCount: run.regressedCount }) }];
   });
 }
 
 /**
  * C3b: what ONE control run says of a requirement to keep. `shown`: the run's reports were both read and trusted (`tests` "read"), C PASSED as a whole, and at least one test id passed in C AND in H, in no test file the change touched
  * (`keptPassed`, P1), and, for a requirement with plan links to its own tests, one the links name. That is "the old code with its own tests passed these tests, and head passes the very same tests": the behaviour is shown unchanged (still
- * behind the review). `not_shown`: the trusted reports show some of the ORIGINAL code's own tests of this check failing there (and not the same failures on head, D5): the behaviour was not passing today, or head changed it, so it is never
+ * behind the review). `not_shown`: the trusted reports show some of the ORIGINAL code's own tests of this check failing there (and not the same failures on head, D5), or a test that passed there failing on head (`regressedCount`): the
+ * behaviour was not passing today, or head changed it, so it is never
  * shown unchanged. Undefined: the run says nothing (no trusted per-test report, a timeout, an unknown end, no shared passing test, failures that are the same on head): the check is read from TESTPROOF's items as before.
  */
 export type ControlKeepReading = { shown: true; tests: string[] } | { shown: false };
@@ -335,6 +336,10 @@ export function controlKeepReadingOf(run: TestRequirementControlRun, links: read
   if (run.tests !== "read") return undefined;
   if (run.after === "failed") return run.controlFailedCount > 0 && run.unrelatedFailuresSameOnHead !== true ? { shown: false } : undefined;
   if (run.after !== "passed") return undefined;
+  // Combine review (P1 `regressedCount`): a test that passed on the old code and fails on head is behaviour head did not keep (or a runner that exits 0 with failing tests): never shown unchanged. A run that does not say (an older
+  // writer) shows nothing kept, so the check is read from TESTPROOF's items as before.
+  if (run.regressedCount === undefined) return undefined;
+  if (run.regressedCount > 0) return { shown: false };
   const linked = links === undefined || links.length === 0 ? run.keptPassed : run.keptPassed.filter((test) => links.some((link) => testMatchesLink(test, link)));
   const tests = [...new Set(linked.filter((test) => test.trim() !== ""))];
   return tests.length > 0 ? { shown: true, tests } : undefined;

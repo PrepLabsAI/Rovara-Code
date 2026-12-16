@@ -25,7 +25,7 @@ const KEEP = { claimId: "2", text: "Existing Map and Filter behaviour is unchang
 const NEW = { claimId: "2", text: "Chunk splits a slice into parts of size n.", visual: false };
 const CHECK = "proposed-2";
 
-const control = (over: Partial<TestRequirementControlRun> = {}): TestRequirementControlRun => ({ checkId: CHECK, after: "passed", tests: "read", keptPassed: ["example.com/m/sliceutil::TestMap", "example.com/m/sliceutil::TestFilter"], controlFailedCount: 0, ...over });
+const control = (over: Partial<TestRequirementControlRun> = {}): TestRequirementControlRun => ({ checkId: CHECK, after: "passed", tests: "read", keptPassed: ["example.com/m/sliceutil::TestMap", "example.com/m/sliceutil::TestFilter"], controlFailedCount: 0, regressedCount: 0, ...over });
 const checkItem = (verdict: TestRequirementItem["verdict"], reason: TestRequirementItem["reason"], checkId = CHECK): TestRequirementItem => ({ checkId, verdict, reason, granularity: "check" });
 const testItem = (test: string, verdict: TestRequirementItem["verdict"], reason: TestRequirementItem["reason"], checkId = CHECK): TestRequirementItem => ({ checkId, verdict, reason, granularity: "test", test });
 // L1 as measured: B (old code + the change's new chunk_test.go) does not compile, so the whole check reads "could not load" on the old code.
@@ -163,13 +163,13 @@ const ITEM_SHAPES: ReadonlyArray<Pick<TestRequirementItem, "verdict" | "reason">
 const REVIEWS: ReadonlyArray<TestReviewOutcome | undefined> = [REVIEWED, REVIEWED, FAILED_REVIEW, { ran: false, failure: "timeout" }, undefined];
 
 describe("property (T4): never a false Proven for a requirement to keep", () => {
-  it("over 3000 random measurements, every Proven keep row has a passed review, a passing check and per-test evidence on both sides for every linked check", () => {
+  it("over 6000 random measurements, every Proven keep row has a passed review, a passing check and per-test evidence on both sides for every linked check", () => {
     const next = rng(20261216);
     let provenByControlOnly = 0;
-    for (let round = 0; round < 3000; round += 1) {
+    for (let round = 0; round < 6000; round += 1) {
       const checks = ["c1", "c2"].slice(0, 1 + Math.floor(next() * 2));
       const items: TestRequirementItem[] = checks.flatMap((checkId) => (next() < 0.25 ? [] : [{ checkId, ...pick(next, ITEM_SHAPES), granularity: "check" as const }]));
-      const runs: TestRequirementControlRun[] = checks.flatMap((checkId) => (next() < 0.3 ? [] : [{ checkId, after: pick(next, ["passed", "failed", "timed_out", "unknown", "not_run"] as const), tests: pick(next, ["read", "no_control_report", "no_head_report", "report_cut", "not_trusted"] as const), keptPassed: next() < 0.3 ? [] : ["x::kept"], controlFailedCount: Math.floor(next() * 2), ...(next() < 0.3 ? { unrelatedFailuresSameOnHead: true as const } : {}) }]));
+      const runs: TestRequirementControlRun[] = checks.flatMap((checkId) => (next() < 0.3 ? [] : [{ checkId, after: pick(next, ["passed", "failed", "timed_out", "unknown", "not_run"] as const), tests: pick(next, ["read", "no_control_report", "no_head_report", "report_cut", "not_trusted"] as const), keptPassed: next() < 0.3 ? [] : ["x::kept"], controlFailedCount: Math.floor(next() * 2), ...(next() < 0.3 ? { unrelatedFailuresSameOnHead: true as const } : {}), ...(next() < 0.85 ? { regressedCount: 0 } : next() < 0.5 ? { regressedCount: 1 } : {}) }]));
       const reviews = Object.fromEntries(checks.map((checkId) => [testReviewKeyForRequirement(checkId, "2"), pick(next, REVIEWS)]));
       const weakening = next() < 0.15 ? [{ checkId: checks[0]!, skippedBefore: 0, skippedAfter: 1, absentOnNewCount: 0 }] : [];
       const checkResults = checks.map((checkId) => ({ checkId, status: next() < 0.9 ? "PASS" as const : pick(next, ["FAILED", "UNKNOWN"] as const) }));
@@ -191,6 +191,9 @@ describe("property (T4): never a false Proven for a requirement to keep", () => 
         if (byControl) expect(mine.some((entry) => entry.tests === "read" && entry.after === "passed" && entry.keptPassed.length > 0), context).toBe(true);
         // A trusted control run that saw the original code's own tests fail (not the same on head) always blocks.
         expect(mine.some((entry) => entry.tests === "read" && entry.after === "failed" && entry.controlFailedCount > 0 && entry.unrelatedFailuresSameOnHead !== true), context).toBe(false);
+        // Combine review: a trusted run with a test that passed in C and failed in H always blocks; a run that does not say shows nothing.
+        expect(mine.some((entry) => entry.tests === "read" && entry.after === "passed" && (entry.regressedCount ?? 0) > 0), context).toBe(false);
+        if (byControl) expect(mine.some((entry) => entry.tests === "read" && entry.after === "passed" && entry.regressedCount === 0), context).toBe(true);
       }
       // Untrusted control evidence never proves on its own: with every run made untrusted, the row is proven only where B alone proves it.
       const untrusted = run(runs.map((entry) => ({ ...entry, tests: "not_trusted" as const })));
@@ -257,7 +260,7 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
     reviews: (["CRITIC", "SECURITY"] as const).map((role) => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now })),
     flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
   });
-  const controlRun = (tests: "read" | "not_trusted") => ({ checkId: "readiness:1", command: "check", after: "passed", exitCode: 0, tests, keptPassed: tests === "read" ? ["test/index.test.js::greet says hello"] : [], keptPassedCount: tests === "read" ? 1 : 0, controlPassedCount: 1, headPassedCount: 1, controlFailed: [], controlFailedCount: 0 });
+  const controlRun = (tests: "read" | "not_trusted") => ({ checkId: "readiness:1", command: "check", after: "passed", exitCode: 0, tests, keptPassed: tests === "read" ? ["test/index.test.js::greet says hello"] : [], keptPassedCount: tests === "read" ? 1 : 0, controlPassedCount: 1, headPassedCount: 1, controlFailed: [], controlFailedCount: 0, ...(tests === "read" ? { regressedCount: 0 } : {}) });
   const testProofOf = (tests: "read" | "not_trusted") => ({
     schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 1, proofRules: PROOF_RULES_VERSION,
     items: [{ checkId: "readiness:0", label: SLUG.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }, { checkId: "readiness:1", label: GREET.label, granularity: "check", verdict: "not_applicable", reason: "not_a_test_check" }],
@@ -312,13 +315,17 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
 
   // ADVERSARIAL (review P2 1216): the review is sent the kept tests only for a requirement the RULE reads as one to keep. A tagged keep row whose words ask for something new is read by the rule from the change's tests (B), so its
   // review must judge those, never the old tests (else a review of the old tests would stand for a proof of new behaviour).
-  it("a row the plan reads as one to keep but the rule does not (its words ask for something new): no kept tests in its review", async () => {
+  // Combine with P3 (owner D3): the planner's keep tag makes the RULE read the row as one to keep whatever its words (the table then needs the reviewer's own `keep`), so the review follows the rule's reading: kept tests are sent.
+  // The guard itself is unchanged: with no tag, words that ask for something new are never read as a keep, and then no kept tests reach the review.
+  it("the review's kept tests follow the rule's keep reading: a keep-tagged row gets them (P3), an untagged row whose words ask for something new never would", async () => {
     const plan: PlanDocument = { ...PLAN, claims: [PLAN.claims[0]!, { id: "2", text: "greet now also accepts a title", kind: "keep" }] };
     const { prompts } = await runWith("read", { plan, greetItem: { verdict: "proves_change", reason: "assertion_failed_on_old" } });
     const keepPrompt = prompts.find((prompt) => promptRequirements(prompt).some((requirement) => requirement.id === "2"));
     expect(keepPrompt).toBeDefined();
-    expect(keepPrompt).not.toContain(KEPT_TESTS_RULE);
+    expect(keepPrompt).toContain(KEPT_TESTS_RULE);
+    expect(ruleReadsAsKeep({ keepsBehaviour: true, text: "greet now also accepts a title", keepTagged: true })).toBe(true);
     expect(ruleReadsAsKeep({ keepsBehaviour: true, text: "greet now also accepts a title" })).toBe(false);
+    expect(ruleReadsAsKeep({ keepsBehaviour: false, text: "Existing greet behaviour is unchanged", keepTagged: true })).toBe(false);
     expect(ruleReadsAsKeep({ keepsBehaviour: true, text: "Existing greet behaviour is unchanged" })).toBe(true);
   });
 });

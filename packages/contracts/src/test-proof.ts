@@ -163,7 +163,7 @@ export type TestProofOriginalRun = z.infer<typeof TestProofOriginalRunSchema>;
 /**
  * Batch P, P1 (DEEP-DIVE-PROVEN-RATE C3b, C5, D5): per compared check, the control run C (the original code with its OWN tests) read per test beside head's own report H. Facts only: the broker's keep reading picks the checks a keep
  * requirement links to. The lists are filled only when `tests` is "read" (both reports trusted and complete for the statuses listed). `keptPassed`: tests that passed in C and in H and are in no test file the change touched.
- * `controlFailed`: C's own failing tests (the per-test C report). `unrelatedFailuresSameOnHead` (D5): C's command run on head failed on exactly the same tests with the same statuses. See one-plan-1210/BATCH-P-FIELDS.md.
+ * `controlFailed`: C's own failing tests (the per-test C report). `regressedCount`: tests that passed in C and failed in H. `unrelatedFailuresSameOnHead` (D5): C's command run on head failed on exactly the same tests with the same statuses. See one-plan-1210/BATCH-P-FIELDS.md.
  */
 export const TEST_PROOF_CONTROL_RUNS_MAX = 64;
 export const TEST_PROOF_CONTROL_IDS_MAX = 100;
@@ -182,6 +182,8 @@ const controlRunShape = {
   controlFailed: controlIds,
   controlFailedCount: count,
   unrelatedFailuresSameOnHead: z.literal(true).optional(),
+  /** Combine review (P1/P2): how many tests passed in C and failed or errored in H (written whenever `tests` is "read"). Above 0, the keep reading never shows the check unchanged; absent, the run shows nothing kept. */
+  regressedCount: count.optional(),
 };
 const countsCover = (run: { keptPassed: unknown[]; keptPassedCount: number; controlFailed: unknown[]; controlFailedCount: number }) => run.keptPassedCount >= run.keptPassed.length && run.controlFailedCount >= run.controlFailed.length;
 export const TestProofControlRunSchema = z.object(controlRunShape).strict().refine(countsCover, "the counts are at least the ids listed");
