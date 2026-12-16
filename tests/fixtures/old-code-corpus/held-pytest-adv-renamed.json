@@ -1,0 +1,65 @@
+{
+ "id": "held-pytest-adv-renamed",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": true,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "note": "ADVERSARIAL: a renamed test file, same tests.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q",
+   "tests/test_addition.py"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+ },
+ "head": {
+  "tests/test_add.py": null,
+  "tests/test_addition.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+  "calc.py": "def add(a, b):\n    total = a + b\n    return total\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_addition.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/8fc57ef46ba50bc2/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.007\" timestamp=\"2026-12-15T22:36:30.343243-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_addition\" name=\"test_add\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_addition.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/81570128dd6241d6/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.007\" timestamp=\"2026-12-15T22:36:31.220690-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_addition\" name=\"test_add\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  }
+ ]
+}

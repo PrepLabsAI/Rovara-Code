@@ -1,0 +1,92 @@
+{
+ "id": "held-vitest-adv-missing-module",
+ "language": "node",
+ "runner": "vitest",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "needs_change_to_load"
+ },
+ "note": "A new test imports a module FILE the change created: on the old code the file is missing (a missing module the change wrote, which is proof).",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "vitest",
+  "args": [
+   "run",
+   "test/words.test.js"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"vitest run\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import { test, expect } from \"vitest\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  expect(upper(\"ab\")).toBe(\"AB\");\n});\n"
+ },
+ "head": {
+  "src/words.js": "export function words(s) {\n  return s.split(/\\s+/).filter(Boolean);\n}\n",
+  "test/words.test.js": "import { test, expect } from \"vitest\";\nimport { words } from \"../src/words.js\";\n\ntest(\"words works\", () => {\n  expect(words(\"a b\").length).toBe(2);\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/words.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n \u2713 test/words.test.js (1 test) 1ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  22:46:36\n   Duration  91ms (transform 58%, import 27%, worker 9%, tests 6%)\n\nJSON report written to @@REPORTS@@/5f71c5c46b4c234d/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":1,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392796561,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"words works\",\"status\":\"passed\",\"title\":\"words works\",\"duration\":0.7498339999999928,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392796652,\"endTime\":1797392796652.7498,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/words.test.js\"}]}"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/words.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n \u276f test/words.test.js (0 test)\n\n Test Files  1 failed (1)\n      Tests  no tests\n   Start at  22:46:37\n   Duration  152ms (worker 97%, environment 3%)\n\nJSON report written to @@REPORTS@@/4f110a2c6229b45d/vitest.json\n",
+   "stderr": "\n\u23af\u23af\u23af\u23af\u23af\u23af Failed Suites 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  test/words.test.js [ test/words.test.js ]\nError: Cannot find module '../src/words.js' imported from @@ROOT@@/test/words.test.js\n \u276f test/words.test.js:2:1\n      1| import { test, expect } from \"vitest\";\n      2| import { words } from \"../src/words.js\";\n       | ^\n      3|\n      4| test(\"words works\", () => {\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":0,\"numFailedTestSuites\":1,\"numPendingTestSuites\":0,\"numTotalTests\":0,\"numPassedTests\":0,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392797411,\"success\":false,\"testResults\":[{\"assertionResults\":[],\"startTime\":1797392797411,\"endTime\":1797392797411,\"status\":\"failed\",\"message\":\"Cannot find module '../src/words.js' imported from @@ROOT@@/test/words.test.js\",\"name\":\"@@ROOT@@/test/words.test.js\"}]}"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "vitest",
+   "args": [
+    "run"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n \u2713 test/upper.test.js (1 test) 1ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  22:46:38\n   Duration  91ms (transform 57%, import 28%, worker 9%, tests 6%)\n\nJSON report written to @@REPORTS@@/02f4231d78302d32/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":1,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392798397,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"upper works\",\"status\":\"passed\",\"title\":\"upper works\",\"duration\":0.7517090000000053,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392798488,\"endTime\":1797392798488.7517,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/upper.test.js\"}]}"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/words.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\nJSON report written to @@REPORTS@@/fb5de26f558d2379/vitest.json\n",
+   "stderr": "No test files found, exiting with code 1\n\nfilter: test/words.test.js\ninclude: **/*.{test,spec}.?(c|m)[jt]s?(x)\nexclude:  **/node_modules/**, **/.git/**\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":0,\"numPassedTestSuites\":0,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":0,\"numPassedTests\":0,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392799025,\"success\":false,\"testResults\":[]}"
+   }
+  }
+ ]
+}

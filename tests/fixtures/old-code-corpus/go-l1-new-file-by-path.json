@@ -1,0 +1,80 @@
+{
+ "id": "go-l1-new-file-by-path",
+ "language": "go",
+ "runner": "go-test",
+ "source": "beta-real",
+ "heldOut": false,
+ "note": "Beta L1 (E2E 1215c): a new function and its new test file named by path. B is the `go test -json` build failure as Go printed it (1215c fixture); C' (the file left out) builds the package with no test files.",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "new_code_missing_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "go",
+  "args": [
+   "test",
+   "./sliceutil/chunk_test.go",
+   "./sliceutil/sliceutil.go"
+  ]
+ },
+ "base": {
+  "go.mod": "module example.com/fxgosmall\n\ngo 1.26\n",
+  "sliceutil/sliceutil.go": "package sliceutil\n\n// Reverse returns the items in reverse order.\nfunc Reverse[T any](items []T) []T {\n\tout := make([]T, 0, len(items))\n\tfor i := len(items) - 1; i >= 0; i-- {\n\t\tout = append(out, items[i])\n\t}\n\treturn out\n}\n"
+ },
+ "head": {
+  "sliceutil/sliceutil.go": "package sliceutil\n\n// Reverse returns the items in reverse order.\nfunc Reverse[T any](items []T) []T {\n\tout := make([]T, 0, len(items))\n\tfor i := len(items) - 1; i >= 0; i-- {\n\t\tout = append(out, items[i])\n\t}\n\treturn out\n}\n\n// Chunk splits items into consecutive groups of at most size items.\nfunc Chunk[T any](items []T, size int) [][]T {\n\tout := make([][]T, 0, (len(items)+size-1)/size)\n\tfor size < len(items) {\n\t\titems, out = items[size:], append(out, items[:size])\n\t}\n\treturn append(out, items)\n}\n",
+  "sliceutil/chunk_test.go": "package sliceutil\n\nimport \"testing\"\n\nfunc TestChunk(t *testing.T) {\n\tif got := Chunk([]int{1, 2, 3}, 2); len(got) != 2 {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/chunk_test.go",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Action\":\"run\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\",\"Output\":\"=== RUN   TestChunk\\n\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\",\"Output\":\"--- PASS: TestChunk (0.00s)\\n\"}\n{\"Action\":\"pass\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\",\"Elapsed\":0}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"PASS\\n\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"ok  \\tcommand-line-arguments\\t0.002s\\n\"}\n{\"Action\":\"pass\",\"Package\":\"command-line-arguments\",\"Elapsed\":0.002}\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/chunk_test.go",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 1,
+   "stdout": "{\"ImportPath\":\"command-line-arguments [command-line-arguments.test]\",\"Action\":\"build-output\",\"Output\":\"# command-line-arguments [command-line-arguments.test]\\n\"}\n{\"ImportPath\":\"command-line-arguments [command-line-arguments.test]\",\"Action\":\"build-output\",\"Output\":\"sliceutil/chunk_test.go:6:12: undefined: Chunk\\n\"}\n{\"ImportPath\":\"command-line-arguments [command-line-arguments.test]\",\"Action\":\"build-fail\"}\n{\"Time\":\"2026-12-15T20:13:36.858338Z\",\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Time\":\"2026-12-15T20:13:36.858426Z\",\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"FAIL\\tcommand-line-arguments [build failed]\\n\"}\n{\"Time\":\"2026-12-15T20:13:36.858437Z\",\"Action\":\"fail\",\"Package\":\"command-line-arguments\",\"Elapsed\":0,\"FailedBuild\":\"command-line-arguments [command-line-arguments.test]\"}\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/chunk_test.go",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "stat ./sliceutil/chunk_test.go: no such file or directory\n"
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"?   \\tcommand-line-arguments\\t[no test files]\\n\"}\n{\"Action\":\"skip\",\"Package\":\"command-line-arguments\",\"Elapsed\":0}\n",
+   "stderr": ""
+  }
+ ]
+}

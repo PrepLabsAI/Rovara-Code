@@ -18,7 +18,8 @@
 // fails -> failed_on_old. BH that could not run never credits.
 // TEXT ONLY AS A FALLBACK: a check with no report on either side keeps the output reading (`failureVerdict`): an assertion or a missing name the change added proves only when C passed too (an old suite that already failed is no proof),
 // a load failure becomes needs_change_to_load only with C, and a failure the text cannot tell stays unrecognized (a flaky old test in B must never read as proof). When C could not run, the reading is exactly today's.
-// Per test with C unknown (a check that runs the change's new test file by its path: C has no such file), a new test that did not run in B reads as B's text when that text is new_code_missing_on_old and no build file changed, as the whole check does (E2E 1215b).
+// THE CONTROL'S COMMAND (B1, `old-code-control.ts`): when the check's command selects a test file the change ADDED, C runs it without those words (the old code's own tests), so C answers instead of failing on a file it does not have.
+// Per test with C unknown (C could still not answer: no runner, a fault, no budget), a new test that did not run in B reads as B's text when that text is new_code_missing_on_old and no build file changed, as the whole check does (E2E 1215b).
 // N5 (PROVEN-RATE-ANALYSIS-1214, S2): an exception the test raised inside a non-test file the change touched, at its innermost frame (`changed-code-exception.ts`: never the test's own setup, import or harness, never a library or an
 // unchanged file), reads failed_on_old, and only when C PASSED: with C unknown it stays unrecognized, with C failing it is old_code_does_not_build.
 // NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
@@ -48,8 +49,15 @@ export type SideTests =
   /** No report to read. */
   | { kind: "none" };
 
-/** One side's run of one check: how it ended, today's reading of it from its output (`classifyEntry`), and what its report says. */
-export interface SideRun { after: CheckOutcome; exitCode: number | null | undefined; text: Reading; tests: SideTests }
+/**
+ * One side's run of one check: how it ended, today's reading of it from its output (`classifyEntry`), and what its report says. `noTestRan` (B1, DEEP-CHECK-1215 C): the runner's own structured report of this run, read for the
+ * whole check, says no test RAN and failed: every failure it lists is a test FILE or package that did not load or build (or it wrote no report where head wrote one). That is a load failure read with no error text.
+ */
+export interface SideRun {
+  after: CheckOutcome; exitCode: number | null | undefined; text: Reading; tests: SideTests; noTestRan?: boolean;
+  /** B1: the tests this run's own trusted report shows failing or erroring, by id (only B's, read for the whole check). */
+  failedTests?: readonly string[];
+}
 
 export interface CheckFacts {
   base: SideRun;
@@ -66,12 +74,16 @@ export interface CheckFacts {
    * C, when it ran; `ranAndFailed`: its own report shows a test of the old code failing or erroring (C's failure is then the old suite's, not "nothing to run"). `builtNothingMatched` (issue 3, owner option A): C failed only because the
    * check's filter named no test the old code has, in the runner's exact words and with no build or load error (`controlBuiltNothingMatched`): the old code built, and the new test did not exist there yet. It reads as a control that passed.
    */
-  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean; builtNothingMatched?: boolean }) | undefined;
+  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean; builtNothingMatched?: boolean; /** B1: the tests C's own trusted report shows passing, by id. */ passedTests?: ReadonlySet<string> }) | undefined;
+  /** B1: every test file the change touched is one it ADDED (no test file of the old code was edited), so no old test's id stands for a test the change rewrote. */
+  testFilesOnlyAdded?: boolean;
+  /** B1: the tests head's own trusted report shows passing, by id. With C's passing ids and `testFilesOnlyAdded`, a test head passed that the old code's own run does not have is one of the change's new tests, even for a runner whose report names no file. */
+  headPassed?: ReadonlySet<string>;
   /** BH, when it ran. */
   headBuild?: SideRun | undefined;
 }
 
-type CheckClass = { kind: "settled"; reading: Reading } | { kind: "load" | "new_code" | "assertion" | "exception" | "unclear" };
+type CheckClass = { kind: "settled"; reading: Reading } | { kind: "load" | "new_code" | "assertion" | "exception" | "ran" | "unclear" };
 const settled = (value: Reading): { kind: "settled"; reading: Reading } => ({ kind: "settled", reading: value });
 const failedWithExit = (run: Pick<SideRun, "after" | "exitCode">): boolean => run.after === "failed" && run.exitCode !== null && run.exitCode !== undefined;
 
@@ -79,11 +91,16 @@ const failedWithExit = (run: Pick<SideRun, "after" | "exitCode">): boolean => ru
 function checkClassOf(run: SideRun, headReported: boolean): CheckClass {
   if (!failedWithExit(run)) return settled(run.text);
   if (headReported && run.tests.kind === "not_written") return { kind: "load" };
+  // The text's "missing new code" comes first only because it is the stricter reading where they differ (with no control, and beside a changed build file, `checkWithoutControl`); with a control both read the same.
   if (run.text.reason === "new_code_missing_on_old") return { kind: "new_code" };
+  // B1: the structured report's "no test ran" is a load failure in any language, whatever the output says (an assertion's words cannot come from a run in which no test ran).
+  if (run.noTestRan === true) return { kind: "load" };
   if (run.text.reason === "load_failure_on_old") return { kind: "load" };
   if (run.text.reason === "assertion_failed_on_old") return { kind: "assertion" };
   // N5: from the text only, the test raised an exception inside one of the change's non-test files (`exceptionFromChangedCode`); credited only with a control that passed (`checkReading`).
   if (run.text.reason === "failed_on_old") return { kind: "exception" };
+  // B1: the text says nothing, but the run's own trusted report shows tests that RAN and failed: which tests they are decides, with the control (`ranReading`).
+  if ((run.failedTests?.length ?? 0) > 0) return { kind: "ran" };
   return { kind: "unclear" };
 }
 
@@ -110,7 +127,7 @@ const loadClass = (facts: CheckFacts): boolean => (perTestMode(facts)
 /** Whether C must run: B failed in a way only C can tell (a test that did not load, or, with no report, any failure the text reads). */
 export function needsControl(facts: CheckFacts): boolean {
   if (perTestMode(facts)) return loadClass(facts);
-  return ["load", "new_code", "assertion", "exception"].includes(checkClassOf(facts.base, facts.newTests !== undefined).kind);
+  return ["load", "new_code", "assertion", "exception", "ran"].includes(checkClassOf(facts.base, facts.newTests !== undefined).kind);
 }
 
 type ControlState = "passed" | "failed" | "unknown";
@@ -164,15 +181,36 @@ function checkReading(facts: CheckFacts): Reading {
   // an added name): with no control it is a load failure, never a credit.
   if (control === "unknown") return checkWithoutControl(facts, base.kind);
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
+  if (oldTestFlaked(facts)) return UNRECOGNIZED_ON_OLD;
+  if (base.kind === "ran") return newTestsFailedOnly(facts) ? FAILED_ON_OLD : UNRECOGNIZED_ON_OLD;
   if (base.kind === "assertion" || base.kind === "exception") return facts.base.text;
   if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;
   const fromHeadBuild = headBuildCheck(facts.headBuild, headReported);
   return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);
 }
 
+/**
+ * B1 (corpus case node-adv-flaky-old-test): a test of the OLD code failed in B and passed in C. B and C differ only in the change's test files, and the change edited no old test file, so that test is the same test on the same code:
+ * its failure is a flake (or the new tests disturbing it), never the change. Read from the two reports' test ids, with no text; a report that names no failing test leaves the reading as it was.
+ */
+function oldTestFlaked(facts: CheckFacts): boolean {
+  const passed = facts.control?.passedTests;
+  return facts.testFilesOnlyAdded === true && passed !== undefined && (facts.base.failedTests ?? []).some((id) => passed.has(id));
+}
+
+/**
+ * B1: every test B's report shows failing is one of the change's NEW tests: head passed it, and the old code's own run (C) does not have it (and the change edited no old test file, so a new id is a new test). The test RAN on the old
+ * code and failed: `failed_on_old`, read from three reports' ids with no text (node:test's report names no file, so this is its per-test reading).
+ */
+function newTestsFailedOnly(facts: CheckFacts): boolean {
+  const passed = facts.control?.passedTests;
+  const failed = facts.base.failedTests ?? [];
+  return facts.testFilesOnlyAdded === true && passed !== undefined && facts.headPassed !== undefined && failed.length > 0 && failed.every((id) => facts.headPassed!.has(id) && !passed.has(id));
+}
+
 /** The whole check's reading when C could not run: today's reading, never a better one (an exception, or missing new code beside a changed build file, never credits). */
 function checkWithoutControl(facts: CheckFacts, kind: CheckClass["kind"]): Reading {
-  if (kind === "exception") return UNRECOGNIZED_ON_OLD;
+  if (kind === "exception" || kind === "ran") return UNRECOGNIZED_ON_OLD;
   return kind === "new_code" && facts.buildChanged ? LOAD_FAILURE_ON_OLD : facts.base.text;
 }
 

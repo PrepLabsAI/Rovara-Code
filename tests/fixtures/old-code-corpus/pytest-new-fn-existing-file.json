@@ -1,0 +1,79 @@
+{
+ "id": "pytest-new-fn-existing-file",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": false,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "needs_change_to_load"
+ },
+ "note": "A new function tested in an EXISTING file.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q",
+   "tests/test_add.py"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+ },
+ "head": {
+  "calc.py": "def add(a, b):\n    return a + b\n\n\ndef median(values):\n    ordered = sorted(values)\n    middle = len(ordered) // 2\n    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2\n",
+  "tests/test_add.py": "from calc import add, median\n\n\ndef test_add():\n    assert add(2, 3) == 5\n\n\ndef test_median():\n    assert median([1, 2, 3]) == 2\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_add.py"
+   ],
+   "exitCode": 0,
+   "stdout": "..                                                                       [100%]\n- generated xml file: @@REPORTS@@/f215386d758383e0/report.xml -\n2 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"2\" time=\"0.008\" timestamp=\"2026-12-15T22:27:40.895735-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add\" name=\"test_add\" time=\"0.000\" /><testcase classname=\"tests.test_add\" name=\"test_median\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_add.py"
+   ],
+   "exitCode": 2,
+   "stdout": "\n==================================== ERRORS ====================================\n______________________ ERROR collecting tests/test_add.py ______________________\nImportError while importing test module '@@ROOT@@/tests/test_add.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntests/test_add.py:1: in <module>\n    from calc import add, median\nE   ImportError: cannot import name 'median' from 'calc' (@@ROOT@@/calc.py)\n- generated xml file: @@REPORTS@@/a87fb13d116eef9b/report.xml -\n=========================== short test summary info ============================\nERROR tests/test_add.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"1\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.042\" timestamp=\"2026-12-15T22:27:41.608170-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"\" name=\"tests.test_add\" time=\"0.000\"><error message=\"collection failure\">ImportError while importing test module '@@ROOT@@/tests/test_add.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntests/test_add.py:1: in &lt;module&gt;\n    from calc import add, median\nE   ImportError: cannot import name 'median' from 'calc' (@@ROOT@@/calc.py)</error></testcase></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_add.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/42f4425a0d93c251/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.006\" timestamp=\"2026-12-15T22:27:42.575932-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add\" name=\"test_add\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  }
+ ]
+}

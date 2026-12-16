@@ -1,0 +1,65 @@
+{
+ "id": "held-pytest-new-method",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "failed_on_old"
+ },
+ "note": "A new method of an existing class, in a new test file.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q",
+   "tests/test_stack.py"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+  "stack.py": "class Stack:\n    def __init__(self):\n        self.items = []\n\n    def push(self, x):\n        self.items.append(x)\n"
+ },
+ "head": {
+  "stack.py": "class Stack:\n    def __init__(self):\n        self.items = []\n\n    def push(self, x):\n        self.items.append(x)\n\n    def peek(self):\n        return self.items[-1]\n",
+  "tests/test_stack.py": "from stack import Stack\n\n\ndef test_peek():\n    s = Stack()\n    s.push(1)\n    assert s.peek() == 1\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_stack.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/4de786afb9e78cb1/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.008\" timestamp=\"2026-12-15T22:36:20.883430-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_stack\" name=\"test_peek\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_stack.py"
+   ],
+   "exitCode": 1,
+   "stdout": "F                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________________ test_peek ___________________________________\n\n    def test_peek():\n        s = Stack()\n        s.push(1)\n>       assert s.peek() == 1\nE       AttributeError: 'Stack' object has no attribute 'peek'\n\ntests/test_stack.py:7: AttributeError\n- generated xml file: @@REPORTS@@/21a5d81f03c9752d/report.xml -\n=========================== short test summary info ============================\nFAILED tests/test_stack.py::test_peek - AttributeError: 'Stack' object has no attribute 'peek'\n1 failed in 0.02s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"1\" skipped=\"0\" tests=\"1\" time=\"0.017\" timestamp=\"2026-12-15T22:36:21.684477-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_stack\" name=\"test_peek\" time=\"0.000\"><failure message=\"AttributeError: 'Stack' object has no attribute 'peek'\">def test_peek():\n        s = Stack()\n        s.push(1)\n&gt;       assert s.peek() == 1\nE       AttributeError: 'Stack' object has no attribute 'peek'\n\ntests/test_stack.py:7: AttributeError</failure></testcase></testsuite></testsuites>"
+   }
+  }
+ ]
+}

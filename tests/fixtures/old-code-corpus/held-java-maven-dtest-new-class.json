@@ -1,0 +1,90 @@
+{
+ "id": "held-java-maven-dtest-new-class",
+ "language": "java",
+ "runner": "maven-surefire",
+ "source": "shape",
+ "heldOut": true,
+ "note": "Maven `-Dtest=GcdTest` names a new test class. B: the test sources do not compile, no surefire report. C' (`-Dtest` left out) runs the old suite.",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "needs_change_to_load"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "./mvnw",
+  "args": [
+   "-B",
+   "test",
+   "-Dtest=GcdTest"
+  ]
+ },
+ "base": {
+  "pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>demo</groupId><artifactId>fx</artifactId><version>1</version></project>\n",
+  "mvnw": "#!/bin/sh\nexec mvn \"$@\"\n",
+  "src/main/java/demo/Calc.java": "package demo;\n\npublic final class Calc {\n  public static int add(int a, int b) { return a + b; }\n}\n",
+  "src/test/java/demo/CalcTest.java": "package demo;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass CalcTest {\n  @Test void addAddsTwoNumbers() { assertEquals(3, Calc.add(1, 2)); }\n}\n"
+ },
+ "head": {
+  "src/main/java/demo/Calc.java": "package demo;\n\npublic final class Calc {\n  public static int add(int a, int b) { return a + b; }\n  public static int gcd(int a, int b) { return b == 0 ? Math.abs(a) : gcd(b, a % b); }\n}\n",
+  "src/test/java/demo/GcdTest.java": "package demo;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass GcdTest {\n  @Test void gcdOfCommonCase() { assertEquals(6, Calc.gcd(12, 18)); }\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "./mvnw",
+   "args": [
+    "-B",
+    "test",
+    "-Dtest=GcdTest"
+   ],
+   "exitCode": 0,
+   "stdout": "[INFO] -------------------------------------------------------\n[INFO]  T E S T S\n[INFO] -------------------------------------------------------\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n",
+   "stderr": "",
+   "report": {
+    "file": "target/surefire-reports/TEST-demo.GcdTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.GcdTest\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"gcdOfCommonCase\" classname=\"demo.GcdTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "./mvnw",
+   "args": [
+    "-B",
+    "test",
+    "-Dtest=GcdTest"
+   ],
+   "exitCode": 1,
+   "stdout": "[ERROR] COMPILATION ERROR :\n[ERROR] /w/src/test/java/demo/GcdTest.java:[7,50] cannot find symbol\n  symbol:   method gcd(int,int)\n  location: class demo.Calc\n[INFO] BUILD FAILURE\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./mvnw",
+   "args": [
+    "-B",
+    "test",
+    "-Dtest=GcdTest"
+   ],
+   "exitCode": 1,
+   "stdout": "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.6.1:test (default-test) on project fx: No tests matching pattern \"GcdTest\" were executed! (Set -Dsurefire.failIfNoSpecifiedTests=false to ignore this error.)\n[INFO] BUILD FAILURE\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./mvnw",
+   "args": [
+    "-B",
+    "test"
+   ],
+   "exitCode": 0,
+   "stdout": "[INFO] -------------------------------------------------------\n[INFO]  T E S T S\n[INFO] -------------------------------------------------------\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n",
+   "stderr": "",
+   "report": {
+    "file": "target/surefire-reports/TEST-demo.CalcTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.CalcTest\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"addAddsTwoNumbers\" classname=\"demo.CalcTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  }
+ ]
+}

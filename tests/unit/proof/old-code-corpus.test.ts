@@ -1,0 +1,99 @@
+// B1 (DEEP-CHECK-1215 cluster C, "Verify"): the old-code measurement over a CORPUS of real runner outputs, replayed through the worker's real comparison (`runTestProof`, `runWithReport`, the stack table's runner rows).
+// tests/fixtures/old-code-corpus/*.json: each case's project, the change, the check, the truth, and every run RAW (stdout, stderr, exit code, the report file). `local-real` cases were made by scripts/proof-corpus/old-code-corpus.ts
+// running node:test, Vitest, pytest, unittest and minitest; `beta-real` and `shape` cases (Go, Rust, Java, Kotlin: no toolchain here) keep beta runs' own bytes and the runners' documented shapes.
+//
+// Two readings of each case:
+//   full text   the runs as they were.
+//   no text     every run's printed output withheld (stdout and stderr empty; a `go test -json` stream keeps its events with their text taken out); exit codes and report files kept. This is the design's claim: where the runner
+//               has a structured report, the reading does not need the error text.
+// FALSE "fails without the change" must be 0 in both, over the whole corpus. Held-out cases (written after the rule was settled) are counted on their own.
+import { writeFileSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import type { CommandRun, TestProof, TestProofItem } from "../../../packages/contracts/src/index.js";
+import { runTestProof } from "../../../packages/worker/src/verification/test-proof.js";
+import { corpusRunners, replayed, sideDigests, type CorpusCase, type RecordedRun } from "../../support/old-code-corpus.js";
+import { passedEntry, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
+
+const DIR = join(import.meta.dirname, "../../fixtures/old-code-corpus");
+const CASES: CorpusCase[] = await Promise.all((await readdir(DIR)).filter((name) => name.endsWith(".json")).sort().map(async (name) => JSON.parse(await readFile(join(DIR, name), "utf8")) as CorpusCase));
+
+/** A `go test -json` stream with every event's text taken out (the events, their actions and packages, stay). */
+const goEventsWithoutText = (stdout: string): string => stdout.split("\n").map((line) => {
+  if (!line.startsWith("{")) return "";
+  try { const event = JSON.parse(line) as Record<string, unknown>; if (typeof event["Output"] === "string") event["Output"] = ""; return JSON.stringify(event); } catch { return ""; }
+}).join("\n");
+const withoutText = (run: RecordedRun): RecordedRun => ({ ...run, stdout: run.stdout.includes("\"Action\"") ? goEventsWithoutText(run.stdout) : "", stderr: "" });
+
+interface Replay { proof: TestProof; unrecorded: string[] }
+
+async function replay(corpusCase: CorpusCase, text: boolean): Promise<Replay> {
+  const made = await repositoryWithCandidate(corpusCase.base, corpusCase.head);
+  const reportsRoot = await mkdtemp(join(tmpdir(), "b1-replay-"));
+  const runs = text ? corpusCase.runs : corpusCase.runs.map(withoutText);
+  const unrecorded: string[] = [];
+  try {
+    const digests = await sideDigests(made, corpusCase.base, corpusCase.head);
+    const runners = corpusRunners(made.directory, reportsRoot, async (side, command, _flagged, folder) => {
+      const out = await replayed(runs, side, command, folder, made.directory);
+      if (out !== undefined) return out;
+      unrecorded.push(`${side ?? "?"}: ${[command.executable, ...command.args].join(" ")}`);
+      return { exitCode: 127, timedOut: false, stdout: "", stderr: "no recording" };
+    }, digests, corpusCase.noReports !== true);
+    const head = await runners.runProjectCommand(corpusCase.command, new AbortController().signal);
+    const headRow: CommandRun = { checkId: "readiness:0", side: "head", exitCode: head.exitCode, report: runners.lastReport() ?? { state: "none", reason: "no_runner_report" } };
+    const proof = await runTestProof({
+      plan: { source: "project", readiness: [corpusCase.command], projectBefore: ["unknown"] }, newEntries: [{ ...passedEntry("readiness:0", [corpusCase.command.executable, ...corpusCase.command.args].join(" ")), output: head.stdout }], runners,
+      repositories: [{ repositoryId: "fx", directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha }], candidateDigest: "c".repeat(64), rootPath: made.directory,
+      signal: new AbortController().signal, budgetMs: 600_000, ...(corpusCase.noReports === true ? {} : { headReports: [headRow] }),
+    });
+    return { proof, unrecorded };
+  } finally {
+    await Promise.all([made.directory, reportsRoot].map((path) => rm(path, { recursive: true, force: true })));
+  }
+}
+
+const itemsOf = (proof: TestProof): TestProofItem[] => proof.items.filter((item) => item.checkId === "readiness:0");
+const provesAll = (items: readonly TestProofItem[]): boolean => items.length > 0 && items.every((item) => item.verdict === "proves_change");
+const provesAny = (items: readonly TestProofItem[]): boolean => items.some((item) => item.verdict === "proves_change");
+
+interface Scored { id: string; heldOut: boolean; source: string; language: string; truth: CorpusCase["truth"]; full: TestProofItem[]; bare: TestProofItem[] }
+const scored: Scored[] = [];
+
+describe("B1 old-code corpus", () => {
+  it.each(CASES.map((corpusCase) => [corpusCase.id, corpusCase] as const))("%s", async (_id, corpusCase) => {
+    const full = await replay(corpusCase, true);
+    const bare = await replay(corpusCase, false);
+    const items = itemsOf(full.proof);
+    scored.push({ id: corpusCase.id, heldOut: corpusCase.heldOut, source: corpusCase.source, language: corpusCase.language, truth: corpusCase.truth, full: items, bare: bare.unrecorded.length > 0 ? [] : itemsOf(bare.proof) });
+    expect(full.unrecorded, "every run the comparison asked for is in the recording").toEqual([]);
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) expect({ verdict: item.verdict, reason: item.reason }).toEqual(corpusCase.expected);
+    // NEVER a false "fails without the change": with the text, and with no text at all.
+    if (corpusCase.truth === "does_not_prove") {
+      expect(provesAny(items)).toBe(false);
+      expect(provesAny(itemsOf(bare.proof))).toBe(false);
+    }
+  });
+
+  afterAll(() => {
+    const table = (rows: readonly Scored[], key: "full" | "bare") => {
+      const correct = rows.filter((row) => (row.truth === "proves" ? provesAll(row[key]) : !provesAny(row[key]))).length;
+      const falseProof = rows.filter((row) => row.truth === "does_not_prove" && provesAny(row[key])).length;
+      return `${String(correct)}/${String(rows.length)} correct, ${String(falseProof)} false proof`;
+    };
+    const tuning = scored.filter((row) => !row.heldOut);
+    const held = scored.filter((row) => row.heldOut);
+    const lines = [
+      `B1 corpus: ${String(scored.length)} cases (${String(tuning.length)} tuning, ${String(held.length)} held out)`,
+      `  full text: tuning ${table(tuning, "full")}; held out ${table(held, "full")}`,
+      `  no text:   tuning ${table(tuning, "bare")}; held out ${table(held, "bare")}`,
+      ...scored.map((row) => `  ${row.heldOut ? "H" : "T"} ${row.id} [${row.language}, ${row.source}] truth=${row.truth} full=${row.full.map((item) => item.reason).join(",")} bare=${row.bare.map((item) => item.reason).join(",")}`),
+    ];
+    // B1_CORPUS_REPORT=<file>: the scorecard, for the lane's report.
+    const out = process.env["B1_CORPUS_REPORT"];
+    if (out !== undefined && out !== "") writeFileSync(out, `${lines.join("\n")}\n`);
+  });
+});

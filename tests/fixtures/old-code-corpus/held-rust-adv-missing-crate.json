@@ -1,0 +1,92 @@
+{
+ "id": "held-rust-adv-missing-crate",
+ "language": "rust",
+ "runner": "cargo-test",
+ "source": "shape",
+ "heldOut": true,
+ "note": "ADVERSARIAL (missing dependency): the new test uses a crate only the change's Cargo.toml adds; the code it tests is old. B: rustc's unresolved import of the crate; BH (with the build file) passes.",
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "cargo",
+  "args": [
+   "test",
+   "--test",
+   "roll"
+  ]
+ },
+ "base": {
+  "Cargo.toml": "[package]\nname = \"fx-rust-small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+  "src/lib.rs": "pub fn reverse(text: &str) -> String {\n    text.chars().rev().collect()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn reverse_works() {\n        assert_eq!(super::reverse(\"ab\"), \"ba\");\n    }\n}\n"
+ },
+ "head": {
+  "Cargo.toml": "[package]\nname = \"fx-rust-small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dev-dependencies]\nrand = \"0.8\"\n",
+  "src/lib.rs": "// Text helpers.\npub fn reverse(text: &str) -> String {\n    text.chars().rev().collect()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn reverse_works() {\n        assert_eq!(super::reverse(\"ab\"), \"ba\");\n    }\n}\n",
+  "tests/roll.rs": "use rand::Rng;\nuse fx_rust_small::reverse;\n\n#[test]\nfn reverse_random() {\n    let n: u8 = rand::thread_rng().gen_range(1..2);\n    assert_eq!(reverse(&\"a\".repeat(n as usize)), \"a\");\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "roll"
+   ],
+   "exitCode": 0,
+   "stdout": "\nrunning 1 test\ntest reverse_random ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "roll"
+   ],
+   "exitCode": 101,
+   "stdout": "",
+   "stderr": "   Compiling fx-rust-small v0.1.0\nerror[E0432]: unresolved import `rand`\n --> tests/roll.rs:1:5\n  |\n1 | use rand::Rng;\n  |     ^^^^ use of unresolved module or unlinked crate `rand`\n\nerror: could not compile `fx-rust-small` (test \"roll\") due to 1 previous error\n"
+  },
+  {
+   "side": "C",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "roll"
+   ],
+   "exitCode": 101,
+   "stdout": "",
+   "stderr": "error: no test target named `roll` in default-run packages\n"
+  },
+  {
+   "side": "C",
+   "executable": "cargo",
+   "args": [
+    "test"
+   ],
+   "exitCode": 0,
+   "stdout": "\nrunning 1 test\ntest tests::reverse_works ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+   "stderr": ""
+  },
+  {
+   "side": "BH",
+   "executable": "cargo",
+   "args": [
+    "test",
+    "--test",
+    "roll"
+   ],
+   "exitCode": 0,
+   "stdout": "\nrunning 1 test\ntest reverse_random ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+   "stderr": ""
+  }
+ ]
+}

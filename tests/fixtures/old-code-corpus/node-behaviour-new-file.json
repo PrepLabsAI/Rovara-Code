@@ -1,0 +1,99 @@
+{
+ "id": "node-behaviour-new-file",
+ "language": "node",
+ "runner": "node-test",
+ "heldOut": false,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "assertion_failed_on_old"
+ },
+ "note": "A changed behaviour (upper now trims) tested in a new file: B's test runs and fails.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "node",
+  "args": [
+   "--test",
+   "test/trim.test.js"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  assert.equal(upper(\"ab\"), \"AB\");\n});\n"
+ },
+ "head": {
+  "src/text.js": "export function upper(s) {\n  return s.trim().toUpperCase();\n}\n",
+  "test/trim.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper trims\", () => {\n  assert.equal(upper(\" ab \"), \"AB\");\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/trim.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper trims\nok 1 - upper trims\n  ---\n  duration_ms: 0.32425\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 47.917208\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper trims\" time=\"0.000324\" classname=\"test\"/>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 1 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 47.917208 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/trim.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "TAP version 13\n# Subtest: upper trims\nnot ok 1 - upper trims\n  ---\n  duration_ms: 0.756209\n  type: 'test'\n  location: '@@ROOT@@/test/trim.test.js:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    ' AB ' !== 'AB'\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 'AB'\n  actual: ' AB '\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file://@@ROOT@@/test/trim.test.js:6:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 49.03925\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper trims\" time=\"0.000756\" classname=\"test\" failure=\"Expected values to be strictly equal:' AB ' !== 'AB'\">\n\t\t<failure type=\"testCodeFailure\" message=\"Expected values to be strictly equal:' AB ' !== 'AB'\">\n[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:\n\n' AB ' !== 'AB'\n] {\n  code: 'ERR_TEST_FAILURE',\n  failureType: 'testCodeFailure',\n  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  ' AB ' !== 'AB'\n  \n      at TestContext.&lt;anonymous> (file://@@ROOT@@/test/trim.test.js:6:10)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at Test.run (node:internal/test_runner/test:1047:25)\n      at Test.start (node:internal/test_runner/test:944:17)\n      at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: ' AB ',\n    expected: 'AB',\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n}\n\t\t</failure>\n\t</testcase>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 0 -->\n\t<!-- fail 1 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 49.03925 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test"
+   ],
+   "exitCode": 0,
+   "stdout": "TAP version 13\n# Subtest: upper works\nok 1 - upper works\n  ---\n  duration_ms: 0.338917\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 53.036\n",
+   "stderr": "",
+   "report": {
+    "file": "node.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"upper works\" time=\"0.000339\" classname=\"test\"/>\n\t<!-- tests 1 -->\n\t<!-- suites 0 -->\n\t<!-- pass 1 -->\n\t<!-- fail 0 -->\n\t<!-- cancelled 0 -->\n\t<!-- skipped 0 -->\n\t<!-- todo 0 -->\n\t<!-- duration_ms 53.036 -->\n</testsuites>\n"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/trim.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "Could not find 'test/trim.test.js'\n"
+  },
+  {
+   "side": "C",
+   "executable": "node",
+   "args": [
+    "--test",
+    "test/trim.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "Could not find 'test/trim.test.js'\n"
+  }
+ ]
+}

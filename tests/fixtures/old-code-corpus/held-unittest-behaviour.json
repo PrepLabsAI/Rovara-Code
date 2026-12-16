@@ -1,0 +1,72 @@
+{
+ "id": "held-unittest-behaviour",
+ "language": "python",
+ "runner": "unittest (no row)",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "assertion_failed_on_old"
+ },
+ "noReports": true,
+ "note": "No runner row, a changed behaviour: the text reads an assertion.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "python3",
+  "args": [
+   "-m",
+   "unittest",
+   "tests.test_round"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+ },
+ "head": {
+  "calc.py": "def add(a, b):\n    return round(a + b, 2)\n",
+  "tests/test_round.py": "import unittest\n\nfrom calc import add\n\n\nclass RoundTest(unittest.TestCase):\n    def test_rounds(self):\n        self.assertEqual(add(0.1, 0.2), 0.3)\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "python3",
+   "args": [
+    "-m",
+    "unittest",
+    "tests.test_round"
+   ],
+   "exitCode": 0,
+   "stdout": "",
+   "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n"
+  },
+  {
+   "side": "B",
+   "executable": "python3",
+   "args": [
+    "-m",
+    "unittest",
+    "tests.test_round"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "F\n======================================================================\nFAIL: test_rounds (tests.test_round.RoundTest.test_rounds)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"@@ROOT@@/tests/test_round.py\", line 8, in test_rounds\n    self.assertEqual(add(0.1, 0.2), 0.3)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0.30000000000000004 != 0.3\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n"
+  },
+  {
+   "side": "C",
+   "executable": "python3",
+   "args": [
+    "-m",
+    "unittest",
+    "tests.test_round"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "E\n======================================================================\nERROR: test_round (unittest.loader._FailedTest.test_round)\n----------------------------------------------------------------------\nImportError: Failed to import test module: test_round\nTraceback (most recent call last):\n  File \"~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/unittest/loader.py\", line 141, in loadTestsFromName\n    module = __import__(module_name)\nModuleNotFoundError: No module named 'tests.test_round'\n\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n"
+  }
+ ]
+}
