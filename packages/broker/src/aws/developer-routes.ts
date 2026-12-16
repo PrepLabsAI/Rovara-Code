@@ -1761,8 +1761,9 @@ async function routeClientProjectsBulk(
   // past its function's time and showed an error for a create that had worked. The starts are made by the one-minute job (core-host/get-ready-starts.ts), a few at a time, and queue in the person's line at the open-workspace limit.
   const created = made.results.flatMap((row) => (row.outcome === "created" ? [row.project] : []));
   const { recorded, lost } = await getReadyAfterClientCreate(deps, creator, created, 0, company);
-  // A project that has neither a row nor a run is answered as not started (the project exists; the person presses Get ready), never silently left.
-  const answer: BulkCreateClientProjectsResponse = { results: made.results.map((row) => (row.outcome === "created" && lost.includes(row.project) ? { repository: row.repository, outcome: "refused" as const, reason: "not_started" as const } : row)) };
+  // A created project stays `created` in the answer even when its Get ready could be neither recorded nor started: `refused/not_started` means the request ran out before the project was made (the web offers to send it
+  // again, which would hit name_taken). Such a project carries the durable `not_recorded` record instead (getReadyAfterCreate), so its page reads `getReady: not_started`.
+  const answer: BulkCreateClientProjectsResponse = { results: made.results };
   logDeveloperEvent({
     event: "client.projects_bulk_created", clientId: creator.client.clientId, by: creator.developerId,
     ...(company === undefined ? {} : { companyId: company }), asked: parsed.data.repositories.length,
@@ -3030,7 +3031,13 @@ async function getReadyAfterCreate(deps: DeveloperRouteDependencies, caller: Dev
     lost.push(...unrecorded.filter((project) => !lost.includes(project)));
   }
   // The store that would not take a row may take this one (the record that the project was not started, and why): a last, best-effort attempt to leave the person something durable.
-  if (orgId !== undefined) for (const project of lost) await recordNotStarted(pendingStartStoreOf(deps), { orgId, project, personId: caller.developerId, reason: "not_recorded", nowMs: deps.now(), hadRow: false });
+  // Tried once more, as the WAIT row was; a project for which even this fails is logged (the store took no write at all for it: its page has the plain Get ready button).
+  if (orgId !== undefined) {
+    for (const project of lost) {
+      const input = { orgId, project, personId: caller.developerId, reason: "not_recorded" as const, nowMs: deps.now(), hadRow: false };
+      if (!(await recordNotStarted(pendingStartStoreOf(deps), input)) && !(await recordNotStarted(pendingStartStoreOf(deps), input))) logDeveloperEvent({ event: "project.get_ready_not_started_unrecorded", reason: "not_recorded" });
+    }
+  }
   return { recorded: recorded.size, lost };
 }
 

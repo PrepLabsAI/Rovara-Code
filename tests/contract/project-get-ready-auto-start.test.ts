@@ -11,7 +11,7 @@ import { startGetReadyBestEffort } from "../../packages/broker/src/aws/environme
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { companyProjectRow } from "../support/company-layout-projects.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { listPendingStarts } from "../../packages/broker/src/core/environment/pending-start.js";
+import { listPendingStarts, readGetReady } from "../../packages/broker/src/core/environment/pending-start.js";
 
 const NOW = Date.parse("2026-12-11T12:00:00.000Z");
 const TIME = "2026-12-01T09:00:00.000Z";
@@ -170,7 +170,23 @@ describe("creating a project starts Get ready, once, on each path", () => {
     expect(Object.keys(answer.body as object)).toEqual(["results"]);
   });
 
-  it("bulk: when no row can be written the projects are started in the request (one bounded round) and any that did not start are answered not_started, never left with neither", async () => {
+  it("bulk: when no row can be written the projects are started in the request (one bounded round); every created project is still answered created, and any that did not start reads not_started (not_recorded) on its page", async () => {
+    const w = world();
+    const names = Array.from({ length: 6 }, (_, index) => `proj-${String(index + 1).padStart(2, "0")}`);
+    w.deps.createClientProjectsBulk = async (): Promise<BulkCreateClientProjectsResponse> => ({ results: names.map((name) => ({ repository: `acme/${name}`, outcome: "created" as const, project: name })) });
+    // The WAIT rows cannot be written; the "not started" record (a transaction) can.
+    w.pending.put = async () => { throw new Error("the store is down"); };
+    const answer = await w.post("/v1/dev/client/projects/bulk", { repositories: names.map((name) => `acme/${name}`) });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    const rows = (answer.body as BulkCreateClientProjectsResponse).results;
+    expect(starts(w.coreCalls)).toHaveLength(4);
+    // A created project is never answered "refused" (that reason means the request ran out before the project was made, and a retry would hit name_taken).
+    expect(rows).toEqual(names.map((name) => ({ repository: `acme/${name}`, outcome: "created", project: name })));
+    const company = A as never;
+    for (const name of names.slice(4)) expect(await readGetReady(w.pending, company, name)).toMatchObject({ state: "not_started", reason: "not_recorded" });
+  });
+
+  it("bulk: a store that takes no write at all still answers every created project created (the project exists), and nothing throws", async () => {
     const w = world();
     const names = Array.from({ length: 6 }, (_, index) => `proj-${String(index + 1).padStart(2, "0")}`);
     w.deps.createClientProjectsBulk = async (): Promise<BulkCreateClientProjectsResponse> => ({ results: names.map((name) => ({ repository: `acme/${name}`, outcome: "created" as const, project: name })) });
@@ -178,11 +194,7 @@ describe("creating a project starts Get ready, once, on each path", () => {
     w.pending.transact = async () => { throw new Error("the store is down"); };
     const answer = await w.post("/v1/dev/client/projects/bulk", { repositories: names.map((name) => `acme/${name}`) });
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
-    const rows = (answer.body as BulkCreateClientProjectsResponse).results;
-    // One round of 4 starts was made; the other 2 have no row and no run, so the answer says so.
-    expect(starts(w.coreCalls)).toHaveLength(4);
-    expect(rows.filter((row) => row.outcome === "created").map((row) => row.repository)).toEqual(names.slice(0, 4).map((name) => `acme/${name}`));
-    expect(rows.filter((row) => row.outcome === "refused")).toEqual(names.slice(4).map((name) => ({ repository: `acme/${name}`, outcome: "refused", reason: "not_started" })));
+    expect((answer.body as BulkCreateClientProjectsResponse).results.map((row) => row.outcome)).toEqual(names.map(() => "created"));
   });
 
   it("an install with no core has no Get ready: a bulk create answers its rows as they are (none is called not started) and records nothing", async () => {
