@@ -8,7 +8,7 @@
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { looserRuleApplies, tagOf, taggedOtherThan } from "./row-kind.js";
-import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
+import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, testRequirementControlRunsOf, controlKeptChecksOf, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -1188,6 +1188,8 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
     ...(input.noPictures === true ? { noPictures: true } : {}),
+    // Batch P (P2, C3b): the control runs, under the plan's check ids (read only for a requirement to keep).
+    ...(matching && proof.controlRuns !== undefined ? { controlRuns: testRequirementControlRunsOf(proof.controlRuns, (checkId) => checkIdOfProofItem(checkId, recorded)) } : {}),
   };
 }
 
@@ -1337,6 +1339,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const provesChange = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "proves_change");
   // For a requirement to keep, the test proof's measurement that a check also passed on the unchanged code is the proof (`keepsBehaviour`).
   const passedBefore = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "does_not_prove", new Set(["passed_on_old"]));
+  // Batch P (P2, C3b/C3c): a check a trusted control run shows a requirement to keep by (passed in C and in H) is one that passed on the unchanged code too; it proves only a requirement the rule PROVED to keep (`reviewedKeep`, after the review).
+  const keptBefore = new Set([...passedBefore, ...controlKeptChecksOf(proof !== undefined && proofMatchesRecorded(proof, input.recordedCheckIds) ? testRequirementControlRunsOf(proof.controlRuns, (checkId) => checkIdOfProofItem(checkId, input.recordedCheckIds)) : [])]);
   const failedBefore = failedOnOldChecksOf(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds);
   const replyStatuses = mappedReplyStatuses(proof, input);
   const checkOrder = [...new Set([...proposed.map((check) => check.id), ...Object.keys(proves)])];
@@ -1431,7 +1435,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
     const ruled = verdictFromParts(claim);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
-    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, { passedOnOld: passedBefore, failedOnOld: failedBefore }));
+    const proving = provingChecksOf(provesChange, keptBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, { passedOnOld: passedBefore, failedOnOld: failedBefore }));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     // A requirement that asks for a process (run and report the suite) or says only that the tests pass: a test of the code, or any check the plan proposed, is no evidence of it; only the project's runs of the whole suite are (the run
