@@ -475,7 +475,9 @@ function backedChecksOf(claim: TestRequirementClaim, input: TestRequirementInput
  * C3c (W6): a requirement to keep is also judged here by a check with no item of its own (a run of the project's suite with no new test in it) when a trusted control run shows it (`keepShownByControl`, in `backedChecksOf`):
  * passed in C and in H by test id, then the review. Without one, such a check is none of this rule's business, as before.
  */
-const keepsOf = (claim: TestRequirementClaim): boolean => claim.keepsBehaviour === true && !asksForNewBehaviour(claim.text);
+const keepsOf = (claim: Pick<TestRequirementClaim, "keepsBehaviour" | "text">): boolean => claim.keepsBehaviour === true && !asksForNewBehaviour(claim.text);
+/** `keepsOf`, for the review's inputs (`test-review-run.ts`): kept tests are sent only for a requirement the rule itself reads as one to keep, so the review never judges tests the rule does not read the row from. */
+export const ruleReadsAsKeep = keepsOf;
 
 /** How one TESTPROOF item reads, weakest last (a measurement against the claim is weaker than no answer): the one reading of what the test did on the original code (T2). */
 const ITEM_ORDER = ["strong", "unclear", "old_code_does_not_build", "needed_new_code", "keep_needed_new_code", "keep_not_shown", "passes_without_change"] as const;
@@ -508,6 +510,9 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
   // original code (B), which say nothing of the behaviour to keep (L1: a Go package whose new test file does not compile there). One whose control run shows the original code's own tests failing reads "not shown unchanged", whatever B says.
   const control = keeps ? controlReadingsOf(claimId, checkIds, input) : new Map<string, ControlKeepReading>();
   const itemChecks = checkIds.filter((checkId) => control.get(checkId)?.shown !== true);
+  // Review P2 1216: the requirement's OWN linked tests in a check its control run shows still speak when one failed on the original code by an assertion (B, per test): the behaviour that test names was different there, so the check
+  // is never shown unchanged by the requirement's other, kept tests. A linked test that only needed the new code to build or load (L1) says nothing here, as with no link.
+  const linkedFailedOnOld = [...control].some(([checkId, reading]) => reading.shown && (linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId) ?? []).some((item) => keepReading(item) === "keep_not_shown"));
   const { items: claimItems, scopedChecks } = itemsOfClaim(claimId, itemChecks, input);
   const items = keeps ? keepItemsOf(claimItems, scopedChecks) : claimItems;
   // The requirement's linked tests are none of the new ones in every check read per test: its own test did not change, so it was never shown failing before. A check read as a whole beside it never stands in for the missing
@@ -515,7 +520,7 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
   if (scopedChecks.length > 0 && !items.some((item) => scopedChecks.includes(item.checkId))) return verdictOf("checked_not_proven", "test_not_among_new");
   // A linked check with no item says nothing about the original code: that is no measurement, never a proof (a check read per test has its own items above; a check its control run reads has that reading).
   const unmeasured = itemChecks.filter((checkId) => !scopedChecks.includes(checkId) && !items.some((item) => item.checkId === checkId) && control.get(checkId) === undefined);
-  const readings: ItemReading[] = [...items.map((item) => (keeps ? keepReading(item) : itemReading(item))), ...[...control.values()].map((reading): ItemReading => (reading.shown ? "strong" : "keep_not_shown"))];
+  const readings: ItemReading[] = [...items.map((item) => (keeps ? keepReading(item) : itemReading(item))), ...[...control.values()].map((reading): ItemReading => (reading.shown ? "strong" : "keep_not_shown")), ...(linkedFailedOnOld ? ["keep_not_shown" as const] : [])];
   const weakest = ITEM_ORDER.slice().reverse().find((reading) => readings.includes(reading));
   if (unmeasured.length > 0 && (weakest === undefined || weakest === "strong")) return ITEM_VERDICT.unclear;
   if (weakest !== undefined && weakest !== "strong") return ITEM_VERDICT[weakest];

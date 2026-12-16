@@ -6,7 +6,7 @@
 // Never: an untrusted or missing report (tests != "read"), a C that failed on the original code's own tests, no shared passing id, a linked test that is not among the kept ones, a weakening, a failed check, or no passed review.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, controlKeepReadingOf, controlKeptChecksOf, keepShownByControl, testRequirementControlRunsOf, testRequirementProofOf, testReviewKeyForRequirement, type PlanDocument, type TestRequirementControlRun, type TestRequirementInput, type TestRequirementItem, type TestReviewOutcome } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, ruleReadsAsKeep, controlKeepReadingOf, controlKeptChecksOf, keepShownByControl, testRequirementControlRunsOf, testRequirementProofOf, testReviewKeyForRequirement, type PlanDocument, type TestRequirementControlRun, type TestRequirementInput, type TestRequirementItem, type TestReviewOutcome } from "@agentx/contracts";
 import { TestProofSchema, TestProofWriteSchema } from "../../../packages/contracts/src/test-proof.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../../packages/contracts/src/task-workflow-node.js";
 import { KEPT_TESTS_RULE, testReviewPrompt } from "../../../packages/broker/src/core/build-step/test-review.js";
@@ -84,6 +84,18 @@ describe("C3b: a requirement to keep reads C and H by test id", () => {
   it("a requirement with links: only a kept test the links name shows it; a link to the change's new test never does", () => {
     expect(verdictOf({ controlRuns: [control()], testLinks: { "2": ["example.com/m/sliceutil::TestMap"] } })).toMatchObject({ result: "proven" });
     expect(verdictOf({ controlRuns: [control()], testLinks: { "2": ["sliceutil/chunk_test.go::TestChunk"] } })).not.toMatchObject({ result: "proven" });
+  });
+
+  // ADVERSARIAL (review P2 1216): a linked test of the requirement's own that failed on the original code by an ASSERTION shows that behaviour different there; the requirement's other, kept tests never hide it.
+  it("a requirement with links: a linked new test that failed on the old code by an assertion keeps the row from Proven; one that only needed the new code to load does not", () => {
+    const links = { "2": ["example.com/m/sliceutil::TestMap", "sliceutil/chunk_test.go::TestMapNil"] };
+    const newTest = (verdict: TestRequirementItem["verdict"], reason: TestRequirementItem["reason"]) => [testItem("sliceutil/chunk_test.go::TestMapNil", verdict, reason)];
+    expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "assertion_failed_on_old") })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
+    expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "failed_on_old") })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
+    expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "new_code_missing_on_old") })).toMatchObject({ result: "proven" });
+    expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("could_not_run_on_old", "load_failure_on_old") })).toMatchObject({ result: "proven" });
+    // The same new test NOT linked (W10: the change's new test beside the kept ones) says nothing of the behaviour to keep.
+    expect(verdictOf({ controlRuns: [control()], testLinks: { "2": ["example.com/m/sliceutil::TestMap"] }, proofItems: newTest("proves_change", "assertion_failed_on_old") })).toMatchObject({ result: "proven" });
   });
 
   it("a weakening, a check that failed or did not run on head still decides", () => {
@@ -201,6 +213,12 @@ describe("C3a: the reviewer is shown the tests the keep check ran", () => {
     expect(data.keptTestFiles[0]!.text).toContain("greet says hello");
     expect(data.keptTestFiles[0]!.text).not.toContain("AKIAIOSFODNN7EXAMPLE");
     expect(KEPT_TESTS_RULE).toMatch(/never count for a requirement without keepsBehaviour/u);
+    // Stricter, never looser: kept tests never excuse an edit of an existing test of the behaviour in the diff.
+    expect(KEPT_TESTS_RULE).toMatch(/test diff still counts against the requirement: if it edits or removes an existing test of this behaviour/u);
+    // A kept test id is the author's words too: its format characters are written out and a secret in it is redacted.
+    const odd = testReviewPrompt({ ...base, results: { ...base.results, keptTests: ["test/a.test.js::ok\u202e AKIAIOSFODNN7EXAMPLE"] } }, "B");
+    expect(odd).not.toContain("\u202e");
+    expect(odd).not.toContain("AKIAIOSFODNN7EXAMPLE");
   });
 
   it("keptTestFilesOf reads each named test file once, skips ids with no test file (Go packages, JUnit classes), and is bounded like the review's context", async () => {
@@ -248,7 +266,7 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
   const files = [{ repository: "app", path: "test/slugify.test.js", status: "added", patch: "@@ -0,0 +1 @@\n+test('slugify', () => assert.equal(slugify('A B'), 'a-b'));" }, { repository: "app", path: "src/index.js", status: "modified", patch: "@@ -1 +1 @@\n+export const slugify = (t) => t;" }];
   const REPO: Record<string, string> = { "test/index.test.js": "test('greet says hello', () => { assert.equal(greet('Ann'), 'Hello, Ann'); });", "test/slugify.test.js": "test('slugify', () => assert.equal(slugify('A B'), 'a-b'));" };
 
-  async function runWith(tests: "read" | "not_trusted") {
+  async function runWith(tests: "read" | "not_trusted", over: { plan?: PlanDocument; greetItem?: { verdict: string; reason: string } } = {}) {
     const store = new MemoryDocumentStore();
     const prompts: string[] = [];
     const deps = {
@@ -260,9 +278,10 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
         return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: requirement.keepsBehaviour !== true || seesGreet ? pass : { pass: false, reason: "The test diff only exercises slugify" }, failsForRightReason: pass, real: pass, conditions: [] })) });
       },
     } as never;
-    const testProof = TestProofSchema.parse(testProofOf(tests));
+    const raw = testProofOf(tests);
+    const testProof = TestProofSchema.parse(over.greetItem === undefined ? raw : { ...raw, items: [raw.items[0], { ...raw.items[1], ...over.greetItem }] });
     const read = { files: files.map((file) => ({ repository: "app", path: file.path, added: 1, removed: 0 })), complete: true };
-    const proof = { plan: PLAN, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed", "proposed-2": "passed" } } as never;
+    const proof = { plan: over.plan ?? PLAN, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed", "proposed-2": "passed" } } as never;
     await runTestReviews(deps, { taskId, workspaceId: "ws-1" } as never, { workflow: workflowOf(), proof, read, files, readHeadFile: async (_repository, path) => REPO[path] });
     const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
     const rows = proofParts(workflowOf(), withTestRules(proof, kept), read)?.table.rows ?? [];
@@ -289,5 +308,17 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
     const { prompts, rows } = await runWith("not_trusted");
     expect(prompts.some((prompt) => promptRequirements(prompt).some((requirement) => requirement.id === "2"))).toBe(false);
     expect(rows.find((row) => row.claimId === "2")?.result).not.toBe("proven");
+  });
+
+  // ADVERSARIAL (review P2 1216): the review is sent the kept tests only for a requirement the RULE reads as one to keep. A tagged keep row whose words ask for something new is read by the rule from the change's tests (B), so its
+  // review must judge those, never the old tests (else a review of the old tests would stand for a proof of new behaviour).
+  it("a row the plan reads as one to keep but the rule does not (its words ask for something new): no kept tests in its review", async () => {
+    const plan: PlanDocument = { ...PLAN, claims: [PLAN.claims[0]!, { id: "2", text: "greet now also accepts a title", kind: "keep" }] };
+    const { prompts } = await runWith("read", { plan, greetItem: { verdict: "proves_change", reason: "assertion_failed_on_old" } });
+    const keepPrompt = prompts.find((prompt) => promptRequirements(prompt).some((requirement) => requirement.id === "2"));
+    expect(keepPrompt).toBeDefined();
+    expect(keepPrompt).not.toContain(KEPT_TESTS_RULE);
+    expect(ruleReadsAsKeep({ keepsBehaviour: true, text: "greet now also accepts a title" })).toBe(false);
+    expect(ruleReadsAsKeep({ keepsBehaviour: true, text: "Existing greet behaviour is unchanged" })).toBe(true);
   });
 });
