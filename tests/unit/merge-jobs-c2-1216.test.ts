@@ -45,9 +45,12 @@ function servicesOf(w: World, extra: { notified?: string[]; limits?: MergeJobLim
   });
 }
 
+/** The heads' standing and Check records of ORG (never another kind kept in the same partition, such as lane C1's stored proof summaries under `proof#`). */
+const headRecords = async (w: World) => (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items.filter((item) => !String(item["sk"]).startsWith("proof#"));
+
 /** What a person sees of the task's head: the stored standing (its digest), the Check the code host shows, and the notices told. */
 async function visible(w: World, notified: readonly string[]) {
-  const records = (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items;
+  const records = await headRecords(w);
   const record = records[0] as { standing?: { digest?: string }; runId?: string; shownStanding?: string } | undefined;
   return { standing: record?.standing?.digest, checks: w.world.prs[0]!.model.summaryChecks.length, shown: record?.runId === undefined ? undefined : record.shownStanding, notified: notified.length };
 }
@@ -211,7 +214,7 @@ describe("commit order under faults (DEEP-CHECK-E2E-AB 2.5, 1)", () => {
   it("a refused standing record holds the Check back in the same job (the order: standing, then Check), and no notice is told", async () => {
     const c = await faultWorld();
     const put = c.w.h.store.put.bind(c.w.h.store);
-    c.w.h.store.put = async (request) => { if (request.item["pk"] === mergeStandingPk(ORG)) throw new DocumentStoreError("unavailable", "refused"); return await put(request); };
+    c.w.h.store.put = async (request) => { if (request.item["pk"] === mergeStandingPk(ORG) && !String(request.item["sk"]).startsWith("proof#")) throw new DocumentStoreError("unavailable", "refused"); return await put(request); };
     await c.services["merge-tracking"].pass({ budgetMs: 20_000 });
     expect(await visible(c.w, c.notified)).toEqual({ standing: undefined, checks: 0, shown: undefined, notified: 0 });
     expect(outcomeOf(c.lines)).toBe("commit_failed");
@@ -275,7 +278,7 @@ describe("scale (DEEP-CHECK-E2E-AB 2.5, 3)", () => {
       w.h.store.query = async (request) => { const page = await query(request); operations += 1; items += page.items.length; return page; };
       await services["merge-tracking"].pass({ budgetMs: 20_000 });
       const job = lines.find((line) => line["event"] === "merge job cost");
-      return { operations, items, job, judged: (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items.length };
+      return { operations, items, job, judged: (await headRecords(w)).length };
     };
     const alone = await cost(0);
     const crowded = await cost(250);

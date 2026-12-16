@@ -1066,13 +1066,20 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const rows = page.items.flatMap((item) => { const row = dueRowOf(item); return row === undefined || row.dueSk !== undefined ? [] : [{ row, item }]; });
     const marks = rows.length === 0 ? [] : await bookStore.getMany(rows.map(({ row }) => coreTaskMarkKey(row.taskId)));
     let enrolled = 0;
+    let failed = 0;
     for (const [index, { row, item }] of rows.entries()) {
       const mark = marks[index];
       if (mark === undefined || (typeof mark["orgId"] === "string" ? mark["orgId"] !== companyId : await loadTask(row.taskId).catch(() => undefined) === undefined)) continue;
       const recheck = numberOf(item, "recheckAt");
       const woken = row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheck > row.lastAttemptAt;
       const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: undefined, to: { band: woken ? "W" : "T", atMs: row.nextAttemptAt }, condition: when.eq("kind", "tracking") });
-      if ((await bookStore.transact(move.items).catch(() => ({ applied: false }))).applied) enrolled += 1;
+      // A refused condition is a row another writer enrolled (a wake) or ended; a store call that THREW enrolled nothing, so the page is read again next pass (its enrolled rows are skipped then), never passed over.
+      const applied = await bookStore.transact(move.items).then((result) => result.applied, () => undefined);
+      if (applied === true) enrolled += 1; else if (applied === undefined) failed += 1;
+    }
+    if (failed > 0) {
+      log({ component: "merge_tracking", event: "merge_due.enrolled", outcome: "retry", attempted: enrolled });
+      return;
     }
     await bookStore.put({ item: { ...ENROL_KEY, entityType: "MERGE_DUE_ENROL", companyId, at: now(), ...(page.cursor === undefined ? { done: true } : { cursor: page.cursor }) } });
     log({ component: "merge_tracking", event: "merge_due.enrolled", outcome: page.cursor === undefined ? "done" : "page", attempted: enrolled });

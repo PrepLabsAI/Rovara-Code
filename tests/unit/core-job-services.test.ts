@@ -264,6 +264,37 @@ it("C2: each company's pass reads its OWN due index, and the old shared index on
   for (const companyId of [ORG, B]) expect(query.mock.calls.filter(([input]) => input.pk === mergeDuePk(companyId)).length).toBeGreaterThan(0);
 });
 
+it("C2 review: an enrolment whose store call throws keeps its place: the page is read again next pass, so no old row is passed over without an entry", async () => {
+  const { host, ORG } = await import("../support/service-host.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { TASK_ID } = await import("../support/merge-world.js");
+  const { recoveryRowKey } = await import("../../packages/broker/src/core/merge/store.js");
+  const { mergeDuePk } = await import("../../packages/broker/src/core/merge/merge-due.js");
+  const { companyScoped, DocumentStoreError } = await import("@agentx/contracts");
+  const w = await host();
+  // The task's row as the old code wrote it: no due entry yet.
+  const { dueSk, companyId, ...legacy } = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
+  void dueSk; void companyId;
+  await w.h.store.put({ item: legacy });
+  for (const entry of (await w.h.store.query({ pk: mergeDuePk(ORG) })).items) await w.h.store.delete({ key: { pk: entry.pk, sk: entry.sk } });
+  await w.h.store.delete({ key: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE" } });
+  const transact = w.h.store.transact.bind(w.h.store);
+  let refuse = true;
+  const spy = vi.spyOn(w.h.store, "transact").mockImplementation(async (items) => {
+    if (refuse && items.some((item) => item.kind === "put" && String((item.item as Record<string, unknown>)["pk"]) === mergeDuePk(ORG))) throw new DocumentStoreError("unavailable", "the store is unavailable");
+    return await transact(items);
+  });
+  const service = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms) });
+  await service["merge-tracking"].pass({ budgetMs: 1000 });
+  expect((await w.h.store.get(recoveryRowKey(TASK_ID)))?.["dueSk"]).toBeUndefined();
+  expect((await w.h.store.get({ pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE" }))?.["done"]).toBeUndefined();
+  refuse = false;
+  await service["merge-tracking"].pass({ budgetMs: 1000 });
+  expect(typeof (await w.h.store.get(recoveryRowKey(TASK_ID)))?.["dueSk"]).toBe("string");
+  expect((await w.h.store.get({ pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE" }))?.["done"]).toBe(true);
+  spy.mockRestore();
+});
+
 it("delivers pending attention when no application summary reader is installed", async () => {
   const { host, ORG, SESSION, OWNER_ID, CONVERSATION } = await import("../support/service-host.js");
   const w = await host(); w.clock.ms = Date.now();
