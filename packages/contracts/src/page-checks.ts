@@ -31,11 +31,15 @@ export const PAGE_CHECK_ROLES = [
 ] as const;
 export type PageCheckRole = (typeof PAGE_CHECK_ROLES)[number];
 
-/** One plain line of text: no control or invisible character, not blank, not padded. */
+/** One plain line of text: no control or invisible character, not blank, not padded. Measure checks (`page-measures.ts`) use the same. */
 const NO_HIDDEN = /^[^\p{Cc}\p{Cf}]*$/u;
-const PlainText = z.string().min(1).max(PAGE_TEXT_MAX).regex(NO_HIDDEN, "one plain line").refine((value) => value === value.trim(), "no leading or trailing space");
+export const PagePlainTextSchema = z.string().min(1).max(PAGE_TEXT_MAX).regex(NO_HIDDEN, "one plain line").refine((value) => value === value.trim(), "no leading or trailing space");
+const PlainText = PagePlainTextSchema;
 
-/** Where an assertion looks: an element by its role and name (`getByRole(role, { name })`), or any element by its text (`getByText(text)`). Both match as Playwright does by default: a part of the text, any case. */
+/**
+ * Where an assertion looks: an element by its role and name (`getByRole(role, { name })`), or any element by its text (`getByText(text)`). Both match as Playwright does by default: a part of the text, any case. So a rung-2 check
+ * cannot tell "SHIPPED" from "shipped" (W6 row 1); a measure check's locator (`PageMeasureLocatorSchema`, `page-measures.ts`) can, with `exact` and `caseSensitive`.
+ */
 export const PageLocatorSchema = z.union([
   z.object({ role: z.enum(PAGE_CHECK_ROLES), name: PlainText }).strict(),
   z.object({ text: PlainText }).strict(),
