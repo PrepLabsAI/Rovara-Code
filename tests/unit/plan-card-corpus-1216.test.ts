@@ -150,6 +150,27 @@ describe("the strings of the view's own members never cost the card", () => {
     expect(planCardViewResultOf(fixtureCard(), decide, undefined, { workflow }).card).toBeDefined();
   });
 
+  it("beta 1215d W10 exactly: a doubted check named \"... tests pass\" is not read as a password pair, and its line stays within 200 (the logged rule was planCheck.lines.#.text:too_big)", () => {
+    // The task's stored plan check point and the check it doubted (task 59b905b5, plan v2), word for word.
+    const point = "Check Out-of-range tests pass: TestSIOutOfRange doesn't exist today, so `go test -run TestSIOutOfRange ./...` matches no test and exits 0 on unfixed code. It proves nothing. Put the new tests in a new file (e.g. si_outofrange_test.go), name it, and make the check one that fails today, e.g. a run that lists that file by path along with the package files it needs (si.go, ftoa.go, bytes.go for logn, …).";
+    const label = "Out-of-range tests pass";
+    for (const trusted of [false, true]) {
+      const workflow = WorkflowSnapshotSchema.parse({
+        ...createWorkflowSnapshot({ taskId: TASK, ownerId: "a".repeat(64), now: "2026-12-10T12:00:00.000Z", definitionVersion: "1.1.0" }),
+        stage: "PLAN_REVIEW", state: "WAITING", reviewPhase: "IMPLEMENTATION_PLAN",
+        critique: critiqueOf([{ severity: "note", text: point }]),
+        checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [{ id: "proposed-1", label, command: { cwd: "repo", executable: "go", args: ["test"], timeoutSeconds: 60 } }], doubted: [{ checkId: "proposed-1", label, text: point }], ...(trusted ? { trustedDoubtedIds: ["proposed-1"] } : {}) },
+      });
+      const line = planCheckOf(workflow)!.lines[0]!;
+      expect([...line.text].length, line.text).toBeLessThanOrEqual(200);
+      expect(line.text.length, line.text).toBeLessThanOrEqual(200);
+      expect(line.text).not.toContain("[REDACTED]");
+      expect(line.text).toMatch(/^The plan check doubted the check "Out-of-range tests pass": Check Out-of-range tests pass/u);
+      const viewed = planCardViewResultOf(fixtureCard(), decide, undefined, { workflow });
+      expect([viewed.card !== undefined, viewed.unavailable, viewed.repaired]).toEqual([true, undefined, undefined]);
+    }
+  });
+
   it("an optional check whose label is only markup still has an option with words, not an empty one", () => {
     const task = { workflow: { path: "QUICK", reviewPhase: "IMPLEMENTATION_PLAN", checkPolicy: { optional: [{ id: "lint", label: "<>&" }], selectedOptionalIds: [], doubted: [] } } } as never;
     const inputs = approvalInputsOf(undefined, undefined, task);

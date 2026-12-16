@@ -232,7 +232,8 @@ async function waitingRunOf(deps: EnvironmentSessionDeps, project: string): Prom
   if (taskId === undefined) return undefined;
   const task = await readTaskRecord(deps, taskId);
   if (task?.queued === undefined || task.closedAt !== undefined) {
-    await deps.store.transact([{ kind: "delete", key: queuedRunKey(deps.companyId, project) }]).catch(() => undefined);
+    // Only the stale marker read here: a press that queued a new run meanwhile wrote a marker naming ITS task, and that one must stay (or the project could get two runs waiting).
+    await deps.store.transact([{ kind: "delete", key: queuedRunKey(deps.companyId, project), condition: when.eq("taskId", taskId) }]).catch(() => undefined);
     return undefined;
   }
   return startedOf(deps, project, taskId);

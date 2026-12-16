@@ -28,12 +28,20 @@ function at(root: unknown, path: Path): { parent: Record<PropertyKey, unknown> |
 
 /** Repairs one issue in `draft` (a deep copy the caller owns). True when the issue was a string's and is mended, false when it is anything else. */
 function mend(draft: unknown, issue: Issue): boolean {
-  if (issue.code === "unrecognized_keys" && issue.keys !== undefined) {
-    const target = issue.path.length === 0 ? { value: draft } : at(draft, issue.path);
-    if (typeof target?.value !== "object" || target.value === null) return false;
-    for (const key of issue.keys) delete (target.value as Record<string, unknown>)[key];
-    return true;
-  }
+  if (issue.code === "unrecognized_keys" && issue.keys !== undefined) return dropKeys(draft, issue.path, issue.keys);
+  return mendString(draft, issue);
+}
+
+/** An extra key out of the object it was found in. */
+function dropKeys(draft: unknown, path: Path, keys: readonly string[]): boolean {
+  const target = path.length === 0 ? { value: draft } : at(draft, path);
+  if (typeof target?.value !== "object" || target.value === null) return false;
+  for (const key of keys) delete (target.value as Record<string, unknown>)[key];
+  return true;
+}
+
+/** A string's rule mended by the rule's own words (cut, clean, or an empty item out of its list); false for anything that is not a string's. */
+function mendString(draft: unknown, issue: Issue): boolean {
   const found = at(draft, issue.path);
   if (found === undefined || typeof found.value !== "string") return false;
   const text = found.value;

@@ -206,7 +206,10 @@ export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardVie
   const marked = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => {
     const doubt = point.severity === "blocking" ? undefined : doubts.get(oneLineCut(point.text, 500));
     const trusted = doubt !== undefined && !untrusted.has(doubt.checkId);
-    return { blocking: point.severity === "blocking", doubted: doubt !== undefined && !trusted, text: plainLine(redactText(doubt === undefined ? plainPointOf(point.text, 200).text : doubtedCheckSentence(doubt, trusted, 200)), 200) };
+    // A doubted check's sentence is framed from its label and point redacted ON THEIR OWN: redacting the framed sentence read `tests pass": Check` as a password pair (beta 1215d W10: "[REDACTED]" in the line, and 205 characters
+    // over the line's 200, so the whole card was lost to `planCheck.lines.#.text:too_big`). The cut comes last either way.
+    const text = doubt === undefined ? redactText(plainPointOf(point.text, 200).text) : doubtedCheckSentence({ label: redactText(doubt.label), text: redactText(doubt.text) }, trusted, 200);
+    return { blocking: point.severity === "blocking", doubted: doubt !== undefined && !trusted, text: plainLine(text, 200) };
   }).map((line) => (line.text === "" && line.blocking ? { ...line, text: UNSAID_PROBLEM } : line)).filter((line) => line.text !== "");
   const lines = marked.map((line) => ({ text: line.text, blocking: line.blocking }));
   return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines, marked.filter((line) => line.doubted).length) };

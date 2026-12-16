@@ -80,6 +80,40 @@ describe("a Get ready press at the open-workspace limit waits in line", () => {
     expect(await lineOf(h)).toEqual(["Get payments ready"]);
   });
 
+  it("two presses at the same moment (different request ids) leave ONE run waiting: the marker's own condition decides, the other press is told the project is busy or answers that run", async () => {
+    const { h } = await world({ member: 1, organization: 5 });
+    await task(h, "a running task");
+    h.clock.advance(1);
+    const [a, b] = await Promise.all([call(h, "manage", "POST", BASE, { requestId: newRequestId() }), call(h, "manage", "POST", BASE, { requestId: newRequestId() })]);
+    expect(await lineOf(h)).toEqual(["Get payments ready"]);
+    const marker = await h.store.get(queuedRunKey(COMPANY, "payments"));
+    const winner = [a, b].find((press) => press.status === 202)!;
+    expect(marker).toMatchObject({ taskId: winner.body.taskId });
+    const loser = a === winner ? b : a;
+    expect(loser.status === 200 ? loser.body.taskId : loser.body.error?.code).toBe(loser.status === 200 ? winner.body.taskId : "WORKSPACE_BUSY");
+  });
+
+  it("a stale marker is taken away only while it still names the stale run: a marker a new press wrote meanwhile stays", async () => {
+    const { h } = await world();
+    await task(h, "a running task");
+    const first = await press(h);
+    await h.flow.close(h.owner, first.body.taskId);
+    // The close took the marker; put back a stale one, then let a new press queue between the read of the stale task and its removal.
+    await h.store.transact([{ kind: "put", item: { ...queuedRunKey(COMPANY, "payments"), entityType: "SETUP_QUEUED_RUN", orgId: COMPANY, project: "payments", taskId: first.body.taskId, queuedAt: "x" } }]);
+    const transact = h.store.transact.bind(h.store);
+    let raced = false;
+    h.store.transact = (async (items: Parameters<typeof transact>[0]) => {
+      if (!raced && items.length === 1 && items[0]!.kind === "delete") {
+        raced = true;
+        await transact([{ kind: "put", item: { ...queuedRunKey(COMPANY, "payments"), entityType: "SETUP_QUEUED_RUN", orgId: COMPANY, project: "payments", taskId: "newer-run", queuedAt: "y" } }]);
+      }
+      return transact(items);
+    });
+    await call(h, "view", "GET", BASE);
+    expect(raced).toBe(true);
+    expect(await h.store.get(queuedRunKey(COMPANY, "payments"))).toMatchObject({ taskId: "newer-run" });
+  });
+
   it("queues when the install is full too, not only the person (the same line a task takes)", async () => {
     const { h } = await world({ member: 5, organization: 1 });
     await task(h, "a running task");
