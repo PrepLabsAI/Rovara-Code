@@ -10,6 +10,7 @@
 import { posix } from "node:path";
 import { TEST_PROOF_CONTROL_IDS_MAX, type ProjectCommand, type TestProofControlRun } from "@agentx/contracts";
 import type { RunnerId } from "@agentx/stacks";
+import { isRunnerSettingsFile } from "./fails-without-change.js";
 
 /** A selector word as a path relative to the command's folder (`./a/b_test.go` -> `a/b_test.go`); a pytest node id's file (`tests/t.py::test_x` -> `tests/t.py`). */
 const asPath = (word: string): string => posix.normalize(word.split("::")[0]!.replaceAll("\\", "/"));
@@ -152,6 +153,8 @@ const TEST_FILE_NAME = /\.(?:test|spec)\.[^./]+$|_(?:test|spec)\.[^./]+$|^test_.
 
 /** Whether a changed path can change how an OLD test behaves without being that test's own file (`isTestPath`/`isSupport` are the caller's: `contracts/test-paths.ts`, `fails-without-change.ts` `isTestSupportPath`). */
 export function changesOldTests(path: string, added: boolean, kind: { test: boolean; support: boolean }): boolean {
+  // Combine review (P1): a compiler, bundler or test-runner settings file, added, edited or deleted, can change which old tests run and what they run against (a test include or exclude list, a module alias): no test is kept.
+  if (isRunnerSettingsFile(path)) return true;
   if (added) return kind.support && LOADED_BY_RUNNER.test(path);
   return kind.support || EXPECTED_OUTPUT.test(path) || (kind.test && !TEST_FILE_NAME.test(path.split("/").at(-1) ?? ""));
 }

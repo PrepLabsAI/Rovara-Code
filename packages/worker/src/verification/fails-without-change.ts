@@ -332,6 +332,9 @@ const STACK_BUILD_PATTERNS: readonly RegExp[] = STACK_ROWS.flatMap((row) => row.
 /** The settings a test's loading depends on that are no stack row's file yet: compilers, bundlers and test runners. */
 const RUNNER_SETTINGS = /^(?:tsconfig(?:\.[\w-]+)?\.json|jsconfig\.json|(?:vite|vitest|jest|babel|webpack|rollup|esbuild|swc|karma|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)|karma\.conf\.[cm]?js|\.mocharc(?:\.[\w]+)?|\.babelrc(?:\.[cm]?js|\.json)?|\.swcrc|pytest\.ini|tox\.ini|noxfile\.py|Makefile|CMakeLists\.txt|build\.sbt|Directory\.Build\.(?:props|targets)|global\.json|nuget\.config)$/u;
 
+/** Whether a changed path is a compiler, bundler or test-runner settings file (`RUNNER_SETTINGS`): it can change which tests run and how, so an old test passing before and after proves nothing kept (`old-code-control.ts`). */
+export const isRunnerSettingsFile = (path: string): boolean => RUNNER_SETTINGS.test(path.split("/").at(-1) ?? "");
+
 /**
  * Review of #2225: Go files that decide where a package comes from and are no stack row's file: a workspace (`go.work`, which can `use` or `replace` a module) and the vendored module list. Without them a changed module source
  * would let a qualified `undefined: lib.Name` read as code the change wrote with no BH run.
