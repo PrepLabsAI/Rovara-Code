@@ -1,0 +1,330 @@
+// Batch C lane C2 (DEEP-CHECK-E2E-AB 2.4 and 2.5, owner decision 1a): the merge sweep runs per-PR jobs, woken by GitHub's events and by a per-company due index, each with its own allowance, committing last in
+// one order (the head's standing, then its Check, then the notice). General guarantees over the real verify, reconcile, standing and Check, on the deployed composition (`createBrokerCoreServices`):
+//   1. a fault at EVERY store call of a job (a refusal), and a cut by the job's own store cap at every step, leave nothing half shown: the notice implies the Check, the Check implies the standing (and shows it), and a job
+//      cut off before its commit leaves the old state exactly; the next job repairs it;
+//   2. two companies: another company's 250 open pull requests change nothing about what this company's pass reads, and its new pull request is judged in its first pass;
+//   3. one company with 250 open pull requests: every row is judged within a bound (oldest due first: no row is read twice before every row is read once), and a webhook's wake is read in the next job cycle.
+import { beforeEach, describe, expect, it } from "vitest";
+import { DocumentStoreError, change, companyScoped, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { host, ORG } from "../support/service-host.js";
+import { TASK_ID } from "../support/merge-world.js";
+import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
+import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
+import { mergeStandingPk } from "../../packages/broker/src/core/merge/merge-standing.js";
+import { mergeDueEnrolment, mergeDueEntryOf, mergeDueMoveItems, mergeDuePk, mergeDueSk, mergeDueUpTo } from "../../packages/broker/src/core/merge/merge-due.js";
+import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
+import { MERGE_COMMIT_RESERVE, MERGE_JOB_MAX, mergeJobBounds, type MergeJobLimits } from "../../packages/broker/src/aws/core-job-pass.js";
+import { forgetFeedbackCollections, forgetRateThrottle, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
+import { rovaraCheckSource } from "../../packages/broker/src/services/rovara-check.js";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+
+beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
+
+const MINUTE = 60_000;
+type World = Awaited<ReturnType<typeof host>>;
+
+/** Puts the world's rows in the company's due index (as the publish step does for a new row) and marks the company's one-time enrolment done, so a pass's store calls are the jobs' own. */
+async function enrolAll(w: World, companyId: string, taskIds: readonly string[], atMs = 0): Promise<void> {
+  for (const taskId of taskIds) {
+    const move = mergeDueMoveItems({ companyId, taskId, fromSk: undefined, to: { band: "T", atMs } });
+    expect((await w.h.store.transact(move.items)).applied).toBe(true);
+  }
+  await w.h.store.put({ item: { pk: companyScoped(companyId, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+}
+
+function servicesOf(w: World, extra: { notified?: string[]; limits?: MergeJobLimits; lines?: Array<Record<string, unknown>>; companyId?: OrgId } = {}) {
+  return createBrokerCoreServices({
+    companyId: extra.companyId ?? ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost },
+    notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms), summaryCheck: rovaraCheckSource(),
+    notifier: { notify: async (taskId: string) => { extra.notified?.push(taskId); return {}; } },
+    ...(extra.limits === undefined ? {} : { mergeJobLimits: extra.limits }), log: (entry) => { extra.lines?.push(entry); },
+  });
+}
+
+/** What a person sees of the task's head: the stored standing (its digest), the Check the code host shows, and the notices told. */
+async function visible(w: World, notified: readonly string[]) {
+  const records = (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items;
+  const record = records[0] as { standing?: { digest?: string }; runId?: string; shownStanding?: string } | undefined;
+  return { standing: record?.standing?.digest, checks: w.world.prs[0]!.model.summaryChecks.length, shown: record?.runId === undefined ? undefined : record.shownStanding, notified: notified.length };
+}
+
+/** The store, with a fault (`DocumentStoreError` "unavailable") at the `at`-th call once armed. */
+function faulty(store: DocumentStore) {
+  let calls = 0;
+  let armed = false;
+  let at = 0;
+  for (const method of ["get", "getMany", "query", "queryIndex", "put", "update", "delete", "transact"] as const) {
+    const original = (store[method] as (...args: unknown[]) => Promise<unknown>).bind(store);
+    (store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => {
+      if (armed) { calls += 1; if (calls === at) throw new DocumentStoreError("unavailable", "the store is unavailable"); }
+      return await original(...args);
+    };
+  }
+  return { arm(faultAt: number) { calls = 0; at = faultAt; armed = true; }, disarm() { armed = false; }, calls: () => calls };
+}
+
+describe("the due index keys", () => {
+  it("sort by band, then due time, then task; a key reads back to what made it; a band's bound holds every task due by then", () => {
+    const taskId = TASK_ID;
+    for (const atMs of [0, 1, 1_794_218_400_000, 999_999_999_999_999]) {
+      const sk = mergeDueSk("W", atMs, taskId);
+      expect(mergeDueEntryOf(sk)).toEqual({ sk, band: "W", atMs, taskId });
+      expect(sk <= mergeDueUpTo("W", atMs)).toBe(true);
+      expect(sk > mergeDueUpTo("W", atMs - 1)).toBe(atMs > 0);
+    }
+    expect(mergeDueSk("T", 5, taskId) < mergeDueSk("T", 50, taskId)).toBe(true);
+    expect(mergeDueSk("T", 5, "b") > mergeDueSk("T", 5, "a")).toBe(true);
+    for (const bad of ["X#000000000000001#t", "W#1#t", "W#000000000000001#", 5, undefined]) expect(mergeDueEntryOf(bad)).toBeUndefined();
+    expect(mergeDuePk(ORG)).toBe(`ORG#${ORG}#MERGE_DUE`);
+  });
+
+  it("a move is one transaction: the row names exactly one entry after it, and a move that lost the race to another writer changes nothing", async () => {
+    const store = new MemoryDocumentStore({ indexes: [] });
+    await store.put({ item: { ...recoveryRowKey(TASK_ID), kind: "tracking", taskId: TASK_ID } });
+    const enrol = mergeDueEnrolment(ORG, TASK_ID, 10);
+    await store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("dueSk", enrol.rowFields.dueSk), change.set("companyId", ORG)] });
+    await store.transact(enrol.items);
+    const first = mergeDueMoveItems({ companyId: ORG, taskId: TASK_ID, fromSk: enrol.rowFields.dueSk, to: { band: "T", atMs: 99 } });
+    expect((await store.transact(first.items)).applied).toBe(true);
+    // A second writer that read the row before the first move: its condition fails, nothing of it lands.
+    const stale = mergeDueMoveItems({ companyId: ORG, taskId: TASK_ID, fromSk: enrol.rowFields.dueSk, to: { band: "W", atMs: 5 } });
+    expect((await store.transact(stale.items)).applied).toBe(false);
+    const entries = (await store.query({ pk: mergeDuePk(ORG) })).items.map((item) => item["sk"]);
+    expect(entries).toEqual([first.sk]);
+    expect((await store.get(recoveryRowKey(TASK_ID)))?.["dueSk"]).toBe(first.sk);
+  });
+});
+
+describe("a job's store cap", () => {
+  it("is the job's own: two jobs at once each count their own calls, and one that reaches its cap cuts only itself, never a commit it began", async () => {
+    const store = new MemoryDocumentStore({ indexes: [] });
+    const bounds = mergeJobBounds(store, { operations: 5 + MERGE_COMMIT_RESERVE.operations, items: 1_000, bytes: 1_000_000 });
+    const job = (calls: number) => bounds.scope(async (control) => {
+      control.phase("read");
+      let cut = false;
+      for (let n = 0; n < calls; n += 1) await bounds.store.get({ pk: "X", sk: String(n) }).catch(() => { cut = true; });
+      return { cut, commit: control.openCommit(), cost: control.cost() };
+    });
+    const [small, large] = await Promise.all([job(3), job(40)]);
+    expect(small).toMatchObject({ cut: false, commit: true, cost: { operations: 3, capHit: false } });
+    expect(large).toMatchObject({ cut: true, commit: false, cost: { capHit: true } });
+    // Once its commit is open, a job's calls are counted but never cut; its paid store is never cut.
+    const committed = await bounds.scope(async (control) => {
+      control.phase("read");
+      expect(control.openCommit()).toBe(true);
+      for (let n = 0; n < 60; n += 1) await bounds.store.get({ pk: "X", sk: String(n) });
+      return control.cost();
+    });
+    expect(committed).toMatchObject({ capHit: false, operations: 60 });
+    expect(committed.phases.commit.operations).toBe(60);
+    // A store call that FAILED while the job computed: the job never opens its commit.
+    const failing = mergeJobBounds({ ...store, indexes: [], get: async () => { throw new DocumentStoreError("unavailable", "down"); } } as unknown as DocumentStore);
+    expect(await failing.scope(async (control) => { control.phase("verify"); await failing.store.get({ pk: "X", sk: "1" }).catch(() => undefined); return control.openCommit(); })).toBe(false);
+    // Outside a job: the store itself.
+    expect(await bounds.store.get({ pk: "X", sk: "1" })).toBeUndefined();
+  });
+});
+
+describe("commit order under faults (DEEP-CHECK-E2E-AB 2.5, 1)", () => {
+  /** A fresh world with the task due, its row enrolled. */
+  async function faultWorld(limits?: MergeJobLimits) {
+    const w = await host();
+    await enrolAll(w, ORG, [TASK_ID]);
+    const notified: string[] = [];
+    const lines: Array<Record<string, unknown>> = [];
+    const services = servicesOf(w, { notified, lines, ...(limits === undefined ? {} : { limits }) });
+    return { w, services, notified, lines };
+  }
+  const outcomeOf = (lines: ReadonlyArray<Record<string, unknown>>): unknown => lines.find((line) => line["event"] === "merge job cost")?.["outcome"];
+
+  it("a clean job commits all three: the standing, the Check showing it, the notice, with one cost line of every phase", async () => {
+    const c = await faultWorld();
+    await c.services["merge-tracking"].pass({ budgetMs: 20_000 });
+    const seen = await visible(c.w, c.notified);
+    expect(seen.standing).toBeDefined();
+    expect(seen.checks).toBe(1);
+    expect(seen.shown).toBe(seen.standing);
+    expect(seen.notified).toBe(1);
+    const cost = c.lines.filter((line) => line["event"] === "merge job cost");
+    expect(cost).toHaveLength(1);
+    expect(cost[0]).toMatchObject({ companyId: ORG, taskId: TASK_ID, outcome: "committed" });
+    expect(Object.keys(cost[0]!["phases"] as object)).toEqual(["claim", "read", "verify", "feedback", "reconcile", "commit", "settle", "notify"]);
+    expect((cost[0]!["phases"] as Record<string, { operations: number }>)["commit"]!.operations).toBeGreaterThan(0);
+    expect(cost[0]!["githubRequests"]).toBeGreaterThan(0);
+  });
+
+  it("a store fault at every call of the job leaves a prefix of standing, Check, notice (never a Check without its standing, never a notice without both), the old state when cut before the commit, and the next job repairs it", async () => {
+    // How many store calls the clean job makes.
+    const clean = await faultWorld();
+    const counter = faulty(clean.w.h.store);
+    counter.arm(Number.MAX_SAFE_INTEGER);
+    await clean.services["merge-tracking"].pass({ budgetMs: 20_000 });
+    const total = counter.calls();
+    const final = await visible(clean.w, clean.notified);
+    expect(total).toBeGreaterThan(20);
+    let cutBefore = 0;
+    for (let at = 1; at <= total; at += 1) {
+      const c = await faultWorld();
+      const fault = faulty(c.w.h.store);
+      fault.arm(at);
+      await c.services["merge-tracking"].pass({ budgetMs: 20_000 });
+      fault.disarm();
+      const seen = await visible(c.w, c.notified);
+      const where = `fault at store call ${String(at)} of ${String(total)} (${String(outcomeOf(c.lines))})`;
+      expect(seen.checks > 0 ? seen.standing !== undefined : true, where).toBe(true);
+      expect(seen.standing !== undefined ? seen.checks > 0 : true, where).toBe(true);
+      if (seen.checks > 0 && seen.shown !== undefined) expect(seen.shown, where).toBe(seen.standing);
+      expect(seen.notified > 0 ? seen.checks > 0 : true, where).toBe(true);
+      if (outcomeOf(c.lines) === "cut_before_commit") { cutBefore += 1; expect(seen, where).toEqual({ standing: undefined, checks: 0, shown: undefined, notified: 0 }); }
+      // The next job (the claim brought the row back after its wait) repairs whatever the fault left.
+      c.w.clock.ms += 5 * MINUTE;
+      await c.services["merge-tracking"].pass({ budgetMs: 20_000 });
+      const after = await visible(c.w, c.notified);
+      expect({ standing: after.standing, checks: after.checks, shown: after.shown }, where).toEqual({ standing: final.standing, checks: final.checks, shown: final.shown });
+    }
+    // The faults reached the computing as well as the commit.
+    expect(cutBefore).toBeGreaterThan(5);
+  }, 600_000);
+
+  it("the job's own store cap, at every step: a job cut by it writes nothing a person sees, and one that began its commit finishes it", async () => {
+    const clean = await faultWorld();
+    await clean.services["merge-tracking"].pass({ budgetMs: 20_000 });
+    const cost = clean.lines.find((line) => line["event"] === "merge job cost")!;
+    const used = cost["operations"] as number;
+    let cut = 0;
+    for (let operations = 1; operations <= used + MERGE_COMMIT_RESERVE.operations + 1; operations += 1) {
+      const c = await faultWorld({ operations, items: MERGE_JOB_MAX.items, bytes: MERGE_JOB_MAX.bytes });
+      await c.services["merge-tracking"].pass({ budgetMs: 20_000 });
+      const seen = await visible(c.w, c.notified);
+      const outcome = outcomeOf(c.lines);
+      const where = `cap of ${String(operations)} operations (${String(outcome)})`;
+      if (outcome === "cut_before_commit") { cut += 1; expect(seen, where).toEqual({ standing: undefined, checks: 0, shown: undefined, notified: 0 }); }
+      else { expect(outcome, where).toBe("committed"); expect(seen.standing, where).toBeDefined(); expect(seen.checks, where).toBe(1); expect(seen.notified, where).toBe(1); }
+    }
+    expect(cut).toBeGreaterThan(0);
+  }, 600_000);
+
+  it("a refused standing record holds the Check back in the same job (the order: standing, then Check), and no notice is told", async () => {
+    const c = await faultWorld();
+    const put = c.w.h.store.put.bind(c.w.h.store);
+    c.w.h.store.put = async (request) => { if (request.item["pk"] === mergeStandingPk(ORG)) throw new DocumentStoreError("unavailable", "refused"); return await put(request); };
+    await c.services["merge-tracking"].pass({ budgetMs: 20_000 });
+    expect(await visible(c.w, c.notified)).toEqual({ standing: undefined, checks: 0, shown: undefined, notified: 0 });
+    expect(outcomeOf(c.lines)).toBe("commit_failed");
+  });
+});
+
+/** A world of `open` open pull requests of ORG (the service host's task and copies of it), each with its row enrolled in ORG's due index, due at once. */
+async function openWorld(open: number) {
+  const w = await host();
+  w.h.deps.codeHosts = w.registry;
+  const meta = (await w.h.store.get(taskKey(TASK_ID)))!;
+  const ids = [TASK_ID];
+  for (let n = 0; n < open - 1; n += 1) {
+    const id = `${String(n + 10).padStart(8, "0")}-0000-4000-8000-000000000000`;
+    const model = w.world.prs[0]!.model;
+    const branch = `agentx/${id}`;
+    const head = model.commit(branch, { [`src/t${String(n)}.ts`]: `export const t = ${String(n)};\n` });
+    const { cr } = model.reconcile({ sourceBranch: branch, targetBranch: "main", title: `Task ${String(n)}` });
+    model.setChecks(head, [{ name: "unit", state: "completed", conclusion: "success", required: false, url: "", runId: String(100 + n) }]);
+    const workflow = JSON.parse(JSON.stringify(meta["workflow"])) as { taskId: string; pullRequests: Array<Record<string, unknown>> };
+    const pullRequests = workflow.pullRequests.map((pr) => ({ ...pr, number: Number(cr.id), headSha: head, url: model.crUrl(cr.id) }));
+    await w.h.store.put({ item: { ...meta, ...taskKey(id), taskId: id, sessionId: `ses_${String(n).padStart(20, "0")}`, workflow: { ...workflow, taskId: id, pullRequests } } });
+    await w.h.store.transact([linkedChangeRequestStep({ hostKind: "github", repositoryAddress: "https://github.com/acme/app", changeRequestId: cr.id, repositoryId: "app", number: Number(cr.id), url: model.crUrl(cr.id), taskId: id, workspaceId: "ws-1", candidateDigest: "c".repeat(64), createdAt: new Date(w.clock.ms).toISOString() })!]);
+    await w.h.store.put({ item: { ...(await w.h.store.get(coreTaskMarkKey(TASK_ID)))!, ...coreTaskMarkKey(id), taskId: id } });
+    await w.h.store.put({ item: { ...recoveryRowKey(id), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: id, nextAttemptAt: 0, attempts: 0, quiet: 0, lastAttemptAt: 0, lastHintAt: 1, lastHintKind: "pull_request" } });
+    ids.push(id);
+  }
+  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("lastHintAt", 1), change.set("lastHintKind", "pull_request")] });
+  await enrolAll(w, ORG, ids);
+  return { w, ids };
+}
+
+/** Store operations take simulated time from here on (DynamoDB and the GitHub round trips around it), so a pass's window is spent as on beta. */
+function slowStore(w: World, opMs: number): void {
+  for (const method of ["get", "getMany", "query", "put", "update", "delete", "transact"] as const) {
+    const original = (w.h.store[method] as (...args: unknown[]) => Promise<unknown>).bind(w.h.store);
+    (w.h.store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { w.clock.ms += opMs; return await original(...args); };
+  }
+}
+
+const lastAttemptOf = async (w: World, id: string): Promise<number> => Number((await w.h.store.get(recoveryRowKey(id)))?.["lastAttemptAt"] ?? 0);
+
+describe("scale (DEEP-CHECK-E2E-AB 2.5, 3)", () => {
+  it("two companies: another company's 250 open pull requests change nothing this company's pass reads, and its new pull request is judged in its first pass", async () => {
+    const OTHER = "org_aaaaaaaaaaaaaaaaaaaa";
+    const cost = async (otherOpen: number) => {
+      const w = await host();
+      await enrolAll(w, ORG, [TASK_ID]);
+      // The other company's open pull requests: their rows and their due entries, all due now.
+      for (let n = 0; n < otherOpen; n += 1) {
+        const id = `${String(n + 10).padStart(8, "0")}-1111-4111-8111-111111111111`;
+        await w.h.store.put({ item: { ...recoveryRowKey(id), kind: "tracking", taskId: id, nextAttemptAt: 0, attempts: 0 } });
+        await w.h.store.put({ item: { ...coreTaskMarkKey(id), taskId: id, orgId: OTHER } });
+      }
+      await enrolAll(w, OTHER, Array.from({ length: otherOpen }, (_, n) => `${String(n + 10).padStart(8, "0")}-1111-4111-8111-111111111111`));
+      const lines: Array<Record<string, unknown>> = [];
+      const services = servicesOf(w, { lines });
+      let operations = 0;
+      let items = 0;
+      const query = w.h.store.query.bind(w.h.store);
+      w.h.store.query = async (request) => { const page = await query(request); operations += 1; items += page.items.length; return page; };
+      await services["merge-tracking"].pass({ budgetMs: 20_000 });
+      const job = lines.find((line) => line["event"] === "merge job cost");
+      return { operations, items, job, judged: (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items.length };
+    };
+    const alone = await cost(0);
+    const crowded = await cost(250);
+    expect(alone.judged).toBe(1);
+    expect(crowded.judged).toBe(1);
+    expect(crowded.job).toMatchObject({ taskId: TASK_ID, outcome: "committed" });
+    // The pass's reads (its due index, the job's own) are the same whatever the other company has open.
+    expect(crowded.operations).toBe(alone.operations);
+    expect(crowded.items).toBe(alone.items);
+  }, 300_000);
+
+  it("250 open pull requests in one company: every row is judged within the bound that follows from the jobs a pass runs (oldest due first, the two bands in turn), and a webhook's wake is read in the next pass", async () => {
+    const { w, ids } = await openWorld(250);
+    slowStore(w, 10);
+    const lines: Array<Record<string, unknown>> = [];
+    const services = servicesOf(w, { lines });
+    const reads = new Map<string, number>(ids.map((id) => [id, 0]));
+    const firstReadPass = new Map<string, number>();
+    let passes = 0;
+    let woken: string | undefined;
+    let wokenReadIn: number | undefined;
+    const start = w.clock.ms;
+    while (firstReadPass.size < ids.length && passes < 200) {
+      w.clock.ms = Math.max(w.clock.ms, start + passes * MINUTE);
+      // Halfway through, a webhook wakes the row due last (it would be read last of all).
+      if (woken === undefined && firstReadPass.size >= ids.length / 2) {
+        woken = ids.filter((id) => !firstReadPass.has(id)).at(-1)!;
+        await wakeMergeTracking(w.h.store, woken, w.clock.ms);
+        wokenReadIn = passes;
+      }
+      const before = new Map(await Promise.all(ids.map(async (id) => [id, await lastAttemptOf(w, id)] as const)));
+      await services["merge-tracking"].pass({ budgetMs: 20_000 });
+      for (const id of ids) {
+        if (await lastAttemptOf(w, id) === before.get(id)) continue;
+        reads.set(id, reads.get(id)! + 1);
+        if (!firstReadPass.has(id)) firstReadPass.set(id, passes);
+      }
+      if (woken !== undefined && wokenReadIn === passes) expect(firstReadPass.get(woken), "the woken row is read in the next pass").toBe(passes);
+      passes += 1;
+    }
+    expect(firstReadPass.size).toBe(ids.length);
+    const jobsPerPass = lines.filter((line) => line["event"] === "sweep.pass").map((line) => line["attempted"] as number);
+    const least = Math.min(...jobsPerPass.slice(0, -1));
+    // The bound: a pass runs at least `least` jobs, and takes the woken and the timed bands in turn, oldest due first in each, so the timed rows (every row here not yet read) have at least half of every pass: the last
+    // row is judged by pass ceil(250 / floor(least / 2)).
+    expect(least).toBeGreaterThan(1);
+    const bound = Math.ceil(ids.length / Math.floor(least / 2));
+    console.log(JSON.stringify({ passes, least, bound, lastFirstRead: Math.max(...firstReadPass.values()), readTwiceOrMore: [...reads.values()].filter((n) => n > 1).length }));
+    expect(Math.max(...firstReadPass.values())).toBeLessThanOrEqual(bound);
+    // Nothing was cut off by an allowance, and every job wrote one cost line.
+    expect(lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit")).toEqual([]);
+    expect(lines.filter((line) => line["event"] === "merge job cost").length).toBe(jobsPerPass.reduce((sum, n) => sum + n, 0));
+  }, 1_200_000);
+});

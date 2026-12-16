@@ -1,6 +1,7 @@
 // REVIEW-1: exercise the hosted compositions, so replacing the creator with the
 // presser or dropping core-job-services' repositoryEdges wiring breaks behavior.
 import { randomUUID } from "node:crypto";
+import { makeDue } from "../support/merge-due.js";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CODE_SETTINGS, change, codeMilestoneKey, type OrgId, type Principal } from "@agentx/contracts";
 import { hostedMergeDependencies } from "../../packages/broker/src/aws/hosted-merge-deps.js";
@@ -137,6 +138,7 @@ async function hostedOrderWorld() {
     ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms) });
   const pass = async () => {
     await w.h.store.put({ item: { ...recoveryRowKey(TASK_ID), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: TASK_ID, nextAttemptAt: 0 } });
+    await makeDue(w.h.store, ORG, TASK_ID);
     expect(await services["merge-tracking"].pass({ budgetMs: 10_000 })).toMatchObject({ attempted: 1, failed: 0 });
   };
   const warnings = async () => (await w.h.store.query({ pk: codeMilestoneKey(TASK_ID, "stuck", 0).pk, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#stuck#" } })).items;

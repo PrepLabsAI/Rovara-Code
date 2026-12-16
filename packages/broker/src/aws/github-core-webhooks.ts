@@ -19,6 +19,7 @@ import { reviewCommentIdOf, type ReviewCommentEvent, type ReviewRequestResult } 
 import { findLinkedChangeRequest } from "../core/proof/revert/linked-change-requests.js";
 import { codeHostRepositoryKey } from "../core/proof/revert/repository-key.js";
 import { recoveryRowKey, taskRecordKey } from "../core/merge/store.js";
+import { MERGE_DUE_ENTITY, mergeDueEntryOf, mergeDuePk, mergeDueSk } from "../core/merge/merge-due.js";
 import { TRACKING_FAILURE_MAX_MS, TRACKING_POLL_MS } from "../services/merge-tracking.js";
 import { isCoreTask } from "./engine-boundary.js";
 import { isConditional } from "./broker-shared.js";
@@ -330,16 +331,35 @@ function hintUpdate(row: Item, now: number, hint: { kind: HintKind; due: readonl
 /**
  * The hint: makes the task's tracking row due sooner, and nothing else. Monotonic (`lastHintAt` and the due fields only grow, each hint at least 1 ms after the last, so a pass that read the row earlier
  * keeps the hint); coalescing (no per-task cap that skips a write: a compare-and-set on `lastHintAt`, retried, so two hints at once both land); a failing row is not made due before its failure wait is over.
+ *
+ * Batch C lane C2: with the company (`companyId`, from the mapping), the row's entry of the company's due index moves to the woken band, due then, in the SAME transaction as the row's update (`core/merge/merge-due.ts`): the
+ * next pass of the company's job runner runs it among the first. An entry already woken and due sooner stays where it is (a hint never makes a row due later).
  */
-export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "documentClient" | "tableName">, taskId: string, now: number, hint: { kind: HintKind; due: readonly DueField[]; pollMs?: number; human?: boolean }): Promise<"woken" | "coalesced" | "no_row"> {
+export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "documentClient" | "tableName">, taskId: string, now: number, hint: { kind: HintKind; due: readonly DueField[]; pollMs?: number; human?: boolean; companyId?: string }): Promise<"woken" | "coalesced" | "no_row"> {
   const key = recoveryRowKey(taskId);
   for (let attempt = 0; attempt < HINT_ATTEMPTS; attempt += 1) {
     const row = await get(input, key);
     if (row === undefined || row["kind"] !== "tracking") return "no_row";
     const update = hintUpdate(row, now, hint);
+    const companyId = typeof row["companyId"] === "string" ? row["companyId"] : hint.companyId;
+    const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
+    const from = mergeDueEntryOf(fromSk);
+    const dueAt = update.values[":next"] as number;
+    const move = companyId !== undefined && !(from?.band === "W" && from.atMs <= dueAt);
     try {
-      await input.documentClient.send(new UpdateCommand({ TableName: input.tableName, Key: key, UpdateExpression: `SET ${update.sets.join(", ")}`, ConditionExpression: update.condition,
-        ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: update.values }));
+      if (!move) {
+        await input.documentClient.send(new UpdateCommand({ TableName: input.tableName, Key: key, UpdateExpression: `SET ${update.sets.join(", ")}`, ConditionExpression: update.condition,
+          ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: update.values }));
+        return "woken";
+      }
+      const toSk = mergeDueSk("W", dueAt, taskId);
+      const names = fromSk === undefined ? "attribute_not_exists(dueSk)" : "dueSk = :fromSk";
+      await input.documentClient.send(new TransactWriteCommand({ TransactItems: [
+        { Update: { TableName: input.tableName, Key: key, UpdateExpression: `SET ${[...update.sets, "dueSk = :toSk", "companyId = :company"].join(", ")}`, ConditionExpression: `${update.condition} AND ${names}`,
+          ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: { ...update.values, ":toSk": toSk, ":company": companyId, ...(fromSk === undefined ? {} : { ":fromSk": fromSk }) } } },
+        ...(fromSk === undefined ? [] : [{ Delete: { TableName: input.tableName, Key: { pk: mergeDuePk(companyId), sk: fromSk } } }]),
+        { Put: { TableName: input.tableName, Item: { pk: mergeDuePk(companyId), sk: toSk, entityType: MERGE_DUE_ENTITY, companyId, taskId, band: "W", atMs: dueAt } } },
+      ] }));
       return "woken";
     } catch (error) {
       if (!isConditional(error)) throw error;
@@ -589,7 +609,7 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
   }
   let wake: "woken" | "coalesced" | "no_row";
   try {
-    wake = await hintTrackingRow(input, mapped.taskId, input.now(), { kind: hit.kind, due: hit.due, ...(byPerson(input.eventName, parsed.data) ? { human: true } : {}) });
+    wake = await hintTrackingRow(input, mapped.taskId, input.now(), { kind: hit.kind, due: hit.due, companyId: mapped.companyId, ...(byPerson(input.eventName, parsed.data) ? { human: true } : {}) });
   } catch (error) {
     await release(input, eventHash);
     throw error;

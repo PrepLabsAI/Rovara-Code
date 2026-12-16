@@ -30,7 +30,7 @@ it("a changed-files read that hangs under the sweep ends with its phase: the tra
     signal.addEventListener("abort", () => reject(new Error("aborted by the phase")));
   });
   const at = w.clock.ms;
-  expect(await w.tracking.sweep({ budgetMs: 1_500 })).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep({ budgetMs: 1_500 })).toMatchObject({ attempted: 1 });
   // The item Merge reads exists (its risk stays high with the existing reason), so the "still loading this pull request" refusal is gone.
   expect(await w.h.store.get(mergeTrackingKey(TASK_ID, "app", 1))).toBeDefined();
   expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 1, readState: "github_read_incomplete", lastAttemptAt: at, nextAttemptAt: at + 60_000 });
@@ -47,10 +47,10 @@ it("a rate limit of GitHub's own class inside verify is not swallowed as 'unavai
     const w = await world();
     const until = w.clock.ms + 10 * 60_000;
     w.codeHost.changedFiles = async () => { throw make(until); };
-    expect(await w.tracking.sweep({ budgetMs: 1_500 })).toEqual({ attempted: 1 });
+    expect(await w.tracking.sweep({ budgetMs: 1_500 })).toMatchObject({ attempted: 1 });
     expect(w.tracking.pausedUntil()).toBe(until);
     expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 1, nextAttemptAt: until });
-    expect(await w.tracking.sweep({ budgetMs: 1_500 })).toEqual({ attempted: 0 });
+    expect(await w.tracking.sweep({ budgetMs: 1_500 })).toMatchObject({ attempted: 0 });
   }
 });
 
@@ -60,14 +60,14 @@ it("a pass over a closed pull request the workflow already records as closed wri
   const w = await world();
   const pr = w.world.prs[0]!;
   pr.model.update(String(pr.number), { state: "closed" });
-  expect(await w.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 1 });
+  expect(await w.tracking.sweep({ budgetMs: 5_000 })).toMatchObject({ attempted: 1 });
   const closed = (await w.h.store.get(taskKey(TASK_ID)))!["workflow"] as { revision: number; state: string; blockReason?: string; updatedAt: string; pullRequests: Array<{ state: string; observedAt: string }> };
   expect(closed).toMatchObject({ state: "BLOCKED", pullRequests: [{ state: "CLOSED" }] });
   const quiet: number[] = [];
   const waits: number[] = [];
   for (let pass = 0; pass < 4; pass += 1) {
     w.clock.ms = ((await w.h.store.get(recoveryRowKey(TASK_ID)))!["nextAttemptAt"] as number) + 1_000;
-    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toEqual({ attempted: 1 });
+    expect(await w.tracking.sweep({ budgetMs: 5_000 })).toMatchObject({ attempted: 1 });
     const row = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
     quiet.push(row["quiet"] as number);
     waits.push((row["nextAttemptAt"] as number) - w.clock.ms);

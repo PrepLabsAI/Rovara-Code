@@ -235,26 +235,33 @@ it("shares the notification deadline across targets instead of resetting it per 
   expect(deliver).toHaveBeenCalledTimes(1);
 });
 
-it("shares one recovery-index read across company passes in a scheduled invocation", async () => {
+it("C2: each company's pass reads its OWN due index, and the old shared index only for its one-time enrolment; a later pass never reads it again", async () => {
   const { host, ORG } = await import("../support/service-host.js");
-  const { createBrokerCoreServices, withSharedMergeRecovery } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
   const { TASK_ID } = await import("../support/merge-world.js");
   const { recoveryRowKey } = await import("../../packages/broker/src/core/merge/store.js");
+  const { mergeDuePk } = await import("../../packages/broker/src/core/merge/merge-due.js");
   const w = await host();
   const otherId = "33333333-3333-4333-8333-333333333333";
   const original = (await w.h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: "META" }))!;
   await w.h.store.put({ item: { ...original, pk: `DEVTASK#${otherId}`, taskId: otherId, companyId: B } });
   const { coreTaskMarkKey } = await import("../../packages/broker/src/core-host/core-task-mark.js");
-  // The core's mark names its company (`coreTaskMarkItem`): ownership on the shared index is read from it.
+  // The core's mark names its company (`coreTaskMarkItem`): the enrolment reads ownership from it.
   await w.h.store.put({ item: { ...(await w.h.store.get(coreTaskMarkKey(TASK_ID)))!, ...coreTaskMarkKey(otherId), taskId: otherId, orgId: B } });
   await w.h.store.put({ item: { ...recoveryRowKey(otherId), taskId: otherId, kind: "tracking", nextAttemptAt: 0 } });
   const query = vi.spyOn(w.h.store, "query");
   const services = [ORG, B].map((companyId) => createBrokerCoreServices({ companyId, flow: { ...w.h.flow, deps: { ...w.h.deps, companyId } }, registry: w.registry,
     ciMode: async () => "their_ci_fix" as const, repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms) }));
-  await withSharedMergeRecovery(async () => {
-    for (const service of services) expect(await service["merge-tracking"].pass({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
-  });
-  expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toHaveLength(1);
+  for (const service of services) expect(await service["merge-tracking"].pass({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
+  // Each company enrolled only its own row, in its own partition.
+  expect((await w.h.store.get(recoveryRowKey(TASK_ID)))?.["companyId"]).toBe(ORG);
+  expect((await w.h.store.get(recoveryRowKey(otherId)))?.["companyId"]).toBe(B);
+  expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toHaveLength(2);
+  query.mockClear();
+  w.clock.ms += 30 * 60_000;
+  for (const service of services) expect(await service["merge-tracking"].pass({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
+  expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toEqual([]);
+  for (const companyId of [ORG, B]) expect(query.mock.calls.filter(([input]) => input.pk === mergeDuePk(companyId)).length).toBeGreaterThan(0);
 });
 
 it("delivers pending attention when no application summary reader is installed", async () => {
@@ -350,28 +357,30 @@ it("a notice the one notifier still owes is remembered and told again by the not
   expect((await w.h.store.query({ pk: owedPk })).items).toEqual([]);
 });
 
-it("150 open pull requests with task records of beta's size (about 40 KB): ownership reads the tasks' small marks, so the bounded pass reads its rows instead of spending its 4 MiB on task records (beta 2026-12-13)", async () => {
+it("C2: 150 open pull requests with task records of beta's size (about 40 KB): the pass runs a job per row, each on its own cap, none cut off, the never-read row first, and only the rows run have their records read", async () => {
   const { host, ORG } = await import("../support/service-host.js");
-  const { createBrokerCoreServices, withSharedMergeRecovery } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
   const { TASK_ID } = await import("../support/merge-world.js");
   const { recoveryRowKey } = await import("../../packages/broker/src/core/merge/store.js");
   const { coreTaskMarkKey } = await import("../../packages/broker/src/core-host/core-task-mark.js");
-  const { change } = await import("@agentx/contracts");
+  const { makeDue } = await import("../support/merge-due.js");
+  const { companyScoped } = await import("@agentx/contracts");
   const w = await host();
   const original = (await w.h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: "META" }))!;
   const mark = (await w.h.store.get(coreTaskMarkKey(TASK_ID)))!;
   // A task record on beta is 30 to 50 KB (its workflow, plan and history): the padding stands for that.
   const padding = "x".repeat(40_000);
   await w.h.store.put({ item: { ...original, padding } });
-  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", 0)] });
-  const ids = [TASK_ID];
   for (let n = 0; n < 149; n++) {
     const id = `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
-    ids.push(id);
     await w.h.store.put({ item: { ...original, padding, pk: `DEVTASK#${id}`, taskId: id, workflow: { ...(original["workflow"] as Record<string, unknown>), taskId: id } } });
     await w.h.store.put({ item: { ...mark, ...coreTaskMarkKey(id), taskId: id } });
     await w.h.store.put({ item: { ...recoveryRowKey(id), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: id, nextAttemptAt: 0, lastAttemptAt: 1, quiet: 20 } });
+    await makeDue(w.h.store, ORG, id, 0, "T");
   }
+  // The real task's row was never read: woken (the publish step enrols a new pull request in the woken band).
+  await makeDue(w.h.store, ORG, TASK_ID, 0, "W");
+  await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
   const recordReads: string[] = [];
   const get = w.h.store.get.bind(w.h.store);
   vi.spyOn(w.h.store, "get").mockImplementation(async (key) => { if (key.pk.startsWith("DEVTASK#") && key.sk === "META") recordReads.push(key.pk); return await get(key); });
@@ -379,54 +388,46 @@ it("150 open pull requests with task records of beta's size (about 40 KB): owner
   vi.spyOn(w.h.store, "getMany").mockImplementation(async (keys) => { for (const key of keys) if (key.pk.startsWith("DEVTASK#") && key.sk === "META") recordReads.push(key.pk); return await getMany(keys); });
   const logs: Record<string, unknown>[] = [];
   const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms), log: (entry) => logs.push(entry) });
-  const report = await withSharedMergeRecovery(() => services["merge-tracking"].pass({ budgetMs: 20_000 }));
-  // Six planned rows a pass (three lanes of two: a 20 s pass, 6 s a row; two rows before E2E-1215b), and the rows past them while the reads window and the store allowance have room (this clock does not move while a row reads, so up to SWEEP_MAX_ROWS): every one
-  // read and settled, and no read and no settle ran out of the pass's allowance. (The copies share the real task's pull request, so their own reads answer "not this task's" and count as failed passes: a failure of the copy,
-  // never of the allowance.)
+  const report = await services["merge-tracking"].pass({ budgetMs: 20_000 });
+  // (The copies share the real task's pull request, so their own reads answer "not this task's" and count as failed passes: a failure of the copy, never of a cap.)
   const attempted = (report as { attempted: number }).attempted;
   expect(attempted).toBeGreaterThanOrEqual(2);
-  expect(logs.filter((entry) => entry["event"] === "sweep.allowance_spent" || entry["event"] === "sweep.claim_failed" || entry["event"] === "sweep.settle_failed" || entry["reason"] === "pass_allowance" || entry["error"] === "PassBudgetExhausted")).toEqual([]);
-  // The real task's row was never read before (fresh): it was read first and settled.
+  expect(logs.filter((entry) => entry["event"] === "sweep.claim_failed" || entry["event"] === "sweep.settle_failed" || entry["outcome"] === "cut_before_commit" || entry["capHit"] === true || entry["error"] === "PassBudgetExhausted")).toEqual([]);
+  // The real task's row was read first and settled.
   expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
-  expect(logs.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: 6, lanes: 3, attempted });
-  // Only the rows read had their task records read; the others cost a mark each.
+  expect(logs.find((entry) => entry["event"] === "merge job cost" && entry["taskId"] === TASK_ID)).toBeDefined();
+  expect(logs.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: 4, attempted });
+  // Only the rows run had their task records read.
   expect(new Set(recordReads).size).toBe(attempted);
 });
 
-it("REVIEW: a shared index where another company holds 900 due rows ahead of this company's one: each pass reads at most DUE_SCAN_MAX rows of it, never runs out of its allowance, and reaches this company's row", async () => {
+it("C2 (the shared scan's review): another company's 900 due rows are never read by this company's pass, which reaches its own row in its first pass", async () => {
   const { host, ORG } = await import("../support/service-host.js");
-  const { createBrokerCoreServices, withSharedMergeRecovery } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
   const { TASK_ID } = await import("../support/merge-world.js");
   const { recoveryRowKey } = await import("../../packages/broker/src/core/merge/store.js");
   const { coreTaskMarkKey } = await import("../../packages/broker/src/core-host/core-task-mark.js");
-  const { DUE_SCAN_MAX } = await import("../../packages/broker/src/services/merge-tracking.js");
-  const { change } = await import("@agentx/contracts");
+  const { mergeDuePk } = await import("../../packages/broker/src/core/merge/merge-due.js");
+  const { makeDue } = await import("../support/merge-due.js");
+  const { companyScoped } = await import("@agentx/contracts");
   const w = await host();
   const other = "org_bbbbbbbbbbbbbbbbbbbbbb";
   const mark = (await w.h.store.get(coreTaskMarkKey(TASK_ID)))!;
-  await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", 0)] });
-  // The other company's rows sort before this company's ("0…" before "1…").
   for (let n = 0; n < 900; n++) {
     const id = `0${String(n).padStart(7, "0")}-0000-4000-8000-000000000000`;
     await w.h.store.put({ item: { ...mark, ...coreTaskMarkKey(id), taskId: id, orgId: other } });
     await w.h.store.put({ item: { ...recoveryRowKey(id), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: id, nextAttemptAt: 0 } });
+    await makeDue(w.h.store, other, id);
   }
-  const rowsRead: number[] = [];
+  await makeDue(w.h.store, ORG, TASK_ID);
+  await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true } });
+  const read: string[] = [];
   const query = w.h.store.query.bind(w.h.store);
+  vi.spyOn(w.h.store, "query").mockImplementation(async (q) => { const page = await query(q); for (const item of page.items) read.push(`${q.pk}|${typeof item["taskId"] === "string" ? item["taskId"] : ""}`); return page; });
   const logs: Record<string, unknown>[] = [];
   const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms), log: (entry) => logs.push(entry) });
-  let passes = 0;
-  while ((await w.h.store.get(recoveryRowKey(TASK_ID)))?.["lastAttemptAt"] === undefined && passes < 8) {
-    passes += 1;
-    let read = 0;
-    const spy = vi.spyOn(w.h.store, "query").mockImplementation(async (q) => { const page = await query(q); if (q.pk === "WORKFLOW_MERGE_RECOVERY") read += page.items.length; return page; });
-    await withSharedMergeRecovery(() => services["merge-tracking"].pass({ budgetMs: 20_000 }));
-    spy.mockRestore();
-    rowsRead.push(read);
-    w.clock.ms += 60_000;
-  }
-  expect(rowsRead.every((read) => read <= DUE_SCAN_MAX)).toBe(true);
+  expect(await services["merge-tracking"].pass({ budgetMs: 20_000 })).toMatchObject({ attempted: 1 });
+  expect((await w.h.store.get(recoveryRowKey(TASK_ID)))?.["lastAttemptAt"]).toBe(w.clock.ms);
+  expect(read.filter((entry) => entry.startsWith(`${mergeDuePk(other)}|`) || entry.startsWith("WORKFLOW_MERGE_RECOVERY|"))).toEqual([]);
   expect(logs.filter((entry) => entry["event"] === "sweep.read_failed" || entry["error"] === "PassBudgetExhausted")).toEqual([]);
-  // Reached within ceil(901 / DUE_SCAN_MAX) passes, from where each pass stopped.
-  expect(passes).toBeLessThanOrEqual(Math.ceil(901 / DUE_SCAN_MAX));
 });

@@ -1,4 +1,5 @@
 import type { DeveloperTaskRouteDependencies } from "../../packages/broker/src/aws/developer-tasks.js";
+import { mergeDuePk } from "../../packages/broker/src/core/merge/merge-due.js";
 import { createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
 import { operationModelProxy } from "../../packages/worker/src/design-review-sessions.js";
 // L6 composition contract: real broker root, registry, dispatch host, callbacks, actions and jobs over fake adapters.
@@ -249,7 +250,7 @@ it("starts normally when the signed-price gateway becomes ready, without caching
   expect(await h.w.store.get(taskKey(taskId))).toMatchObject({ companyId: A, taskId });
 });
 
-it("runs two companies through start, dispatch, callbacks, broker model access, review and one shared merge scan; every company's new task starts on the core", async () => {
+it("runs two companies through start, dispatch, callbacks, broker model access, review and each company's own merge due index; every company's new task starts on the core", async () => {
   const h = await world();
   const broker = await createAdminBroker({ core: h.root });
   const runs: Array<{ companyId: string; person: string; taskId: string; workspaceId: string; job: WorkerInvocation }> = [];
@@ -369,7 +370,13 @@ it("runs two companies through start, dispatch, callbacks, broker model access, 
   const jobReport = await h.root.handleEvent({ source: "agentx.core-job", job: "merge-tracking" }) as { companies: Array<{ companyId: string; outcome: string; report: { attempted: number } }> };
   // The start company turns with the run's clock (`rotationAt`), so the order is not fixed: both companies ran, whichever went first.
   expect(jobReport.companies.map((entry) => [entry.companyId, entry.outcome, entry.report?.attempted]).sort()).toEqual([[A, "ran", 1], [B, "ran", 1]]);
-  expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toHaveLength(1);
+  // C2: each company reads its OWN due index (never another company's), and the old shared index only for its one-time enrolment of the rows written before the due index; a later run never reads it again.
+  for (const companyId of [A, B]) expect(query.mock.calls.some(([input]) => input.pk === mergeDuePk(companyId))).toBe(true);
+  expect(query.mock.calls.filter(([input]) => input.pk === mergeDuePk(C))).toEqual([]);
+  expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY").length).toBeLessThanOrEqual(2);
+  query.mockClear();
+  await h.root.handleEvent({ source: "agentx.core-job", job: "merge-tracking" });
+  expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toEqual([]);
   // The tier checks have a pass of their own: each company's due rows are read in that company's own partition.
   await h.root.handleEvent({ source: "agentx.core-job", job: "tier-checks" });
   expect(await h.w.store.get(recoveryRowKey(foreignId))).toEqual(foreignRow);

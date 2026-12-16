@@ -24,6 +24,7 @@ import { overrideContext, readOverrideLines, releasedHoldOf, releasedPublication
 import { pullRequestTitle, workflowPullRequestBody } from "../proof/workflow-pull-request-body.js";
 import { codeHostRepositoryKey, requireRepositoryKey } from "../merge/repository-key.js";
 import { prHeadItems, recoveryRowKey } from "../merge/store.js";
+import { mergeDueEnrolment } from "../merge/merge-due.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { stageAudit } from "../task-flow/admission.js";
 import { dispatchRowItem, resolveRowItem } from "../task-flow/dispatch-rows.js";
@@ -393,7 +394,8 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
       // The head, for the check and status events that name only a commit.
       ...prHeadItems({ orgId: deps.companyId, repositoryKey, headSha: recorded.expectedHeadCommit, taskId: task.taskId, repositoryId: published.data.repository, number: published.data.number, branch: recorded.headBranch }, Date.parse(now)),
       // The task's tracking row: merge tracking reads it back (kind `tracking`); the first pull request enrols the task.
-      ...((workflow.pullRequests ?? []).length === 0 ? [{ kind: "put" as const, item: toDocument({ ...recoveryRowKey(task.taskId), entityType: "WORKFLOW_MERGE_RECOVERY", taskId: task.taskId, kind: "tracking", createdAt: now, updatedAt: now, attempts: 0, nextAttemptAt: Date.parse(now) }) }] : []),
+      // C2: with its entry in the company's due index (woken, due now), in the same commit, so the company's next merge pass runs its first job.
+      ...((workflow.pullRequests ?? []).length === 0 ? trackingRowItems(deps.companyId, task.taskId, now) : []),
     ];
     if (!(await commitWorkflow(deps, task, next, items))) return;
     // Rovara created this branch and opened its pull request: from now on a pass may tell whether anyone else wrote to it. Created once, so a repeat leaves it as it is.
@@ -411,4 +413,10 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
     log(deps, { event: "build_step.publication_not_recorded", taskId: task.taskId, operationId: operation.id, error: error instanceof Error ? error.name : "unknown" });
     await commitWorkflow(deps, task, blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now));
   }
+}
+
+/** The task's tracking row (merge tracking reads it back: kind `tracking`) and its entry of the company's due index (`core/merge/merge-due.ts`), as one commit's items. */
+function trackingRowItems(companyId: string, taskId: string, now: string): TransactItem[] {
+  const due = mergeDueEnrolment(companyId, taskId, Date.parse(now));
+  return [{ kind: "put", item: toDocument({ ...recoveryRowKey(taskId), entityType: "WORKFLOW_MERGE_RECOVERY", taskId, kind: "tracking", createdAt: now, updatedAt: now, attempts: 0, nextAttemptAt: Date.parse(now), ...due.rowFields }) }, ...due.items];
 }

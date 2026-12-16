@@ -4,6 +4,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
 type Body = Record<string, any>;
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeDue } from "../support/merge-due.js";
 import { SCOPE_HELD } from "../../packages/broker/src/core/merge/merge.js";
 import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, branchConflictStopMessage, change, startWorkflowBranchSyncRun, type AuditEvent, type OrgRole } from "@agentx/contracts";
 import { HOSTED_MERGE_WORDS, MERGE_UPDATE_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
@@ -48,7 +49,7 @@ async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest
   if (options.idleDays !== undefined) await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms - options.idleDays * DAY)] });
   const pass = async () => {
     // The row is due, and (a pull request nobody has touched is seeded as touched now by the pass itself).
-    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", 0)] });
+    await makeDue(w.h.store, ORG, TASK_ID);
     return jobs["merge-tracking"].pass({ budgetMs: 1000 });
   };
   const audited: AuditEvent[] = [];
