@@ -126,6 +126,8 @@ export interface ControlRunInput {
   testFilesOnlyAdded: boolean;
   /** Head's test files (needed only when the change edited or deleted an old test file). */
   headTestFiles: readonly string[];
+  /** The change edited or deleted a file an old test may run with that no test id names (`changesOldTests`): then no test is kept. */
+  harnessTouched?: boolean;
   /** The id as the proof writes it (redacted part by part), or undefined to leave it out. */
   idOut: (id: string) => string | undefined;
 }
@@ -141,8 +143,22 @@ export function listedAll(report: ReadReport, statuses: ReadonlyArray<"passed" |
 const fileMatches = (file: string, path: string): boolean => file === path || path.endsWith(`/${file}`) || file.endsWith(`/${path}`);
 const fileOfId = (id: string): string | undefined => { const at = id.indexOf("::"); const file = at < 0 ? "" : posix.normalize(id.slice(0, at).replaceAll("\\", "/")).replace(/^\.\//u, ""); return file === "" || file === "." ? undefined : file; };
 
-/** Whether a test is surely one the change did not edit: every old test file is untouched, or its id names a head test file and no touched one. */
-export function untouchedTest(id: string, input: Pick<ControlRunInput, "touchedTests" | "testFilesOnlyAdded" | "headTestFiles">): boolean {
+// Review of #2245: an old test can pass on head's broken code with its own file untouched, when the change rewrote what it checks against or runs with: a stored expected output (a snapshot or golden file), test support (a fixture,
+// mock, helper, `conftest.py`), or a helper file in a test folder. A test id names only its own file, so none of these can be tied to a test: when the change edited or deleted one, NO test is kept. An ADDED file cannot change
+// an old test, except one the runner loads by itself (`conftest.py`, a runner setup file).
+const EXPECTED_OUTPUT = /(?:^|\/)__snapshots__\/|\.(?:snap|golden)$|\.approved\.[^./]+$/u;
+const LOADED_BY_RUNNER = /(?:^|\/)(?:conftest\.py|(?:setupTests|jest\.setup|vitest\.setup)\.[cm]?[jt]sx?)$/u;
+const TEST_FILE_NAME = /\.(?:test|spec)\.[^./]+$|_(?:test|spec)\.[^./]+$|^test_.+\.py$/u;
+
+/** Whether a changed path can change how an OLD test behaves without being that test's own file (`isTestPath`/`isSupport` are the caller's: `contracts/test-paths.ts`, `fails-without-change.ts` `isTestSupportPath`). */
+export function changesOldTests(path: string, added: boolean, kind: { test: boolean; support: boolean }): boolean {
+  if (added) return kind.support && LOADED_BY_RUNNER.test(path);
+  return kind.support || EXPECTED_OUTPUT.test(path) || (kind.test && !TEST_FILE_NAME.test(path.split("/").at(-1) ?? ""));
+}
+
+/** Whether a test is surely one the change did not edit: nothing it may run with was rewritten (`harnessTouched`), and every old test file is untouched, or its id names a head test file and no touched one. */
+export function untouchedTest(id: string, input: Pick<ControlRunInput, "touchedTests" | "testFilesOnlyAdded" | "headTestFiles" | "harnessTouched">): boolean {
+  if (input.harnessTouched === true) return false;
   const file = fileOfId(id);
   if (file !== undefined && input.touchedTests.some((path) => fileMatches(file, path))) return false;
   if (input.testFilesOnlyAdded) return true;

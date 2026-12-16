@@ -34,7 +34,7 @@ import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRec
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
 import { exceptionFromChangedCode } from "./changed-code-exception.js";
-import { controlCommandOf, controlRunOf } from "./old-code-control.js";
+import { changesOldTests, controlCommandOf, controlRunOf } from "./old-code-control.js";
 import { controlBuiltNothingMatched, decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, needsHeadControl, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -113,6 +113,8 @@ interface ChangedTests {
   present: string[];
   /** B1: the test paths the change ADDED (the old code has none of them): the words that select one are left out of the control's command (`old-code-control.ts`). */
   addedPaths: string[];
+  /** Review of #2245: the changed files an old test may run with that no test id names (`changesOldTests`: snapshots, fixtures, helpers): with one, no old test is kept for the keep reading. */
+  harness: string[];
   added: number;
   changed: number;
   deleted: number;
@@ -145,12 +147,13 @@ async function changedInlineTests(repository: Pick<TestProofRepository, "directo
 
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
-  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], added: 0, changed: 0, deleted: 0 };
+  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], harness: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
     const path = fields[index + 1]!;
     if (path === "" || fromMode === GITLINK_MODE || toMode === GITLINK_MODE) continue;
+    result.harness.push(...[path].filter((one) => changesOldTests(one, status === "A", { test: isTestPath(one), support: isTestSupportPath(one) })));
     // X3 Rust: a source file that adds or changes tests in the file itself (`#[cfg(test)] mod tests`) is a changed test file too; its code, if it changed, still counts as the change's code.
     if (!sortedAsTest(result, path) && !(await changedInlineTests(repository, path, status, result))) continue;
     result.paths.push(path);
@@ -588,7 +591,8 @@ interface ControlRun { entry: CheckEntry; report: CommandRunReport | undefined; 
 async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, { signal, runnerOf, controlOf, passedOf, reportsTrusted, everyCheck }: ControlContext): Promise<Map<number, ControlRun>> {
   const runs = new Map<number, ControlRun>();
   const needed = new Set(pending.filter((one) => needsControl(one.facts)).map((one) => one.index));
-  const wanted = everyCheck ? pending : pending.filter((one) => needed.has(one.index));
+  // Review of #2245: the checks whose reading needs C run first, so the extra runs (which share the same budget) can never starve them.
+  const wanted = [...pending.filter((one) => needed.has(one.index)), ...(everyCheck ? pending.filter((one) => !needed.has(one.index)) : [])];
   if (wanted.length === 0 || signal.aborted) return runs;
   const planned = await plannedControls(wanted, runnerOf, controlOf);
   const run = await onOriginal(wanted.map((one) => one.index), () => [], false, (index) => planned.get(index)).catch(unlessUnsafe);
@@ -747,6 +751,7 @@ async function addHeadControl(pending: readonly PendingCheck[], controls: Readon
 async function controlRunsOf(pending: readonly PendingCheck[], controls: ReadonlyMap<number, ControlRun>, context: { views: ViewContext; perRepository: ReadonlyArray<{ repository: TestProofRepository; changed: ChangedTests }>; testFilesOnlyAdded: boolean; reportsTrusted: boolean; sameOnHead: ReadonlySet<string> }): Promise<TestProofControlRun[]> {
   if (controls.size === 0) return [];
   const touchedTests = context.perRepository.flatMap(({ repository, changed }) => changed.paths.map((path) => workspacePath(context.views.options.rootPath, repository.directory, path)));
+  const harnessTouched = context.perRepository.some(({ changed }) => changed.harness.length > 0);
   const headTestFiles = context.testFilesOnlyAdded ? [] : await headTestFilesOf(context.views.options.rootPath, context.perRepository.map(({ repository }) => repository));
   return pending.flatMap((one) => {
     const run = controls.get(one.index);
@@ -755,7 +760,7 @@ async function controlRunsOf(pending: readonly PendingCheck[], controls: Readonl
     const read = controlRunOf({
       checkId: one.base.checkId, planned: run.planned, after: run.entry.after, exitCode: run.entry.exitCode, trusted: context.reportsTrusted,
       control: report === undefined ? undefined : report.state === "read" ? report : "none", head: context.views.headReports.get(one.base.checkId),
-      touchedTests, testFilesOnlyAdded: context.testFilesOnlyAdded, headTestFiles, idOut: (id) => (isValidTestId(id) ? redactedTestId(id) : undefined),
+      touchedTests, testFilesOnlyAdded: context.testFilesOnlyAdded, headTestFiles, harnessTouched, idOut: (id) => (isValidTestId(id) ? redactedTestId(id) : undefined),
     });
     return [context.sameOnHead.has(one.base.checkId) ? { ...read, unrelatedFailuresSameOnHead: true as const } : read];
   });

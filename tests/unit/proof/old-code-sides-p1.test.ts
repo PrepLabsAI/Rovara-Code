@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { TestProofSchema, TestProofWriteSchema, type CommandRun, type ProjectCommand, type TestProof } from "../../../packages/contracts/src/index.js";
 import { decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, LOAD_FAILURE_ON_OLD, PASSED_ON_OLD, UNRECOGNIZED_ON_OLD, type CheckFacts, type SideRun } from "../../../packages/worker/src/verification/fails-without-change.js";
-import { controlRunOf, untouchedTest, type ControlRunInput, type ReadReport } from "../../../packages/worker/src/verification/old-code-control.js";
+import { changesOldTests, controlRunOf, untouchedTest, type ControlRunInput, type ReadReport } from "../../../packages/worker/src/verification/old-code-control.js";
 import { runTestProof, serializeTestProof } from "../../../packages/worker/src/verification/test-proof.js";
 import { sidesRunner } from "../../support/old-code-sides-fake.js";
 import { passedEntry, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
@@ -51,6 +51,20 @@ describe("controlRunOf: the tests that passed in C and in H, unedited", () => {
     expect(untouchedTest("repo/sub/tests/a.test.js::x", edited)).toBe(false);
     // Only added test files: an old test is untouched whatever its id looks like.
     expect(untouchedTest("TestGo", { ...edited, testFilesOnlyAdded: true, touchedTests: ["x_test.go"] })).toBe(true);
+  });
+
+  // FAULT (review of #2245): an old test whose own file is untouched can still pass on broken code when the change rewrote what it checks against (a snapshot, a golden file) or runs with (a fixture, a helper, conftest.py).
+  it("a change that edited or deleted a snapshot, golden file, fixture or test helper keeps no test; an added fixture or new snapshot does not block", () => {
+    const kind = (path: string) => ({ test: /(?:^|\/)tests?\//u.test(path) || /\.test\./u.test(path), support: /conftest\.py$|fixtures\/|testdata\/|test[-_]?helpers?\//u.test(path) });
+    for (const path of ["src/__snapshots__/a.test.js.snap", "tests/__snapshots__/a.test.js.snap", "pkg/testdata/render.golden", "snapshots/crate__x.snap", "tests/a.approved.txt", "tests/helpers.js", "tests/data/input.json", "conftest.py", "tests/fixtures/user.json", "src/test-helpers/sort.js"]) {
+      expect(changesOldTests(path, false, kind(path))).toBe(true);
+    }
+    for (const path of ["tests/a.test.js", "tests/test_a.py", "pkg/a_test.go", "src/code.js", "README.md"]) expect(changesOldTests(path, false, kind(path))).toBe(false);
+    // Added: a new fixture or a new test's own snapshot cannot change an old test; a conftest.py the runner loads by itself can.
+    for (const path of ["tests/fixtures/new.json", "pkg/testdata/new.golden", "src/__snapshots__/new.test.js.snap", "tests/helpers2.js"]) expect(changesOldTests(path, true, kind(path))).toBe(false);
+    expect(changesOldTests("tests/conftest.py", true, kind("tests/conftest.py"))).toBe(true);
+    expect(controlRunOf(input({ harnessTouched: true }))).toMatchObject({ tests: "read", keptPassed: [], keptPassedCount: 0, controlPassedCount: 2 });
+    expect(untouchedTest("TestGo", { touchedTests: [], testFilesOnlyAdded: true, headTestFiles: [], harnessTouched: true })).toBe(false);
   });
 
   it.each([
@@ -216,6 +230,17 @@ describe("runTestProof: C for every compared check in the clean round", () => {
     const change = { "src/code.js": "a=1\nb=9\n", "tests/other.test.js": "T keepB b 9\n" };
     const { proof } = await prove(KEEP_START, change, NODE_ALL, { controlEveryCheck: true });
     expect(proof.controlRuns?.[0]?.keptPassed).toEqual(["tests/old.test.js::keepA"]);
+  });
+
+  // FAULT (review of #2245): the change breaks keepB's behaviour and updates the stored expected output keepB compares with (its snapshot); the test file itself is untouched. Never kept.
+  it("an edited snapshot (or helper) beside an untouched old test keeps nothing; an added fixture keeps as before", async () => {
+    const start = { ...KEEP_START, "tests/__snapshots__/other.test.js.snap": "b 1\n", "tests/helpers.js": "h 1\n" };
+    const snapshot = await prove(start, { "src/code.js": "a=1\nb=1\nc=2\n", "tests/new.test.js": "T newC c 2\n", "tests/__snapshots__/other.test.js.snap": "b 9\n" }, NODE_ALL, { controlEveryCheck: true });
+    expect(snapshot.proof.controlRuns?.[0]).toMatchObject({ tests: "read", keptPassed: [], keptPassedCount: 0 });
+    const helper = await prove(start, { "src/code.js": "a=1\nb=1\nc=2\n", "tests/new.test.js": "T newC c 2\n", "tests/helpers.js": "h 9\n" }, NODE_ALL, { controlEveryCheck: true });
+    expect(helper.proof.controlRuns?.[0]?.keptPassed).toEqual([]);
+    const fixture = await prove(start, { "src/code.js": "a=1\nb=1\nc=2\n", "tests/new.test.js": "T newC c 2\n", "tests/fixtures/new.json": "{}\n" }, NODE_ALL, { controlEveryCheck: true });
+    expect(fixture.proof.controlRuns?.[0]?.keptPassed).toEqual(["tests/old.test.js::keepA", "tests/other.test.js::keepB"]);
   });
 
   it("the coding run's sandbox (untrusted reports) runs C only when B needs it, and keeps no ids", async () => {
