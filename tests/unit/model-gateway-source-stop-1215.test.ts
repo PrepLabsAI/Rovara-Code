@@ -13,6 +13,7 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { customerSourceOverage } from "../../packages/model-gateway/src/charge-settlement.js";
+import { TOOL_INPUT_ALLOWANCE_TOKENS } from "../../packages/model-gateway/src/estimate.js";
 import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE, stoppedBy, type RouteClass } from "../../packages/model-gateway/src/source-stop.js";
 import { runOperatorClear } from "../../packages/model-gateway/src/source-stop-cli.js";
 import { budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
@@ -173,6 +174,16 @@ describe("the agent route: the stop's own words and log lines", () => {
     // A project's stop names who can end it, and never a time.
     expect(CUSTOMER_SOURCE_STOP_MESSAGE).toMatch(/until a company owner or admin chooses Continue\. No spending limit was reached\.$/u);
     expect(CUSTOMER_SOURCE_STOP_MESSAGE).not.toMatch(/hours/u);
+  });
+  it("the ceiling is the forwarded body's UTF-8 bytes at one token each plus the whole output cap, where the hold counts the same bytes at three per token", async () => {
+    // Prices are 1 micro per input token and 2 per output token, so each figure reads directly as tokens. Non-ASCII text checks bytes, not characters, are counted.
+    const g = gateway(2);
+    expect((await call(g.deps, { ...body, messages: [{ role: "user", content: [{ type: "text", text: "héllo wörld, 日本語のテキスト ".repeat(40) }] }] }, mint({ mdl: [alias] }))).status).toBe(200);
+    const hold = g.holds[0]!, sentBody = (g.sent.mock.calls[0] as unknown as [{ body: Uint8Array }])[0].body, bytes = sentBody.byteLength;
+    const allowance = Array.isArray((JSON.parse(Buffer.from(sentBody).toString("utf8")) as { tools?: unknown }).tools) ? TOOL_INPUT_ALLOWANCE_TOKENS : 0;
+    const output = 2 * hold.appliedMaxOutputTokens!;
+    expect(hold.estimateMicros).toBe(Math.ceil(bytes / 3) + allowance + output);
+    expect(hold.ceilingMicros).toBe(bytes + allowance + output);
   });
   it("a bill over its hold but within its ceiling logs the over-estimate line, latches nothing, and the next call runs; one micro past the ceiling stops", async () => {
     const probe = gateway(2);
