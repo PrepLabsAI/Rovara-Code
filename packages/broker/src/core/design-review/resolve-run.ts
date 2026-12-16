@@ -11,7 +11,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   DESIGN_REVIEW_ROUNDS_MAX, DesignReviewBindingSchema, WorkflowSnapshotSchema, addDesignUsd, customerErrorWords, modelFailureWords, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, agentXError, blockWorkflow, closeDesignReview, redactBlockReason, neutralizePacketText, queryAll, resolutionOf, workflowIsDesignReviewing, workflowRequestId,
-  type DesignCitation, type DesignFinding, type DesignReviewRound, type PinnedCommits, type Stop, type WorkflowArtifact, type WorkflowSnapshot,
+  isBudgetStop, type DesignCitation, type DesignFinding, type DesignReviewRound, type PinnedCommits, type Stop, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
@@ -203,7 +203,8 @@ export async function designResolveOutcome(
     : WorkflowSnapshotSchema.parse({ ...stored, designReview: { ...stored.designReview, spentUsd: addDesignUsd(stored.designReview.spentUsd, planner) } });
   const expectedRevision = workflow.revision;
   const asReviewed = (): WorkflowSnapshot => closeDesignReview(workflow, { expectedRevision, outcome: "finished", now });
-  if (ended.status !== "SUCCEEDED") return ended.stop !== undefined ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now, operation.id);
+  // B3: only a budget stop ends the review as reviewed; a pause that is no limit (the emergency stop, a failed money read) blocks it with its words like any other end.
+  if (ended.status !== "SUCCEEDED") return isBudgetStop(ended.stop) ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now, operation.id);
   const text = await runtime.readArtifactText(operation, "plan.md", ANSWER_MAX_BYTES);
   if (text === undefined) return asReviewed();
   const previous = workflow.artifacts.filter((entry) => entry.type === "design").at(-1);

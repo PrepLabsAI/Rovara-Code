@@ -4,6 +4,7 @@
 import { TASK_ACTION_NOTES, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk, type TaskViewAction, type TaskViewCore } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { confirmDigestOf } from "./digest.js";
+import { mayContinueSourceStop } from "./effects/source-stop.js";
 import { isRefusal, judge, refusalOfError, type Judged } from "./judge.js";
 import { TASK_ACTION_ENTRIES, entryOf } from "./entries.js";
 import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
@@ -54,7 +55,7 @@ export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: Tas
     // TODAY-SPEED 1214: a list row (`row`) is never offered the take-over: no gate of the task view reads it, and its `when` reads the People list's registry and the creator's record for every row.
     if (options.row === true && entry.who === "take-over") return undefined;
     // The merge standing is a read of its own (the pull request's people and the project's admins): it is asked only for a task whose state offers the merge at all (`when` is pure over the stored task for that entry), never for every task read.
-    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : entry.who === "plan-decider" ? await mayDecidePlanNow(entry) : satisfies(entry.who, standing);
+    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : entry.who === "plan-decider" ? await mayDecidePlanNow(entry) : (mayContinueSourceStop(entry.id, standing, task) ?? satisfies(entry.who, standing));
     return may ? offerOf(env, task, entry, caller) : undefined;
   }));
   return offers.filter((offer): offer is ActionOffer => offer !== undefined);

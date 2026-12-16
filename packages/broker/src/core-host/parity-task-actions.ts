@@ -8,7 +8,7 @@ import { startPublication } from "../core/build-step/publish.js";
 import { startChecksRerun, startImplementation, uuidFrom } from "../core/build-step/start.js";
 import { baseOf, type TaskRecord } from "../core/task-flow/records.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
-import { CLOSED_TASK, admitRound, loadTaskAsOwner, parseBody, requireMayStartWork, waitingForSpend, waitingForSpendWords, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
+import { CLOSED_TASK, admitRound, loadTaskAsOwner, parseBody, type OwnerLoad, requireMayStartWork, waitingForSpend, waitingForSpendWords, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { acceptStepWithNotes, readWorkspace } from "../core/task-flow/stage-machine.js";
 import { workspaceOperations } from "../core/task-flow/reads.js";
 import { iso } from "../core/task-flow/support.js";
@@ -56,9 +56,10 @@ const started = (result: string, message: string): void => {
   if (result === "WAITING") throw agentXError("WORKSPACE_NOT_READY", "The workspace is not ready yet. Try again in a moment.");
 };
 
-export async function runParityTaskAction(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, taskId: string, action: string, value: unknown): Promise<void> {
+/** `load`: who may make the move and who acts (`loadTaskAsOwner`; only the step's Continue at a paused own AI account passes the company owner's or admin's loader, task-actions/effects/source-stop.ts). */
+export async function runParityTaskAction(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, taskId: string, action: string, value: unknown, load: OwnerLoad = loadTaskAsOwner): Promise<void> {
   const request = action === "workflow/publish-retry" ? parseBody(WorkflowPublishRetryRequestSchema, value) : parseBody(ContinueDeveloperTaskRequestSchema, value);
-  const { task, acting } = await loadTaskAsOwner(deps, caller, taskId);
+  const { task, acting } = await load(deps, caller, taskId);
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", CLOSED_TASK);
   const workflow = task.workflow;
   if (workflow === undefined) throw agentXError("NOT_FOUND", "this task does not have a workflow record");
@@ -72,7 +73,7 @@ export async function runParityTaskAction(deps: TaskFlowDeps, options: TaskActio
   }
   if (!("instructions" in request)) throw agentXError("CONFIG_INVALID", "instructions: required");
   if (workflow.stage === "REVIEW") {
-    await reviewTaskOnRequest(deps, options, caller, taskId, value).catch((error: unknown) => {
+    await reviewTaskOnRequest(deps, options, caller, taskId, value, load).catch((error: unknown) => {
       // Keep workflow/retry's stale refusal while using the owner's single review implementation.
       if (error instanceof AgentXError && error.code === "WORKSPACE_BUSY") stale(AFTER_START.review, "maybe");
       throw error;

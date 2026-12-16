@@ -73,6 +73,7 @@ export const CODE_AUDIT_ACTIONS = [
   "company.signin_unlinked",
   "company.slack_linked",
   "company.slack_unlinked",
+  "company.source_stop_continued",
   "company.wiki_auto_default_set",
   "connection.removed",
   "connection.saved",

@@ -89,8 +89,9 @@ function world(locks: Record<string, number | Error>, options: { env?: NodeJS.Pr
 // Every rules-service call goes through the injected fetch: the global one throws, so no case (or mutant) can reach the network.
 beforeEach(() => { vi.stubGlobal("fetch", async () => { throw new Error("no network in this test"); }); });
 afterEach(() => { vi.unstubAllGlobals(); });
-const refused = (code: string, message: string) => ({ allowed: false, code, message });
-const atCap = (code: "task_cap" | "project_task_cap", spentMicros: number, limitMicros: number) => ({ allowed: false, code, message: withFigureWords(code === "task_cap" ? TASK_CAP_REACHED : PROJECT_TASK_CAP_REACHED, spentOfLimitWords(spentMicros, limitMicros)), figures: { spentMicros, limitMicros } });
+const REFUSAL_KINDS: Record<string, string> = { company_day_cap: "company_day", spend_unknown: "spend_unknown" };
+const refused = (code: string, message: string) => ({ allowed: false, code, message, ...(REFUSAL_KINDS[code] === undefined ? {} : { stop: { limit: REFUSAL_KINDS[code] } }) });
+const atCap = (code: "task_cap" | "project_task_cap", spentMicros: number, limitMicros: number) => ({ allowed: false, code, message: withFigureWords(code === "task_cap" ? TASK_CAP_REACHED : PROJECT_TASK_CAP_REACHED, spentOfLimitWords(spentMicros, limitMicros)), figures: { spentMicros, limitMicros }, stop: { limit: code === "task_cap" ? "task" : "project_task" } });
 
 
 describe("the dispatcher's run.start gate applies the company's limit (the rules service)", () => {

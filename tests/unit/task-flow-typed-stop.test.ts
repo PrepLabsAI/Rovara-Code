@@ -16,14 +16,16 @@ describe("the typed stop as a pure reading", () => {
     for (const body of [{}, { stop: "org" }, { stop: { limit: 3 } }, { stop: null }]) expect(stopOfBody(body)).toEqual({});
   });
 
-  it("an operation ends with the worker's stop, else the cap the broker stopped it at, else none (spend that could not be read is no limit)", () => {
+  it("an operation ends with the worker's stop, else the cap the broker stopped it at, else none (B3: spend that could not be read is no limit, but its own stop reason)", () => {
     expect(stopOfEnd({ limit: "org" }, { stopReason: "task_cap" })).toEqual({ limit: "org" });
     expect(stopOfEnd(undefined, { stopReason: "task_cap" })).toEqual({ limit: "task" });
     expect(stopOfEnd(undefined, { stopReason: "project_task_cap" })).toEqual({ limit: "project_task" });
     expect(stopOfEnd(undefined, { stopReason: "company_day_cap" })).toEqual({ limit: "company_day" });
-    expect(stopOfEnd(undefined, { stopReason: "spend_unknown" })).toBeUndefined();
+    expect(stopOfEnd(undefined, { stopReason: "spend_unknown" })).toEqual({ limit: "spend_unknown" });
+    expect(stopOfEnd(undefined, { stopReason: "spend_read_failed" })).toEqual({ limit: "spend_read_failed" });
+    expect(stopOfEnd(undefined, { stopReason: "install_paused" })).toEqual({ limit: "install_paused" });
     expect(stopOfEnd(undefined, {})).toBeUndefined();
-    expect(spendStopOf("spend_unknown")).toBeUndefined();
+    expect(spendStopOf("spend_unknown")).toEqual({ limit: "spend_unknown" });
   });
 
   it("keeps the figure by which a call on the customer's own key passed the limit, and reads it back with the limit", () => {

@@ -12,10 +12,12 @@ import { reviewTaskOnRequest } from "../../task-flow/manual-review.js";
 import { stopTaskOnRequest } from "../../task-flow/stop-request.js";
 import { createTaskActions } from "../../task-flow/task-actions.js";
 import type { TaskRecord } from "../../task-flow/records.js";
+import type { OwnerLoad } from "../../task-flow/owner-round.js";
 import { readWorkspace } from "../../task-flow/stage-machine.js";
 import { stepIsDueNotStarted } from "../../task-flow/cancel.js";
 import type { ActionEnv, Description, PressContext, Performed } from "../types.js";
 import { inert, listOf, textOf } from "./values.js";
+import { atProjectSourceStop, continueSourceStops, recordSourceStopRestart, sourceStopAdminLoad } from "./source-stop.js";
 
 const RETRY_WORDS = "Retry the blocked workflow step.";
 export const SEND_BACK_DEFAULT = "Fix the review findings.";
@@ -68,15 +70,28 @@ export async function describeStepRetry(_env: ActionEnv, task: TaskRecord): Prom
 }
 
 export async function performStepRetry(ctx: PressContext): Promise<Performed> {
+  // B3 + B5-HOLDS: at a project's paused own AI account, Continue first clears the pause at the gateway (a live company owner or admin only, audited), then restarts the step. Owner decision 2026-12-16: a company owner or admin
+  // who does not own the task restarts it too (audited with them as the actor); the step runs exactly as the owner's retry does. Every other retry stays the owner's.
+  if (atProjectSourceStop(ctx.task)) {
+    await continueSourceStops(ctx);
+    if (ctx.standing?.kind !== "owner") {
+      await recordSourceStopRestart(ctx);
+      return runStepRetry(ctx, sourceStopAdminLoad(ctx));
+    }
+  }
+  return runStepRetry(ctx);
+}
+
+async function runStepRetry(ctx: PressContext, load?: OwnerLoad): Promise<Performed> {
   const workflow = ctx.task.workflow;
   const kind = workflow === undefined ? undefined : retryKindOf(workflow);
   if (workflow === undefined || kind === undefined) throw agentXError("TASK_ACTION_NOT_OFFERED", "there is nothing to retry now", { reason: "not_offered", writes: "none" });
   const body = { requestId: ctx.requestId, expectedRevision: workflow.revision };
   const options = ctx.env.options;
-  if (kind === "publish") await runParityTaskAction(ctx.deps, options, ctx.caller, ctx.task.taskId, "workflow/publish-retry", body);
+  if (kind === "publish") await runParityTaskAction(ctx.deps, options, ctx.caller, ctx.task.taskId, "workflow/publish-retry", body, load);
   else {
     const chosen = kind === "checks" && ctx.values["checks"] !== undefined ? { selectedOptionalCheckIds: listOf(ctx.values, "checks") } : {};
-    await runParityTaskAction(ctx.deps, options, ctx.caller, ctx.task.taskId, "workflow/retry", { ...body, instructions: RETRY_WORDS, ...chosen });
+    await runParityTaskAction(ctx.deps, options, ctx.caller, ctx.task.taskId, "workflow/retry", { ...body, instructions: RETRY_WORDS, ...chosen }, load);
   }
   return { status: "started" };
 }

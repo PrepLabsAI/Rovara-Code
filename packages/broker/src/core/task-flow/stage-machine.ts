@@ -11,7 +11,7 @@ import { workspaceKeys, locateWorkspace } from "./workspace-location.js";
 import { createHash } from "node:crypto";
 import {
   AgentXError,
-  agentXError, limitStopOf,
+  agentXError, limitStopOf, typedStopOfReason,
   type Stop, type TypedStop,
   WORKFLOW_BLOCK_REASONS,
   WorkflowSnapshotSchema,
@@ -74,7 +74,7 @@ import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import type { PlanCritique } from "@agentx/contracts";
 import { planCriticBlock } from "../../rovara-code/critic.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
-import { GATEWAY_REFUSALS, limitStopOfWords, planUnreadableStop, workflowStepStop } from "./step-stops.js";
+import { legacyStopOfWords, planUnreadableStop, stepPauseOf, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
@@ -766,13 +766,20 @@ export async function queueFirstRun(deps: TaskFlowDeps, task: TaskRecord): Promi
  * After an operation's terminal result committed: the next move of the task. Idempotent: a repeat finds the step already taken (its request id is
  * the first one's) and does nothing. Never throws for a task that moved on.
  */
-async function pauseInstallTask(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: { status: string; error?: string | undefined }): Promise<boolean> {
+async function pauseInstallTask(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: { status: string; error?: string | undefined; stop?: Stop | undefined }): Promise<boolean> {
   // Fixed gateway stops end the step with their own plain words, and the step waits for Retry: the install pause, a run whose price authorization no longer fits the call (a Retry mints a fresh one), and the gateway's table of company stops (GATEWAY_STOPS: no monthly AI limit, DEC 254zzz491).
-  const refusal = GATEWAY_REFUSALS.find((entry) => ended.error === entry.words || ended.error === `MODEL_NOT_ALLOWED: ${entry.words}`);
-  const reason = refusal?.words;
-  if (ended.status !== "FAILED" || reason === undefined || task.workflow === undefined || operation.workflowRevision !== task.workflow.revision) return false;
-  await blockStoppedStep(deps, task.taskId, operation, reason, undefined, refusal?.stop);
+  // B3: the stop is the worker's TYPED stop reason; its words and its typed stop are rendered from that kind. Only an end with no typed stop at all is read by its exact words (`legacyStopOfWords`, a worker of the release before).
+  const pause = stepPauseOf(ended.stop ?? stopFromWords(deps, ended.error));
+  if (ended.status !== "FAILED" || pause === undefined || task.workflow === undefined || operation.workflowRevision !== task.workflow.revision) return false;
+  await blockStoppedStep(deps, task.taskId, operation, stopWords(pause), undefined, typedStopOfReason(pause));
   return true;
+}
+
+/** The narrow fallback for an end that came with no typed stop (step-stops.ts `legacyStopOfWords`), logged each time it decides, so its use is seen to end. */
+function stopFromWords(deps: TaskFlowDeps, error: string | undefined): Stop | undefined {
+  const stop = legacyStopOfWords(error);
+  if (stop !== undefined) log(deps, { event: "task_flow.stop_read_from_words", kind: stop.limit });
+  return stop;
 }
 
 type EndedOperation = { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; /** W-STOP: the typed spending-limit stop of the end. */ stop?: Stop | undefined; outcome?: StepOutcome | undefined };
@@ -878,7 +885,7 @@ async function handleWorkflowStepFailure(
   const reapproval = isReapprovalStop(ended.error);
   const detail = ended.error === undefined ? "" : `: ${customerErrorWords(ended.error)}`;
   // A run that hit the task's limit waits on the "Keep going?" card: its words name the card, and the stop is typed so the task view can tell.
-  const keepGoing = reapproval ? undefined : pauseStopOf(ended.stop ?? limitStopOfWords(ended.error));
+  const keepGoing = reapproval ? undefined : pauseStopOf(ended.stop ?? stopFromWords(deps, ended.error));
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);

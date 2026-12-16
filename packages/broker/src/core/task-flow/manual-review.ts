@@ -2,7 +2,7 @@
 import { ContinueDeveloperTaskRequestSchema, agentXError, workflowIsReviewOnly, workflowCheckResultCleared, type ContinueDeveloperTaskRequest } from "@agentx/contracts";
 import { startReview } from "../build-step/start.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
-import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, parseBody, pauseAtSpentLimit, refuseRetryWhilePausedAtLimit, PAUSED_AT_LIMIT_REFUSAL, type TaskActionsOptions } from "./owner-round.js";
+import { CLOSED_TASK, admitRound, loadTaskAsOwner, ownerWords, type OwnerLoad, parseBody, pauseAtSpentLimit, refuseRetryWhilePausedAtLimit, PAUSED_AT_LIMIT_REFUSAL, type TaskActionsOptions } from "./owner-round.js";
 import { readTask, taskViewOf, type TaskView } from "./reads.js";
 import type { OperationRecord, TaskRecord } from "./records.js";
 import { fromDocument } from "./records.js";
@@ -22,8 +22,8 @@ async function repeatedReview(deps: TaskFlowDeps, task: TaskRecord, request: Con
   return true;
 }
 
-export async function reviewTaskOnRequest(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, taskId: string, value: unknown): Promise<TaskView> {
-  const { task, acting } = await loadTaskAsOwner(deps, caller, taskId);
+export async function reviewTaskOnRequest(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, taskId: string, value: unknown, load: OwnerLoad = loadTaskAsOwner): Promise<TaskView> {
+  const { task, acting } = await load(deps, caller, taskId);
   const request = parseBody(ContinueDeveloperTaskRequestSchema, value);
   if (await repeatedReview(deps, task, request)) return taskViewOf(deps, task);
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", CLOSED_TASK);

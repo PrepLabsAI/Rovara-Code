@@ -1,6 +1,6 @@
 // A spent AI budget, as the model proxy reports it (docs/learnings/model-proxy-spike.md, question 3) and as the task
 // ends because of it. Pi's own error drops the proxy's body, so the body is read once, classified and discarded here.
-import { GATEWAY_STOPS, GATEWAY_STOP_CODES, ROVARA_AI_PAUSED_MESSAGE, STOP_OVER_MAX_MICROS, RUN_PRICE_ROSE_MESSAGE, budgetExhaustedWords, isMoneyMicros, readStop, stopLimitOfScope, stopWords, type Stop } from "@agentx/contracts";
+import { GATEWAY_STOPS, ROVARA_AI_PAUSED_MESSAGE, STOP_OVER_MAX_MICROS, RUN_PRICE_ROSE_MESSAGE, budgetExhaustedWords, isMoneyMicros, readStop, stopLimitOfScope, stopWords, type Stop, type StopLimit } from "@agentx/contracts";
 import { RUN_PRICE_REFUSED_MESSAGE } from "./provider-failure.js";
 
 /**
@@ -101,13 +101,22 @@ export function budgetExhaustedFromMarker(message: string | undefined): ModelBud
 
 // ---- a model no source serves (Plan 3 Task 26)
 
-/** The control plane refused to issue a key because no AI source serves the step's model; its words say what to do. The task ends on it, with those words. */
+/**
+ * The control plane refused to issue a key because no AI source serves the step's model; its words say what to do. The task ends on it, with those words. B3: a refusal that is one of the fixed stops (the install's paused AI, the
+ * gateway's company stops, the run's price grant) carries its typed stop reason (`stop`), which the worker sends to the broker beside the words, so the broker never reads the words to learn the stop.
+ */
 export class ModelNotAllowedError extends Error {
-  constructor(readonly text: string) {
+  constructor(readonly text: string, readonly stop?: Stop) {
     super(text);
     this.name = "ModelNotAllowedError";
   }
 }
+
+/** B3: the fixed sentences model-runtime itself writes for a refused call (`index.ts` `errorText`, from the typed answer it read), each with the stop kind it was written from. The in-process codec of a Pi message (Pi carries only text), never a reading of anyone else's words. */
+const FIXED_REFUSALS: ReadonlyArray<{ text: string; kind: StopLimit }> = [
+  { text: ROVARA_AI_PAUSED_MESSAGE, kind: "ai_paused" }, { text: RUN_PRICE_REFUSED_MESSAGE, kind: "price_changed" }, { text: RUN_PRICE_ROSE_MESSAGE, kind: "price_rose" },
+  { text: GATEWAY_STOPS.company_limit_not_set.message, kind: "limit_not_set" }, { text: GATEWAY_STOPS.rovara_ai_not_confirmed.message, kind: "ai_not_confirmed" },
+];
 
 const NOT_ALLOWED_MARKER = /^Model not allowed: ([^\p{Cc}]{1,300})$/u;
 
@@ -116,11 +125,8 @@ export const modelNotAllowedMarker = (text: string): string => `Model not allowe
 
 /** The error a stream message stands for, when it is a refusal of the model (see {@link modelNotAllowedMarker}). */
 export function modelNotAllowedFromMarker(message: string | undefined): ModelNotAllowedError | undefined {
-  if (message === ROVARA_AI_PAUSED_MESSAGE) return new ModelNotAllowedError(ROVARA_AI_PAUSED_MESSAGE);
-  if (message === RUN_PRICE_REFUSED_MESSAGE) return new ModelNotAllowedError(RUN_PRICE_REFUSED_MESSAGE);
-  if (message === RUN_PRICE_ROSE_MESSAGE) return new ModelNotAllowedError(RUN_PRICE_ROSE_MESSAGE);
-  const stop = GATEWAY_STOP_CODES.find((code) => GATEWAY_STOPS[code].message === message);
-  if (stop !== undefined) return new ModelNotAllowedError(GATEWAY_STOPS[stop].message);
+  const fixed = FIXED_REFUSALS.find((entry) => entry.text === message);
+  if (fixed !== undefined) return new ModelNotAllowedError(fixed.text, { limit: fixed.kind });
   const text = message === undefined ? undefined : NOT_ALLOWED_MARKER.exec(message)?.[1];
   return text === undefined ? undefined : new ModelNotAllowedError(text);
 }

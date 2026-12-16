@@ -76,11 +76,25 @@ function budgetScopeOf(status: number, body: RefusalBody | undefined): ModelBudg
   const { code, message } = body?.error ?? {};
   if (typeof code !== "string") return undefined;
   if (status === 409) return code === "AGENT_BUDGET_REQUIRED" ? "agent" : code === "CHAIN_BUDGET_REQUIRED" ? "chain" : undefined;
-  // The company's DAY limit comes back as ORG_BUDGET_EXCEEDED too (admission's `company_day_cap`): it has its own words (beta 2026-12-15: it was worded as the monthly limit).
-  if (code === "ORG_BUDGET_EXCEEDED" && typeof message === "string" && message.startsWith(COMPANY_DAY_CAP_PREFIX)) return "company_day";
-  if (code !== "BUDGET_EXCEEDED") return BUDGET_CODE_SCOPES.get(code);
+  // B3: the control plane names the limit as data (`error.stop.limit`, the code API's typed stop reason): that decides, and the words are never read.
+  return typedScopeOf(body?.error?.stop) ?? untypedScopeOf(code, message);
+}
+
+/** The scope of a refusal that names no limit as data: by its code, and (NARROW FALLBACK, B3: delete once Cloud's key mint and every broker send `error.stop`) the day's and the task's first words. */
+function untypedScopeOf(code: string, message: unknown): ModelBudgetScope | undefined {
+  if (code !== "BUDGET_EXCEEDED") return code === "ORG_BUDGET_EXCEEDED" && legacyDayCapWords(message) ? "company_day" : BUDGET_CODE_SCOPES.get(code);
+  // Ruling R35: Cloud's budget engine tells the task's own limit from the member's only by its first words today.
   return typeof message === "string" && message.startsWith(TASK_BUDGET_EXCEEDED_PREFIX) ? "task" : "member";
 }
+
+/** The limits a control plane's typed stop may name on a key-mint refusal, as this side's scopes. Anything else (a kind that is no budget, one this release does not know) is not read as a scope. */
+const TYPED_REFUSAL_SCOPES: ReadonlySet<string> = new Set<ModelBudgetScope>(["org", "company_day", "member", "task", "project_task", "project", "upkeep", "rovara_allowance", "customer_source", "customer_source_held"]);
+const typedScopeOf = (stop: unknown): ModelBudgetScope | undefined => {
+  const limit = stop !== null && typeof stop === "object" ? (stop as { limit?: unknown }).limit : undefined;
+  return typeof limit === "string" && TYPED_REFUSAL_SCOPES.has(limit) ? limit as ModelBudgetScope : undefined;
+};
+/** NARROW FALLBACK (B3, delete one release after the broker's typed `error.stop` is live): a broker of the release before that words its day cap's ORG_BUDGET_EXCEEDED by this prefix and sends no typed stop. */
+const legacyDayCapWords = (message: unknown): boolean => typeof message === "string" && message.startsWith(COMPANY_DAY_CAP_PREFIX);
 
 /** Task 26: a 403 MODEL_NOT_ALLOWED is the control plane saying no AI source serves the step's model; its words are kept (bounded, printable). */
 function notAllowedText(status: number, body: RefusalBody | undefined): string | undefined {
@@ -89,7 +103,7 @@ function notAllowedText(status: number, body: RefusalBody | undefined): string |
 }
 
 /** The control plane's refusal, as far as it is read: its code and, for the two refusals above, its first words. */
-type RefusalBody = { error?: { code?: unknown; message?: unknown } };
+type RefusalBody = { error?: { code?: unknown; message?: unknown; stop?: unknown } };
 
 /** The refusal's code, when it is one of the control plane's fixed words (upper-case letters, digits and underscores); nothing else of the body is ever repeated. */
 const REFUSAL_CODE = /^[A-Z][A-Z0-9_]{0,63}$/u;

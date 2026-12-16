@@ -3,7 +3,7 @@
 // defaults allow everything and write nothing; Cloud fills the seams with budgets and its ledger.
 import {
   agentXError,
-  COMPANY_DAY_CAP_PREFIX,
+  readStop,
   type AdmissionDecision,
   type AdmissionRequest,
   type AgentXError,
@@ -40,20 +40,27 @@ const MONEY_REFUSALS: Readonly<Record<string, { code: AgentXErrorCode; reason: "
   spend_read_failed: { code: "BUDGET_EXCEEDED", reason: "unavailable" },
 };
 
-/** The error a refused admission becomes. The message is the adapter's own sentence for the person; the code is for callers. */
+/**
+ * B3: the staff emergency stop (`install_paused`) is no spending limit and no money refusal: it answers 503 (Rovara cannot take new AI work now), never a 402 a client words as "the company's monthly limit". Its typed stop rides beside it.
+ */
+const PAUSE_REFUSALS: Readonly<Record<string, AgentXErrorCode>> = { install_paused: "RUNTIME_UNAVAILABLE" };
+
+/** The error a refused admission becomes. The message is the adapter's own sentence for the person; the code is for callers; the typed stop reason (B3), when the adapter sent one, rides in the detail and on the wire. */
 export function admissionRefusal(decision: Refused): AgentXError {
   const key = decision.code.toLowerCase();
+  const stop = decision.stop === undefined || typeof decision.stop.limit !== "string" ? {} : { stop: { limit: decision.stop.limit } };
   const money = MONEY_REFUSALS[key];
-  if (money !== undefined) return agentXError(money.code, decision.message, { reason: money.reason });
-  return agentXError(REFUSAL_CODES[key] ?? "FORBIDDEN", decision.message);
+  if (money !== undefined) return agentXError(money.code, decision.message, { reason: money.reason, ...stop });
+  const pause = PAUSE_REFUSALS[key];
+  if (pause !== undefined) return agentXError(pause, decision.message, stop);
+  return agentXError(REFUSAL_CODES[key] ?? "FORBIDDEN", decision.message, stop);
 }
 
 /**
- * The spending-limit stop a refused admission stands for, when it is one that has its own words: the company's DAY cap (`company_day_cap`, answered as ORG_BUDGET_EXCEEDED like the company's month, and told from it by its words),
- * so a step ended by it says "today's limit" and never the month's or a Rovara error. Any other refusal has none.
+ * B3: the typed stop reason a refused admission carries (the adapter's `stop`, kept in the error's detail): the company's DAY cap is `company_day`, the emergency stop `install_paused`, so a step ended by either is worded from its kind
+ * (today's limit; Rovara paused new AI work) and never from the sentence. A refusal that carries none has none (the step is worded by the refusal's own words, as before).
  */
-export const admissionStopOf = (refusal: Pick<AgentXError, "code" | "message">): Stop | undefined =>
-  refusal.code === "ORG_BUDGET_EXCEEDED" && refusal.message.replace(`${refusal.code}: `, "").startsWith(COMPANY_DAY_CAP_PREFIX) ? { limit: "company_day" } : undefined;
+export const admissionStopOf = (refusal: Pick<AgentXError, "detail">): Stop | undefined => readStop(refusal.detail?.stop);
 
 export interface StagedAdmission {
   items: readonly TransactItem[];

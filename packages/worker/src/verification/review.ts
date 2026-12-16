@@ -58,7 +58,7 @@ export { isTestPath };
 
 function installPauseFromReviewMessage(message: unknown, previous: AgentXError | undefined): AgentXError | undefined {
   const record = message as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | undefined;
-  if (record?.role === "assistant" && record.stopReason === "error" && record.errorMessage === ROVARA_AI_PAUSED_MESSAGE) return agentXError("MODEL_NOT_ALLOWED", ROVARA_AI_PAUSED_MESSAGE);
+  if (record?.role === "assistant" && record.stopReason === "error" && record.errorMessage === ROVARA_AI_PAUSED_MESSAGE) return Object.assign(agentXError("MODEL_NOT_ALLOWED", ROVARA_AI_PAUSED_MESSAGE), { stop: { limit: "ai_paused" as const } });
   return previous;
 }
 

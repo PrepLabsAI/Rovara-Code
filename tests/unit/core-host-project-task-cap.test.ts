@@ -18,7 +18,7 @@ import { ISSUER, fakeService, makeKey, settingsFor, signerOf } from "./policy-ho
 import { COMPANY_A_ID, COMPANY_B_ID } from "../../packages/testing/src/isolation/two-company.js";
 
 const A = COMPANY_A_ID as OrgId;
-const atCap = (code: "task_cap" | "project_task_cap", spentMicros: number, limitMicros: number) => ({ allowed: false, code, message: withFigureWords(code === "task_cap" ? TASK_CAP_REACHED : PROJECT_TASK_CAP_REACHED, spentOfLimitWords(spentMicros, limitMicros)), figures: { spentMicros, limitMicros } });
+const atCap = (code: "task_cap" | "project_task_cap", spentMicros: number, limitMicros: number) => ({ allowed: false, code, message: withFigureWords(code === "task_cap" ? TASK_CAP_REACHED : PROJECT_TASK_CAP_REACHED, spentOfLimitWords(spentMicros, limitMicros)), figures: { spentMicros, limitMicros }, stop: { limit: code === "task_cap" ? "task" : "project_task" } });
 const B = COMPANY_B_ID as OrgId;
 const DAY = "2026-11-17";
 const NOW = new Date(`${DAY}T10:00:00.000Z`);
@@ -110,7 +110,7 @@ describe("fails closed", () => {
     const w = setup({ [`${A}/web`]: 9_000_000 });
     const taskId = await make(w);
     expect(await w.state(A, taskId)).toBe("spend_unknown");
-    expect(await w.runStart(A, taskId)).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+    expect(await w.runStart(A, taskId)).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN, stop: { limit: "spend_unknown" } });
   });
 
   it("a reader answer that is not a whole non-negative number is spend unknown", async () => {
@@ -178,7 +178,7 @@ describe("races and the task's own project (L2-5 b mutants)", () => {
     expect(await w.state(A, taskId, "not a name!")).toBe("spend_unknown");
     expect(w.asked).toEqual([`${A}/web`]);
     const fresh = randomUUID();
-    expect((await w.admission.stage(w.startRequest(A, fresh, "not a name!"))).decision).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+    expect((await w.admission.stage(w.startRequest(A, fresh, "not a name!"))).decision).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN, stop: { limit: "spend_unknown" } });
   });
 
   it("the owner's round's money check uses the cap that applies, and refuses when the limit cannot be read", async () => {

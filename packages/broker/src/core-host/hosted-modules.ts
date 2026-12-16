@@ -27,7 +27,7 @@ import { BROKER_UNKNOWN_MODEL_RATES } from "@preplabsai/rovara-gateway-client/pr
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  COMPANY_DAY_CAP_PREFIX, CORE_OUTBOX_STREAM_RELAY_VARIABLE, companyLog, IMPLICIT_COMPANY_ID, TASK_CEILING_BOOTSTRAP_USD, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
+  COMPANY_DAY_CAP_PREFIX, CORE_OUTBOX_STREAM_RELAY_VARIABLE, INSTALL_PAUSED_WORDS, companyLog, IMPLICIT_COMPANY_ID, TASK_CEILING_BOOTSTRAP_USD, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, spentOfLimitWords, when, withFigureWords,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterEntry, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
@@ -97,15 +97,17 @@ export function readHostedAdmissionSettings(env: NodeJS.ProcessEnv): { settings:
 // ---- admission
 
 export const COMPANY_NOT_ALLOWED = "This company cannot start work on this install.";
-/** The words of a refusal while the staff emergency stop is on (code `company_day_cap`, the existing money refusal of the company's day). */
-export const EMERGENCY_STOP_WORDS = "Rovara has paused new AI work for maintenance. Try again later.";
+/** The words of a refusal while the staff emergency stop is on (B3: code and stop kind `install_paused`, never the day's money refusal, so it is never worded as a spending limit). */
+export const EMERGENCY_STOP_WORDS = INSTALL_PAUSED_WORDS;
 export const COMPANY_DAY_CAP_REACHED = `${COMPANY_DAY_CAP_PREFIX} on this install. Try again tomorrow (UTC).`;
 export const TASK_CAP_REACHED = "This task has reached its spending limit on this install.";
 /** L2-5 (b): the task cap that bound was its project's own per-task limit: who can raise it. */
 export const PROJECT_TASK_CAP_REACHED = PROJECT_TASK_CAP_WORDS;
 export const SPEND_UNKNOWN = "Today's spending could not be worked out, so nothing new was started. Try again later, or ask whoever runs the install.";
 
-const refuse = (code: string, message: string, figures?: SpendFigures): AdmissionDecision => ({ allowed: false, code, message, ...(figures === undefined ? {} : { figures }) });
+/** B3: the typed stop reason each refusal that stops work carries beside its words (`AdmissionDecision.stop`), so no reader tells the day's cap from the month's, or the emergency stop from either, by the sentence. */
+const REFUSAL_STOPS: Readonly<Record<string, string>> = { task_cap: "task", project_task_cap: "project_task", company_day_cap: "company_day", install_paused: "install_paused", spend_unknown: "spend_unknown", spend_read_failed: "spend_read_failed" };
+const refuse = (code: string, message: string, figures?: SpendFigures): AdmissionDecision => ({ allowed: false, code, message, ...(figures === undefined ? {} : { figures }), ...(REFUSAL_STOPS[code] === undefined ? {} : { stop: { limit: REFUSAL_STOPS[code] } }) });
 /** A refusal at a task's own limit, with what the task had spent and the limit it was held to in its words (the task's own figures only: a person may see their own task's, never the company's day). */
 const taskCapRefusal = (project: boolean, figures: SpendFigures | undefined): AdmissionDecision =>
   refuse(project ? "project_task_cap" : "task_cap", withFigureWords(project ? PROJECT_TASK_CAP_REACHED : TASK_CAP_REACHED, figures === undefined ? undefined : spentOfLimitWords(figures.spentMicros, figures.limitMicros)), figures);
@@ -284,7 +286,7 @@ function taskTotalUnderCap(task: Pick<TaskCost, "unpricedEntries" | "heldUnknown
  * neither read (an unreadable day row cannot block a start) nor limited. A day that cannot be read as dollars refuses (spend unknown), never guesses.
  */
 async function emergencyStopRefusal(store: DocumentStore, settings: HostedAdmissionSettings, companyId: string, day: string, asked: number): Promise<AdmissionDecision | undefined> {
-  if (installStopped(settings)) return refuse("company_day_cap", EMERGENCY_STOP_WORDS);
+  if (installStopped(settings)) return refuse("install_paused", EMERGENCY_STOP_WORDS);
   if (!emergencyStopOn(settings)) return undefined;
   const load = await readDayLoad(store, companyId, day);
   if (load === "unknown") return refuse("spend_unknown", SPEND_UNKNOWN);
@@ -469,7 +471,7 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     if (next === "read_failed") return { state: "spend_unknown", readFailed: true };
     if (next !== undefined && spent.micros + next > taskCap.micros) return reached(next);
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
-    if (installStopped(deps.settings)) return state("company_day_cap");
+    if (installStopped(deps.settings)) return state("install_paused");
     if (!emergencyStopOn(deps.settings)) return within();
     const load = await readDayLoad(deps.store, companyId, utcDayOf(deps.now()));
     if (load === "unknown") return state("spend_unknown");
@@ -501,13 +503,13 @@ async function runStartDecision(deps: RunSpendDeps, request: AdmissionRequest, i
   if (reading.state === "within") return { allowed: true };
   // A read of the gateway that FAILED (no answer in time) is its own refusal, so the dispatcher asks again before it stops the run (money-stop.ts `SPEND_READ_RETRIES`); a figure that was read and is unusable stays `spend_unknown` and stops at once.
   if (reading.state === "spend_unknown" && reading.readFailed === true) return refuse("spend_read_failed", SPEND_READ_FAILED_STOP_REASON);
-  // The staff emergency stop has its own plain words, not the daily limit's.
-  return installStopped(deps.settings) && reading.state === "company_day_cap" ? refuse("company_day_cap", EMERGENCY_STOP_WORDS) : runStopRefusal(reading.state, reading.figures);
+  // The staff emergency stop has its own plain words and its own kind (`install_paused`), not the daily limit's.
+  return runStopRefusal(reading.state, reading.figures);
 }
 
 /** The refusal of a model run the per-run stop would stop at once. */
 const runStopRefusal = (state: SpendStopCode, figures?: SpendFigures): AdmissionDecision =>
-  state === "task_cap" || state === "project_task_cap" ? taskCapRefusal(state === "project_task_cap", figures) : state === "company_day_cap" ? refuse("company_day_cap", COMPANY_DAY_CAP_REACHED) : refuse("spend_unknown", SPEND_UNKNOWN);
+  state === "task_cap" || state === "project_task_cap" ? taskCapRefusal(state === "project_task_cap", figures) : state === "company_day_cap" ? refuse("company_day_cap", COMPANY_DAY_CAP_REACHED) : state === "install_paused" ? refuse("install_paused", EMERGENCY_STOP_WORDS) : refuse("spend_unknown", SPEND_UNKNOWN);
 
 /** The provider an estimate of a stopped run's unreported usage is booked under (its own meter charges the estimate itself). */
 export const UNFLUSHED_ESTIMATE_PROVIDER = "rovara-unflushed-estimate";

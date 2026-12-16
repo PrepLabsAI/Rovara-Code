@@ -37,6 +37,7 @@ import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { memoizedRead } from "../core/request-read-memo.js";
 import { WEB_APPROVAL_REASON } from "../core/design-review/approval.js";
 import { withSharedDocumentLoads } from "../developer/plan-document-reader.js";
+import { sourceStopHostOf } from "./company-records-gateway.js";
 
 /** What the hosted install gives the registry for a chat: the chat seam (which company a workspace is, which person an account is), the install's proof key, and the company's approval gate. */
 export interface TaskActionChat {
@@ -407,7 +408,9 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     // The task's own page (its session's address) for "Copy task link"; the company's admins for the words a plan above the spending limit says and for "Remind the admins".
     const taskUrl = (_taskId: string, task?: { sessionId?: string | undefined }): string | undefined => sessionPageUrl(origin(), task?.sessionId);
     // The web's plan host is the one that takes typed reasons (the chat's does not): "Approve anyway" and "Release the hold" are offered only there, and Slack is given a link to the page.
-    return { deps, options: { roundCap }, taskUrl, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }), ...(companyAdmins === undefined ? {} : { admins: { list: companyAdmins } }) };
+    // B3 + B5-HOLDS: the gateway's project source stops of this company, for the Continue an owner or admin chooses at a paused own AI account.
+    const sourceStops = sourceStopHostOf(target.wiring.companyRecordsGateway, target.runtime.companyId);
+    return { deps, options: { roundCap }, taskUrl, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }), ...(companyAdmins === undefined ? {} : { admins: { list: companyAdmins } }), ...(sourceStops === undefined ? {} : { sourceStops }) };
   }
 
   async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions, web = false): Promise<TaskStanding | undefined> {

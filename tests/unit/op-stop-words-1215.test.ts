@@ -11,7 +11,7 @@ import {
 import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
 import { renderLinearActivity, renderMessage, renderWebLine } from "../../packages/broker/src/core/notifier/index.js";
 import { ticketStopOf, ticketStopText } from "../../packages/broker/src/core/ticket-updates/stop-notice.js";
-import { admissionStopOf } from "../../packages/broker/src/core/task-flow/admission.js";
+import { admissionRefusal, admissionStopOf } from "../../packages/broker/src/core/task-flow/admission.js";
 import { COMPANY_DAY_CAP_REACHED, EMERGENCY_STOP_WORDS } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { ModelBudgetExhaustedError, ModelNotAllowedError } from "@agentx/model-runtime";
 import { refuseModelAccess } from "../../packages/worker/src/cx-c/model-access-response.js";
@@ -38,8 +38,9 @@ describe("a spending-limit stop is that limit's own stop, never a Rovara error (
       expect(limitStopOf({ limit })!.incidentRef).toBeUndefined();
     }
     expect(limitStopOf({ limit: "rovara_allowance" })).toMatchObject({ code: "AI_NOT_SET_UP", params: { reason: ROVARA_ALLOWANCE_REASON } });
-    // The task's own limit is the "Keep going?" question and a limit nobody sets is the generic words: neither is one of these.
-    for (const limit of ["task", "keep_going", "project_task", "planning", "other"]) expect(limitStopOf({ limit }), limit).toBeUndefined();
+    // The task's own limit is the "Keep going?" question: no stop. B3: a limit nobody sets (`other`) is a typed budget stop with the generic budget words, never a Rovara error.
+    for (const limit of ["task", "keep_going", "project_task", "planning"]) expect(limitStopOf({ limit }), limit).toBeUndefined();
+    expect(limitStopOf({ limit: "other" })).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: "budget" }, cause: stopSentence(budgetExhaustedWords(undefined)) });
   });
 
   it.each(SPEND_LIMIT_STATES.filter((limit) => limit !== "company_day"))("the %s limit, reached at the first step, reads as that limit with a link to Spending limits and Continue beside it", (limit) => {
@@ -135,8 +136,10 @@ describe("a spending-limit stop is that limit's own stop, never a Rovara error (
     it("a ticket is told the limit's fixed words, with the task's page, and no figure", () => {
       const workflow = blockedAt("company_day");
       const found = ticketStopOf(workflow);
-      expect(found).toEqual({ kind: "limit", words: budgetExhaustedWords("company_day") });
+      // B3: the ticket reads the one stop of the block (`stopOfWorkflow`): the day cap's typed stop, whose cause is the limit's own words.
+      expect(found).toMatchObject({ kind: "typed", stop: { code: "COMPANY_LIMIT_REACHED", params: { state: "company_day" }, cause: stopSentence(budgetExhaustedWords("company_day")) } });
       expect(ticketStopText(found!, "https://app.rovara.example/s/ses_1")).toContain("today's AI spending limit");
+      expect(ticketStopText(found!, "https://app.rovara.example/s/ses_1")).not.toMatch(/\$\d/u);
     });
   });
 });
@@ -166,11 +169,17 @@ describe("the company's day cap has its own words (defect 3)", () => {
     expect((error as ModelBudgetExhaustedError).message).toBe(budgetExhaustedWords("org"));
   });
 
-  it("an admission refused by the day cap ends the run with the day's stop; any other refusal names none", () => {
-    expect(admissionStopOf({ code: "ORG_BUDGET_EXCEEDED", message: COMPANY_DAY_CAP_REACHED })).toEqual({ limit: "company_day" });
-    expect(admissionStopOf({ code: "ORG_BUDGET_EXCEEDED", message: `ORG_BUDGET_EXCEEDED: ${COMPANY_DAY_CAP_REACHED}` })).toEqual({ limit: "company_day" });
-    expect(admissionStopOf({ code: "ORG_BUDGET_EXCEEDED", message: EMERGENCY_STOP_WORDS })).toBeUndefined();
-    expect(admissionStopOf({ code: "BUDGET_EXCEEDED", message: COMPANY_DAY_CAP_REACHED })).toBeUndefined();
+  it("an admission refused by the day cap ends the run with the day's stop, read from its TYPED stop (B3), never from its words; any other refusal names none", () => {
+    expect(admissionStopOf({ detail: { stop: { limit: "company_day" } } })).toEqual({ limit: "company_day" });
+    expect(admissionStopOf({ detail: { stop: { limit: "install_paused" } } })).toEqual({ limit: "install_paused" });
+    // The day's words without the typed stop name no stop: nothing reads the sentence.
+    expect(admissionStopOf({ detail: {} })).toBeUndefined();
+    expect(admissionStopOf(admissionRefusal({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED }))).toBeUndefined();
+    expect(admissionStopOf(admissionRefusal({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED, stop: { limit: "company_day" } }))).toEqual({ limit: "company_day" });
+    // The emergency stop is no money refusal: a 503, never ORG_BUDGET_EXCEEDED, and its own kind.
+    const paused = admissionRefusal({ allowed: false, code: "install_paused", message: EMERGENCY_STOP_WORDS, stop: { limit: "install_paused" } });
+    expect(paused.code).toBe("RUNTIME_UNAVAILABLE");
+    expect(admissionStopOf(paused)).toEqual({ limit: "install_paused" });
   });
 
   it("a refusal that is not a budget one stays a refusal of the model", () => {

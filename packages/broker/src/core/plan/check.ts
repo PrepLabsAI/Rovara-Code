@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import {
   WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, readPlanCritique, gatedPlanCheck, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
-  type ModelIdentifier, type Stop, type WorkflowSnapshot,
+  isBudgetStop, type ModelIdentifier, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
@@ -184,6 +184,9 @@ async function closeUnchecked(deps: TaskFlowDeps, taskId: string, expectedRevisi
  * A check that could not run (it failed, was stopped, could not read the rules it is to apply, could not stop the programs earlier work left running, or gave no readable block) goes on to the person, who is told the plan was
  * not checked: the plan check is advisory ONLY and never blocks approval or the build (PLAN.md 8). The critique's model is the one the operation ran on.
  */
+/** B3: only a budget stop ends the check as "stopped" (a pause that is no limit, the emergency stop or a failed money read, closes it as not checked, never as a budget that ran out). */
+const stoppedEndOf = (stop: Stop): { stopped: true; limit: "other" } | undefined => (isBudgetStop(stop) ? { stopped: true, limit: "other" } : undefined);
+
 export async function recordCritiqued(
   deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord,
   ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; stop?: Stop | undefined },
@@ -197,7 +200,7 @@ export async function recordCritiqued(
   try {
     if (ended.status !== "SUCCEEDED") {
       // The check is advice: whatever goes wrong with it, the plan goes on to the person, who is told it was not checked.
-      if (ended.stop !== undefined) { await move(await closeEndedCheck(deps.store, workflow, operation, now, { stopped: true, limit: "other" })); return; }
+      if (ended.stop !== undefined) { await move(await closeEndedCheck(deps.store, workflow, operation, now, stoppedEndOf(ended.stop))); return; }
       // ONE-PLAN 1210 (PLAN.md 8, M4): the plan check is advisory ONLY. A check that could not read the rules it is to apply, or could not stop the programs earlier work left running, does not hold the plan: it closes as "not checked"
       // and the person decides on the plan as it stands.
       if (ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true || ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) { await move(await closeEndedCheck(deps.store, workflow, operation, now)); return; }
