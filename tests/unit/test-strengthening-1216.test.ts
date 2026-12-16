@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   PROOF_RULES_VERSION, TEST_REVIEW_RULES_VERSION, TEST_STRENGTHEN_ROUNDS_MAX, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTransitionError, canonicalPlanJson, createCandidateManifest, createWorkflowSnapshot,
-  endWorkflowTestsRound, startWorkflowFix, testReviewKeyForRequirement, testReviewPasses, workflowFixRounds, workflowFixRoundsLeft, type OrgId, type PlanDocument, type TestReviewOutcome, type TestReviewVerdict, type TransactItem, type WorkflowSnapshot,
+  TESTS_ROUND_KEYS, endWorkflowTestsRound, startWorkflowFix, testReviewKeyForRequirement, testReviewPasses, workflowFixRounds, workflowFixRoundsLeft, type OrgId, type PlanDocument, type TestReviewOutcome, type TestReviewVerdict, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { runAutofix } from "../../packages/broker/src/core/build-step/autofix.js";
 import { endTestsRound } from "../../packages/broker/src/core/build-step/results.js";
@@ -19,6 +19,7 @@ import {
   TEST_STRENGTH_BLOCK_HEADER, readTestStrengthBefore, readTestStrengthBlock, strengthenProblemLines, testStrengthBlock, testStrengthKey, testStrengthPrompt, testStrengthPromptWithoutNotes,
 } from "../../packages/broker/src/core/build-step/test-strengthening-evidence.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { blockTaskWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { fromDocument, toDocument, type TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { createHarness } from "../support/task-flow-harness.js";
 
@@ -291,7 +292,7 @@ describe("the hook after the independent review settles", () => {
 
 describe("a strengthening round that cannot go on", () => {
   /** A task in the middle of its round, with the stored notes and workflow-before. */
-  async function midway(stage: "IMPLEMENT" | "VERIFY" | "REVIEW", state: "RUNNING" | "BLOCKED", keepBefore = true) {
+  async function midway(stage: "IMPLEMENT" | "VERIFY" | "REVIEW", state: "READY" | "RUNNING" | "BLOCKED", keepBefore = true) {
     const w = await world();
     await w.hook();
     const started = (await w.read()).workflow!;
@@ -333,6 +334,49 @@ describe("a strengthening round that cannot go on", () => {
       expect(task.workflow, why).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", fixRounds: { tests: 1 } });
       expect(w.milestones.map((entry) => entry.text), why).toEqual([TEST_STRENGTH_ENDED_WORDS[why]]);
     }
+  });
+
+  // P6 follow-up (combine): an admission or spending limit, the install's pause or a lost permission refuses (or stops) the round's coding run: that blocks the task through `blockTaskWorkflow`, which now ends the round instead.
+  it("is ended where it began, never blocked, when its coding run is refused before it runs or stopped by a limit", async () => {
+    for (const [state, why] of [["READY", "notStarted"], ["RUNNING", "run"]] as const) {
+      const w = await midway("IMPLEMENT", state);
+      await blockTaskWorkflow(w.h.deps, TASK, w.moved.revision, "The company's AI spending limit for today is reached.");
+      const task = await w.read();
+      expect(task.workflow, state).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING", fixRounds: { tests: 1 } });
+      expect(task.workflow?.blockReason, state).toBeUndefined();
+      expect(task.workflow?.fixSource, state).toBeUndefined();
+      expect(w.milestones.map((entry) => entry.text), state).toEqual([TEST_STRENGTH_ENDED_WORDS[why]]);
+    }
+  });
+
+  it("a refused round that cannot be rewound, and any other fix, still block as before", async () => {
+    const lost = await midway("IMPLEMENT", "READY", false);
+    await blockTaskWorkflow(lost.h.deps, TASK, lost.moved.revision, "The company's AI spending limit for today is reached.");
+    expect((await lost.read()).workflow).toMatchObject({ state: "BLOCKED", blockReason: "The company's AI spending limit for today is reached." });
+    const ci = await world({ workflow: startWorkflowFix(waiting(), { source: "ci", problems: ["test"], now: NOW }) });
+    await blockTaskWorkflow(ci.h.deps, TASK, (await ci.read()).workflow!.revision, "The company's AI spending limit for today is reached.");
+    expect((await ci.read()).workflow).toMatchObject({ state: "BLOCKED", fixSource: "ci" });
+    expect(ci.milestones).toEqual([]);
+  });
+
+  // P6 follow-up (combine): the rewind puts back only what the round changes (`TESTS_ROUND_KEYS`); what happened beside the round is kept.
+  it("puts back only what the round changed: a decision, a pull request update and a branch-sync go-ahead written meanwhile are kept", async () => {
+    const before = waiting();
+    const started = startWorkflowFix(before, { source: "tests", problems: ["1: a requirement"], now: NOW });
+    const decision = { ...APPROVAL, requestId: "55555555-5555-4555-8555-555555555555", workflowRevision: 11, reason: "noted", at: "2026-12-16T10:05:00.000Z" };
+    const meanwhile = WorkflowSnapshotSchema.parse({
+      ...started, stage: "REVIEW", state: "BLOCKED", blockReason: WORKFLOW_BLOCK_REASONS.regressionFound, revision: 14, candidate: OTHER_CODE,
+      verification: { ...before.verification!, candidateDigest: OTHER_CODE.digest }, reviews: [], decisions: [...before.decisions, decision],
+      pullRequestUpdatedAt: "2026-12-16T10:06:00.000Z", conflictApproved: ["9".repeat(40)],
+    });
+    const ended = endWorkflowTestsRound(meanwhile, { before, now: NOW });
+    // The round's own parts are back as they were.
+    for (const part of TESTS_ROUND_KEYS) expect((ended as Record<string, unknown>)[part], part).toEqual((before as Record<string, unknown>)[part]);
+    // Everything beside the round keeps what it holds now.
+    expect(ended.decisions).toEqual([...before.decisions, decision]);
+    expect(ended.pullRequestUpdatedAt).toBe("2026-12-16T10:06:00.000Z");
+    expect(ended.conflictApproved).toEqual(["9".repeat(40)]);
+    expect(ended).toMatchObject({ revision: 15, fixRounds: { tests: 1 } });
   });
 
   it("leaves every other kind of fix to the caller", async () => {

@@ -12,8 +12,8 @@
 //            the round stays counted, and nobody is asked: a round that could not help is never a reason to block a task. The proof simply stays "Not proven".
 // VISIBLE    A "fixing" milestone when it starts and when it ends (the task's timeline and the notification handlers), and the task's pill and attention line say what is running.
 import {
-  WorkflowTransitionError, TEST_STRENGTHEN_ROUNDS_MAX, endWorkflowTestsRound, firstFailedReview, startWorkflowFix, workflowAutoSpendRefusal, workflowFixRoundsLeft, wholeTaskSpendUsd,
-  type CodeMilestone, type DocumentKey, type TestReviewOutcome, type TransactItem, type WorkflowAutoSpend, type WorkflowSnapshot,
+  WorkflowTransitionError, TEST_STRENGTHEN_ROUNDS_MAX, firstFailedReview, startWorkflowFix, workflowAutoSpendRefusal, workflowFixRoundsLeft, wholeTaskSpendUsd,
+  type DocumentKey, type TestReviewOutcome, type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
@@ -24,7 +24,10 @@ import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { AUTOFIX_ROUND_ESTIMATE_USD, autofixCapUsd, autofixDayRoom, fitRoundEstimateUsd, readSpend } from "./round-budget.js";
 import { claimTextsOf, readKeptTestRules } from "./test-review-run.js";
-import { readTestStrengthBefore, strengthenProblemLines, testStrengthItem, TEST_STRENGTH_REQUIREMENTS_MAX, type StrengthenNeed } from "./test-strengthening-evidence.js";
+import { strengthenProblemLines, testStrengthItem, TEST_STRENGTH_REQUIREMENTS_MAX, type StrengthenNeed } from "./test-strengthening-evidence.js";
+import { strengthMilestoneOf as milestoneOf } from "./test-strengthening-end.js";
+// The round's ending lives in `test-strengthening-end.ts` (no import of the stage machine, so the stage machine can end a round refused before it ran); kept exported from here for its callers.
+export { TEST_STRENGTH_ENDED_WORDS, testsRoundEndedItems, testsRoundEndedWorkflow } from "./test-strengthening-end.js";
 
 /** The key of a kept review names its requirement after `#claim:` (`testReviewKeyForRequirement`); any other key names none. */
 function claimIdOfReviewKey(key: string): string | undefined {
@@ -97,14 +100,6 @@ async function mayAct(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
   }
 }
 
-const milestoneOf = (deps: Pick<TaskFlowDeps, "companyId">, task: TaskRecord, workflow: WorkflowSnapshot, at: string, text: string): CodeMilestone => {
-  const pullRequest = workflow.pullRequests?.find((entry) => entry.state === "OPEN" || entry.state === "UNKNOWN");
-  return {
-    kind: "fixing", orgId: deps.companyId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }), at, text: text.slice(0, 500),
-    ...(pullRequest === undefined ? {} : { pullRequests: [{ repository: pullRequest.repositoryId, number: pullRequest.number, url: pullRequest.url }] }),
-  };
-};
-
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 
 /**
@@ -167,34 +162,4 @@ export async function strengthenTestsAfterReview(deps: TaskFlowDeps, task: Pick<
     log(deps, { event: "build_step.test_strengthening_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return { started: false, why: "stale" };
   }
-}
-
-/** Why a round ended, in Rovara's own fixed words (the milestone's text). */
-export const TEST_STRENGTH_ENDED_WORDS = {
-  checks: "The test-strengthening round did not pass the checks, so the pull request is unchanged and the tests stay as the review found them.",
-  reviews: "The test-strengthening round did not pass its review, so the pull request is unchanged and the tests stay as the review found them.",
-  run: "The test-strengthening round could not finish, so the pull request is unchanged and the tests stay as the review found them.",
-  nothing: "The test-strengthening round changed nothing, so the pull request is unchanged and the tests stay as the review found them.",
-  existingTests: "The test-strengthening round changed an existing test instead of only adding to the tests, so the pull request is unchanged and the tests stay as the review found them.",
-} as const;
-
-/**
- * The workflow a failed round ends in: the snapshot it began from, on the pull requests as they are, the round still counted (`endWorkflowTestsRound`). Undefined when the round cannot be rewound (the row was not kept
- * or expired, the workflow is not at a step of a round, a pull request moved on): the caller then does what it did for any fix round. Never throws.
- */
-export async function testsRoundEndedWorkflow(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId">, workflow: WorkflowSnapshot): Promise<WorkflowSnapshot | undefined> {
-  if (workflow.fixSource !== "tests") return undefined;
-  try {
-    const before = await readTestStrengthBefore(deps.store, task.taskId, deps.companyId);
-    if (before === undefined) return undefined;
-    return endWorkflowTestsRound(workflow, { before, now: iso(deps) });
-  } catch (error) {
-    if (!(error instanceof WorkflowTransitionError)) log(deps, { event: "build_step.test_strengthening_end_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-    return undefined;
-  }
-}
-
-/** The milestone steps that say a round ended (the timeline, written in the commit that ends it). None when the install records no milestones. */
-export function testsRoundEndedItems(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, next: WorkflowSnapshot, why: keyof typeof TEST_STRENGTH_ENDED_WORDS): TransactItem[] {
-  return deps.milestones?.items(milestoneOf(deps, task, workflow, iso(deps), TEST_STRENGTH_ENDED_WORDS[why]), next.revision) ?? [];
 }

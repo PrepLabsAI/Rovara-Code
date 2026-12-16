@@ -1544,10 +1544,27 @@ export function endWorkflowTestsRound(currentInput: unknown, input: { before: un
   if ((pullRequests ?? []).some((pullRequest) => (pullRequest.state === "OPEN" || pullRequest.state === "UNKNOWN") && pullRequest.candidateDigest !== digest)) {
     throw new WorkflowTransitionError("a pull request no longer holds the code the round started from");
   }
+  // Combine review: only what the round changes is put back (`TESTS_ROUND_KEYS`: the step and its marks, the round's code, checks and reviews); everything else keeps what it holds now (a review comment, a CI fact, a decision, the
+  // pull requests), so a rewind never drops what happened beside the round.
+  const restored: Record<string, unknown> = { ...current };
+  const kept = before.data as Record<string, unknown>;
+  for (const key of TESTS_ROUND_KEYS) {
+    if (kept[key] === undefined) delete restored[key];
+    else restored[key] = kept[key];
+  }
   return WorkflowSnapshotSchema.parse({
-    ...before.data, ...(pullRequests === undefined ? {} : { pullRequests }), fixRounds: workflowFixRounds(current), revision: current.revision + 1, updatedAt: input.now,
+    ...restored, ...(pullRequests === undefined ? {} : { pullRequests }), fixRounds: workflowFixRounds(current), revision: current.revision + 1, updatedAt: input.now,
   });
 }
+
+/**
+ * The parts of a workflow a strengthening round changes, from its start (`startWorkflowFix`) through its coding run, checks and reviews: what `endWorkflowTestsRound` puts back from the state before the round. Any part not listed
+ * here is never the round's and keeps its current value.
+ */
+export const TESTS_ROUND_KEYS = [
+  "stage", "state", "blockReason", "stop", "blockStop", "reviewStarts", "regressedChecks", "testChanges", "loginBypass", "flakyOnChange", "testStrength", "noChangeFindings", "outcome", "artifacts", "e2e", "verificationRetries",
+  "candidate", "reviewBase", "verification", "reviews", "acceptedFindings", "programStepId", "programRounds", "earlierReview", "risk", "flow", "secondReviewBlock", "fixSource", "fixProblems", "ciFixApproved", "accessCheckWaitSince", "conflictBase",
+] as const satisfies ReadonlyArray<keyof WorkflowSnapshot>;
 
 /**
  * The owner's Retry of a CI fix that waited for a person (Rovara was told to suggest, the three rounds are used up, or a round changed nothing): WAIT_FOR_MERGE/BLOCKED becomes WAITING with
