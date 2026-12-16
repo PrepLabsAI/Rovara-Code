@@ -160,6 +160,34 @@ const originalRunShape = {
 export const TestProofOriginalRunSchema = z.object(originalRunShape).strict();
 export type TestProofOriginalRun = z.infer<typeof TestProofOriginalRunSchema>;
 
+/**
+ * Batch P, P1 (DEEP-DIVE-PROVEN-RATE C3b, C5, D5): per compared check, the control run C (the original code with its OWN tests) read per test beside head's own report H. Facts only: the broker's keep reading picks the checks a keep
+ * requirement links to. The lists are filled only when `tests` is "read" (both reports trusted and complete for the statuses listed). `keptPassed`: tests that passed in C and in H and are in no test file the change touched.
+ * `controlFailed`: C's own failing tests (the per-test C report). `unrelatedFailuresSameOnHead` (D5): C's command run on head failed on exactly the same tests with the same statuses. See one-plan-1210/BATCH-P-FIELDS.md.
+ */
+export const TEST_PROOF_CONTROL_RUNS_MAX = 64;
+export const TEST_PROOF_CONTROL_IDS_MAX = 100;
+const count = z.number().int().min(0).max(100_000_000);
+const controlIds = z.array(z.string().min(1).max(TEST_ID_MAX)).max(TEST_PROOF_CONTROL_IDS_MAX);
+const controlRunShape = {
+  checkId: z.string().min(1).max(64),
+  command: z.enum(["check", "planned"]),
+  after: z.enum(["passed", "failed", "timed_out", "unknown", "not_run"]),
+  exitCode: z.number().int().min(-1).max(255).nullable(),
+  tests: z.enum(["read", "no_control_report", "no_head_report", "report_cut", "not_trusted"]),
+  keptPassed: controlIds,
+  keptPassedCount: count,
+  controlPassedCount: count,
+  headPassedCount: count,
+  controlFailed: controlIds,
+  controlFailedCount: count,
+  unrelatedFailuresSameOnHead: z.literal(true).optional(),
+};
+const countsCover = (run: { keptPassed: unknown[]; keptPassedCount: number; controlFailed: unknown[]; controlFailedCount: number }) => run.keptPassedCount >= run.keptPassed.length && run.controlFailedCount >= run.controlFailed.length;
+export const TestProofControlRunSchema = z.object(controlRunShape).strict().refine(countsCover, "the counts are at least the ids listed");
+export type TestProofControlRun = z.infer<typeof TestProofControlRunSchema>;
+const checkIdList = z.array(z.string().min(1).max(64)).max(TEST_PROOF_CONTROL_RUNS_MAX);
+
 /** What the WORKER writes (strict). */
 export const TestProofWriteSchema = z.object({
   ...proofShape,
@@ -171,6 +199,10 @@ export const TestProofWriteSchema = z.object({
   weakeningNotCompared: z.array(z.object(notComparedShape).strict()).max(64).optional(),
   cleanRerunNote,
   originalRuns: z.array(TestProofOriginalRunSchema).max(TEST_PROOF_RAW_RUNS_MAX).optional(),
+  /** Batch P, P1: the control run per check, read per test (see `TestProofControlRunSchema`). */
+  controlRuns: z.array(TestProofControlRunSchema).max(TEST_PROOF_CONTROL_RUNS_MAX).optional(),
+  /** Batch P, P1 (C5): the checks whose items were read from BH (the original source with the change's test and build files) instead of B. */
+  readOnHeadBuild: checkIdList.optional(),
 }).strict();
 
 /** What READERS parse: the same, but a key a newer writer added is dropped, and a weakening part that does not read is dropped alone (the rest of the proof still reads). */
@@ -186,5 +218,8 @@ export const TestProofSchema = z.object({
   cleanRerunNote: cleanRerunNote.catch(undefined),
   // Raw runs for people and corpus tools only: a part that does not read is dropped alone.
   originalRuns: z.array(z.object(originalRunShape)).max(TEST_PROOF_RAW_RUNS_MAX).optional().catch(undefined),
+  // Batch P, P1: a part that does not read is dropped alone (a keep requirement then has no control reading: never a proof).
+  controlRuns: z.array(z.object(controlRunShape).refine(countsCover)).max(TEST_PROOF_CONTROL_RUNS_MAX).optional().catch(undefined),
+  readOnHeadBuild: checkIdList.optional().catch(undefined),
 });
 export type TestProof = z.infer<typeof TestProofSchema>;
