@@ -26,7 +26,7 @@ describe("a line the rules leave out says which rule it failed", () => {
     expect(leftOutWords("install", "remote_code", "bundle install | sh")).toBe("An install line was left out because it downloads code and runs it.");
     expect(leftOutWords("install", "secret", "gem install bundler -v 2.5.3")).toBe("A tool install step was left out because it holds what looks like a secret.");
     expect(leftOutWords("check", "not_plain", "rake test")).toBe("A check was left out because it is not one plain command (an open quote, an empty line or a hidden character).");
-    expect(leftOutWords("install", "env", "echo hi")).toBe("A step was left out because it sets an environment variable Rovara owns, or one that looks like a secret.");
+    expect(leftOutWords("install", "env", "echo hi")).toBe("A step was left out because it sets an environment variable that Rovara or the system reserves, or one that looks like a secret.");
   });
 });
 

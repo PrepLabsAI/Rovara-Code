@@ -13,7 +13,7 @@ export type LineProblem = "too_long" | "not_plain" | "env" | "secret" | "remote_
 export const LINE_PROBLEM_WORDS: Readonly<Record<LineProblem, string>> = {
   too_long: "it is longer than one line may be",
   not_plain: "it is not one plain command (an open quote, an empty line or a hidden character)",
-  env: "it sets an environment variable Rovara owns, or one that looks like a secret",
+  env: "it sets an environment variable that Rovara or the system reserves, or one that looks like a secret",
   secret: "it holds what looks like a secret",
   remote_code: "it downloads code and runs it",
 };

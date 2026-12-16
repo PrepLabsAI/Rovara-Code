@@ -17,7 +17,7 @@ const none = filesOf({});
 const NONCE = ".rovara/nonce-9";
 
 describe("Minitest: recognised in every form a repository runs it, and asked for a JUnit report through the image's reporter", () => {
-  const MINITEST_LINES = ["ruby -Ilib -Itest test/lru_cache_test.rb", "ruby -I lib -I test test/cart_test.rb", "ruby -w -Itest test/test_cart.rb", "bundle exec ruby -Itest test/cart_test.rb", "rake test", "rake test:units", "bundle exec rake test", "rails test", "bin/rails test test/models", "bundle exec rails test"];
+  const MINITEST_LINES = ["ruby -Ilib -Itest test/lru_cache_test.rb", "ruby -W -Itest test/x_test.rb", "ruby -r ./test/helper.rb -- test/x_test.rb", "ruby -I lib -I test test/cart_test.rb", "ruby -w -Itest test/test_cart.rb", "bundle exec ruby -Itest test/cart_test.rb", "rake test", "rake test:units", "bundle exec rake test", "rails test", "bin/rails test test/models", "bundle exec rails test"];
   it("each form is the minitest row, and the broad reading agrees", async () => {
     for (const line of MINITEST_LINES) {
       expect(await runner("minitest").matches(command(line), none), line).toBe(true);
@@ -25,7 +25,7 @@ describe("Minitest: recognised in every form a repository runs it, and asked for
     }
   });
   it("a Ruby command that is not a test run is neither", async () => {
-    for (const line of ["ruby script.rb", "ruby -e puts", "ruby -Ilib bin/tool", "rake build", "rake -T", "rails server", "rails console", "bundle install", "bundle exec rubocop", "ruby test/helpers/support.rb"]) {
+    for (const line of ["ruby script.rb", "ruby -e puts", "ruby -e puts test/x_test.rb", "ruby -we puts test/x_test.rb", "ruby --eval=1 test/x_test.rb", "ruby script.rb test/x_test.rb", "ruby -Ilib bin/tool test/x_test.rb", "ruby -Ilib bin/tool", "rake build", "rake -T", "rails server", "rails console", "bundle install", "bundle exec rubocop", "ruby test/helpers/support.rb"]) {
       expect(await runner("minitest").matches(command(line), none), line).toBe(false);
       expect(isTestRunnerCommand(line.split(" ")), line).toBe(false);
     }
@@ -45,6 +45,8 @@ describe("Minitest: recognised in every form a repository runs it, and asked for
     const fallback = runner("minitest").fallback;
     expect(fallback.summary.some((pattern) => pattern.test("6 runs, 18 assertions, 0 failures, 0 errors, 0 skips"))).toBe(true);
     expect(fallback.summary.some((pattern) => pattern.test("6 runs, 18 assertions, 1 failures, 0 errors, 0 skips"))).toBe(false);
+    // No test ran is not a passing summary (as for phpunit and rspec).
+    expect(fallback.summary.some((pattern) => pattern.test("0 runs, 0 assertions, 0 failures, 0 errors, 0 skips"))).toBe(false);
     expect(fallback.loadFailure.some((pattern) => pattern.test("ruby: No such file or directory -- test/lru_cache_test.rb (LoadError)"))).toBe(true);
     expect(fallback.assertion.some((pattern) => pattern.test("Expected: 3\n  Actual: 2"))).toBe(true);
   });

@@ -32,12 +32,15 @@ export function choosePhp(versions: readonly Pick<ScanVersion, "tool" | "spec">[
   // A constraint is read at the carried release itself, whatever patch the file's own version names.
   const allowed = (candidate: Version): boolean => constraints.every((test) => test(candidate));
   const pin = pins.length === 0 ? undefined : pins.reduce((best, version) => (compareVersions(version, best) > 0 ? version : best));
-  const choose = (candidate: Version | undefined, used: string): PhpChoice => (candidate === undefined ? refusal(entries, carried) : { version: candidate.join("."), used });
+  // The words name what turned the run away: the pin when a carried release meets every constraint (`platform.php` 7.4 beside `>=7.4`: "needs PHP 7.4", never "needs PHP >=7.4" next to an 8.3 that meets it), else the constraint.
+  const pinText = pin === undefined ? undefined : entries.find((text) => isPlainVersion(text) && compareVersions(parseVersion(text)!, pin) === 0);
+  const refuse = (): PhpChoice => refusal(pinText !== undefined && carried.some(allowed) ? [pinText] : entries, carried);
+  const choose = (candidate: Version | undefined, used: string): PhpChoice => (candidate === undefined ? refuse() : { version: candidate.join("."), used });
   if (pin !== undefined) {
     const exact = carried.find((candidate) => candidate[0] === pin[0] && candidate[1] === pin[1] && allowed(candidate));
     if (exact !== undefined) return choose(exact, minorOf(exact));
     const above = carried.find((candidate) => compareVersions(candidate, [pin[0], pin[1], 0]) > 0 && candidate[0] === pin[0] && allowed(candidate));
-    return above === undefined ? refusal(entries, carried) : choose(above, `${minorOf(above)} instead of ${minorOf(pin)}`);
+    return above === undefined ? refuse() : choose(above, `${minorOf(above)} instead of ${minorOf(pin)}`);
   }
   const fitting = carried.filter(allowed);
   const preferred = fitting.find((candidate) => candidate.join(".") === DEFAULT_PHP) ?? fitting[fitting.length - 1];

@@ -44,10 +44,11 @@ function comparatorOf(word: string): Comparator | undefined {
     // Composer's `~8.2` is `>=8.2 <9.0` and `~8.2.1` is `>=8.2.1 <8.3.0`; Bundler's `~> 3.2` is `>=3.2 <4.0` and `~> 3.2.0` is `>=3.2.0 <3.3.0`: one reading, by how many parts were written.
     case "~": case "~>": return (candidate) => compareVersions(candidate, version) >= 0 && compareVersions(candidate, parts >= 3 ? upper(1) : upper(0)) < 0;
     case ">=": return (candidate) => compareVersions(candidate, version) >= 0;
-    case "<=": return (candidate) => compareVersions(candidate, parts >= 3 ? version : parts === 2 ? upper(1) : upper(0)) < (parts >= 3 ? 1 : 0);
-    case ">": return (candidate) => compareVersions(candidate, parts >= 3 ? version : parts === 2 ? upper(1) : upper(0)) >= (parts >= 3 ? 1 : 0);
+    // Composer and RubyGems pad a short version with zeros for every comparison (`<=8.3` is `<=8.3.0`, so 8.3.37 is above it; `>8.3` holds for 8.3.1; `!=3.3` excludes 3.3.0 alone).
+    case "<=": return (candidate) => compareVersions(candidate, version) <= 0;
+    case ">": return (candidate) => compareVersions(candidate, version) > 0;
     case "<": return (candidate) => compareVersions(candidate, version) < 0;
-    case "!=": return (candidate) => (parts >= 3 ? compareVersions(candidate, version) !== 0 : minorOf(candidate) !== minorOf(version));
+    case "!=": return (candidate) => compareVersions(candidate, version) !== 0;
     // A bare or `=` version: exact at the written precision (`8.3` is any 8.3.x, `8.3.1` is exactly that).
     default: return (candidate) => (parts >= 3 ? compareVersions(candidate, version) === 0 : parts === 2 ? candidate[0] === version[0] && candidate[1] === version[1] : candidate[0] === version[0]);
   }
@@ -76,9 +77,16 @@ export const listed = (items: readonly string[]): string => (items.length <= 1 ?
 
 /**
  * A constraint as a short plain label for a refusal sentence and for the run's recorded toolchain (`needs >=8.5`): the broker accepts only letters, numbers and `. ; , < > = -` and space in a recorded value (REPORTED_TOOLCHAIN), and a sentence the
- * worker prints should not carry a repository's own text verbatim. `^8.2` and `~8.2` read as `>=8.2`, `||` as `or`, `*` as `x`; anything else outside that set is dropped; at most 40 characters.
+ * worker prints should not carry a repository's own text verbatim. `^8.2` reads as `>=8.2 <9.0` and `~8.2.1` / `~> 3.3.0` as `>=8.2.1 <8.3` / `>=3.3.0 <3.4` (the range the comparator above applies, so a refusal never names a
+ * bound the offered release meets), `||` as `or`, `*` as `x`; anything else outside that set is dropped; at most 40 characters.
  */
 export function plainLabel(text: string): string {
-  const label = text.replace(/\s*\|\|?\s*/gu, " or ").replace(/(?:\^|~>|~)\s*/gu, ">=").replace(/!=\s*/gu, "not ").replace(/\*/gu, "x").replace(/[^0-9A-Za-z.<>=, -]/gu, "").replace(/\s+/gu, " ").trim().slice(0, 40).trim();
+  const ranged = text.replace(/(\^|~>|~)\s*(\d{1,4})(?:\.(\d{1,4}))?(?:\.(\d{1,4}))?/gu, (_whole, operator: string, major: string, minor: string | undefined, patch: string | undefined) => {
+    const [x, y] = [Number(major), Number(minor ?? 0)];
+    const lower = [major, minor, patch].filter((part) => part !== undefined).join(".");
+    const upper = operator === "^" ? (x > 0 ? `${String(x + 1)}.0` : y > 0 ? `0.${String(y + 1)}` : `0.0.${String(Number(patch ?? 0) + 1)}`) : patch !== undefined ? `${String(x)}.${String(y + 1)}` : `${String(x + 1)}.0`;
+    return `>=${lower} <${upper}`;
+  });
+  const label = ranged.replace(/\s*\|\|?\s*/gu, " or ").replace(/(?:\^|~>|~)\s*/gu, ">=").replace(/!=\s*/gu, "not ").replace(/\*/gu, "x").replace(/[^0-9A-Za-z.<>=, -]/gu, "").replace(/\s+/gu, " ").trim().slice(0, 40).trim();
   return label === "" ? "a version" : label;
 }

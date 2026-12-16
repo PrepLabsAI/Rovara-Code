@@ -400,12 +400,31 @@ export const RSPEC: RunnerRow = {
 /** Where the image keeps Rovara's Minitest reporter (environments/base/Dockerfile; a contract test keeps them equal). Minitest finds `minitest/*_plugin.rb` on RUBYLIB. */
 export const MINITEST_PLUGIN_DIRECTORY = "/opt/rovara/ruby/lib";
 const RUBY_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.rb$/u;
-const RUBY_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-r", "-C", "-W"]);
+/** Interpreter flags that take the NEXT word as their value when written alone (`-W` does not: its level is attached, `-W2`). */
+const RUBY_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-r", "-C", "-E", "-F", "-K"]);
+/** Short flags whose value (or optional value) is the rest of the word. */
+const RUBY_ATTACHED_VALUE = "IrCEFKWTxi0";
+/**
+ * `ruby [interpreter flags] <file> [args]`: the SCRIPT ruby runs (its first word that is not a flag) is a test file by its name. Inline code (`-e`, alone or in a cluster like `-we`) is never a test run, and a test file named only as an
+ * argument of another script (`ruby script.rb test/x_test.rb`) is not either. Flags that take the next word as their value (`-I lib`, `-r helper`, `-C dir`, `-E enc`) skip it; an attached value (`-Ilib`, `-W2`) is part of the flag.
+ */
+function rubyRunsTestFile(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word === "--") return RUBY_TEST_FILE.test(args[index + 1] ?? "");
+    if (!word.startsWith("-") || word === "-") return RUBY_TEST_FILE.test(word);
+    if (word.startsWith("--")) { if (word === "--eval" || word.startsWith("--eval=")) return false; continue; }
+    if (RUBY_VALUE_FLAGS.has(word)) { index += 1; continue; }
+    // A short-flag cluster: a flag whose value is attached ends it (`-Itest` holds an `e` that is not `-e`).
+    for (const flag of word.slice(1)) { if (flag === "e") return false; if (RUBY_ATTACHED_VALUE.includes(flag)) break; }
+  }
+  return false;
+}
 /** `ruby [-Ilib -Itest -w] test/x_test.rb`, `rake test` and its `test:` tasks, `rails test` and `bin/rails test`, each through `bundle exec` too. */
 function isMinitestWords(command: CommandLike): boolean {
   const inner = throughBundler(command);
   const program = programNameOf(inner.executable);
-  if (program === "ruby") return positionals(inner.args, RUBY_VALUE_FLAGS).some((word) => RUBY_TEST_FILE.test(word));
+  if (program === "ruby") return rubyRunsTestFile(inner.args);
   if (program === "rake") return rakeTasks(inner).some((task) => task === "test" || task.startsWith("test:"));
   if (program === "rails") return positionals(inner.args, NONE)[0] === "test";
   return false;
@@ -427,7 +446,7 @@ export const MINITEST: RunnerRow = {
     },
   },
   // Minitest's own words: the summary line a passing run prints, and its failure's `Expected: x\n  Actual: y`. A script that cannot be loaded says `No such file or directory -- <file> (LoadError)`: the existing `no such file` pattern.
-  fallback: { ...noWords, summary: [/^\d+ runs?, \d+ assertions?, 0 failures, 0 errors\b/u], loadFailure: [NO_SUCH_FILE], assertion: [EXPECTED_ACTUAL] },
+  fallback: { ...noWords, summary: [/^[1-9]\d* runs?, \d+ assertions?, 0 failures, 0 errors\b/u], loadFailure: [NO_SUCH_FILE], assertion: [EXPECTED_ACTUAL] },
 };
 
 /** What `contracts/src/test-command.ts` `isTestRunnerCommand` recognises as a test run that no runner row models yet (T2d decides): runners by name, wrapper tools, and build-tool test targets. */

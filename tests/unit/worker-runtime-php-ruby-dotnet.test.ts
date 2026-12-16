@@ -49,14 +49,18 @@ describe("the constraint reader (Composer's and Bundler's words)", () => {
   it("reads carets, tildes, comparators, wildcards, alternatives and the pessimistic operator", () => {
     expect([holds("^8.2", "8.3.37"), holds("^8.2", "9.0.0"), holds("^8.4", "8.3.37"), holds("^0.3", "0.3.9"), holds("^0.3", "0.4.0")]).toEqual([true, false, false, true, false]);
     expect([holds("~8.2", "8.3.37"), holds("~8.2.1", "8.2.9"), holds("~8.2.1", "8.3.0")]).toEqual([true, true, false]);
-    expect([holds(">=8.3", "8.3.37"), holds(">=8.4", "8.3.37"), holds(">8.3", "8.3.37"), holds(">8.2", "8.3.37"), holds("<8.4", "8.3.37"), holds("<=8.3", "8.3.37"), holds("<=8.3.1", "8.3.37")]).toEqual([true, false, false, true, true, true, false]);
+    expect([holds(">=8.3", "8.3.37"), holds(">=8.4", "8.3.37"), holds(">8.3", "8.3.37"), holds(">8.2", "8.3.37"), holds("<8.4", "8.3.37"), holds("<=8.3", "8.3.37"), holds("<=8.3.1", "8.3.37")]).toEqual([true, false, true, true, true, false, false]);
+    // Composer and RubyGems pad a short version with zeros: `<=8.3` is `<=8.3.0`, `>8.3` holds for 8.3.1, `!=3.3` excludes 3.3.0 alone.
+    expect([holds(">8.3.37", "8.3.37"), holds("<=8.3.37", "8.3.37"), holds("!= 3.3", "3.3.5"), holds("!= 3.3.5", "3.3.5")]).toEqual([false, true, true, false]);
     expect([holds("8.3.*", "8.3.37"), holds("8.3.*", "8.4.0"), holds("8.*", "8.9.1"), holds("*", "1.0.0")]).toEqual([true, false, true, true]);
     expect([holds("^8.1 || ^8.2", "8.2.4"), holds("^7.4 || ^8.0", "8.3.37"), holds(">=8.1 <8.3", "8.3.37"), holds(">=8.1,<8.4", "8.3.37")]).toEqual([true, true, false, true]);
     expect([holds("~> 3.3", "3.4.13"), holds("~> 3.3.0", "3.4.13"), holds("~> 3.4.0", "3.4.13"), holds(">= 3.2", "3.4.13"), holds("3.4", "3.4.13"), holds("3.4.9", "3.4.13")]).toEqual([true, false, true, true, true, false]);
   });
   it("a label for a refusal uses only the characters the broker records, and says what the constraint meant", () => {
-    expect(plainLabel("^8.1 || ^8.2")).toBe(">=8.1 or >=8.2");
-    expect(plainLabel("~> 3.3.0")).toBe(">=3.3.0");
+    expect(plainLabel("^8.1 || ^8.2")).toBe(">=8.1 <9.0 or >=8.2 <9.0");
+    expect(plainLabel("~> 3.3.0")).toBe(">=3.3.0 <3.4");
+    expect(plainLabel("~8.2")).toBe(">=8.2 <9.0");
+    expect(plainLabel("^0.3")).toBe(">=0.3 <0.4");
     expect(plainLabel("8.3.*")).toBe("8.3.x");
     expect(plainLabel("!=8.2 <9")).toBe("not 8.2 <9");
     expect(plainLabel("$(rm -rf /)\n`x`")).toBe("rm -rf x");
@@ -89,14 +93,17 @@ describe("choosePhp", () => {
   });
   it("a constraint no carried release meets is a refusal in words that name what is offered", () => {
     expect(choosePhp([php(">=8.4")], ONLY)).toEqual({ used: "needs >=8.4", refusal: "needs PHP >=8.4; Rovara offers PHP 8.3" });
-    expect(choosePhp([php("^7.4")], ONLY)?.refusal).toBe("needs PHP >=7.4; Rovara offers PHP 8.3");
-    expect(choosePhp([php("^7.4 || ^7.2")], ONLY)).toEqual({ used: "needs >=7.4 or >=7.2", refusal: "needs PHP >=7.4 or >=7.2; Rovara offers PHP 8.3" });
+    // A caret is a range: the words never name a bound the offered release meets (`^7.4` is not ">=7.4" beside an offered 8.3).
+    expect(choosePhp([php("^7.4")], ONLY)?.refusal).toBe("needs PHP >=7.4 <8.0; Rovara offers PHP 8.3");
+    expect(choosePhp([php("^7.4 || ^7.2")], ONLY)).toEqual({ used: "needs >=7.4 <8.0 or >=7.2 <8.0", refusal: "needs PHP >=7.4 <8.0 or >=7.2 <8.0; Rovara offers PHP 8.3" });
   });
   it("a pin the machine carries is that PHP; an older one runs on the next carried release up and says so; one above is refused", () => {
     expect(choosePhp([php("8.3.1")], ONLY)).toEqual({ version: "8.3.37", used: "8.3" });
     expect(choosePhp([php("8.2.0")], ONLY)).toEqual({ version: "8.3.37", used: "8.3 instead of 8.2" });
     expect(choosePhp([php("8.2.0"), php("<8.3")], ONLY)?.refusal).toBe("needs PHP <8.3; Rovara offers PHP 8.3");
     expect(choosePhp([php("8.4.0")], ONLY)?.refusal).toBe("needs PHP 8.4.0; Rovara offers PHP 8.3");
+    // A pin of another major beside a constraint the offered release meets: the pin is what turned it away, and the words say so.
+    expect(choosePhp([php("7.4.33"), php(">=7.4")], ONLY)?.refusal).toBe("needs PHP 7.4.33; Rovara offers PHP 8.3");
     expect(choosePhp([php("7.4.33")], ["7.4.33", "8.3.37"])).toEqual({ version: "7.4.33", used: "7.4" });
   });
   it("with several carried releases the default wins when it fits, else the newest that fits", () => {
