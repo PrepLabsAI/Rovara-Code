@@ -70,11 +70,18 @@ describe("one Slack message is handed on once, by its identity", () => {
       expect((await plain).statusCode).toBe(200);
     } },
     { name: "only the app_mention arrives", expected: [both], run: async (world) => { await world.handler(slackEvent(reply("app_mention"))); } },
-    { name: "only the plain copy arrives: handed on after its wait, so nothing is lost", expected: [`${ts}:plain:1. a`], run: async (world) => {
+    { name: "only the plain copy arrives: handed on after its wait, as the mention it is, so nothing is lost and it is not answered as a plain reply", expected: [both], run: async (world) => {
       const plain = world.handler(slackEvent(reply("message")));
       await waitingPlain(world);
       world.endWaits();
       expect((await plain).statusCode).toBe(200);
+    } },
+    { name: "the app_mention comes after the plain copy's wait (a cold start of its copy): handed on once, as a mention", expected: [both], run: async (world) => {
+      const plain = world.handler(slackEvent(reply("message")));
+      await waitingPlain(world);
+      world.endWaits();
+      expect((await plain).statusCode).toBe(200);
+      expect((await world.handler(slackEvent(reply("app_mention")))).statusCode).toBe(200);
     } },
     { name: "Slack retries the app_mention (same event id, X-Slack-Retry-Num)", expected: [both], run: async (world) => {
       await world.handler(slackEvent(reply("app_mention"), { eventId: "EvRetry1" }));
@@ -122,6 +129,17 @@ describe("one Slack message is handed on once, by its identity", () => {
       expect(summary(world.handedOff)).toEqual(row.expected);
     });
   }
+
+  it("a plain copy whose run died during its wait is taken over after 60 s, so Lambda's retry of it is not lost", async () => {
+    const claims = inMemorySlackMessageClaims();
+    const key = { teamId: TEAM, channelId: CHANNEL, messageTs: ts };
+    expect(await claims.claim(key, "plain", true, 1_000)).toBe("held");
+    // The run died in its wait: nothing settles. Its retry within the minute is a duplicate (the wait may still be running), after it the message is taken.
+    expect(await claims.claim(key, "plain", true, 1_030)).toBe("duplicate");
+    expect(await claims.claim(key, "plain", true, 1_060)).toBe("held");
+    expect(await claims.settle(key)).toBe(true);
+    expect(await claims.claim(key, "mention", false, 1_200)).toBe("duplicate");
+  });
 
   it("logs a repeated copy as a duplicate with the retry number, never its text", async () => {
     const world = front();

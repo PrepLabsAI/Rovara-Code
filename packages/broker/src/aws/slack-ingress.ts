@@ -1,7 +1,7 @@
 import { NOT_LINKED_SENTENCE } from "../core/notifier/words.js";
 import { answeredOrThrow, slackBindingCompany, slackBindingInCompany, slackCompanyIdentity, slackCompanyToken, slackLinkNotice, SLACK_LINK_ACCOUNT_WORDS, slackOutsiderNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
-import { handOnSlackMessageOnce, slackMessageClaims, slackMessageTurnDependencies, type SlackMessageClaims } from "./slack-message-claims.js";
+import { asHandedOn, handOnSlackMessageOnce, slackMessageClaims, slackMessageTurnDependencies, type SlackMessageClaims } from "./slack-message-claims.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { brokerNoticeInvoker, slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
@@ -507,7 +507,7 @@ export function createSlackAdapterFront(deps: {
     const refused = await adapterCompanyRefusal({ ...deps, workspaces: deps.workspaces }, mention, log, now);
     if (refused !== undefined) return refused;
     // After every refusal of the speaker or the channel (they are said and logged as before), one Slack message is handed on once, by its identity (team, channel, ts): the app_mention and the plain copy, and Slack's retries, share it.
-    const handed = await handOnSlackMessageOnce(turnDependencies, mention, () => deps.handOff(inboundOfSlackMention(mention, now())), log, headers["x-slack-retry-num"]);
+    const handed = await handOnSlackMessageOnce(turnDependencies, mention, () => deps.handOff(inboundOfSlackMention(asHandedOn(mention), now())), log, headers["x-slack-retry-num"]);
     if (handed !== undefined) return respond(handed.statusCode, handed.body);
     log("adapter.handed_off", { eventId: mention.eventId, kind: mention.kind });
     return respond(200, { ok: true });

@@ -136,9 +136,19 @@ export function inMemorySlackMessageClaims(): SlackMessageClaims {
 /**
  * Only whether a plain copy waits for a twin before it is handed on, never whether it is dropped: a plain reply that names the bot may be the copy of an app_mention, so it gives
  * that one a moment to arrive first. A reply that does not name the bot has no twin and goes on at once. A miss costs a wait or none, and the message is still handled once.
+ * A plain copy that names the bot and is handed on (its twin never came, or came after the wait) is handed on as what it is, a mention (`asHandedOn`).
  */
-function mayHaveMentionTwin(mention: SlackMention): boolean {
+export function mayHaveMentionTwin(mention: SlackMention): boolean {
   return mention.kind === "message" && mention.botUserId !== undefined && mention.text.includes(`<@${mention.botUserId}>`);
+}
+
+/**
+ * The message as it is handed on: a plain copy that names the bot is the same message as its app_mention, so it is handed on as one (addressed, the bot's mention taken out). Handed on as a
+ * plain reply, the channel API could not tell it from one and answered `@Rovara 1. a` with "Mention @Rovara to answer" (beta 2026-12-15); that happens whenever the app_mention twin is later than
+ * the wait (a cold start of its copy) or never comes.
+ */
+export function asHandedOn(mention: SlackMention): SlackMention {
+  return mayHaveMentionTwin(mention) ? { ...mention, kind: "mention" } : mention;
 }
 
 export interface SlackMessageTurnDependencies {
