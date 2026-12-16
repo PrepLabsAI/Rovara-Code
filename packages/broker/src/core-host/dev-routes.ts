@@ -1122,12 +1122,10 @@ function rowStatusExtras(ctx: RouteContext): InvolvedRowExtras {
 async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewCore): Promise<ReturnType<typeof mergeRowOf>> {
   if (core.wait?.code !== "READY_TO_MERGE") return { view: core };
   const flow = target.runtime.flow.deps;
+  // The proof is read only for the row's chips (its counts); the ask itself is the stored standing's (`personMergeView`): no no-CI or code-host read per row.
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
-  const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
-  const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, task).catch(() => undefined);
-  // Batch A L1: the row's merge ask is read from the stored merge standing, as the card's is (`personMergeView`).
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, task.taskId).catch(() => undefined);
-  return mergeRowOf(core, proof, { noCi, ...host, stored });
+  return mergeRowOf(core, proof, { stored });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {

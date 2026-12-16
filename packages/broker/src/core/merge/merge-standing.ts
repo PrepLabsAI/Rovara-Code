@@ -12,7 +12,7 @@
 //   - A notice that says the pull request is ready (or what Review is needed) waits until the Check on GitHub was confirmed to show the stored standing (the Check was read back, or seen on the next pass): no timer.
 import { createHash } from "node:crypto";
 import {
-  companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
+  MERGE_ASK_TABLE, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
   type RovaraCheckProofStanding, type TaskView,
 } from "@agentx/contracts";
 import { readMergeTracking } from "./store.js";
@@ -168,7 +168,7 @@ async function headRecordsOf(store: Pick<DocumentStore, "query">, orgId: OrgId, 
 }
 
 /** The stored standings of the task's open pull requests at their current heads. `complete`: every open pull request has one for the head it is tracked at (a missing one is never read as ready). */
-export interface TaskStandings { standings: Array<{ repositoryId: string; number: number; standing: StoredMergeStanding; checkConfirmed: boolean; /** When Rovara first saw this head (the Check's clock): absent on a record written before. */ firstSeenAtMs?: number }>; complete: boolean; open: number; /** When the earliest open pull request was marked ready (ms): when the task began to wait for its merge. Absent: none of them has a stamp. */ since?: number }
+export interface TaskStandings { standings: Array<{ repositoryId: string; number: number; standing: StoredMergeStanding; checkConfirmed: boolean; /** When Rovara first saw this head (the Check's clock): absent on a record written before. */ firstSeenAtMs?: number }>; complete: boolean; open: number; /** When the earliest open pull request was marked ready, else first seen, else last observed (ms): when the task began to wait for its merge, as far as the records say. */ since?: number }
 
 export async function readTaskStandings(store: Pick<DocumentStore, "query">, orgId: OrgId, taskId: string): Promise<TaskStandings> {
   const items = (await readMergeTracking(store, taskId, orgId)).filter((item) => item.state === "open");
@@ -180,7 +180,12 @@ export async function readTaskStandings(store: Pick<DocumentStore, "query">, org
     // The Check is confirmed when GitHub was seen showing the stored standing, or when there is no Check to wait for (the gate is off, or the install refused the permission). A Check that is on and was never written is not.
     standings.push({ repositoryId: item.repositoryId, number: item.number, standing: record.standing, checkConfirmed: record.checkOff || record.noPermission || record.confirmed, ...(record.firstSeenAtMs === undefined ? {} : { firstSeenAtMs: record.firstSeenAtMs }) });
   }
-  const stamps = items.map((item) => (item.readyAt === undefined ? Number.NaN : Date.parse(item.readyAt))).filter((at) => !Number.isNaN(at));
+  // When the task began to wait, as far as the records say: the pull request's ready stamp, else when Rovara first saw its head (the Check's record), else when the tracking row was last observed. Every open pull request has at least
+  // the last, so the notice's hold can always be dated and always expires.
+  const stamps = items.map((item) => {
+    const first = records.get(`${item.repositoryId}#${String(item.number)}`)?.firstSeenAtMs;
+    return item.readyAt !== undefined ? Date.parse(item.readyAt) : first ?? Date.parse(item.observedAt);
+  }).filter((at) => !Number.isNaN(at));
   return { standings, complete: items.length > 0 && standings.length === items.length, open: items.length, ...(stamps.length === 0 ? {} : { since: Math.min(...stamps) }) };
 }
 
@@ -195,7 +200,7 @@ export function taskStandingOf(read: TaskStandings): { proof: RovaraCheckProofSt
 }
 
 /** The words and the buttons of a merge ask (`mergeAskOfStanding`'s answer): what `withMergeAsk` takes. */
-export type PersonMergeAsk = ReturnType<typeof mergeAskOfStanding>;
+export type PersonMergeAsk = ReturnType<typeof mergeAskOfStanding> & { /** The card keeps its Merge (quiet, never one press): Rovara is still checking and a person may merge on purpose (`withMergeAsk`). */ keepMerge?: true | undefined };
 
 /** The class of a merge view: Rovara is still checking (the Check is in progress), Ready to merge (the Check is green), or Review needed (the Check is finished and not green). */
 export type PersonMergeKind = "checking" | "ready" | "review";
@@ -207,9 +212,12 @@ export interface PersonMergeView { ask: PersonMergeAsk; final: boolean; kind: Pe
 export const CHECKING_HEADLINE = "Checking: Rovara is still checking this pull request. Open the task to see it.";
 export const CHECKING_ASK = "Checking this pull request";
 const CHECKING_VIEW: PersonMergeView = {
-  ask: { state: "checking", ask: CHECKING_ASK, oneTap: false, openLabel: "Open the task", headline: CHECKING_HEADLINE, primary: false, mergeLabel: "Merge" },
+  ask: { state: "checking", ask: CHECKING_ASK, oneTap: false, openLabel: "Open the task", headline: CHECKING_HEADLINE, primary: false, mergeLabel: "Merge", keepMerge: true },
   final: false, kind: "checking",
 };
+
+/** The card's words once the Check gave up (it was in progress past its time, `ROVARA_CHECK_STALE_MS`, and GitHub shows it finished as neutral "could not finish"): honest, final, never Ready. */
+export const COULD_NOT_FINISH_HEADLINE = "Review needed: Rovara couldn't finish checking this pull request. Open the task to see what it has so far.";
 
 /**
  * THE one projection of a pull request's merge state for a person (Batch C, C1): the task card, the Home and list rows, the notice's view, and (through the same `checkInputOf` and `rovaraCheckOf`) the "Rovara" Check on
@@ -225,6 +233,13 @@ export function personMergeView(stored: TaskStandings | undefined, options: { pu
   if (checks.some((check) => check.status !== "completed")) return CHECKING_VIEW;
   const task = taskStandingOf(stored);
   if (task === undefined) return CHECKING_VIEW;
+  // Checking always ends: a head whose Check would still be running (in progress at the moment it was first seen) and which GitHub now shows finished as neutral ("could not finish in time") is a finished review, said as the
+  // Check says it. Its stored proof words (an unjudged "0 of 2") are not a result.
+  const gaveUp = stored.standings.some((entry) => rovaraCheckOf(checkInputOf(entry.standing, { firstSeenAtMs: nowMs, nowMs })).status === "in_progress");
+  if (gaveUp) {
+    const row = MERGE_ASK_TABLE.could_not_check;
+    return { ask: { state: "could_not_check", ask: row.ask, oneTap: false, openLabel: row.openLabel, headline: COULD_NOT_FINISH_HEADLINE, primary: false, mergeLabel: row.mergeLabel }, final: true, kind: "review" };
+  }
   const ready = task.ready && checks.every((check) => check.conclusion === "success");
   const ask = mergeAskOfStanding(task.proof, { ready, ...(task.hostHold === undefined ? {} : { hostHold: task.hostHold }), ...(options.pullRequestUrl === undefined ? {} : { pullRequestUrl: options.pullRequestUrl }) });
   return { ask, final: true, kind: ready ? "ready" : "review" };

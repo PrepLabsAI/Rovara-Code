@@ -22,6 +22,7 @@ import { NO_PROD_DENY, dataGuardScanWorks, evidenceFindings, guardPack, guardRaw
 import { kindOfRawCheck } from "./evidence-risk.js";
 import { testResultNotTested } from "./test-result-items.js";
 import { ledgerRecordOf, readProofPack, type LedgerKeepInput } from "./proof-ledger.js";
+import { readUnavailable } from "../read-unavailable.js";
 
 export interface EvidenceTask { ownerKey: string; workspaceId: string; taskId: string }
 
@@ -168,9 +169,10 @@ async function keepProofLedger(deps: KeepEvidenceDeps, input: KeepEvidenceInput)
 /** The ledger kept for exactly this code of this task, or undefined (none kept, another code, a record that is not exactly what `keepProofLedger` writes, or the store cannot answer). Never throws. */
 export async function loadProofLedger(blobs: Pick<EvidenceBlobStore, "get">, task: EvidenceTask, candidateDigest: string | undefined): Promise<ProofLedgerRecord | undefined> {
   if (candidateDigest === undefined || !DIGEST.test(candidateDigest) || !TASK_ID.test(task.taskId)) return undefined;
+  let bytes: Uint8Array | undefined;
+  try { bytes = await blobs.get(proofLedgerKey(task, candidateDigest), PACK_READ_BYTES); } catch { readUnavailable("proof_ledger"); return undefined; }
+  if (bytes === undefined) return undefined;
   try {
-    const bytes = await blobs.get(proofLedgerKey(task, candidateDigest), PACK_READ_BYTES);
-    if (bytes === undefined) return undefined;
     const parsed = ProofLedgerRecordSchema.safeParse(JSON.parse(Buffer.from(bytes).toString("utf8")));
     return parsed.success && parsed.data.candidateDigest === candidateDigest ? parsed.data : undefined;
   } catch {
@@ -424,9 +426,10 @@ export async function keepEvidence(deps: KeepEvidenceDeps, input: KeepEvidenceIn
  */
 export async function loadEvidenceRead(blobs: Pick<EvidenceBlobStore, "get">, task: EvidenceTask, candidateDigest: string | undefined): Promise<EvidencePackRead | undefined> {
   if (candidateDigest === undefined || !DIGEST.test(candidateDigest) || !TASK_ID.test(task.taskId)) return undefined;
+  let bytes: Uint8Array | undefined;
+  try { bytes = await blobs.get(evidencePackKey(task, candidateDigest), PACK_READ_BYTES); } catch { readUnavailable("evidence_pack"); return undefined; }
+  if (bytes === undefined) return undefined;
   try {
-    const bytes = await blobs.get(evidencePackKey(task, candidateDigest), PACK_READ_BYTES);
-    if (bytes === undefined) return undefined;
     const read = readEvidencePackText(Buffer.from(bytes).toString("utf8"));
     if (read.status === "v1") return evidenceIsFor(read.pack, candidateDigest) ? read : undefined;
     if (read.status === "v2") return read.pack.candidate.digest === candidateDigest ? read : undefined;
@@ -460,9 +463,10 @@ export function evidencePackOfRead(read: EvidencePackRead | undefined): Evidence
 /** The words kept beside the pack for exactly this code of this task; undefined when there are none or they do not parse. Never throws. */
 export async function loadEvidenceBaseline(blobs: Pick<EvidenceBlobStore, "get">, task: EvidenceTask, candidateDigest: string | undefined): Promise<EvidenceBaseline | undefined> {
   if (candidateDigest === undefined || !DIGEST.test(candidateDigest) || !TASK_ID.test(task.taskId)) return undefined;
+  let bytes: Uint8Array | undefined;
+  try { bytes = await blobs.get(evidenceBaselineKey(task, candidateDigest), 4_096); } catch { readUnavailable("evidence_baseline"); return undefined; }
+  if (bytes === undefined) return undefined;
   try {
-    const bytes = await blobs.get(evidenceBaselineKey(task, candidateDigest), 4_096);
-    if (bytes === undefined) return undefined;
     const parsed = EvidenceBaselineSchema.safeParse(JSON.parse(Buffer.from(bytes).toString("utf8")) as unknown);
     return parsed.success ? parsed.data : undefined;
   } catch {

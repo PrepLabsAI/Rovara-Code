@@ -6,7 +6,7 @@
 // What makes a summary FINAL (`finalProofOf`): the whole proof was read (`readProofOfTask`: all or nothing), the task waits for its merge (nothing is still producing evidence for this code), and no test review is
 // still being asked. A summary that is not final, or was read in part, is never stored.
 // What it is kept FOR (`proofInputsKeyOf`): the proof rules version and the task's whole workflow snapshot (its code, check results, decisions and documents). Anything in the snapshot that changes (a new head, a new
-// round, an answered review, a new plan) is another key, so the old summary is never read for it. A part the snapshot does not hold (a maintainer's mark on the known-failing baseline, evidence kept elsewhere) can still
+// round, an answered review, a new plan) is another key, so the old summary is never read for it. A part neither holds (evidence kept elsewhere) can still
 // change a final proof, so a stored summary is read for at most `STORED_PROOF_MAX_AGE_MS`: the one bound on how stale a card, a Check or a notice can be from this record.
 // One small record per task and code, in the company's own partition of the Check's records: ORG#<co>#ROVARA_CHECK / proof#<task>#<candidate digest>. Best effort: a read or a write that fails is logged by the caller and the proof is read in full.
 import { createHash } from "node:crypto";
@@ -26,9 +26,9 @@ const RETENTION_SECONDS = 30 * 86_400;
 /** Kept in the head records' own partition (the "Rovara" Check's: one more kind of record beside them, under a `proof#` key the head records' `<task>#` reads never match). */
 const keyOf = (orgId: OrgId, taskId: string, candidateDigest: string): { pk: string; sk: string } => ({ pk: mergeStandingPk(orgId), sk: `proof#${taskId}#${candidateDigest}` });
 
-/** What a stored summary is kept for: the rules version and the workflow snapshot the proof was read from. A different one is another proof. */
-export function proofInputsKeyOf(workflow: WorkflowSnapshot): string {
-  return createHash("sha256").update(JSON.stringify([PROOF_RULES_VERSION, workflow])).digest("hex");
+/** What a stored summary is kept for: the rules version, the workflow snapshot the proof was read from and the known-failing baseline it was read against (`proofBaselineKeyOf`: a mark added or removed is another key at once). A different one is another proof. */
+export function proofInputsKeyOf(workflow: WorkflowSnapshot, baselineKey: string = ""): string {
+  return createHash("sha256").update(JSON.stringify([PROOF_RULES_VERSION, workflow, baselineKey])).digest("hex");
 }
 
 /** Whether a proof read is final: the task waits for its merge (nothing still produces evidence for this code) and no test review is still being asked. */

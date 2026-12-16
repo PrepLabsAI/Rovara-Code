@@ -9,6 +9,7 @@
 import { isValidObjectKey, type DocumentStore, type ObjectStorage, type OrgId } from "@agentx/contracts";
 import { locateWorkspace } from "../core/task-flow/workspace-location.js";
 import type { ArtifactReader } from "../core/task-flow/deps.js";
+import { readUnavailable } from "../core/read-unavailable.js";
 
 /** The most bytes one read may ask for, whatever the caller says: the largest reader of the flow (a design review's result, 1.5 MB) fits; nothing asks for more. */
 export const COMPANY_ARTIFACT_READ_MAX_BYTES = 1_572_864;
@@ -72,6 +73,8 @@ export function createCompanyArtifactReader(options: CompanyArtifactReaderOption
   const cap = Number.isSafeInteger(options.maxReadBytes) && options.maxReadBytes! > 0 ? options.maxReadBytes! : COMPANY_ARTIFACT_READ_MAX_BYTES;
   const refuse = (reason: ArtifactReadRefusal): undefined => {
     try { options.refused?.(reason); } catch { /* a log never changes an answer */ }
+    // A store that could not answer is not "no such document": a read that needs every part (the proof) is told.
+    if (reason === "storage_unavailable") readUnavailable("artifact_reader");
     return undefined;
   };
   return {

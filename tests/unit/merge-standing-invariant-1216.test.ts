@@ -374,8 +374,8 @@ describe("Home and the card agree for the same task", () => {
         expect(row).toEqual({ state: card.state, ask: card.ask, oneTap: card.oneTap, openLabel: card.openLabel });
         expect(row?.oneTap === true).toBe(taskStandingOf(stored)?.ready === true);
         // The Merge button itself follows the same ask on both (primary only where Ready).
-        // A card that says Checking offers no Merge at all (as while a test review is pending); any other draws it, primary only where Ready.
-        expect(mergeRowOf(core(), live, { stored }).view.action?.kind).toBe(card.state === "checking" ? undefined : card.primary ? "primary" : "secondary");
+        // Every card draws the Merge (quiet while Rovara is still checking, primary only where Ready), except one that waits on a test review.
+        expect(mergeRowOf(core(), live, { stored }).view.action?.kind).toBe(card.keepMerge !== true && card.state === "checking" ? undefined : card.primary ? "primary" : "secondary");
       }
     });
   }

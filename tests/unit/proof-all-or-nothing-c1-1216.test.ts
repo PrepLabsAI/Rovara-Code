@@ -22,6 +22,7 @@ import { hostedBrowserEvidence } from "../../packages/broker/src/core-host/hoste
 import { hostedKeepEvidence } from "../../packages/broker/src/core-host/hosted-evidence.js";
 import { createHarness, newRequestId } from "../support/task-flow-harness.js";
 import { planDocument } from "../support/plan-documents.js";
+import { readUnavailable } from "../../packages/broker/src/core/read-unavailable.js";
 import { watchedReads } from "../../packages/broker/src/core/build-step/watched-reads.js";
 import { STORED_PROOF_MAX_AGE_MS, STORED_PROOF_MAX_BYTES, finalProofOf, proofInputsKeyOf, readStoredProof, storeFinalProof } from "../../packages/broker/src/core/merge/proof-store.js";
 import { createStandingFactsSource } from "../../packages/broker/src/services/rovara-check.js";
@@ -145,6 +146,17 @@ describe("the proof read is all or nothing", () => {
     // Nothing failing again: the same record as before (the proof of the unchanged code does not move).
     const again = await readProofOfTask(w.h.deps, w.task, w.task.workflow);
     expect(again.kind === "read" ? again.summary.requirements.filter((requirement) => requirement.status === "proven").length : -2).toBe(proven);
+  });
+  it("a reader that swallows a storage failure but says so (readUnavailable) makes the read unread, with its source; one that finds nothing does not", async () => {
+    const w = await builtWorld();
+    const real = w.h.deps.artifacts!;
+    const says = { ...w.h.deps, artifacts: { get: async () => { readUnavailable("artifact_reader"); return undefined; } } } as TaskFlowDeps;
+    const read = await readProofOfTask(says, w.task, w.task.workflow);
+    expect(read).toMatchObject({ kind: "unread" });
+    if (read.kind === "unread") expect(read.reason).toContain("artifact_reader:unavailable");
+    expect(await proofSummaryOfTask(says, w.task, w.task.workflow)).toBeUndefined();
+    const finds = { ...w.h.deps, artifacts: { get: async (key: string, max: number) => (key === "none" ? undefined : await real.get(key, max)) } } as TaskFlowDeps;
+    expect((await readProofOfTask(finds, w.task, w.task.workflow)).kind).toBe("read");
   });
   it("a task with no proof record has nothing to read: absent, never unread", async () => {
     const w = await builtWorld();

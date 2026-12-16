@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_PROOF, rovaraCheckOf, type ProofCheck, type ProofRequirement, type ProofSummary, type TaskViewCore } from "../../packages/contracts/src/index.js";
 import {
-  READY_NOTICE_CONFIRM_MAX_MS, checkInputOf, computeMergeStanding, mergeNoticeHeld, personMergeView, readTaskStandings, summaryCheckKey,
+  COULD_NOT_FINISH_HEADLINE, READY_NOTICE_CONFIRM_MAX_MS, checkInputOf, computeMergeStanding, mergeNoticeHeld, personMergeView, readTaskStandings, summaryCheckKey,
   type MergeStandingFacts, type MergeStandingProof,
 } from "../../packages/broker/src/core/merge/index.js";
 import { mergeRowOf } from "../../packages/broker/src/core/task-view/view-more.js";
@@ -84,6 +84,7 @@ describe("one projection: the card, the row, the notice and the Check say one th
       let ready = 0;
       let checking = 0;
       let review = 0;
+      let gaveUp = 0;
       for (let n = 0; n < CASES; n += 1) {
         const standing = computeMergeStanding(factsOf(next));
         if (standing === undefined) continue;
@@ -100,6 +101,13 @@ describe("one projection: the card, the row, the notice and the Check say one th
         // Home and the lists: the row says what the card says.
         const row = mergeRowOf(core(), undefined, { stored: read, nowMs }).view.mergeAsk;
         expect(row).toEqual({ state: view.ask.state, ask: view.ask.ask, oneTap: view.ask.oneTap, openLabel: view.ask.openLabel });
+        // The Merge button stays while Rovara is still checking (a person may merge on purpose), quiet and never the one-press Ready merge; it is primary only where Ready.
+        const rowView = mergeRowOf(core(), undefined, { stored: read, nowMs }).view;
+        if (view.kind === "checking") expect(rowView.action).toMatchObject({ id: "task.merge", kind: "secondary" });
+        expect(rowView.action?.kind === "primary").toBe(view.kind === "ready");
+        // Checking always ends: a head whose Check was still running and which GitHub now shows finished (neutral, "could not finish in time") is a final review in the Check's own words.
+        const wasRunning = rovaraCheckOf(checkInputOf(standing, { firstSeenAtMs: nowMs, nowMs })).status === "in_progress";
+        if (check.status === "completed" && wasRunning) { expect(view.ask.headline).toBe(COULD_NOT_FINISH_HEADLINE); expect(view.ask.state).toBe("could_not_check"); expect(view.kind).toBe("review"); gaveUp += 1; }
         // The notice (Check confirmed in this world): held exactly while the Check is in progress.
         expect(await mergeNoticeHeld(w.store, ORG, TASK_ID, READY_VIEW, { nowMs })).toBe(check.status === "in_progress");
         if (view.kind === "ready") ready += 1; else if (view.kind === "checking") checking += 1; else review += 1;
@@ -107,7 +115,7 @@ describe("one projection: the card, the row, the notice and the Check say one th
       // The spread really covers every class.
       expect(ready).toBeGreaterThan(0);
       // A Check still in progress after its time (4 hours) is finished as neutral: no head is Checking then.
-      if (nowMs < 3_600_000) expect(checking).toBeGreaterThan(0); else expect(checking).toBe(0);
+      if (nowMs < 3_600_000) { expect(checking).toBeGreaterThan(0); expect(gaveUp).toBe(0); } else { expect(checking).toBe(0); expect(gaveUp).toBeGreaterThan(0); }
       expect(review).toBeGreaterThan(0);
     });
   }
@@ -176,6 +184,23 @@ describe("the notice's hold has a time cap, for every reason it holds", () => {
       if (view_.kind !== "ready") expect(view_.ask).toMatchObject({ state: "checking", oneTap: false, primary: false });
     });
   }
+  it("with neither wait.since nor a ready stamp the hold is dated by when Rovara first saw the head, and with no record at all by the last observation of the pull request: it always expires", async () => {
+    const first = 90_000;
+    const withRecord = await mergeWorld();
+    const pr = withRecord.prs[0]!;
+    await withRecord.seedTracking({ readyAt: undefined });
+    await withRecord.store.put({ item: { ...summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number), entityType: "ROVARA_CHECK", orgId: ORG, taskId: TASK_ID, repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head, firstSeenAtMs: first, version: 1 } });
+    const logs: string[] = [];
+    const log = (event: string): void => { logs.push(event); };
+    expect(await mergeNoticeHeld(withRecord.store, ORG, TASK_ID, READY_VIEW, { nowMs: first + READY_NOTICE_CONFIRM_MAX_MS - 1, log })).toBe(true);
+    expect(await mergeNoticeHeld(withRecord.store, ORG, TASK_ID, READY_VIEW, { nowMs: first + READY_NOTICE_CONFIRM_MAX_MS, log })).toBe(false);
+    expect(logs).toEqual(["merge_standing.notice_hold_expired"]);
+    const bare = await mergeWorld();
+    await bare.seedTracking({ readyAt: undefined });
+    const observed = Date.parse("2026-11-09T10:00:00.000Z");
+    expect(await mergeNoticeHeld(bare.store, ORG, TASK_ID, READY_VIEW, { nowMs: observed + READY_NOTICE_CONFIRM_MAX_MS - 1 })).toBe(true);
+    expect(await mergeNoticeHeld(bare.store, ORG, TASK_ID, READY_VIEW, { nowMs: observed + READY_NOTICE_CONFIRM_MAX_MS })).toBe(false);
+  });
   it("a task that does not wait to be merged is never held", async () => {
     const w = await worldWith(undefined);
     expect(await mergeNoticeHeld(w.store, ORG, TASK_ID, { wait: { code: "QUESTION" as never } }, { nowMs: 0 })).toBe(false);

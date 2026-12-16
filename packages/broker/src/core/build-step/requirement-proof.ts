@@ -17,6 +17,8 @@ import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 import { watchedReads } from "./watched-reads.js";
+import { watchUnavailable } from "../read-unavailable.js";
+import { createHash } from "node:crypto";
 import { log } from "../task-flow/support.js";
 
 /** What the evidence index sends: how many of the plan's requirements are proven, and each requirement's result in the words of the description's table (`proven`, `passed`, `failed`, `partly_tested`, `not_tested`). */
@@ -152,6 +154,8 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
   if (workflow === undefined || !taskHasProofRecord(workflow) || candidate === undefined) return { kind: "absent" };
   const failures: Array<{ path: string; error: string }> = [];
   const watched = watchedReads(deps, (path, error) => { failures.push({ path, error: errorNameOf(error) }); });
+  // A reader that keeps its own `catch` still says when it could not READ a part (`readUnavailable`): that is a failure of the read too.
+  return await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, async () => {
   try {
     const plan = await approvedCodingPlan(watched.artifacts, workflow).catch(() => undefined);
     const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan)));
@@ -162,6 +166,25 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
     return { kind: "read", summary };
   } catch (error) {
     return unreadProof(deps, task, failures.length > 0 ? reasonOf(failures) : `read:${errorNameOf(error)}`);
+  }
+  });
+}
+
+/**
+ * What the known-failing baseline says for this task's failed checks, as one hash: part of the stored proof's key, so a mark added or removed (or a new nightly) is another proof at once. Empty where no check failed (the
+ * baseline is not read for a proof then). Undefined where the baseline could not be read: nothing is kept or read from the store then. Never throws.
+ */
+export async function proofBaselineKeyOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<string | undefined> {
+  if (!proofCheckResults(workflow).some((result) => result.status === "FAILED")) return "";
+  let unavailable = false;
+  try {
+    const baseline = await watchUnavailable(() => { unavailable = true; }, () => storedBaselineOf(deps, task, workflow));
+    if (unavailable) return undefined;
+    if (baseline === undefined) return "none";
+    const entries = [...(baseline.failingTestsByCheck ?? [])].map(([checkId, ids]) => [checkId, [...ids].sort()] as const).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return createHash("sha256").update(JSON.stringify([entries, [...(baseline.knownFailingCheckIds ?? [])].sort()])).digest("hex");
+  } catch {
+    return undefined;
   }
 }
 
