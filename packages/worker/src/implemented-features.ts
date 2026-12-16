@@ -137,6 +137,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   DESIGN_REVIEW_WORKER_FEATURE,
   // Per-test proof: this worker's plan parser (contracts plan-wire `provesTests`) reads the requirement-to-test links, and its test proof writes per-test items for JUnit, JSON, go test and libtest reports (verification/test-proof.ts).
   "task.provesTests.v1",
+  // Requirement kinds (Batch B2): this worker's plan parser (contracts plan-wire claim `kind`, `kindReason`) reads the planner's tag of each requirement's kind.
+  "task.requirementKinds.v1",
   // "Test the tests": a coding run's `mutationCheck` (the project's setting and the broker's facts); the worker decides from the diff, plants up to 8 mistakes in the changed lines and gives the builder one extra turn for survivors (verification/auto-mutation*.ts).
   MUTATION_CHECK_FEATURE,
   // NH-1: the nightly run (nightly-run.ts): the Prove sequence over the approved environment, with one rerun of failures and the coverage map, reported through the nightly action.

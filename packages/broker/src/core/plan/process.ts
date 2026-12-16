@@ -22,7 +22,7 @@ import { answerWithCiChecks } from "./ci.js";
 import { PLAN_UNREADABLE_ERRORS_MAX, planDocumentKindOf, readPlanAnswer } from "./answer.js";
 import { checksToKeep, earlierChecksOf, revisionState, withEarlierChecks } from "./kept-checks.js";
 import { earlierPlans, projectBrowserFacts, projectTestCommands } from "./context.js"; import { pagePathsIn } from "../proof/browser-evidence-derived.js"; import { commentAnswersField } from "./comment-answers.js";
-import { planDocumentPrefix, putOnce, sha256Of, structuredArtifactOf } from "./store.js";
+import { planDocumentPrefix, putOnce, sha256Of, structuredArtifactOf } from "./store.js"; import { kindWarningsOf } from "../proof/row-kind-words.js";
 
 /** The planning run's progress events, oldest first, at most 500 (the newest: the dry run's report is the last one it made). */
 async function operationEvents(deps: TaskFlowDeps, operation: OperationRecord): Promise<Array<{ type: string; payload: unknown }>> {
@@ -88,6 +88,11 @@ function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFin
 interface PlanState { plan: PlanDocument; canonical: string; proposal: WorkflowCheckProposal | undefined; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[]; tried: Array<{ checkId: string; class: PlanDryRunClass }> }
 
 /** What the plan step goes on with once Rovara's own flagged checks are dropped (the state as it was when none is flagged). */
+/** Batch B2: the requirements whose kind tag their words contradict, logged (ids and kinds only) and never acted on: the tag picks the rule, and it never loosens one on its own. */
+function logKindWarnings(deps: TaskFlowDeps, taskId: string, warnings: ReturnType<typeof kindWarningsOf>): void {
+  if (warnings.length > 0) log(deps, { event: "plan_self_check.kind_words_differ", taskId, count: warnings.length, rows: warnings.slice(0, 20).map((warning) => [warning.claimId, warning.tag, warning.words].join(":")) });
+}
+
 /**
  * Whether the plan's change is documents only, as the tier this plan records will say. The self-check runs before the step that ends planning writes the estimate (`withTierEstimate`, `smallPlanRoute`), so the task's own tier is
  * still the one before this plan (none, for a first plan): read the plan's files the same way here (beta 1208g: a README append was called "static-only" and spent its one revision). A tier already read from a diff joins it (its
@@ -177,6 +182,7 @@ export async function processPlanAnswer(
         events: proposed.length === 0 ? [] : await operationEvents(deps, input.operation), planText: answer.content, proposed, workerFeatures: [PLAN_DRY_RUN_FEATURE],
       });
       findings = [...planQualityFindings(plan, { kind: "plan", needs: needsOf(planDocsOnly(workflow, plan, iso(deps)), app) }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
+      logKindWarnings(deps, task.taskId, kindWarningsOf(plan, planDocsOnly(workflow, plan, iso(deps))));
       notes = [...kept.notes, ...selfCheckNotes(outcome)];
       tried = outcome.status === "TRIED" ? outcome.results.map((result) => ({ checkId: result.checkId, class: result.class })) : [];
     } catch (error) {

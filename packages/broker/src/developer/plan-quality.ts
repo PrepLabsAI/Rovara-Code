@@ -1,7 +1,7 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
-  type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, REQUIREMENT_KINDS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
+  type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type RequirementKind, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
 import { kindsAreDocuments } from "../core/proof/content-only.js";
@@ -762,6 +762,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...provesTestsFindings(plan),
     ...implementationClaimFindings(plan),
     ...structureClaimFindings(plan),
+    ...requirementKindFindings(plan),
   ];
 }
 
@@ -791,7 +792,7 @@ function implementationClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
   const flagged = new Set<string>();
   for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
     if (!testChecks.has(checkId)) continue;
-    for (const claimId of claimIds) if (notChangingReference(claimId) === undefined && namesCodeStructure(textOf(claimId))) flagged.add(claimId);
+    for (const claimId of claimIds) if (notChangingReference(claimId) === undefined && kindOrWords(findClaim(plan.claims, claimId), "detail", () => namesCodeStructure(textOf(claimId)))) flagged.add(claimId);
   }
   return flagged.size === 0 ? [] : [planQualityFinding({ code: "implementation-claim-test-linked", claimIds: [...flagged].slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
@@ -924,7 +925,7 @@ function keepClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
   for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
     if (runs.has(checkId)) for (const claimId of claimIds) byClaim.set(claimId, [...(byClaim.get(claimId) ?? []), checkId]);
   }
-  const flagged = [...byClaim.entries()].filter(([claimId, checkIds]) => notChangingReference(claimId) === undefined && isKeepBehaviourRequirement(textOf(claimId)) && checkIds.every((id) => expected[id] === "fail")).map(([claimId]) => claimId);
+  const flagged = [...byClaim.entries()].filter(([claimId, checkIds]) => notChangingReference(claimId) === undefined && kindOrWords(findClaim(plan.claims, claimId), "keep", () => isKeepBehaviourRequirement(textOf(claimId))) && checkIds.every((id) => expected[id] === "fail")).map(([claimId]) => claimId);
   return flagged.length === 0 ? [] : [planQualityFinding({ code: "keep-claim-expects-fail", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
@@ -956,6 +957,65 @@ function claimNamesPathFindings(plan: PlanDocument, needs: PlanQualityNeeds): Pl
   if (needs.docsOnly === true) return [];
   const naming = plan.claims.filter((claim) => FILE_PATH_IN_TEXT.test(claim.text.replace(/\bhttps?:\/\/\S+/giu, ""))).map((claim) => claim.id);
   return naming.length === 0 ? [] : [planQualityFinding({ code: "claim-names-path", claimIds: naming.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/**
+ * Batch B2: whether a claim is of a kind, for the plan check's rules that name one kind (`keep-claim-expects-fail` reads keep claims, `implementation-claim-test-linked` detail claims): a tagged claim by its tag alone, an untagged one (a plan
+ * written before the tag) by its words, as before. These are revision prompts, not proof: a tag that hides a claim from them only costs a revision, and the proof table never lowers a rule for a tag (`core/proof/row-kind.ts`).
+ */
+function kindOrWords(claim: PlanClaim | undefined, kind: RequirementKind, words: () => boolean): boolean {
+  return claim?.kind === undefined ? words() : claim.kind === kind;
+}
+
+/** What a claim's own links show, for `requirement-kind-mismatch`: the checks that read a file, the checks that run code (with what the plan predicted each does today), and whether a browser, scenario or AI behaviour check names it. */
+function kindLinksOf(plan: PlanDocument, id: string): { reads: number; runs: Array<"pass" | "fail" | undefined>; browser: boolean } {
+  const checks = coverageChecksOf(plan).filter((check) => (plan.checks?.proves[check.id] ?? []).includes(id));
+  const reading = (check: (typeof checks)[number]): boolean => isStaticReaderCommand(check.command) || builtinFileCheckOf(check.command) !== undefined;
+  const browser = [...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? []), ...(plan.promptChecks ?? [])].some((check) => check.proves.includes(id))
+    || Object.values(plan.scenarioProves ?? {}).some((proves) => proves.includes(id));
+  return { reads: checks.filter(reading).length, runs: checks.filter((check) => !reading(check)).map((check) => plan.checks?.expectOnBase?.[check.id]), browser };
+}
+
+/**
+ * Whether a tagged claim's kind contradicts its own links (`requirement-kind-mismatch`). A claim with no links of its own is left to the coverage rules (`claim-not-covered`), a keep claim whose runs are all predicted to fail to
+ * `keep-claim-expects-fail`, and a detail linked to a test to `implementation-claim-test-linked`, so no claim gets two findings for one fault. A run with no prediction (one of the project's own checks) is never read as "passes today".
+ */
+function kindContradictsLinks(claim: PlanClaim, top: boolean, links: ReturnType<typeof kindLinksOf>): boolean {
+  const linked = links.reads + links.runs.length > 0 || links.browser;
+  const allPass = links.runs.length > 0 && links.runs.every((expected) => expected === "pass");
+  switch (claim.kind) {
+    case "behaviour": return linked && !links.browser && (links.runs.length === 0 || allPass);
+    case "keep": return linked && !links.browser && (links.runs.length === 0 || (links.runs.includes("fail") && links.runs.includes("pass")));
+    case "file-text": return linked && !links.browser && links.reads === 0;
+    // A detail never decides its parent, so a part anywhere under it that is not a detail would decide nothing above it either (every detail above such a part is named at once, so one revision clears them all).
+    case "detail": return top || flatDetailParts(claim.children ?? []).some((part) => part.kind !== "detail");
+    default: return false;
+  }
+}
+
+/**
+ * The kinds a claim's own links accept (`kindContradictsLinks` false), in the order the planner line names them. Never empty: a sub-claim whose parts are details always accepts detail, and a top-level claim accepts behaviour (a run predicted to fail, or no
+ * prediction, or a browser check, or nothing linked), keep (runs all predicted to pass) or file-text (a reader): so the planner always has a tag that clears the finding without touching its checks, and the finding cannot loop.
+ */
+export function kindsLinksAccept(plan: PlanDocument, claim: PlanClaim, top: boolean): RequirementKind[] {
+  const links = kindLinksOf(plan, claim.id);
+  return REQUIREMENT_KINDS.filter((kind) => !kindContradictsLinks({ ...claim, kind }, top, links));
+}
+
+/** Every part under a claim, at any depth. */
+const flatDetailParts = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...flatDetailParts(claim.children ?? [])]);
+
+/** `requirement-kind-mismatch` (Batch B2): every tagged claim whose kind its own links contradict (`kindContradictsLinks`). A plan with no tags has none: its rows keep the word reading. Shown on the card; the planner revises once. */
+function requirementKindFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const flagged: string[] = [];
+  const visit = (claims: readonly PlanClaim[], top: boolean): void => {
+    for (const claim of claims) {
+      if (claim.kind !== undefined && kindContradictsLinks(claim, top, kindLinksOf(plan, claim.id))) flagged.push(claim.id);
+      visit(claim.children ?? [], false);
+    }
+  };
+  visit(plan.claims, true);
+  return flagged.length === 0 ? [] : [planQualityFinding({ code: "requirement-kind-mismatch", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** `plan-too-big`: the plan would not read on one screen. Shown on the card, never revised by itself, never blocks; the same plan always gives the same finding. */
