@@ -6,7 +6,7 @@
 // The queue applies to the person's own limit and to the install's: a start made while the install is full waits in the person's line too (the sweep starts it when a place frees anywhere, the oldest waiting task of anyone first, so nobody is passed over for ever). A setup run or a wiki build (which are not a person's tasks) is never queued.
 // The same line holds a run resumed after its task waited on a person, when the person is full (`resume-line.ts`): one first-in-first-out line, oldest first.
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
-import { recordAudit, stageAudit } from "./admission.js";
+import { admissionStopOf, recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
 import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
@@ -220,7 +220,7 @@ export function queueStartItems(deps: Pick<TaskFlowDeps, "companyId">, developer
 export const indexCondition = (from: QueuedStart | undefined): { condition: Condition } | Record<string, never> => (from === undefined ? { condition: when.absent() } : {});
 
 /** Stops a queued task that was cancelled or can no longer start: the task is closed (it never held anything), leaves the line, and says why when it was stopped. Answers false when it was not waiting any more. */
-async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "cancelled" | "stopped"; actorId: string; reason?: string }): Promise<boolean> {
+async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "cancelled" | "stopped"; actorId: string; reason?: string; stopKind?: string }): Promise<boolean> {
   const at = iso(deps);
   const queuedAt = task.queued?.at;
   if (queuedAt === undefined) return false;
@@ -229,7 +229,7 @@ async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "can
     countDown(deps.companyId, task.developerId),
     {
       kind: "update", key: taskKey(task.taskId),
-      ops: [change.set("closedAt", at), change.set("updatedAt", at), change.remove("queued"), ...(how.reason === undefined ? [] : [change.set("queueStopped", how.reason)])],
+      ops: [change.set("closedAt", at), change.set("updatedAt", at), change.remove("queued"), ...(how.reason === undefined ? [] : [change.set("queueStopped", how.reason)]), ...(how.stopKind === undefined ? [] : [change.set("queueStopKind", how.stopKind)])],
       condition: when.and(when.exists("queued"), when.notExists("closedAt")),
     },
     { kind: "update", key: taskIndexKey(task.developerId, task.createdAt, task.taskId), ops: [change.set("status", "CLOSED"), change.set("updatedAt", at)], condition: when.present() },
@@ -260,6 +260,12 @@ export async function cancelWaitingOnStop(deps: TaskFlowDeps, task: TaskRecord, 
 const stopReasonOf = (error: unknown): string => {
   if (!(error instanceof AgentXError)) return "it could not be started";
   return error.message.replace(`${error.code}: `, "").slice(0, 300);
+};
+
+/** B3: the refusal's typed stop reason (an admission refusal's `detail.stop`), kept beside its words, so a reader never tells the kind from the sentence. */
+const stopKindOf = (error: unknown): { stopKind?: string } => {
+  const kind = error instanceof AgentXError ? admissionStopOf(error)?.limit : undefined;
+  return kind === undefined ? {} : { stopKind: kind };
 };
 
 /** `setup`: a Get ready run's own facts (`QueueEntry.setup`); the flow starts such an entry through the host (`TaskFlowDeps.queuedSetupStart`), any other through its own start. */
@@ -297,7 +303,7 @@ async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord,
       return false;
     }
     log(deps, { event: "task_flow.queued_start_stopped", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-    await endQueued(deps, task, { kind: "stopped", actorId: "queue", reason: stopReasonOf(error) });
+    await endQueued(deps, task, { kind: "stopped", actorId: "queue", reason: stopReasonOf(error), ...stopKindOf(error) });
     return true;
   }
 }

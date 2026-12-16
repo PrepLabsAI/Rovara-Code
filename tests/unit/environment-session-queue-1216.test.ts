@@ -2,6 +2,7 @@
 // ("Queued (1st in line)..."), the run holds nothing while it waits, it starts by itself when a place is given back (oldest first, in the SAME line as the person's tasks, under the person's live standing), Stop takes it out of the
 // line free, and a run that can no longer start is stopped with the reason in words. Never two Get ready runs waiting for one project.
 import { describe, expect, it } from "vitest";
+import { INSTALL_PAUSED_WORDS } from "@agentx/contracts";
 import { queuedRunKey } from "../../packages/broker/src/core/environment/queued-run.js";
 import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { queuedSetupStarterOf, routeHostedEnvironmentSession, type HostedSessionInput } from "../../packages/broker/src/core-host/environment-session-routes.js";
@@ -17,8 +18,8 @@ const BASE = "/v1/dev/projects/payments/environment/session";
 const HEADS: Record<string, string> = { demo: "a".repeat(40) };
 type Access = "manage" | "view" | "none";
 
-async function world(limits: { member: number; organization: number } = { member: 1, organization: 5 }, access: { now: Access | "unreadable" } = { now: "manage" }) {
-  const h = createHarness({ limits, audit: "recording" });
+async function world(limits: { member: number; organization: number } = { member: 1, organization: 5 }, access: { now: Access | "unreadable" } = { now: "manage" }, admission?: NonNullable<Parameters<typeof createHarness>[0]>["admission"]) {
+  const h = createHarness({ limits, audit: "recording", ...(admission === undefined ? {} : { admission }) });
   await h.registerProject({ ...definition, repositories: [definition.repositories[0]!] });
   h.deps.startExtras = createSessionStartExtras(COMPANY);
   const standing = async () => {
@@ -264,6 +265,24 @@ describe("a queued Get ready run starts from the line", () => {
     const stopped = (await readTask(h.deps, queued.body.taskId))!;
     expect([stopped.queued, stopped.queueStopped]).toEqual([undefined, expect.stringContaining("not available here")]);
     expect(await h.store.get(queuedRunKey(COMPANY, "payments"))).toBeUndefined();
+  });
+});
+
+describe("a queued Get ready run refused when its turn comes (combined AB-2: L3's line + B3's typed stops)", () => {
+  it("keeps the refusal's typed stop reason: the emergency stop reads as install_paused with its own words, never as the machine's fault", async () => {
+    const paused = { on: false };
+    const refusal = { allowed: false as const, code: "install_paused", message: INSTALL_PAUSED_WORDS, stop: { limit: "install_paused" } };
+    const admission = { enforcesCost: false, admit: async () => (paused.on ? refusal : { allowed: true as const }), stage: async () => (paused.on ? { decision: refusal, items: [] } : { decision: { allowed: true as const }, items: [] }), settle: async () => undefined, release: async () => undefined };
+    const { h } = await world(undefined, undefined, admission as never);
+    const running = await task(h, "a running task");
+    const queued = await press(h);
+    expect(queued.status).toBe(202);
+    paused.on = true;
+    await h.flow.close(h.owner, running.task.taskId);
+    const stopped = (await readTask(h.deps, queued.body.taskId))!;
+    expect([stopped.queued, stopped.closedAt !== undefined, stopped.queueStopped, stopped.queueStopKind]).toEqual([undefined, true, INSTALL_PAUSED_WORDS, "install_paused"]);
+    const view = await call(h, "view", "GET", `${BASE}?task=${queued.body.taskId}`);
+    expect(view.body).toMatchObject({ status: "failed", stop: "install_paused", failure: INSTALL_PAUSED_WORDS });
   });
 });
 

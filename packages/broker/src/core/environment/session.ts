@@ -275,13 +275,16 @@ async function statusOf(deps: EnvironmentSessionDeps, project: string, task: Sto
   if (end !== undefined) return { status: end.status, ...(end.stop === undefined ? {} : { stop: end.stop }), ...(end.failure === undefined ? {} : { failure: end.failure }) };
   // A run that left the line before it started: stopped by the person who pressed Stop, or by the queue with its reason in words (a project, a setting or a limit changed while it waited). It never ran, so it is not "stale".
   if (task.closedAt !== undefined && task.queuedFrom === undefined && task.setupAgentStop !== undefined) return { status: "stopped", stop: "stopped_by_person", failure: SETUP_AGENT_FAILURES.stopped_by_person };
-  if (task.closedAt !== undefined && task.queuedFrom === undefined && typeof task.queueStopped === "string") return { status: "failed", stop: "infrastructure", failure: task.queueStopped };
+  if (task.closedAt !== undefined && task.queuedFrom === undefined && typeof task.queueStopped === "string") return { status: "failed", stop: queueStopOf(task), failure: task.queueStopped };
   if (!isCurrent) return { status: "failed", stop: "infrastructure", failure: SETUP_AGENT_FAILURES.stale };
   const state = await readState(deps, project, 0);
   if (state.view.status === "running") return { status: "running" };
   const stopped = state.view.stop === "stopped_by_person";
   return { status: stopped ? "stopped" : "failed", ...(state.view.stop === undefined ? {} : { stop: state.view.stop }), ...(state.view.failure === undefined ? {} : { failure: state.view.failure }) };
 }
+
+/** B3: why the line stopped a run before it started: the refusal's typed stop reason (the emergency stop, a spending limit, spend that could not be read) when it carried one, never told as the machine's fault; else `infrastructure`. */
+const queueStopOf = (task: Partial<TaskRecord>): string => (typeof task.queueStopKind === "string" ? task.queueStopKind : "infrastructure");
 
 /** Where the run stands: a run that waits in line is running (its place is told beside it), any other is read from its own end or the project's pointer. */
 const standingOfRun = async (deps: EnvironmentSessionDeps, project: string, task: StoredDocument & Partial<TaskRecord>, isCurrent: boolean, waiting: boolean): ReturnType<typeof statusOf> =>
