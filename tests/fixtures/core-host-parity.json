@@ -1216,6 +1216,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",
@@ -1340,6 +1341,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",
@@ -1464,6 +1466,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",
@@ -1589,6 +1592,7 @@
         "admission-hold-sweep",
         "after-merge",
         "automation-stop",
+        "get-ready-starts",
         "lessons",
         "merge-tracking",
         "notify-deliver",
@@ -1712,6 +1716,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "lessons",
         "merge-tracking",
         "notify-deliver",
@@ -1836,6 +1841,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "lessons",
         "merge-tracking",
         "notify-deliver",
@@ -1960,6 +1966,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "lessons",
         "merge-tracking",
         "notify-deliver",
@@ -2084,6 +2091,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",
@@ -2208,6 +2216,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",
@@ -2333,6 +2342,7 @@
       "services": [
         "admission-hold-sweep",
         "after-merge",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",
@@ -2459,6 +2469,7 @@
         "admission-hold-sweep",
         "after-merge",
         "automation-stop",
+        "get-ready-starts",
         "merge-tracking",
         "notify-deliver",
         "person-erase-resume",

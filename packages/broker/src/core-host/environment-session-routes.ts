@@ -156,7 +156,8 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
       store: flow.store, companyId, now: input.now,
       async latest(name) { const found = await flow.projects.latest(name); return found === undefined ? undefined : { revision: found.definition.revision, definition: found.definition }; },
       async requireNewWork(name) { if ((await flow.projects.latest(name))?.archived === true) throw agentXError("PROJECT_ARCHIVED", "This project is archived. Restore it to start new work."); },
-      earlier: async (requestId) => { const found = await flow.store.get(startIdempotencyKey(developerIdOf(input.principal), requestId)); return typeof found?.["taskId"] === "string" ? found["taskId"] : undefined; },
+      // The start (`startTask`) keeps its idempotency record under the principal's own person id, so that is the key a repeat is looked up by (the hashed notice id never matched: a repeat of a started run read as busy).
+      earlier: async (requestId) => { const found = await flow.store.get(startIdempotencyKey(input.principal.personId, requestId)); return typeof found?.["taskId"] === "string" ? found["taskId"] : undefined; },
       heads: (name) => sessionHeads(input.session.repositories, companyId, name),
       image: input.session.image, sender: livePersonLabel(developerIdOf(input.principal)),
       // GET READY LOCAL AWS: the services plan each repository's test check runs against, pinned now; absent when the install has no test environment.

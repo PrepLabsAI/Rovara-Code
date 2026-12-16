@@ -79,10 +79,8 @@ export async function profileRoute(input: { store: Pick<DocumentStore, "get">; o
 
 /** How long a create waits for one automatic Get ready start before it moves on (the start itself may still finish). */
 export const GET_READY_AUTO_START_WAIT_MS = 20_000;
-/** The most automatic starts a bulk create makes at once. */
+/** The most automatic starts a create makes at once inside its request (a create of one project makes one). A bulk create makes none there: its projects are started by the one-minute pass (core/environment/pending-start.ts). */
 export const GET_READY_AUTO_START_AT_ONCE = 4;
-/** The most projects of one bulk create that start Get ready by themselves (the first ones created); the rest start nothing and show the normal Get ready button. */
-export const GET_READY_AUTO_START_BULK_MAX = 10;
 
 /**
  * Row 140: a project is prepared without anyone finding a button. Right after a project is created, on every create path (web, CLI and bulk), Code starts Get ready for it, each start with a fresh request id (the id is no guard against a second start; what stops one is that a name already taken, a duplicate row and a revision above 1 are not creates, and the core refuses a second run with WORKSPACE_BUSY).

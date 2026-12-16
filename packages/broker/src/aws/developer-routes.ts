@@ -48,7 +48,7 @@ import { isCompanyMemberPath, routeCompanyMembers, type CompanyMemberActions, ty
 import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "./slack-company-install.js";
 import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
 import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyTestModelPath, routeCompanyTestModel, type CompanyTestModelWiring } from "./company-test-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { companyRecordName, isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
-import { AgentXNameSchema, AgentXError, WIKI_AUTO_SWITCH_AUDIT, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
+import { type DocumentStore, AgentXNameSchema, AgentXError, WIKI_AUTO_SWITCH_AUDIT, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
 import { CHANNEL_LINK_PAGE, createChannelLinkWeb } from "./channel-link-web.js";
 import { safeResponse, type WebResponse } from "./web-session.js";
 import { listDeveloperLinks, previewLinkCode, redeemLinkCode, removeLink, type ChannelLinkDependencies } from "./channel-links.js";
@@ -75,9 +75,10 @@ import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type Machine
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { takeWikiAutoAtConnect } from "../core/wiki/auto-switch.js";
-import { GET_READY_AUTO_START_AT_ONCE, GET_READY_AUTO_START_BULK_MAX, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
+import { GET_READY_AUTO_START_AT_ONCE, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
 import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
+import { recordPendingStarts, settlePendingStart } from "../core/environment/pending-start.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { coreAnswerValue, isCoreTaskThatExists, type CoreTaskEntry } from "./engine-boundary.js";
@@ -214,6 +215,8 @@ export interface DeveloperRouteDependencies {
   policyHook?: ProjectSettingsHook;
   companies?: CompanyMembershipReader;
   documentClient: { send(command: unknown): Promise<unknown> };
+  /** Batch C (C5): where the rows of the Get ready starts a create owes are kept (core/environment/pending-start.ts). Absent: the State table, through `documentClient`, as the wiki's choice at connect is. A test names its own store. */
+  pendingStartStore?: Pick<DocumentStore, "put" | "get" | "delete">;
   tableName: string;
   developer: DeveloperApiConfiguration;
   now: () => number;
@@ -1752,15 +1755,16 @@ async function routeClientProjectsBulk(
   const parsed = BulkCreateClientProjectsRequestSchema.safeParse(jsonBody(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", `invalid projects: ${parsed.error.issues[0]?.path.join(".") || "request"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   const answer = await deps.createClientProjectsBulk(creator.developerId, parsed.data, ...naming);
-  // Get ready starts by itself for the first GET_READY_AUTO_START_BULK_MAX created projects only; the rest show the normal Get ready button.
-  const created = answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : [])), started = created.slice(0, GET_READY_AUTO_START_BULK_MAX);
+  // Batch C (C5): every created project gets its Get ready recorded (one small row each) and NONE is started inside this request: a start takes about ten seconds, so a bulk create of 15 ran past its function's time and showed an error for
+  // a create that had worked. The starts are made by the one-minute pass (core-host/get-ready-starts.ts), a few at a time, and queue in the person's line at the open-workspace limit like any press.
+  const created = answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : []));
+  const recorded = await getReadyAfterClientCreate(deps, creator, created, 0);
   logDeveloperEvent({
     event: "client.projects_bulk_created", clientId: creator.client.clientId, by: creator.developerId,
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }), asked: parsed.data.repositories.length,
-    created: created.length, getReadyStarted: started.length,
+    created: created.length, getReadyQueued: recorded,
   });
   await wikiAutoAfterClientCreate(deps, creator, creator.companyId, created, parsed.data.wikiAuto);
-  await getReadyAfterClientCreate(deps, creator, started);
   return answer;
 }
 
@@ -1796,7 +1800,7 @@ async function createClientMultiRepoProject(
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }),
   });
   await wikiAutoAfterClientCreate(deps, creator, created.companyId ?? creator.companyId, [created.name], many.data.wikiAuto);
-  await getReadyAfterClientCreate(deps, creator, [created.name]);
+  await getReadyAfterClientCreate(deps, creator, [created.name], 1, created.companyId);
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
 
@@ -1816,7 +1820,7 @@ async function routeClientCreateProjectBody(
   const created = await deps.createClientProject(creator.developerId, parsed.data, ...naming);
   console.log(JSON.stringify({ component: "broker", event: "client.project_created", clientId: creator.client.clientId, by: creator.developerId, project: created.name }));
   await wikiAutoAfterClientCreate(deps, creator, created.companyId ?? creator.companyId, [created.name], parsed.data.wikiAuto);
-  await getReadyAfterClientCreate(deps, creator, [created.name]);
+  await getReadyAfterClientCreate(deps, creator, [created.name], 1, created.companyId);
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
 
@@ -2975,19 +2979,39 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
 }
 
 /**
- * Row 140: Get ready starts by itself when a project is created. Every create path (web single and multi-repository, bulk, and the CLI's `project add`) calls this once, after the project exists, with the names it made. Each start is
- * the core's own `POST .../environment/session` as the person who created it (so the person's standing, the admission and the open-workspace limits apply as for a button press), with one fresh request id per project, best
- * effort: nothing here throws, and a project that is not started is the one the person can still start with the button.
+ * Row 140: Get ready starts by itself when a project is created. Every create path (web single and multi-repository, bulk, and the CLI's `project add`) calls this once, after the project exists, with the names it made.
+ * Batch C (C5): each project first gets ONE small row recording that its Get ready is owed (`recordPendingStarts`), so no created project is ever left with nothing; then the first `inRequest` projects are started before the
+ * create answers (a create of one project: as before) and the rest are left to the one-minute pass (core-host/get-ready-starts.ts), which starts them a few at a time as the person. A start made here is the core's own
+ * `POST .../environment/session` as the person (so the person's standing, the admission and the open-workspace limits apply as for a button press) with the row's request id: if this start is slow or lost, the pass's start of the
+ * same row is its duplicate, never a second run. Best effort: nothing here throws. Returns how many projects have their Get ready recorded.
  */
-async function getReadyAfterCreate(deps: DeveloperRouteDependencies, caller: DeveloperCaller, projects: readonly string[]): Promise<void> {
+const pendingStartStoreOf = (deps: DeveloperRouteDependencies): Pick<DocumentStore, "put" | "get" | "delete"> => deps.pendingStartStore ?? new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+
+async function getReadyAfterCreate(deps: DeveloperRouteDependencies, caller: DeveloperCaller, projects: readonly string[], options: { companyId: string | undefined; inRequest: number }): Promise<number> {
+  const orgId = namedCompany(options.companyId);
+  const unique = [...new Set(projects)];
+  let recorded = new Map<string, string>();
+  if (orgId !== undefined && unique.length > 0) {
+    try {
+      recorded = await recordPendingStarts(pendingStartStoreOf(deps), { orgId, personId: caller.developerId, projects: unique, nowMs: deps.now() });
+    } catch {
+      logDeveloperEvent({ event: "project.get_ready_pending_not_recorded", reason: "error" });
+    }
+    if (recorded.size < unique.length) logDeveloperEvent({ event: "project.get_ready_pending_not_recorded", reason: "not_all", projects: unique.length - recorded.size });
+  }
   try {
-    await mapLimit([...new Set(projects)], GET_READY_AUTO_START_AT_ONCE, (project) => startGetReadyBestEffort({
-      project, requestId: randomUUID(), log: logDeveloperEvent,
-      start: (body) => forwardToCore(deps, caller, { method: "POST", path: `/v1/dev/projects/${encodeURIComponent(project)}/environment/session`, headers: {}, body: JSON.stringify(body), requestId: body.requestId }, "The Get ready session is not available on this install."),
-    }));
+    await mapLimit(unique.slice(0, options.inRequest), GET_READY_AUTO_START_AT_ONCE, async (project) => {
+      const requestId = recorded.get(project) ?? randomUUID();
+      const started = await startGetReadyBestEffort({
+        project, requestId, log: logDeveloperEvent,
+        start: (body) => forwardToCore(deps, caller, { method: "POST", path: `/v1/dev/projects/${encodeURIComponent(project)}/environment/session`, headers: {}, body: JSON.stringify(body), requestId: body.requestId }, "The Get ready session is not available on this install."),
+      });
+      if (started && orgId !== undefined && recorded.has(project)) await settlePendingStart(pendingStartStoreOf(deps), orgId, project);
+    });
   } catch {
     logDeveloperEvent({ event: "project.get_ready_auto_start_failed", reason: "error" });
   }
+  return recorded.size;
 }
 
 /** The same, for a create made as a sign-in client acting as its person: the person is read here, and a person that cannot be read starts nothing. */
@@ -3015,14 +3039,15 @@ async function wikiAutoAfterClientCreate(deps: DeveloperRouteDependencies, creat
   }
 }
 
-async function getReadyAfterClientCreate(deps: DeveloperRouteDependencies, creator: Awaited<ReturnType<typeof authenticateClientToken>>, projects: readonly string[]): Promise<void> {
-  if (projects.length === 0) return;
+async function getReadyAfterClientCreate(deps: DeveloperRouteDependencies, creator: Awaited<ReturnType<typeof authenticateClientToken>>, projects: readonly string[], inRequest: number, createdIn?: string): Promise<number> {
+  if (projects.length === 0) return 0;
   try {
     const developer = await getSignIn<Pick<DeveloperRecord, "displayName" | "provider" | "subject" | "slackUserId" | "email" | "revoked">>(deps, `DEVELOPER#${creator.developerId}`);
-    if (developer === undefined || developer.revoked) return;
-    await getReadyAfterCreate(deps, buildClientDeveloperCaller(creator, developer), projects);
+    if (developer === undefined || developer.revoked) return 0;
+    return await getReadyAfterCreate(deps, buildClientDeveloperCaller(creator, developer), projects, { companyId: createdIn ?? creator.companyId, inRequest });
   } catch {
     logDeveloperEvent({ event: "project.get_ready_auto_start_failed", reason: "error" });
+    return 0;
   }
 }
 
@@ -3412,7 +3437,7 @@ async function routePersonProjectRegistration(deps: DeveloperRouteDependencies, 
   // Only a project's first revision is a create (a later revision of an existing project, or a repeat of one already registered, starts nothing).
   const made = registered as { duplicate?: unknown; project?: { definition?: { name?: unknown; revision?: unknown } } } | null;
   const definition = made?.project?.definition;
-  if (made?.duplicate !== true && definition?.revision === 1 && typeof definition.name === "string") await getReadyAfterCreate(deps, caller, [definition.name]);
+  if (made?.duplicate !== true && definition?.revision === 1 && typeof definition.name === "string") await getReadyAfterCreate(deps, caller, [definition.name], { companyId, inRequest: 1 });
   return registered;
 }
 

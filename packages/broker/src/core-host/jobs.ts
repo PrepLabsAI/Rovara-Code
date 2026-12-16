@@ -34,7 +34,15 @@ export const CORE_JOBS: readonly CoreJob[] = [
   // The run-lost watchdog: an operation whose worker machine is lost or unhealthy past the grace period ends INTERRUPTED (the laptop runs it with the sweep).
   { name: "run-watch", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.sweepRunsOnce()) }) },
   // The task queue (core/machine-queue): slots whose machine stopped or whose task closed are given back, then the runs waiting for a machine are granted one in fair order and sent to their dispatch queue again.
-  { name: "machine-queue", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.machineQueueOnce()) }) },
+  // Batch C (C5): the same pass starts Get ready for the projects a create made (`get-ready-starts`, one row each; core/environment/pending-start.ts): a few at a time, within the time the pass has left after the queue's own work. Its exit margin
+  // (10 s of the 30 s function) leaves the pass 20 s, two rounds of the starts (each takes about ten seconds). A failure of the starts never fails the queue's pass.
+  { name: "machine-queue", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: async (runtime, budgetMs) => {
+    const begun = Date.now();
+    const queue = { ...(await runtime.flow.machineQueueOnce()) };
+    const starts = runtime.services["get-ready-starts"];
+    if (starts === undefined) return queue;
+    try { return { ...queue, getReadyStarts: await starts.pass({ budgetMs: Math.max(0, budgetMs - (Date.now() - begun)) }) }; } catch { return { ...queue, getReadyStarts: { failed: true } }; }
+  } },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
   // The lighter flow's checks and the grown change's code and security reviews (model calls that take most of a pass): a pass of their own, so a busy sweep never starves them and they never take the sweep's time. Its exit margin (10 s of

@@ -2,6 +2,7 @@ import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
 import { queuedSetupStarterOf } from "../core-host/environment-session-routes.js";
+import { createGetReadyStarts } from "../core-host/get-ready-starts.js";
 import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
@@ -1508,6 +1509,13 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L4-P2: where the ceiling covers the company: the night, and the sweep that settles an unattended run's reservation and stops one that outlived its minutes.
           ...(systemRuns === undefined ? {} : { upkeep: systemRuns.service, "automation-stop": createHostedAutomationStop({ flow: flow.deps, companyId, admission: flow.deps.admission, now: () => now().getTime(), log }) }),
           "person-erase-resume": { pass: async ({ budgetMs }) => await resumeErases(companyId, budgetMs) },
+          // Batch C (C5): the projects a create made are started here, a few at a time, as the person who made them (their live membership), through the ordinary Get ready start (core/environment/pending-start.ts).
+          "get-ready-starts": createGetReadyStarts({
+            companyId, flow: flow.deps, audit: flow.deps.audit, now: () => now().getTime(), log: (entry) => log({ component: "get_ready_starts", companyId, ...entry }),
+            wiring: { standing: setupRunStanding, modelAccessConfigured: modelConfigured, displayName: displayNameOf },
+            session: { repositories: sessionRepositories({ companyId, projects: flow.deps.projects, registry }), image: workerImageSource({ env, read: inputs.gatewayParameters }) },
+            principalOf: async (personId) => (await deployedCallerFromMembership(membershipOf, displayNameOf)({ developerId: personId, sessionId: "get-ready-starts", name: "" }))?.principal,
+          }),
           // The admission's own hold sweep (lane L8) is always this one: a deployment's services never replace the sweep of the holds this admission takes.
           "admission-hold-sweep": coreMoneyWiring(registry, companyId, now).holdSweep,
         };

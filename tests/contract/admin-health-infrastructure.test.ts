@@ -137,6 +137,8 @@ describe("the health route's grants (A13)", () => {
       // D1-2: the one fixed answer to a press of a retired Slack workflow button leaves a private note for the thread (a REFUSAL row, delivered within the hour), expiring on it.
       "packages/broker/src/aws/slack-retired-buttons.ts",
       "packages/contracts/src/admin-changes.ts", "packages/broker/src/aws/admin-changes.ts",
+      // Batch C (C5): the row that says a created project's Get ready is still to be started; it expires after a day, so nothing waits for ever.
+      "packages/broker/src/core/environment/pending-start.ts",
       // Learning loop contracts (lane L1): a project's learning records expire on it.
       "packages/contracts/src/project-learning.ts",
       // The AI navigation day-budget rows (M1.4 Task 4.2) expire on it: one tiny row per project per UTC day.

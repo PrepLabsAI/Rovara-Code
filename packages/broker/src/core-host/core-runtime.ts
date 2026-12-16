@@ -25,7 +25,7 @@ export interface CoreService {
 }
 
 /** The required services (`REQUIRED_CORE_SERVICES`, core-wiring-guard.ts) and the optional ones: a runtime without an optional one skips its job (`service_not_wired`), and is never refused for it. */
-export type CoreServiceName = (typeof REQUIRED_CORE_SERVICES)[number] | "automation-stop" | "lessons" | "person-erase-resume" | "after-merge" | "upkeep" | "session-refresh" | "tier-checks";
+export type CoreServiceName = (typeof REQUIRED_CORE_SERVICES)[number] | "automation-stop" | "lessons" | "person-erase-resume" | "after-merge" | "upkeep" | "session-refresh" | "tier-checks" | "get-ready-starts";
 
 export interface CoreRuntime {
   companyId: OrgId;
