@@ -5,7 +5,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { type ProjectDefinition } from "@agentx/contracts";
+import { setupNetworkBlockOf, type ProjectDefinition } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 import { INSTALL_PENDING_STEP_MODES, assertInstalled, assertStepMayRun } from "../../packages/worker/src/install-pending.js";
 import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
@@ -71,6 +71,40 @@ describe("the two-phase preparation (START)", () => {
     await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "clone" });
     const manifest = await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "install", commandRunner: async (c) => (c.executable === "install" ? { exitCode: 1, stdout: "", stderr: "404" } : ok) });
     expect(manifest).toMatchObject({ complete: true, setupOutcome: { setup: "failed", readinessSkipped: true } });
+    expect(manifest.installPending).toBeUndefined();
+  });
+
+  // HO-03: a restore that could not reach its package registry installed nothing. The install stays pending (no step that edits or checks may run on the workspace), and the next install phase runs the setup again.
+  const UNREACHABLE_TAIL = "Demo.Tests.csproj : error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.\n  Name or service not known (api.nuget.org:443)";
+  it("an install whose registry could not be reached leaves the install pending and reports the outcome, and the next install phase runs the setup again", async () => {
+    const f = await fixture("phase-net", { setup: [command("phase-net", "dotnet-restore"), command("phase-net", "build")], readiness: [command("phase-net", "test-all")] });
+    const root = await f.root();
+    await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "clone" });
+    const ran: string[] = [];
+    let blocked = true;
+    const runner = async (c: { executable: string }) => { ran.push(c.executable); return c.executable === "dotnet-restore" && blocked ? { exitCode: 1, stdout: "", stderr: UNREACHABLE_TAIL } : ok; };
+    const first = await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "install", commandRunner: runner });
+    expect(first).toMatchObject({ complete: true, installPending: true, setupOutcome: { setup: "failed", readinessSkipped: true } });
+    expect(await stored(root)).toMatchObject({ installPending: true });
+    expect(setupNetworkBlockOf(first.setupOutcome)).toEqual({ registry: "NuGet", host: "api.nuget.org" });
+    expect(() => assertStepMayRun(first, "IMPLEMENT"), "no coding on a workspace that installed nothing").toThrow(/install has not run/u);
+    expect(() => assertStepMayRun(first, "PLAN")).not.toThrow();
+    // The host is allowed; the install phase runs again and finishes, rather than reusing the manifest as already prepared.
+    blocked = false;
+    ran.length = 0;
+    const second = await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "install", commandRunner: runner });
+    expect(ran).toEqual(["dotnet-restore", "build", "test-all"]);
+    expect(second).toMatchObject({ complete: true, setupOutcome: { setup: "ok" } });
+    expect(second.installPending).toBeUndefined();
+    expect(f.clones()).toBe(1);
+  });
+
+  it("a one-pass preparation is never left pending, even when its install could not reach the registry", async () => {
+    const f = await fixture("phase-net-one", withCommands("phase-net-one"));
+    const root = await f.root();
+    const manifest = await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, commandRunner: async (c) => (c.executable === "install" ? { exitCode: 1, stdout: "", stderr: UNREACHABLE_TAIL } : ok) });
+    // One pass has no install phase to ask again: it ends complete and not pending, as it always did, and the outcome still says what failed.
+    expect(manifest).toMatchObject({ complete: true, setupOutcome: { setup: "failed" } });
     expect(manifest.installPending).toBeUndefined();
   });
 

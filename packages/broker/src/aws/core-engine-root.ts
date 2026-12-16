@@ -2079,6 +2079,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         isCoreWorkspace: (workspaceId) => isCoreWorkspace(table, workspaceId),
         companyOfWorkspace,
         runtimeFor: async (companyId) => ({ flow: (await app.runtimeFor(companyId)).flow.deps, teamSearch: teamRecords.get(companyId)?.search }),
+        log,
       });
       if (context !== undefined) return context;
       // L2b: a worker's model-access request names its workspace only inside its signed capability (checked here before any read; the handler checks it again).

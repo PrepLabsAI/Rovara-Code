@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { ContextToolCallResponseSchema, ContextToolCatalogSchema, teamRecordPk, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { ContextToolCallResponseSchema, ContextToolCatalogSchema, agentXError, teamRecordPk, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { createBrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 import { createTeamRecord } from "../../packages/broker/src/team-record/record.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { taskKey, taskPointerKey, workspaceKey, operationKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createFakeWorld, FAKE_COMPANY } from "../support/core-host-fakes.js";
+import { stopRefOf } from "../../packages/broker/src/core/task-view/stop-ref.js";
+import { brokerContextCall, contextToolsCatalogSource } from "../../packages/worker/src/context-sources/bridge.js";
 import type * as TeamRecordModule from "../../packages/broker/src/core-host/team-record.js";
 
 // Substitute only the deployment adapters; the root, registry, runtime, authority and record search are real.
@@ -35,6 +37,7 @@ async function setup(options: { teamOff?: boolean; teamCompany?: OrgId } = {}) {
   const world = createFakeWorld();
   adapters.modules = world.modules;
   const reads: string[] = [];
+  const logs: Array<Record<string, unknown>> = [];
   const members = new Map([ ["owner-a", A], ["owner-b", B] ]);
   let projectAllowed = true;
   const client = { async send(command: unknown) {
@@ -54,7 +57,7 @@ async function setup(options: { teamOff?: boolean; teamCompany?: OrgId } = {}) {
   const root = createBrokerCoreRoot({
     env: { ...(!options.teamOff ? { ROVARA_CORE_LESSONS: options.teamCompany === undefined ? "on" : `on:${options.teamCompany}` } : {}) },
     documentClient: client, stateTableName: "state", signInTableName: "signin", callbackSigningKey: secret.toString(), repositoryGrantKey: secret,
-    codeModules: () => ({}) as never, repositoryCredential: async () => { throw new Error("unused"); }, origin: () => "https://api.example", log: () => undefined,
+    codeModules: () => ({}) as never, repositoryCredential: async () => { throw new Error("unused"); }, origin: () => "https://api.example", log: (entry) => { logs.push(entry); },
     now: () => new Date(world.clock.now), ciReporting: { honest: true, ciMode: async () => "sandbox_only" as const },
     services: () => Object.fromEntries(["merge-tracking", "session-sweep", "notify-deliver", "admission-hold-sweep"].map((name) => [name, { pass: async () => ({}) }])),
     lessonsPeople: () => ({ approvers: async () => ({ complete: true, membershipVersion: 1, ownerIds: [], eligibleIds: [], lastEligibleLossAtMs: null }), onProjectRoster: async () => true, linkedAccounts: async () => [], displayName: async () => "Member", isErased: async () => false }),
@@ -80,7 +83,7 @@ async function setup(options: { teamOff?: boolean; teamCompany?: OrgId } = {}) {
     const request = (arguments_: unknown = { query: "shared query" }) => ({ method: "POST", path: `${path}/call`, headers, body: JSON.stringify({ requestId: randomUUID(), tool: "search_team_knowledge", arguments: arguments_ }) });
     runs.push({ companyId, workspaceId, operationId, taskId, headers, request, record, put });
   }
-  return { world, root, reads, members, revokeProject: () => { projectAllowed = false; }, a: runs[0]!, b: runs[1]! };
+  return { world, root, reads, logs, members, revokeProject: () => { projectAllowed = false; }, a: runs[0]!, b: runs[1]! };
 }
 
 describe("core Team context", () => {
@@ -224,7 +227,8 @@ it("ends the whole call at the existing deadline and stops late authorization re
   });
   const request = root.callback(a.request());
   await vi.advanceTimersByTimeAsync(30_001);
-  expect((await request)?.statusCode).toBe(403);
+  // The 30-second budget ran out on a read that never answered: a read that failed, not a refusal (503, so the worker runs on without sources).
+  expect((await request)?.statusCode).toBe(503);
   const count = reads.length;
   release();
   await vi.advanceTimersByTimeAsync(1);
@@ -238,13 +242,18 @@ it("refuses oversized or malformed search replies and search failures without ec
   const hit = { title: "Decision", system: "team-record", itemRef: "same-id", snippet: "private-canary", permissionSnapshot: null, score: 1 };
   for (const bad of [Array.from({ length: 21 }, () => hit), [{ ...hit, system: "other" }], [{ ...hit, snippet: "x".repeat(1_000_000) }]]) {
     adapters.searchReply = bad;
-    expect((await root.callback(a.request()))?.body).toBe(JSON.stringify({ status: "REFUSED", text: "this operation cannot use context tools" }));
+    // A search that answered something unusable is a read that failed (503), not the caller being refused, and nothing of its reply is echoed.
+    const answer = await root.callback(a.request());
+    expect(answer?.statusCode).toBe(503);
+    expect(answer?.body).toBe(JSON.stringify({ status: "UNAVAILABLE", text: "context sources could not be read right now" }));
   }
   adapters.searchReply = Array.from({ length: 20 }, () => hit);
   expect(ContextToolCallResponseSchema.parse(JSON.parse((await root.callback(a.request()))!.body)).status).toBe("OK");
   adapters.searchReply = undefined;
   adapters.searchFails = true;
-  expect((await root.callback(a.request()))?.body).toBe(JSON.stringify({ status: "REFUSED", text: "this operation cannot use context tools" }));
+  const failed = await root.callback(a.request());
+  expect(failed?.statusCode).toBe(503);
+  expect(failed?.body).toBe(JSON.stringify({ status: "UNAVAILABLE", text: "context sources could not be read right now" }));
 });
 
 it("rejects invalid methods, stage, status, fence and operation company with no reflected data", async () => {
@@ -267,3 +276,75 @@ it("rejects invalid methods, stage, status, fence and operation company with no 
   expect((await root.callback(a.request()))?.statusCode).toBe(403);
   expect(integrity.mock.calls).toEqual([[{ component: "broker", event: "workspace.pointer_integrity" }]]);
  });
+
+// E2E-C alarm 3 (X8): a DynamoDB 500 was reported as "REFUSED" (403), which the worker reads as a forbidden capability and fails the stage with, and nothing was logged.
+describe("a read that failed is not a refusal (503, logged with the incident ref)", () => {
+  const awsFault = (): Error => Object.assign(new Error("private-canary: internal failure"), { name: "InternalServerError", $metadata: { httpStatusCode: 500 } });
+  const failOn = (world: Awaited<ReturnType<typeof setup>>["world"], prefix: string) => {
+    const original = world.store.get.bind(world.store);
+    return vi.spyOn(world.store, "get").mockImplementation(async (key) => { if (key.sk.startsWith(prefix)) throw awsFault(); return original(key); });
+  };
+
+  it.each([["the catalog", "GET"], ["a call", "POST"]] as const)("answers 503 for a store read that failed on %s, and logs it under the ref the stop shows", async (_name, method) => {
+    const { root, world, a, logs } = await setup();
+    failOn(world, "OPERATION#");
+    const answer = await root.callback(method === "GET" ? { method, path, headers: a.headers } : a.request());
+    expect(answer?.statusCode).toBe(503);
+    expect(JSON.parse(answer!.body)).toEqual({ status: "UNAVAILABLE", text: "context sources could not be read right now" });
+    expect(answer?.body).not.toContain("private-canary");
+    const entry = logs.find((line) => line["event"] === "context_tools.read_failed");
+    expect(entry).toEqual({ component: "broker", event: "context_tools.read_failed", route: method === "GET" ? path : `${path}/call`, operationId: a.operationId, incidentRef: stopRefOf(a.operationId), errorName: "InternalServerError", upstreamStatus: 500 });
+    expect(JSON.stringify(logs)).not.toContain("private-canary");
+  });
+
+  it("answers 503 for a failed read of the task, the task's pointer or the workspace as well", async () => {
+    for (const hits of [(key: { pk: string; sk: string }) => key.pk.startsWith("DEVTASK#"), (key: { pk: string; sk: string }) => key.sk === "DEVELOPER_TASK", (key: { pk: string; sk: string }) => key.sk === "META" && key.pk.includes("WORKSPACE#")]) {
+      const { root, world, a } = await setup();
+      const original = world.store.get.bind(world.store);
+      vi.spyOn(world.store, "get").mockImplementation(async (key) => { if (hits(key)) throw awsFault(); return original(key); });
+      expect((await root.callback(a.request()))?.statusCode).toBe(503);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("a worker that is answered 503 carries on without sources instead of failing the stage", async () => {
+    const { root, world, a } = await setup();
+    failOn(world, "OPERATION#");
+    const fetched: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const answer = await root.callback({ method: init?.method ?? "GET", path: url.pathname, headers: Object.fromEntries(new Headers(init?.headers).entries()), ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+      return new Response(answer!.body, { status: answer!.statusCode });
+    };
+    const diagnostics: string[] = [];
+    const input = { brokerUrl: "https://api.example", capability: a.headers["x-agentx-callback-capability"], fetch: fetched };
+    await expect(contextToolsCatalogSource({ ...input, onDiagnostic: (line) => diagnostics.push(line) })()).resolves.toBeUndefined();
+    expect(diagnostics).toEqual(["context sources: the tool list request failed with HTTP 503; the stage runs without sources"]);
+    await expect(brokerContextCall(input)({ requestId: randomUUID(), tool: "search_team_knowledge", arguments: { query: "x" } })).resolves.toMatchObject({ status: "UNAVAILABLE" });
+  });
+
+  it("reads a refusal by the code the access rule raised it with, and any other error as a failed read", async () => {
+    for (const [error, status] of [[agentXError("PROJECT_ACCESS_DENIED", "no"), 403], [agentXError("CALLBACK_FORBIDDEN", "no"), 403], [agentXError("STALE_FENCE", "old"), 403], [agentXError("RUNTIME_UNAVAILABLE", "down"), 503], [new TypeError("x is undefined"), 503]] as const) {
+      const { root, world, a } = await setup();
+      const original = world.store.get.bind(world.store);
+      vi.spyOn(world.store, "get").mockImplementation(async (key) => { if (key.sk.startsWith("OPERATION#")) throw error; return original(key); });
+      expect((await root.callback(a.request()))?.statusCode, error.message).toBe(status);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps 403 for every real refusal and logs none of them as a failed read", async () => {
+    const { root, world, a, logs, members, revokeProject } = await setup();
+    // A capability that does not check out, a body that is not JSON, a person who may not, a stage that may not: refusals.
+    expect((await root.callback({ ...a.request(), headers: { "x-agentx-callback-capability": "canary.invalid" } }))?.statusCode).toBe(403);
+    expect((await root.callback({ ...a.request(), headers: { "x-agentx-callback-capability": "not-base64" } }))?.statusCode).toBe(403);
+    expect((await root.callback({ ...a.request(), body: "{not json" }))?.statusCode).toBe(403);
+    expect((await root.callback(a.request({ query: "" })))?.statusCode).toBe(403);
+    revokeProject();
+    expect((await root.callback(a.request()))?.statusCode).toBe(403);
+    members.delete("owner-a");
+    expect((await root.callback({ method: "GET", path, headers: a.headers }))?.statusCode).toBe(403);
+    await a.put({ ...(await world.store.get(operationKey(a.companyId, a.workspaceId, a.operationId)))!, status: "SUCCEEDED" });
+    expect((await root.callback({ method: "GET", path, headers: a.headers }))?.statusCode).toBe(403);
+    expect(logs.filter((line) => line["event"] === "context_tools.read_failed")).toEqual([]);
+  });
+});
