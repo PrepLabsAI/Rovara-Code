@@ -2,7 +2,6 @@
 // an even split of the run's time below that starts nothing for the company it is given to. The job's share floor and start minimum are that time: every company the run serves starts at least one project, and a company
 // the run cannot give that time to is deferred (the rotating start puts it first in a later run), never run with a share in which nothing can start.
 import { describe, expect, it } from "vitest";
-import type { OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { PENDING_START_NEEDS_MS, listPendingStarts, recordPendingStarts, runPendingStarts, type PendingStartAnswer } from "../../packages/broker/src/core/environment/pending-start.js";
 import { companyShareMinMs, companyStartMinMs, runPerCompany } from "../../packages/broker/src/core-host/jobs.js";
@@ -19,7 +18,7 @@ describe("get-ready-starts in the fair-share runner", () => {
 
   for (const count of [3, 6]) {
     it(`${String(count)} companies with pending rows: in every run each company that is run starts at least one, and every company is run within ${String(count)} runs`, async () => {
-      const companies = Array.from({ length: count }, (_, n) => `org_${String.fromCharCode(97 + n).repeat(20)}` as OrgId);
+      const companies = Array.from({ length: count }, (_, n) => `org_${String.fromCharCode(97 + n).repeat(20)}`);
       // A realistic run: the default job budget, and a start that takes most of what it needs (the real start took about ten seconds on beta).
       const budgetMs = count === 3 ? 25_000 : 50_000;
       const startMs = Math.floor(PENDING_START_NEEDS_MS * 0.8);
@@ -31,7 +30,7 @@ describe("get-ready-starts in the fair-share runner", () => {
         const started = new Map<string, number>();
         const reports = await runPerCompany(companies, async (companyId, leftMs) => {
           const report = await runPendingStarts({
-            store, orgId: companyId as OrgId, now: () => clock, budgetMs: leftMs, log: () => undefined,
+            store, orgId: companyId, now: () => clock, budgetMs: leftMs, log: () => undefined,
             // Starts that run at once overlap in time: each ends `startMs` after it began.
             async start(): Promise<PendingStartAnswer> { const began = clock; await Promise.resolve(); clock = Math.max(clock, began + startMs); return { kind: "started" }; },
           });
@@ -45,7 +44,7 @@ describe("get-ready-starts in the fair-share runner", () => {
           everRan.add(companyId);
         }
         // A deferred company keeps all of its rows for the next run.
-        for (const entry of reports.filter((report) => report.outcome === "deferred")) expect(await listPendingStarts(store, entry.companyId as OrgId)).toHaveLength(3);
+        for (const entry of reports.filter((report) => report.outcome === "deferred")) expect(await listPendingStarts(store, entry.companyId)).toHaveLength(3);
       }
       expect([...everRan].sort()).toEqual([...companies].sort());
     });
