@@ -1,12 +1,14 @@
 import { RateQuoteV1Schema, OrgIdSchema, type RateQuoteV1 } from "@agentx/contracts";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs, type TaskKeyTokens } from "./offered-models-http.js";
+import type { OfferedModelsHttpInputs, TaskKeyTokens } from "./offered-models-http.js";
+import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 /** A quote is kept this long at most (and never past its own expiry), so a booking burst reads the gateway once. */
 const QUOTE_CACHE_MS = 60_000;
 /** A read that found nothing is not asked again this soon. */
 const MISS_CACHE_MS = 15_000;
 const BODY_MAX_BYTES = 65_536;
+const WORDS = "the rate quote could not be read";
 
 export type GatewayQuoteReader = (companyId: string, model: string) => Promise<RateQuoteV1 | undefined>;
 
@@ -23,24 +25,20 @@ export function gatewayRateQuoteReader(input: Omit<OfferedModelsHttpInputs, "sig
     const key = `${companyId}\n${model}`;
     const kept = cache.get(key);
     if (kept !== undefined && kept.until > now) return kept.quote;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => { abort.abort(); resolve(undefined); }, input.timeoutMs ?? 2_500); });
-    const read = async (): Promise<RateQuoteV1 | undefined> => {
-      const signing = input.signing();
-      if (signing === undefined) return undefined;
-      const token = await signServiceToken({ ...signing, ...(input.now === undefined ? {} : { now: input.now }) }, companyId, "rovara-model-gateway-rate-quote");
-      const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/rate-quote?${new URLSearchParams({ model }).toString()}`, {
-        method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` },
-      });
-      if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); return undefined; }
-      const body = JSON.parse(await boundedText(response, BODY_MAX_BYTES)) as { state?: unknown; value?: unknown } | null;
-      const parsed = body?.state === "available" ? RateQuoteV1Schema.safeParse(body.value) : undefined;
-      if (parsed === undefined || !parsed.success) return undefined;
-      return Date.parse(parsed.data.asOf) <= now && Date.parse(parsed.data.expiresAt) > now ? parsed.data : undefined;
-    };
+    // MONEY-READ: the shared client (one try held to its time, one quick retry of a read that FAILED, why logged); every way of not getting a quote is no quote (the caller keeps its own price).
+    const signing = input.signing();
     let quote: RateQuoteV1 | undefined;
-    try { quote = await Promise.race([read(), timeout]); } catch { quote = undefined; } finally { clearTimeout(timer); }
+    try {
+      quote = signing === undefined ? undefined : await readMoney("pricing_quote", { timeoutMs: input.timeoutMs, pauseMs: input.retryPauseMs, log: input.log, words: WORDS }, async ({ signal }) => {
+        const answer = await gatewayRequest({ inputs: { ...input, ...signing }, companyId, audience: "rovara-model-gateway-rate-quote", path: `/v1/service/companies/${companyId}/rate-quote?${new URLSearchParams({ model }).toString()}`, maxBytes: BODY_MAX_BYTES, words: WORDS }, signal);
+        if (answer.status !== 200) throw unusableStatus(WORDS, answer);
+        const body = answer.body as { state?: unknown; value?: unknown } | null;
+        const parsed = body?.state === "available" ? RateQuoteV1Schema.safeParse(body.value) : undefined;
+        if (parsed === undefined || !parsed.success) throw new GatewayAnswerUnusableError(WORDS, { reason: "bad_body", status: 200 });
+        if (Date.parse(parsed.data.asOf) > now || Date.parse(parsed.data.expiresAt) <= now) throw new GatewayAnswerUnusableError(WORDS, { reason: "expired", status: 200 });
+        return parsed.data;
+      });
+    } catch { quote = undefined; }
     cache.set(key, { until: quote === undefined ? now + MISS_CACHE_MS : Math.min(now + QUOTE_CACHE_MS, Date.parse(quote.expiresAt)), quote });
     if (cache.size > 512) for (const [old, row] of cache) { if (row.until <= now) cache.delete(old); }
     return quote;

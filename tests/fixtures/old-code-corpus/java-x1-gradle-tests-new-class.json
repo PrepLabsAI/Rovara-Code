@@ -1,0 +1,95 @@
+{
+ "id": "java-x1-gradle-tests-new-class",
+ "language": "java",
+ "runner": "gradle-test",
+ "source": "shape",
+ "heldOut": false,
+ "note": "Beta X1's shape: `--tests demo.StringsTest` names a new test class. B: javac fails, Gradle writes no report. Today's C finds no test for the filter; C' (the filter left out) runs the old suite and reports it.",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "needs_change_to_load"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "./gradlew",
+  "args": [
+   "--console=plain",
+   "test",
+   "--tests",
+   "demo.StringsTest"
+  ]
+ },
+ "base": {
+  "build.gradle": "plugins { id 'java' }\nrepositories { mavenCentral() }\ndependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5' }\ntest { useJUnitPlatform() }\n",
+  "settings.gradle": "rootProject.name = 'fx'\n",
+  "gradlew": "#!/bin/sh\nexec gradle \"$@\"\n",
+  "src/main/java/demo/Strings.java": "package demo;\n\npublic final class Strings {\n  public static String reverse(String s) { return new StringBuilder(s).reverse().toString(); }\n}\n",
+  "src/test/java/demo/ReverseTest.java": "package demo;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass ReverseTest {\n  @Test void reverseReversesTheChars() { assertEquals(\"ba\", Strings.reverse(\"ab\")); }\n}\n"
+ },
+ "head": {
+  "src/main/java/demo/Strings.java": "package demo;\n\npublic final class Strings {\n  public static String reverse(String s) { return new StringBuilder(s).reverse().toString(); }\n  public static String capitalize(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1).toLowerCase(); }\n}\n",
+  "src/test/java/demo/StringsTest.java": "package demo;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass StringsTest {\n  @Test void capitalizeFixesTheCase() { assertEquals(\"Ab\", Strings.capitalize(\"aB\")); }\n  @Test void capitalizeOfNothingIsEmpty() { assertEquals(\"\", Strings.capitalize(\"\")); }\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test",
+    "--tests",
+    "demo.StringsTest"
+   ],
+   "exitCode": 0,
+   "stdout": "> Task :compileJava\n> Task :compileTestJava\n> Task :test\n\nBUILD SUCCESSFUL in 6s\n4 actionable tasks: 4 executed\n",
+   "stderr": "",
+   "report": {
+    "file": "build/test-results/test/TEST-demo.StringsTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.StringsTest\" tests=\"2\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"capitalizeFixesTheCase()\" classname=\"demo.StringsTest\" time=\"0.004\"/>\n  <testcase name=\"capitalizeOfNothingIsEmpty()\" classname=\"demo.StringsTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test",
+    "--tests",
+    "demo.StringsTest"
+   ],
+   "exitCode": 1,
+   "stdout": "> Task :compileJava\n> Task :compileTestJava FAILED\n/w/src/test/java/demo/StringsTest.java:7: error: cannot find symbol\n  @Test void capitalizeFixesTheCase() { assertEquals(\"Ab\", Strings.capitalize(\"aB\")); }\n                                                              ^\n  symbol:   method capitalize(String)\n  location: class Strings\n1 error\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileTestJava'.\n> Compilation failed; see the compiler error output for details.\n\nBUILD FAILED in 3s\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test",
+    "--tests",
+    "demo.StringsTest"
+   ],
+   "exitCode": 1,
+   "stdout": "> Task :compileJava\n> Task :compileTestJava\n> Task :test FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':test'.\n> No tests found for given includes: [demo.StringsTest](--tests filter)\n\nBUILD FAILED in 3s\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test"
+   ],
+   "exitCode": 0,
+   "stdout": "> Task :compileJava\n> Task :compileTestJava\n> Task :test\n\nBUILD SUCCESSFUL in 6s\n4 actionable tasks: 4 executed\n",
+   "stderr": "",
+   "report": {
+    "file": "build/test-results/test/TEST-demo.ReverseTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.ReverseTest\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"reverseReversesTheChars()\" classname=\"demo.ReverseTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  }
+ ]
+}

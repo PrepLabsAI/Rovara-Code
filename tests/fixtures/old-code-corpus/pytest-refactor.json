@@ -1,0 +1,64 @@
+{
+ "id": "pytest-refactor",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "note": "A refactor with a new test of old behaviour.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q",
+   "tests/test_add_more.py"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+ },
+ "head": {
+  "calc.py": "def add(a, b):\n    total = a + b\n    return total\n",
+  "tests/test_add_more.py": "from calc import add\n\n\ndef test_add_negative():\n    assert add(-1, -1) == -2\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_add_more.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/08a3dbaf529b4588/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.008\" timestamp=\"2026-12-15T22:27:44.711424-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add_more\" name=\"test_add_negative\" time=\"0.001\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q",
+    "tests/test_add_more.py"
+   ],
+   "exitCode": 0,
+   "stdout": ".                                                                        [100%]\n- generated xml file: @@REPORTS@@/1878f4c3f3078b34/report.xml -\n1 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.007\" timestamp=\"2026-12-15T22:27:45.445693-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add_more\" name=\"test_add_negative\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  }
+ ]
+}

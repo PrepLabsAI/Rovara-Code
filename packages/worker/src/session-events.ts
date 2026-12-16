@@ -1,7 +1,7 @@
 // What the worker reads from a Pi session's events, shared by a coding task (run-task.ts) and an agent step
 // (agent-run/run-agent-step.ts): the end of a model turn, whether it failed, and the kind of an event for the log.
 import { MODEL_NOT_ENABLED_CODE, agentXError, type AgentXError, type ModelFailureCode } from "@agentx/contracts";
-import { budgetExhaustedFromMarker, modelNotAllowedFromMarker } from "@agentx/model-runtime";
+import { budgetExhaustedFromMarker, modelNotAllowedFromMarker, type ModelNotAllowedError } from "@agentx/model-runtime";
 import { redactCredentials } from "./events.js";
 import { describeModelCallNote, modelFailureNextAction, sanitizeModelCallEvent, type ModelCallNote } from "./model-call-monitor.js";
 
@@ -37,7 +37,8 @@ export function failedTurn(outcome: AssistantOutcome | undefined, monitoring?: {
     if (exhausted !== undefined) return exhausted;
     // No AI source serves the step's model: a terminal refusal that keeps the control plane's words, not a fault to retry.
     const refused = modelNotAllowedFromMarker(outcome.errorMessage);
-    if (refused !== undefined) return agentXError("MODEL_NOT_ALLOWED", refused.text);
+    // B3: a fixed stop (paused AI, a gateway company stop, a moved price) carries its typed stop reason to the run's end (`server.ts` `stopResult`), so the broker never reads these words.
+    if (refused !== undefined) return notAllowedError(refused);
     if (monitoring !== undefined) {
       // The next action follows from the failure class and HTTP status: fix the key, add credits, wait for a limit, or retry.
       const note = monitoring.note;
@@ -53,6 +54,12 @@ export function failedTurn(outcome: AssistantOutcome | undefined, monitoring?: {
   // The caller reports it as CANCELLED when a cancellation was requested, and as FAILED otherwise.
   if (outcome?.stopReason === "aborted") return agentXError("OPERATION_INTERRUPTED", "the model call was aborted");
   return undefined;
+}
+
+/** B3: the terminal refusal of a model the run may not use, with the typed stop reason a fixed stop carries (read by `server.ts` `stopResult`). */
+function notAllowedError(refused: ModelNotAllowedError): AgentXError {
+  const error = agentXError("MODEL_NOT_ALLOWED", refused.text);
+  return refused.stop === undefined ? error : Object.assign(error, { stop: refused.stop });
 }
 
 export function eventType(event: unknown): "progress" | "tool_start" | "tool_end" {

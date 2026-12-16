@@ -1,11 +1,13 @@
 import { OrgIdSchema } from "@agentx/contracts";
 import { parseReachableSnapshot, proposalInput, type ProposalInput, type ReachableSnapshot } from "@preplabsai/rovara-gateway-client/reachable-models";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import type { OfferedModelsHttpInputs } from "./offered-models-http.js";
+import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 /** The gateway's token audience for this route (its own: a token for another service route never opens it). */
 export const REACHABLE_MODELS_AUDIENCE = "rovara-model-gateway-reachable-models";
 const BODY_MAX_BYTES = 1_048_576;
 const READ_TIMEOUT_MS = 4_000;
+const WORDS = "the reachable models could not be read";
 /** A refresh checks models (each a small real call to the company's own provider), so it is given longer than a read: above the gateway's own refresh limit (90 s) plus its write limit (15 s), so a refresh that runs to its limits is still answered. */
 export const REFRESH_TIMEOUT_MS = 120_000;
 
@@ -27,24 +29,20 @@ export interface ReachableModelsReader {
 export function reachableModelsReader(input: Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined }): ReachableModelsReader {
   const call = async (companyId: string, method: "GET" | "POST", timeoutMs: number): Promise<ReachableModelsAnswer | undefined> => {
     if (!OrgIdSchema.safeParse(companyId).success) return undefined;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<undefined>((resolve) => { timer = setTimeout(() => { abort.abort(); resolve(undefined); }, input.timeoutMs ?? timeoutMs); });
-    const read = async (): Promise<ReachableModelsAnswer | undefined> => {
-      const signing = input.signing();
-      if (signing === undefined) return undefined;
-      const token = await signServiceToken({ ...signing, ...(input.now === undefined ? {} : { now: input.now }) }, companyId, REACHABLE_MODELS_AUDIENCE);
-      const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/reachable-models`, {
-        method, redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` },
+    const signing = input.signing();
+    if (signing === undefined) return undefined;
+    // MONEY-READ: the shared client; a read (GET) that FAILED is asked once more, a refresh (POST: it checks models with real calls) never is. Why is logged.
+    try {
+      return await readMoney("reachable_models", { timeoutMs: input.timeoutMs ?? timeoutMs, pauseMs: input.retryPauseMs, log: input.log, words: WORDS, ...(method === "POST" ? { retry: false as const } : {}) }, async ({ signal }) => {
+        const answer = await gatewayRequest({ inputs: { ...input, ...signing }, companyId, audience: REACHABLE_MODELS_AUDIENCE, path: `/v1/service/companies/${companyId}/reachable-models`, maxBytes: BODY_MAX_BYTES, method, words: WORDS }, signal);
+        if (answer.status !== 200) throw unusableStatus(WORDS, answer);
+        const body = answer.body as { state?: unknown; snapshot?: unknown; refreshed?: unknown; stale?: unknown } | null;
+        if (body?.state === "none") return { state: "none" as const };
+        const snapshot = body?.state === "available" && typeof body.refreshed === "boolean" && typeof body.stale === "boolean" ? parseReachableSnapshot(body.snapshot) : undefined;
+        if (snapshot === undefined || snapshot.companyId !== companyId) throw new GatewayAnswerUnusableError(WORDS, { reason: "bad_body", status: 200 });
+        return { state: "available" as const, snapshot, refreshed: body!.refreshed as boolean, stale: body!.stale as boolean };
       });
-      if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); return undefined; }
-      const body = JSON.parse(await boundedText(response, BODY_MAX_BYTES)) as { state?: unknown; snapshot?: unknown; refreshed?: unknown; stale?: unknown } | null;
-      if (body?.state === "none") return { state: "none" };
-      if (body?.state !== "available" || typeof body.refreshed !== "boolean" || typeof body.stale !== "boolean") return undefined;
-      const snapshot = parseReachableSnapshot(body.snapshot);
-      return snapshot === undefined || snapshot.companyId !== companyId ? undefined : { state: "available", snapshot, refreshed: body.refreshed, stale: body.stale };
-    };
-    try { return await Promise.race([read(), deadline]); } catch { return undefined; } finally { clearTimeout(timer); }
+    } catch { return undefined; }
   };
   return {
     read: (companyId) => call(companyId, "GET", READ_TIMEOUT_MS),

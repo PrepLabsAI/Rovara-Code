@@ -93,6 +93,11 @@ export type AdmissionDecision =
       /** A sentence for the person, fit to show. */
       message: string;
       retryAfterSeconds?: number;
+      /**
+       * B3: the typed stop reason of a refusal that stops work (`company_day`, `install_paused`, `task`, ... contracts stop-reason.ts), so the caller words it from its kind and never from `message`. Optional and additive: an adapter
+       * that sends none is worded by its code alone, as before.
+       */
+      stop?: { limit: string };
     };
 
 export interface Admission {

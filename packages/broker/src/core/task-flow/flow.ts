@@ -4,6 +4,7 @@ import type { TaskCloseAction } from "@agentx/contracts";
 // Lane L6a, task flow core: the flow as one object, built from the plug-in registry or from ports given directly.
 import {
   OUTBOX_PENDING_INDEX,
+  agentXError,
   type AdapterRegistry,
   type IndexDefinition,
   type OrgId,
@@ -22,7 +23,7 @@ import type { OperationResult } from "./outcome.js";
 import { runDueDispatches } from "./stage-machine.js";
 import { sweepLostRuns } from "./run-watch.js";
 import { startTask } from "./start.js";
-import { startNextQueued, sweepQueues } from "./task-queue.js";
+import { startNextQueued, sweepQueues, type QueueStarter } from "./task-queue.js";
 import { developerOfCharge } from "./task-queue-read.js";
 import { runMachineQueue } from "../machine-queue/pump.js";
 import { WORKSPACE_PROJECT_INDEX } from "@agentx/contracts";
@@ -57,13 +58,23 @@ export interface TaskFlow {
   relayOnce(options?: { limit?: number; eventLimit?: number }): ReturnType<TaskFlowDeps["outbox"]["relay"]>;
 }
 
+/**
+ * What a line entry is started with: an ordinary task through the flow's own start; a Get ready run (`setup`: its own facts) through the host that serves Get ready (`queuedSetupStart`: its access rule, audit row and kept rows). With no such host
+ * the entry cannot start: the queue stops it with the reason in words, it never waits for ever.
+ */
+export const startQueuedEntry: QueueStarter = (deps, caller, value, run) => {
+  if (run.setup === undefined) return startTask(deps, caller, value, { fromQueue: run.fromQueue });
+  if (deps.queuedSetupStart === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Getting ready is not available here, so this run did not start.");
+  return deps.queuedSetupStart(caller, value, { fromQueue: run.fromQueue, setup: run.setup });
+};
+
 export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
   // The steps after the plan are part of the flow: an install that does not give its own gets the build step. (Set on the object given, so every holder of it sees the same flow.)
   deps.buildSteps ??= createBuildSteps();
   // A place freed (a task finished, stopped or closed, a preparation failed): every line is looked at, the oldest waiting task of anyone first, because a place freed here can be the room a person held up by the whole install
   // being full was waiting for, and it goes to whoever has waited longest (the person it belonged to is always looked at). Inside a sweep already running, the person's own line is pumped instead.
   deps.afterPlaceFreed ??= async (charge) => {
-    if (!(await sweepQueues(deps, startTask, { include: developerOfCharge(charge) }))) await startNextQueued(deps, charge, startTask);
+    if (!(await sweepQueues(deps, startQueuedEntry, { include: developerOfCharge(charge) }))) await startNextQueued(deps, charge, startQueuedEntry);
   };
   deps.resumeAcceptedClose ??= async (operation) => { await resumeAcceptedClose(deps, operation); };
   for (const index of TASK_FLOW_INDEXES) {
@@ -85,8 +96,8 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
     sweepOnce: (options) => runDueDispatches(deps, options),
     sweepRunsOnce: (options) => sweepLostRuns(deps, options),
     // The machine queue grants a freed worker to a run waiting for one; the same pass then looks at every line of waiting tasks, so a task held up for want of a worker is started by the next pass at the latest.
-    machineQueueOnce: async () => { const report = await runMachineQueue(deps); await sweepQueues(deps, startTask); return report; },
-    queueSweepOnce: async (options) => { await sweepQueues(deps, startTask, options); },
+    machineQueueOnce: async () => { const report = await runMachineQueue(deps); await sweepQueues(deps, startQueuedEntry); return report; },
+    queueSweepOnce: async (options) => { await sweepQueues(deps, startQueuedEntry, options); },
     relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }), ...(options?.eventLimit === undefined ? {} : { eventLimit: options.eventLimit }) }),
   };
 }

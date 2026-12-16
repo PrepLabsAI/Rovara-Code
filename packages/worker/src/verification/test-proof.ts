@@ -21,7 +21,7 @@
 // and falls back to the sandbox (clean-build-proof.ts).
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TEST_PROOF_CLEAN_NOTE_MAX, TEST_PROOF_RAW_COMMAND_MAX, TEST_PROOF_RAW_RUNS_MAX, TEST_PROOF_RAW_TESTS_MAX, TestProofWriteSchema, checkOutputTail, type TestProofOriginalRun, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening, type TestResultStatus } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, withCheckIds, type CheckPlan, type CheckRunners } from "./checks.js";
@@ -34,6 +34,7 @@ import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRec
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
 import { exceptionFromChangedCode } from "./changed-code-exception.js";
+import { controlCommandOf } from "./old-code-control.js";
 import { controlBuiltNothingMatched, decideCheck, decideTest, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -84,6 +85,11 @@ export interface RunTestProofOptions {
    * "fails without the change" credit rests on one. Absent: the clean round's reports, which are trusted as before.
    */
   untrustedReports?: boolean | undefined;
+  /**
+   * Review of #2236 (corpus): keep the raw runs on the original code in the proof (`originalRuns`: redacted, cut). Only the clean round's callers set it (the CHECKS stage and the clean build proof): their runs are Rovara's own. The
+   * coding run's sandbox comparison never does.
+   */
+  keepOriginalRuns?: boolean | undefined;
 }
 
 interface ChangedTests {
@@ -99,6 +105,8 @@ interface ChangedTests {
   sources: string[];
   /** Paths the candidate has (added or changed), for matching a report's tests. */
   present: string[];
+  /** B1: the test paths the change ADDED (the old code has none of them): the words that select one are left out of the control's command (`old-code-control.ts`). */
+  addedPaths: string[];
   added: number;
   changed: number;
   deleted: number;
@@ -131,7 +139,7 @@ async function changedInlineTests(repository: Pick<TestProofRepository, "directo
 
 export async function changedTestFiles(repository: Pick<TestProofRepository, "directory" | "startCommit" | "candidateTreeSha">): Promise<ChangedTests> {
   const raw = await git(repository.directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false);
-  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], added: 0, changed: 0, deleted: 0 };
+  const result: ChangedTests = { paths: [], support: [], build: [], source: 0, sources: [], present: [], addedPaths: [], added: 0, changed: 0, deleted: 0 };
   const fields = raw.split("\0");
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [fromMode, toMode, , , status] = fields[index]!.replace(/^:/, "").split(" ");
@@ -143,8 +151,7 @@ export async function changedTestFiles(repository: Pick<TestProofRepository, "di
     if (status === "D") result.deleted += 1;
     else {
       result.present.push(path);
-      if (status === "A") result.added += 1;
-      else result.changed += 1;
+      if (status === "A") { result.added += 1; result.addedPaths.push(path); } else result.changed += 1;
     }
   }
   return result;
@@ -225,12 +232,18 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const deadline = now() + budgetMs;
   // Each run on the original code (B, then C and BH only when the rule needs them: fails-without-change.ts) shares what is left of the budget. Every repository shows its original tree (an empty overlay when it has no changed test), so old
   // and new code are never mixed across repositories.
-  const onOriginal: OnOriginal = (indexes, overlayOf, withHeadBuild = false) => runOnOriginal({
-    options, commands, reports, indexes, budgetMs: Math.max(0, deadline - now()),
-    originalCode: (options.originalCode ?? options.runners.originalCode ?? gitOriginalCode)(perRepository.map(({ repository, changed }) => ({
-      directory: repository.directory, commit: repository.startCommit, overlay: overlayOf(changed), ...(withHeadBuild ? { withHeadBuild: true as const } : {}),
-    }))),
-  });
+  const raw = originalRunRecorder(options);
+  const onOriginal: OnOriginal = async (indexes, overlayOf, withHeadBuild = false, commandOf) => {
+    const shown = commandOf === undefined ? commands : commands.map((command, index) => commandOf(index) ?? command);
+    const run = await runOnOriginal({
+      options, commands: shown, reports, indexes, budgetMs: Math.max(0, deadline - now()),
+      originalCode: (options.originalCode ?? options.runners.originalCode ?? gitOriginalCode)(perRepository.map(({ repository, changed }) => ({
+        directory: repository.directory, commit: repository.startCommit, overlay: overlayOf(changed), ...(withHeadBuild ? { withHeadBuild: true as const } : {}),
+      }))),
+    });
+    raw.record(run, indexes, shown, sideOfRun(withHeadBuild, commandOf !== undefined));
+    return run;
+  };
   let ran: OriginalRun;
   try {
     ran = await onOriginal(runIndexes, withTests);
@@ -253,6 +266,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const buildChanged = perRepository.some(({ changed }) => changed.build.length > 0);
   const sourceChanged = perRepository.some(({ changed }) => changed.source > 0);
   const changedSources = perRepository.flatMap(({ changed }) => changed.sources);
+  const testFilesOnlyAdded = perRepository.every(({ changed }) => changed.changed === 0 && changed.deleted === 0);
   const pending: PendingCheck[] = [];
   const settledItems = new Map<string, TestProofItem>();
   for (const [position, index] of runIndexes.entries()) {
@@ -260,10 +274,12 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     const base = { checkId: `readiness:${index}`, label: labelOf(entryOf(index), commands[index]!) };
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
     const view = await viewOf(views, index, ran, entry);
-    pending.push({ index, base, baseOutput: entry.output, facts: { base: { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources), tests: view?.tests ?? NO_TESTS }, newTests: view?.newTests, buildChanged, sourceChanged } });
+    const text = classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources);
+    pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
   }
-  // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it.
-  await addControl(pending, onOriginal, options.signal, (index) => runnerIdOf(commands[index]!, options.rootPath));
+  // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it. B1: C's command leaves out the words that select a test file the change added.
+  const runnerOf = (index: number) => runnerIdOf(commands[index]!, options.rootPath);
+  await addControl(pending, onOriginal, { signal: options.signal, runnerOf, controlOf: (index, runner) => controlCommandOf(commands[index]!, runner, addedFromFolder(perRepository, options.rootPath, commands[index]!.cwd)), passedOf: (index, report) => trustedTestsOf(views, index, report, (status) => status === "passed"), reportsTrusted: options.untrustedReports !== true });
   await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor, changedSources });
   const { perCheck, perTest } = readingsOf(runIndexes, pending, settledItems, options.signal.aborted);
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -283,7 +299,36 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     : final.some((item) => item.reason === "timed_out" || item.reason === "budget") ? "timed_out" as const : "completed" as const;
   const verdicts = final.filter((item) => item.verdict !== "not_applicable");
   const status = stopped || verdicts.every((item) => item.verdict === "not_checked") ? "not_checked" as const : "checked" as const;
-  return result(status, note, changedTests, final.slice(0, ITEMS_MAX), weakening);
+  return raw.attach(result(status, note, changedTests, final.slice(0, ITEMS_MAX), weakening));
+}
+
+/** Review of #2236 (corpus): keeps the raw runs on the original code, only when the clean round asked (`keepOriginalRuns`) and never with the sandbox's reports, and puts them in the proof. */
+function originalRunRecorder(options: Pick<RunTestProofOptions, "keepOriginalRuns" | "untrustedReports">): { record: (run: OriginalRun, indexes: readonly number[], shown: readonly ProjectCommand[], side: TestProofOriginalRun["side"]) => void; attach: (proof: TestProof) => TestProof } {
+  const kept: TestProofOriginalRun[] = [];
+  const keep = options.keepOriginalRuns === true && options.untrustedReports !== true;
+  return {
+    record: (run, indexes, shown, side) => { if (keep) kept.push(...originalRunsOf(run, indexes, shown, side)); },
+    attach: (proof) => (kept.length === 0 ? proof : { ...proof, originalRuns: kept.slice(0, TEST_PROOF_RAW_RUNS_MAX) }),
+  };
+}
+
+/** Which original-code run this is: BH (the change's build files too), C (B1's control commands), or B. */
+const sideOfRun = (withHeadBuild: boolean, control: boolean): TestProofOriginalRun["side"] => (withHeadBuild ? "base_with_head_build" : control ? "base_control" : "base_with_new_tests");
+
+/** Review of #2236 (corpus): the raw runs of one original-code run, by plan index. */
+function originalRunsOf(run: OriginalRun, indexes: readonly number[], shown: readonly ProjectCommand[], side: TestProofOriginalRun["side"]): TestProofOriginalRun[] {
+  return indexes.flatMap((index, position) => { const entry = run.entries[position]; return entry === undefined ? [] : [originalRunOf(`readiness:${String(index)}`, side, shown[index]!, entry, run.structured.get(index))]; });
+}
+
+/** Review of #2236 (corpus): one raw run on the original code as the proof keeps it: the command redacted as a label is, the output redacted and cut to the checks section's tail, the report's totals and first tests. */
+function originalRunOf(checkId: string, side: TestProofOriginalRun["side"], command: ProjectCommand, entry: CheckEntry, report: CommandRunReport | undefined): TestProofOriginalRun {
+  const cut = (text: string): string => redactText(text).slice(0, TEST_PROOF_RAW_COMMAND_MAX);
+  const tests = report?.state === "read" ? report.tests.filter((test) => redactText(test.id) === test.id).slice(0, TEST_PROOF_RAW_TESTS_MAX).map((test) => ({ id: test.id, status: test.status })) : [];
+  return {
+    checkId, side, command: cut([command.executable, ...command.args].join(" ")) || "command", cwd: cut(command.cwd), after: entry.after, exitCode: entry.exitCode ?? null,
+    output: checkOutputTail(redactText(entry.output)),
+    ...(report?.state === "read" ? { report: { totals: { ...report.totals }, truncated: report.truncated, tests } } : {}),
+  };
 }
 
 interface Weakened { compared: TestProofWeakening[]; notCompared: Array<{ checkId: string; reason: TestProofNotComparedReason }> }
@@ -292,7 +337,8 @@ interface Weakened { compared: TestProofWeakening[]; notCompared: Array<{ checkI
 
 /** One run of some checks on the original code: their entries, the reports their own commands wrote (read while it was shown), and the runners' structured reports (the clean round's), by plan index. */
 interface OriginalRun { entries: CheckEntry[]; oldReports: Map<number, ReadResult>; structured: Map<number, CommandRunReport | undefined> }
-type OnOriginal = (indexes: readonly number[], overlayOf: (changed: ChangedTests) => string[], withHeadBuild?: boolean) => Promise<OriginalRun>;
+/** `commandOf`: the command to run for a plan index instead of the check's own (B1: the control's, `old-code-control.ts`); undefined keeps the check's. */
+type OnOriginal = (indexes: readonly number[], overlayOf: (changed: ChangedTests) => string[], withHeadBuild?: boolean, commandOf?: (index: number) => ProjectCommand | undefined) => Promise<OriginalRun>;
 /** B's overlay: the change's test files and its test support. */
 const withTests = (changed: ChangedTests): string[] => [...changed.paths, ...changed.support];
 /** BH's overlay: the same and the change's build files. */
@@ -359,6 +405,57 @@ function headReportsOf(rows: readonly CommandRun[] | undefined): ReadonlyMap<str
   return map;
 }
 
+/** B1: the change's added test files, as paths relative to a check's folder (`cwd`, relative to the workspace root); a file outside that folder is left out (no word of the command can name it the same way). */
+function addedFromFolder(perRepository: ReadonlyArray<{ repository: TestProofRepository; changed: ChangedTests }>, rootPath: string, cwd: string): string[] {
+  const folder = resolve(rootPath, cwd);
+  return perRepository.flatMap(({ repository, changed }) => changed.addedPaths.map((path) => relative(folder, resolve(repository.directory, path)).split(sep).join("/"))).filter((path) => path !== "" && !path.startsWith("../"));
+}
+
+/**
+ * B1: whether a side's own structured report (the clean round's, trusted: never the coding run's sandbox) says no test ran and failed, so the check did not load or build. True when the runner reported on head and wrote nothing
+ * here, or when every failure it lists is a test FILE or a package, not a test (`file`, `file::file`, or a name that is one of the change's test paths: how the readers list a file that did not load), each of them one of the change's
+ * test files unless nothing else ran at all (Go names the package that did not build, never a file). A report cut short, or one with head's very bytes, says nothing.
+ */
+function noTestRanOf(context: ViewContext, index: number, side: CommandRunReport | undefined): boolean {
+  const head = context.headReports.get(`readiness:${index}`);
+  if (context.options.untrustedReports === true || head === undefined || side === undefined) return false;
+  if (side.state === "none") return side.reason === "not_written";
+  if (side.digest === head.digest || side.truncated) return false;
+  const failures = side.tests.filter((test) => test.status === "failed" || test.status === "error");
+  if (failures.length === 0 || failures.length !== side.totals.failed + side.totals.error) return false;
+  const paths = context.changed.paths;
+  const parts = (id: string): [string, string] => { const at = id.indexOf("::"); return at < 0 ? [id, id] : [id.slice(0, at), id.slice(at + 2)]; };
+  const fileLevel = (id: string): boolean => { const [file, name] = parts(id); return namesItsOwnFile(file, name, paths); };
+  const namesChanged = (id: string): boolean => parts(id).some((part) => changedPathOfId(part, paths) !== undefined);
+  return failures.every((test) => fileLevel(test.id)) && (side.totals.passed + side.totals.skipped === 0 || failures.every((test) => namesChanged(test.id)));
+}
+
+/** B: one check's run on the old code with the change's tests, with what its own trusted report says for the whole check (B1: no test ran; the tests that failed). */
+function baseSideOf(views: ViewContext, index: number, entry: CheckEntry, text: SideRun["text"], view: TestsView | undefined, report: CommandRunReport | undefined): SideRun {
+  const noTestRan = noTestRanOf(views, index, report);
+  const failedTests = trustedTestsOf(views, index, report, (status) => status === "failed" || status === "error");
+  return { after: entry.after, exitCode: entry.exitCode, text, tests: view?.tests ?? NO_TESTS, ...(noTestRan ? { noTestRan } : {}), ...(failedTests === undefined ? {} : { failedTests: [...failedTests] }) };
+}
+
+/** B1: the facts read from the reports' test ids: whether the change only added test files, and the tests head passed. */
+function structuredFactsOf(views: ViewContext, index: number, testFilesOnlyAdded: boolean): Pick<CheckFacts, "testFilesOnlyAdded" | "headPassed"> {
+  const headPassed = views.options.untrustedReports === true ? undefined : passedIdsOf(views.headReports.get(`readiness:${index}`));
+  return { testFilesOnlyAdded, ...(headPassed === undefined ? {} : { headPassed }) };
+}
+
+const passedIdsOf = (report: Extract<CommandRunReport, { state: "read" }> | undefined): ReadonlySet<string> | undefined => (report === undefined ? undefined : new Set(report.tests.filter((test) => test.status === "passed").map((test) => test.id)));
+
+/** B1: the ids of the tests a side's own trusted report (the clean round's, of a runner that reported on head; never head's very bytes) lists with a status `wanted` picks; undefined with no such report. */
+function trustedTestsOf(context: ViewContext, index: number, side: CommandRunReport | undefined, wanted: (status: TestResultStatus) => boolean): ReadonlySet<string> | undefined {
+  const head = context.headReports.get(`readiness:${index}`);
+  if (context.options.untrustedReports === true || head === undefined || side?.state !== "read" || side.digest === head.digest) return undefined;
+  const listed = side.tests.filter((test) => wanted(test.status));
+  // Review of #2236: a report cut at COMMAND_RUN_TESTS_MAX keeps failures first and drops passed tests: a list that is not all of the run's tests with this status never stands for the run (a flaky old test past the cut would read new).
+  const all = (["passed", "failed", "error", "skipped"] as const).filter((status) => wanted(status)).reduce((sum, status) => sum + side.totals[status], 0);
+  if (listed.length !== all) return undefined;
+  return new Set(listed.map((test) => test.id));
+}
+
 interface ViewContext {
   options: RunTestProofOptions; commands: readonly ProjectCommand[]; reports: ReadonlyMap<number, ReportFile>;
   changed: { paths: readonly string[]; sources: ReadonlyMap<string, string> };
@@ -387,6 +484,9 @@ export function idInChanged(id: string, paths: readonly string[]): boolean {
   return paths.some((path) => [path, path.replace(/\.[^./]+$/u, "")].some((candidate) => candidate === file || candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`)));
 }
 
+/** Whether a report entry's name is a path to its own file (or to one of the change's test files): the entry of a file that did not load, not a test. */
+const namesItsOwnFile = (file: string, name: string, paths: readonly string[]): boolean => name === file || name.endsWith(`/${file}`) || changedPathOfId(name, paths) !== undefined;
+
 /**
  * What in B explains why an absent new test never ran (a flake, or a stop at the first failure before it was reached), so the absent test is not read as needing the change to load: a NAMED test (`file::name`) that failed or errored,
  * outside the change's test files or inside them (it ran, so its file loaded), or a whole file outside them that failed. A whole file that did not load (an error with no test name) is left to the control run: inside the change it is
@@ -395,7 +495,8 @@ export function idInChanged(id: string, paths: readonly string[]): boolean {
 const failedElsewhere = (test: { id: string; status: TestResultStatus }, paths: readonly string[]): boolean => {
   if (test.status !== "failed" && test.status !== "error") return false;
   const at = test.id.indexOf("::");
-  if (at >= 0 && test.id.slice(at + 2).trim() !== "") return true;
+  // B1 (held-out corpus case held-vitest-adv-missing-module): a reader lists a test FILE that did not load under the file's own path as its name (vitest and jest: `file::/abs/path/file`, node:test: `test::path`); that is no named test.
+  if (at >= 0 && test.id.slice(at + 2).trim() !== "" && !namesItsOwnFile(test.id.slice(0, at), test.id.slice(at + 2), paths)) return true;
   return test.status === "failed" && !idInChanged(at >= 0 ? test.id : `${test.id}::`, paths) && !idInChanged(test.id, paths);
 };
 
@@ -440,20 +541,58 @@ async function legacyView(report: ReportFile | undefined, old: ReadResult | unde
 
 const unlessUnsafe = (error: unknown): undefined => { if (isWorkspaceUnsafe(error)) throw error; return undefined; };
 
-/** C: the original code as it was, for the checks whose answer needs it. A run that could not be made leaves C unknown (the reading is then today's). */
-async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, signal: AbortSignal, runnerOf: (index: number) => Promise<RunnerId | undefined>): Promise<void> {
+/**
+ * C: the original code as it was, for the checks whose answer needs it. A run that could not be made leaves C unknown (the reading is then today's). B1: a check whose command selects a test file the change added runs, as C,
+ * its command without those words (`controlOf`, from `old-code-control.ts`), so C runs the old code's own tests instead of failing on a file the old code does not have.
+ */
+interface ControlContext {
+  signal: AbortSignal;
+  runnerOf: (index: number) => Promise<RunnerId | undefined>;
+  controlOf: (index: number, runner: RunnerId | undefined) => ProjectCommand | undefined;
+  /** The tests C's own trusted report shows passing (`trustedTestsOf`). */
+  passedOf: (index: number, report: CommandRunReport | undefined) => ReadonlySet<string> | undefined;
+  /** Review of #2236: whether the original side's reports are Rovara's own (the clean round), not the coding run's sandbox's. */
+  reportsTrusted: boolean;
+}
+
+async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, { signal, runnerOf, controlOf, passedOf, reportsTrusted }: ControlContext): Promise<void> {
   const wanted = pending.filter((one) => needsControl(one.facts));
   if (wanted.length === 0 || signal.aborted) return;
-  const run = await onOriginal(wanted.map((one) => one.index), () => []).catch(unlessUnsafe);
+  const planned = await plannedControls(wanted, runnerOf, controlOf);
+  const run = await onOriginal(wanted.map((one) => one.index), () => [], false, (index) => planned.get(index)).catch(unlessUnsafe);
   if (run === undefined) return;
   for (const [position, one] of wanted.entries()) {
     const entry = run.entries[position];
     if (entry === undefined) continue;
-    const report = run.structured.get(one.index);
-    const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
-    const builtNothingMatched = await controlBuiltNothing(one, entry, ran > 0, runnerOf);
-    one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}) };
+    const control = await controlFactOf(one, entry, run.structured.get(one.index), planned.has(one.index), { runnerOf, passedOf, reportsTrusted });
+    if (control !== undefined) one.facts.control = control;
   }
+}
+
+/** C's facts for one check (undefined: C says nothing, and stays unknown). */
+async function controlFactOf(one: PendingCheck, entry: CheckEntry, report: CommandRunReport | undefined, isPlanned: boolean, context: Pick<ControlContext, "runnerOf" | "passedOf" | "reportsTrusted">): Promise<CheckFacts["control"]> {
+  const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
+  // Review of #2236: a PLANNED control (the check's command with the added test files left out) that ran no test, for a runner that loads code only through its tests, imported nothing of the old code (an old code with no
+  // test of its own: pytest's exit 5 "no tests ran", vitest's "No test files found", node --test with no file). It is no control: C stays unknown, exactly as before B1. The issue-3 "nothing matched" reading was made for the check's
+  // OWN filter (the runner collected and built everything first), never for a planned command, whose "nothing" means nothing was there. A report the coding run's sandbox could have written never shows that a test ran.
+  if (isPlanned && (!context.reportsTrusted || ran === 0) && !BUILDS_BEFORE_TESTS.has((await context.runnerOf(one.index)) ?? "")) return undefined;
+  const builtNothingMatched = !isPlanned && await controlBuiltNothing(one, entry, ran > 0, context.runnerOf);
+  const passedTests = context.passedOf(one.index, report);
+  const listCut = report?.state === "read" && report.truncated;
+  return { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}), ...(passedTests === undefined ? {} : { passedTests }), ...(listCut ? { listCut } : {}) };
+}
+
+/** Review of #2236: runners that compile the code under test before they look for a test (a planned control of theirs that ran no test still built the old code: Go's file list, cargo's crate, Gradle's and Maven's main sources). */
+const BUILDS_BEFORE_TESTS: ReadonlySet<string> = new Set<RunnerId>(["go-test", "cargo-test", "nextest", "gradle-test", "maven-surefire", "dotnet-test"]);
+
+/** B1: the control's own command for each check whose command selects a test file the change added. */
+async function plannedControls(wanted: readonly PendingCheck[], runnerOf: ControlContext["runnerOf"], controlOf: ControlContext["controlOf"]): Promise<Map<number, ProjectCommand>> {
+  const planned = new Map<number, ProjectCommand>();
+  for (const one of wanted) {
+    const command = controlOf(one.index, await runnerOf(one.index));
+    if (command !== undefined) planned.set(one.index, command);
+  }
+  return planned;
 }
 
 /** Whether the control (C) built on the old code with nothing matching the check's filter, and B did not say the same of itself (see addControl). */
@@ -498,7 +637,8 @@ async function addHeadBuild(pending: readonly PendingCheck[], onOriginal: OnOrig
     const entry = run.entries[position];
     if (entry === undefined) continue;
     const view = await viewOf(context.views, one.index, run, entry);
-    const side: SideRun = { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, context.signal.aborted, added, undefined, context.changedSources), tests: view?.tests ?? NO_TESTS };
+    const noTestRan = noTestRanOf(context.views, one.index, run.structured.get(one.index));
+    const side: SideRun = { after: entry.after, exitCode: entry.exitCode, text: classifyEntry(entry, context.signal.aborted, added, undefined, context.changedSources), tests: view?.tests ?? NO_TESTS, ...(noTestRan ? { noTestRan } : {}) };
     one.facts.headBuild = side;
   }
 }
@@ -626,12 +766,18 @@ export function withGeneralFakeFacts(proof: TestProof, facts: GeneralFakeFacts |
  * test-proof.json as the worker saves it: always under PROOF_MAX_BYTES, so the broker's loader (256 KiB) reads all of it. Labels and test names are cut
  * (nothing else is lost) when the full text is too long, and items are dropped from the end only as a last resort.
  */
+/** The proof without its raw original-code runs (`originalRuns`). */
+const withoutOriginalRuns = (proof: TestProof): TestProof => Object.fromEntries(Object.entries(proof).filter(([key]) => key !== "originalRuns")) as TestProof;
+
 export function serializeTestProof(proof: TestProof): string {
   let current = proof;
   const fits = () => Buffer.byteLength(JSON.stringify(current)) <= PROOF_MAX_BYTES;
   if (fits()) return JSON.stringify(current);
-  // The weakening names go first (the counts stay), then the labels and test names.
-  if (proof.weakening !== undefined) current = { ...proof, weakening: proof.weakening.map((item) => ({ ...item, absentOnNew: item.absentOnNew.slice(0, 10).map((id) => id.slice(0, 120)) })) };
+  // The raw runs on the original code go first (corpus material, never a verdict).
+  current = withoutOriginalRuns(current);
+  if (fits()) return JSON.stringify(current);
+  // The weakening names go next (the counts stay), then the labels and test names.
+  if (proof.weakening !== undefined) current = { ...current, weakening: proof.weakening.map((item) => ({ ...item, absentOnNew: item.absentOnNew.slice(0, 10).map((id) => id.slice(0, 120)) })) };
   if (fits()) return JSON.stringify(current);
   current = { ...current, items: proof.items.map((item) => ({ ...item, label: item.label.slice(0, 120) || "check", ...(item.test === undefined ? {} : { test: item.test.slice(0, 80) }) })) };
   while (!fits() && current.items.length > 0) {

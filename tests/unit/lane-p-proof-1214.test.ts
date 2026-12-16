@@ -106,10 +106,7 @@ describe("issue 3: a filtered control run that matched no test on the old code r
     expect(controlBuiltNothingMatched("gradle-test", { ...ran, output: GRADLE_NONE }, false)).toBe(true);
     expect(controlBuiltNothingMatched("maven-surefire", { ...ran, output: MAVEN_NONE }, false)).toBe(true);
     expect(controlBuiltNothingMatched("maven-surefire", { ...ran, output: "[ERROR] No tests were executed!  (Set -DfailIfNoTests=false to ignore this error.)" }, false)).toBe(true);
-    expect(controlBuiltNothingMatched("pytest", { after: "failed", exitCode: 5, output: "collected 0 items\n\n============================ no tests ran in 0.01s =============================" }, false)).toBe(true);
     expect(controlBuiltNothingMatched("pytest", { after: "failed", exitCode: 5, output: "collected 3 items / 3 deselected / 0 selected\n\n===== 3 deselected in 0.02s =====" }, false)).toBe(true);
-    expect(controlBuiltNothingMatched("jest", { ...ran, output: "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0" }, false)).toBe(true);
-    expect(controlBuiltNothingMatched("vitest", { ...ran, output: "filter: tests/new.test.ts\ninclude: **/*.test.ts\n\nNo test files found, exiting with code 1" }, false)).toBe(true);
   });
 
   // Kills a loose match: every one of these is a control that did NOT show the old code building.
@@ -130,8 +127,8 @@ describe("issue 3: a filtered control run that matched no test on the old code r
     expect(controlBuiltNothingMatched(undefined, { ...ran, output: GRADLE_NONE }, false)).toBe(false);
     expect(controlBuiltNothingMatched("gradle-test", { ...ran, output: GRADLE_NONE }, true)).toBe(false);
     expect(controlBuiltNothingMatched("gradle-test", { ...ran, output: `${"x".repeat(NOTHING_MATCHED_OUTPUT_MAX)}\n${GRADLE_NONE}` }, false)).toBe(false);
-    // The stack table names only these five runners.
-    expect(Object.keys(NO_TEST_MATCHED).sort()).toEqual(["gradle-test", "jest", "maven-surefire", "pytest", "vitest"]);
+    // The stack table names only these three runners.
+    expect(Object.keys(NO_TEST_MATCHED).sort()).toEqual(["gradle-test", "maven-surefire", "pytest"]);
   });
 
   const ID = "src/test/java/dev/fixture/app/EchoControllerTest.java::echoes";
@@ -249,7 +246,15 @@ describe("issue 3: a filtered control run that matched no test on the old code r
     expect(itemOf(proof)).toMatchObject({ verdict: "could_not_run_on_old", reason: "test_missing_on_old" });
   });
 
-  it("pytest's 'no tests ran' needs exit code 5 exactly (the row says so)", async () => {
+  // Review of #2236: a control that RAN NO TEST and loaded nothing is no control, for a filtered check and a whole-suite check alike (an old code with no test of its own).
+  it("a control that collected or loaded nothing never reads as built (pytest 'no tests ran', jest, vitest)", () => {
+    expect(controlBuiltNothingMatched("pytest", { after: "failed", exitCode: 5, output: "collected 0 items\n\n============================ no tests ran in 0.01s =============================" }, false)).toBe(false);
+    expect(controlBuiltNothingMatched("pytest", { after: "failed", exitCode: 5, output: "\nno tests ran in 0.00s\n" }, false)).toBe(false);
+    expect(controlBuiltNothingMatched("jest", { after: "failed", exitCode: 1, output: "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0" }, false)).toBe(false);
+    expect(controlBuiltNothingMatched("vitest", { after: "failed", exitCode: 1, output: "filter: tests/new.test.ts\ninclude: **/*.test.ts\n\nNo test files found, exiting with code 1" }, false)).toBe(false);
+  });
+
+  it("pytest's 'deselected' needs exit code 5 exactly (the row says so)", async () => {
     expect(NO_TEST_MATCHED.pytest?.exitCode).toBe(5);
     expect(await readFile(join(import.meta.dirname, "../../packages/stacks/src/runners.ts"), "utf8")).toContain("No tests found for given includes");
   });

@@ -82,6 +82,12 @@ export const PLAN_QUALITY_CODES = [
    * assert a level or an order, and the visual naming rule cannot read a test that matches served markup, so it would read Not proven. A built-in file check that reads the markup proves it. Shown on the card; the planner revises once.
    */
   "structure-claim-test-linked",
+  /**
+   * Batch B2: a claim's kind tag (`PlanClaim.kind`) does not match the claim's own checks. A behaviour claim needs a check that runs code and fails today (or a browser, scenario or AI behaviour check); a keep claim a check that runs today's
+   * tests, predicted to pass; a file-text claim a check that reads the file; a detail claim is a sub-claim whose parts are details too. Read from the plan's own links and predictions only, never from the claim's words. Shown on the card; the planner
+   * revises the plan once. Its fix always includes a tag that matches the checks as they are, which no other finding reads, so it never sends the plan back and forth with another one.
+   */
+  "requirement-kind-mismatch",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -140,6 +146,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "proves-tests-missing": false,
   "implementation-claim-test-linked": true,
   "structure-claim-test-linked": true,
+  "requirement-kind-mismatch": true,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -490,6 +497,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} asks for a heading level, an exact order or a position on the page, but only a test run is planned as its proof. A browser check cannot check a level or an order, and a test of the page cannot show it, so a check that reads the file's markup is planned instead.`,
         planner: `structure-claim-test-linked: ${idList(input.claimIds)} asks for a heading level, an exact order or a position in the markup (a level-N heading, placed between, directly above or below, in this order), and only a check that runs a test proves it. Prove it with a built-in file check instead: \`kind\` \`file-contains\` with the \`path\` of the file that holds the markup and the exact \`text\` that shows the level or the order, and remove the claim from that test check's proves and from provesTests.`,
+      };
+    case "requirement-kind-mismatch":
+      return {
+        owner: `${claimWords(input.claimIds)} is tagged as one kind of requirement, but its checks prove another kind. The plan goes back to the planner to match the kind and the checks.`,
+        planner: `requirement-kind-mismatch: the kind of ${idList(input.claimIds)} does not match its own checks. A "behaviour" claim needs a check that runs code and fails on today's code (expectOnBase "fail"), or a page, signed-in, scenario or AI behaviour check; a "keep" claim needs a check that runs today's tests and passes today (expectOnBase "pass"); a "file-text" claim needs a check that reads the file (a file check); a "detail" claim is only a sub-claim, and any part under it is a detail too. Change the kind to the one its checks show, or change its checks to prove the kind it has. The kind never makes a claim proven by itself.`,
       };
     case "proves-tests-missing":
       return {

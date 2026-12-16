@@ -1,0 +1,92 @@
+{
+ "id": "vitest-adv-broken-old-env",
+ "language": "node",
+ "runner": "vitest",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "could_not_run_on_old",
+  "reason": "old_code_does_not_build"
+ },
+ "note": "ADVERSARIAL: the old code fails to load here, on B and C alike.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "vitest",
+  "args": [
+   "run",
+   "test/slugify.test.js"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"vitest run\"}}",
+  "src/text.js": "import { existsSync } from \"node:fs\";\nif (process.env.B1_BROKEN && existsSync(process.env.B1_BROKEN)) throw new Error(\"the old code's environment is broken here\");\nexport function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import { test, expect } from \"vitest\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  expect(upper(\"ab\")).toBe(\"AB\");\n});\n"
+ },
+ "head": {
+  "src/text.js": "import { existsSync } from \"node:fs\";\nif (process.env.B1_BROKEN && existsSync(process.env.B1_BROKEN)) throw new Error(\"the old code's environment is broken here\");\nexport function upper(s) {\n  return s.toUpperCase();\n}\n\nexport function slugify(s) {\n  return s.trim().toLowerCase().replace(/\\s+/g, \"-\");\n}\n",
+  "test/slugify.test.js": "import { test, expect } from \"vitest\";\nimport { slugify } from \"../src/text.js\";\n\ntest(\"slugify works\", () => {\n  expect(slugify(\"A b\")).toBe(\"a-b\");\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/slugify.test.js"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n \u2713 test/slugify.test.js (1 test) 1ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  22:55:48\n   Duration  89ms (transform 53%, import 31%, worker 11%, tests 6%)\n\nJSON report written to @@REPORTS@@/d1ffc5fb7a09b20e/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":1,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":1,\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797393348658,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"slugify works\",\"status\":\"passed\",\"title\":\"slugify works\",\"duration\":0.7626249999999999,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797393348747,\"endTime\":1797393348747.7627,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/slugify.test.js\"}]}"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/slugify.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n \u276f test/slugify.test.js (0 test)\n\n Test Files  1 failed (1)\n      Tests  no tests\n   Start at  22:55:49\n   Duration  89ms (worker 97%, environment 3%)\n\nJSON report written to @@REPORTS@@/73e2297d7dbc7b8d/vitest.json\n",
+   "stderr": "\n\u23af\u23af\u23af\u23af\u23af\u23af Failed Suites 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  test/slugify.test.js [ test/slugify.test.js ]\nError: the old code's environment is broken here\n \u276f src/text.js:2:71\n      1| import { existsSync } from \"node:fs\";\n      2| if (process.env.B1_BROKEN && existsSync(process.env.B1_BROKEN)) throw \u2026\n       |                                                                       ^\n      3| export function upper(s) {\n      4|   return s.toUpperCase();\n \u276f test/slugify.test.js:2:1\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":0,\"numFailedTestSuites\":1,\"numPendingTestSuites\":0,\"numTotalTests\":0,\"numPassedTests\":0,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797393349343,\"success\":false,\"testResults\":[{\"assertionResults\":[],\"startTime\":1797393349343,\"endTime\":1797393349343,\"status\":\"failed\",\"message\":\"the old code's environment is broken here\",\"name\":\"@@ROOT@@/test/slugify.test.js\"}]}"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "vitest",
+   "args": [
+    "run"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n \u276f test/upper.test.js (0 test)\n\n Test Files  1 failed (1)\n      Tests  no tests\n   Start at  22:55:50\n   Duration  79ms (worker 97%, environment 3%)\n\nJSON report written to @@REPORTS@@/8d6a50229f5f44d3/vitest.json\n",
+   "stderr": "\n\u23af\u23af\u23af\u23af\u23af\u23af Failed Suites 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  test/upper.test.js [ test/upper.test.js ]\nError: the old code's environment is broken here\n \u276f src/text.js:2:71\n      1| import { existsSync } from \"node:fs\";\n      2| if (process.env.B1_BROKEN && existsSync(process.env.B1_BROKEN)) throw \u2026\n       |                                                                       ^\n      3| export function upper(s) {\n      4|   return s.toUpperCase();\n \u276f test/upper.test.js:2:1\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":1,\"numPassedTestSuites\":0,\"numFailedTestSuites\":1,\"numPendingTestSuites\":0,\"numTotalTests\":0,\"numPassedTests\":0,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797393350205,\"success\":false,\"testResults\":[{\"assertionResults\":[],\"startTime\":1797393350205,\"endTime\":1797393350205,\"status\":\"failed\",\"message\":\"the old code's environment is broken here\",\"name\":\"@@ROOT@@/test/upper.test.js\"}]}"
+   }
+  },
+  {
+   "side": "C",
+   "executable": "vitest",
+   "args": [
+    "run",
+    "test/slugify.test.js"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\nJSON report written to @@REPORTS@@/bfa4e43fc1cda8f3/vitest.json\n",
+   "stderr": "No test files found, exiting with code 1\n\nfilter: test/slugify.test.js\ninclude: **/*.{test,spec}.?(c|m)[jt]s?(x)\nexclude:  **/node_modules/**, **/.git/**\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":0,\"numPassedTestSuites\":0,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":0,\"numPassedTests\":0,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797393350719,\"success\":false,\"testResults\":[]}"
+   }
+  }
+ ]
+}

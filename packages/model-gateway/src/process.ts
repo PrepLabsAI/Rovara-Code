@@ -780,6 +780,8 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     offeredProviders: new Set(["anthropic", ...(companyKeys === undefined ? [] : ["openai", "openrouter"]), ...(config.rovaraAi === undefined && (config.bedrockByo === undefined || handlerDeps.agentAi?.byo === undefined) ? [] : ["bedrock"])]),
     ...(rovaraRef === undefined ? {} : { rovara: rovaraRef }),
     ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }),
+    // RATE-QUOTE-WHY: each quote that is not given says why (a fixed reason code), so a refused key mint can be traced to its cause.
+    log: (event) => log({ ...event }),
   });
   // C-DISCOVER: Code's broker reads (and refreshes) the models one company can reach through its OWN connected sources (reachable-models-route.ts), signed with the task key.
   const reachable = reachableService({ keys: companyKeys, records: config.tables.records, db, prices, now, install: config.install, fetchFn: deps.fetch ?? fetch, ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }), log: (event) => log({ ...event }) });

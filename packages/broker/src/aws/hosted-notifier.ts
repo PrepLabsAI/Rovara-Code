@@ -13,7 +13,7 @@ import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js
 import type { ChannelMemberRule } from "../core/channel/company.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { readyRunsAheadOfCheck } from "../core/merge/check-hold.js";
+import { mergeAskForPerson, mergeNoticeHeld, notReadyAsk, readTaskStandings } from "../core/merge/merge-standing.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
 import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
@@ -76,6 +76,16 @@ function chatContextOf(asked: { questions?: QuestionLine[] }, documentUrl: strin
 export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
   const { companyId, store, flow, threads } = inputs;
   const pageOf = (task: { sessionId?: string | undefined; project?: string | undefined }): string | undefined => (task.sessionId === undefined ? projectPageUrl(inputs.origin(), task.project) : sessionPageUrl(inputs.origin(), task.sessionId));
+  /** The merge ask of a task that waits to be merged, read from its stored merge standing; the proof's own words without Ready while none is stored for every open pull request. */
+  const storedMergeAskOf = async (record: Parameters<typeof mergeHostHoldOf>[2], proof: Parameters<typeof mergeAskOf>[0]): Promise<ReturnType<typeof mergeAskOf> | undefined> => {
+    try {
+      const host = await mergeHostHoldOf(store, companyId, record);
+      return mergeAskForPerson(await readTaskStandings(store, companyId, record.taskId), mergeAskOf(proof, host ?? {}), host?.pullRequestUrl);
+    } catch {
+      // A read that fails is never Ready: the proof's words, without the one-press Merge.
+      return notReadyAsk(mergeAskOf(proof));
+    }
+  };
   const ticketDeps: TicketUpdatesDependencies = {
     store, now: inputs.now, scope: { orgId: companyId }, log: inputs.log, pageOf, taskUrl: undefined,
     trackerFor: inputs.tickets?.trackerFor ?? (() => undefined), ...(inputs.tickets?.taskShared === undefined ? {} : { taskShared: inputs.tickets.taskShared }),
@@ -90,12 +100,13 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       if (served === undefined) return undefined;
       // The proof record of the task's current code, read the way the task page reads it (`proofSummaryOfTask`, only for a task with a candidate), so Slack and Linear say the one proof the page says.
       const proof = record.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow as TaskFlowDeps, record, record.workflow).catch(() => undefined);
-      // What the code host's own merge rules hold (a required review): Slack and Linear say the same words as the task page, and never offer a Merge the host refuses.
-      const host = served.view.wait?.code === "READY_TO_MERGE" ? await mergeHostHoldOf(store, companyId, record).catch(() => undefined) : undefined;
-      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(host === undefined ? {} : { mergeAsk: mergeAskOf(proof, host) }), ...(served.card === undefined ? {} : { card: served.card }) });
+      // Batch A L1: what the merge asks is READ from the stored merge standing (the one the card and the "Rovara" Check show), never worked out here. Before the sweep stored one, the proof's own words, never Ready.
+      const mergeAsk = served.view.wait?.code === "READY_TO_MERGE" ? await storedMergeAskOf(record, proof) : undefined;
+      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(mergeAsk === undefined ? {} : { mergeAsk }), ...(served.card === undefined ? {} : { card: served.card }) });
     },
-    // The "Rovara" Check on GitHub must not lag behind a "Ready to merge" the chat, the ticket or the inbox would say (beta 2026-12-15: Slack said it two minutes before the Check turned green): held until it catches up, for a short while.
-    holdReady: (taskId, view) => readyRunsAheadOfCheck(store, companyId, taskId, view, inputs.now()),
+    // Batch A L1: a notice about a pull request that waits to be merged is said from the stored merge standing only once GitHub was confirmed to show it (no timer: beta 2026-12-15 Slack said "Ready" before the Check, and a
+    // 10-minute hold let a neutral Check written after readiness through). Owed until then; the sweep tells the notifier when the standing or its Check changes.
+    holdReady: (taskId, view) => mergeNoticeHeld(store, companyId, taskId, view, { nowMs: inputs.now(), log: inputs.log }),
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {
       const record = await readTask(flow, taskId);

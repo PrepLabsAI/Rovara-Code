@@ -1,14 +1,15 @@
 // W-STOP (b): the typed stop on an operation's result. `stop.limit` is a string union (BUDGET_LIMIT_KINDS plus `other`) that the limits table (LIMITS-1) can extend; it is read tolerantly (a value this release does not know reads
 // as `other`, never as a failure), and its words come from the one table (`budgetExhaustedWords`).
 import { describe, expect, it } from "vitest";
-import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, BUDGET_LIMIT_KINDS, STOP_LIMITS, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, readStop, stopLimitOfScope, stopSentence, stopWords, workflowStopOf } from "../../packages/contracts/src/index.js";
+import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, BUDGET_LIMIT_KINDS, STOP_LIMITS, STOP_PAUSE_KINDS, stopReasonWords, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, readStop, stopLimitOfScope, stopSentence, stopWords, workflowStopOf } from "../../packages/contracts/src/index.js";
 import { workflowWriteOps } from "../../packages/broker/src/core/task-flow/flow-guard.js";
 import { ModelBudgetExhaustedError } from "../../packages/model-runtime/src/budget.js";
 
 describe("the typed stop", () => {
-  it("is every limit that has words, and `other` for the one that has none", () => {
-    expect([...STOP_LIMITS]).toEqual([...BUDGET_LIMIT_KINDS, "other"]);
+  it("is every limit that has words, every pause that is no limit (B3), and `other` for the one that has none", () => {
+    expect([...STOP_LIMITS]).toEqual([...BUDGET_LIMIT_KINDS, ...STOP_PAUSE_KINDS, "other"]);
     for (const limit of BUDGET_LIMIT_KINDS) expect(stopWords({ limit })).toBe(budgetExhaustedWords(limit));
+    for (const limit of STOP_PAUSE_KINDS) expect(stopWords({ limit })).toBe(stopReasonWords(limit));
     expect(stopWords({ limit: "other" })).toBe(BUDGET_EXHAUSTED_FAILURE_MESSAGE);
   });
 

@@ -118,7 +118,7 @@ describe("what the admission holds for other actions", () => {
     // Past the cap (booked spend beyond the holds), a machine start is refused, and a gate staged before that does not commit.
     const gate = await w.admission.stage({ companyId: ORG, idempotencyKey: "m-3", action: "machine.start" });
     await w.book("over", 1, { taskId: TASK_2 });
-    expect(await w.admission.admit({ companyId: ORG, idempotencyKey: "m-4", action: "machine.start" })).toEqual({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED });
+    expect(await w.admission.admit({ companyId: ORG, idempotencyKey: "m-4", action: "machine.start" })).toEqual({ allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED, stop: { limit: "company_day" } });
     expect((await w.store.transact([...gate.items as TransactItem[], { kind: "put", item: { pk: "X", sk: "Y" } }])).applied).toBe(false);
   });
 });
@@ -135,7 +135,7 @@ describe("a day the cap cannot read", () => {
       const w = setup();
       await w.store.put({ item: { ...companyDayKey(ORG, DAY), entityType: "COST_DAY", ...row } });
       expect(await readDayLoad(w.store, ORG, DAY), JSON.stringify(row)).toBe("unknown");
-      expect(await w.admission.admit(start()), JSON.stringify(row)).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN });
+      expect(await w.admission.admit(start()), JSON.stringify(row)).toEqual({ allowed: false, code: "spend_unknown", message: SPEND_UNKNOWN, stop: { limit: "spend_unknown" } });
       expect(await w.admission.admit({ companyId: ORG, idempotencyKey: "m", action: "machine.start" })).toMatchObject({ allowed: false, code: "spend_unknown" });
     }
   });

@@ -30,7 +30,7 @@ const start = (): AdmissionRequest => ({ companyId: ORG, idempotencyKey: `task.s
 describe("emergency stop at the run-start gate", () => {
   it("stop on: a model run is not dispatched; stop off: it is, with the day far past the old $25", async () => {
     const stopped = setup(STOPPED);
-    expect(await stopped.admission.admit(runStart())).toMatchObject({ allowed: false, code: "company_day_cap" });
+    expect(await stopped.admission.admit(runStart())).toMatchObject({ allowed: false, code: "install_paused", stop: { limit: "install_paused" } });
     const off = setup(OFF);
     await off.store.put({ item: { ...companyDayKey(ORG, "2026-11-15"), entityType: "COST_DAY", companyId: ORG, day: "2026-11-15", usdMicros: 90_000_000, entries: 9, uncountedEntries: 0, loadMicros: 90_000_000, reservedMicros: 0 } });
     expect(await off.admission.admit(runStart())).toEqual({ allowed: true });

@@ -28,7 +28,7 @@ import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
 import type { WebDrainDeps } from "../core/notifier/index.js";
 import { boundedCorePass } from "./core-job-pass.js";
-import { memoTaskRecords } from "./task-record-memo.js";
+import { rowTaskReads } from "../core/merge/row-task-read.js";
 import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { evalCheckEvidencePort } from "../core/ci-evidence/eval-check-setting.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
@@ -227,14 +227,20 @@ export const SESSION_PASS_SCAN_MAX = 40;
 /** MARK-READY: why a draft was not taken out of draft (autonomy, a head that is not Rovara's, GitHub refusing a step): fixed words, the pull request number and an error code only (merge-tracking.ts `refusalDetailOf`: never GitHub's own text). */
 const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_tracking.ready_held_head", "merge_tracking.step_refused", "merge_tracking.autonomy_unreadable"] as const;
 /** The sweep lines a deployed job logs, and the only fields of them it keeps (fixed words, numbers and class names: never a message, an id of GitHub's, a path or a token). */
-const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.allowance_spent", "sweep.claim_failed", "sweep.pass", "github.request", ...MARK_READY_LOG_EVENTS]);
-const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted"] as const;
+/**
+ * Batch A L1 (DEEP-CHECK-1215 issue 37): the head's merge standing and its "Rovara" Check: what was stored, what was written and whether GitHub was confirmed to show it, a drift that was repaired, a record write the store refused, a
+ * standing that could not be read. They were dropped from the deployed logs, so NC2 (record success, GitHub neutral) could not be proven from them. Each names the task, the pull request and the head.
+ */
+const STANDING_LOG_EVENTS = ["merge_standing.stored", "merge_standing.unread", "merge_standing.demoted", "merge_standing.moved_on", "merge_standing.record_conflict", "merge_standing.record_refused", "summary_check.written", "summary_check.drift_repaired", "summary_check.left_unread", "summary_check.no_permission", "summary_check.failed", "summary_check.stop_failed"] as const;
+const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.allowance_spent", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS]);
+const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted",
+  "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied"] as const;
 export function sweepLogEntryOf(entry: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!SWEEP_LOG_EVENTS.has(String(entry["event"]))) return undefined;
   const kept: Record<string, unknown> = {};
   for (const name of SWEEP_LOG_FIELDS) {
     const value = entry[name];
-    if (typeof value === "string" || typeof value === "number") kept[name] = value;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") kept[name] = value;
   }
   return kept;
 }
@@ -335,14 +341,14 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       return report === undefined ? (owedTold > 0 ? { skipped: "no_notification_transport", owedTold } : { skipped: "no_notification_transport" }) : { ...report, ...(owedTold > 0 ? { owedTold } : {}) };
     }),
     "merge-tracking": pass(async (store, deadlineMs, hasRoom) => {
-      // Task records are read once per row, not about fourteen times (`memoTaskRecords`): the reads of six rows in flight no longer run the pass's allowance out mid-read.
-      const { tracking, failed: failedOf } = trackingIn(memoTaskRecords(store, now));
+      // Task records are read once per row and passed down (`rowTaskReads`: the row is the read's lifetime, not a clock), not about fourteen times: the reads of six rows in flight no longer run the pass's allowance out mid-read.
+      const { tracking, failed: failedOf } = trackingIn(rowTaskReads(store));
       // `hasRoom`: rows past the planned ones are read only while the pass's store allowance has room for a whole row.
       const report = await tracking.sweep({ budgetMs: Math.max(0, deadlineMs - now()), hasRoom });
       const failed = failedOf();
       return { ...report, complete: mergeScan.complete && failed === 0, failed };
     }),
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
-    "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(memoTaskRecords(store, now)).tracking.tierChecks({ endsAt: deadlineMs }) })),
+    "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(rowTaskReads(store)).tracking.tierChecks({ endsAt: deadlineMs }) })),
   };
 }

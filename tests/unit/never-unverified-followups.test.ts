@@ -1,13 +1,13 @@
 // Never quietly unverified, the review follow-ups: (1) the "Rovara" Check on a head whose rerun of the builder's tests failed is never a green Ready, (2) the reviewers are told the rerun result as data,
 // (3) a part of a split run records its commands, so the final rerun covers the parts.
-import { PROVEN_6_OF_6 } from "../support/rovara-check-proof.js";
+import { PROVEN_6_OF_6, headStanding } from "../support/rovara-check-proof.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { matchTestCommand, rovaraCheckOf, type RovaraCheckInput, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 import { reviewChecksOf } from "../../packages/broker/src/core/build-step/start.js";
-import { syncSummaryCheck } from "../../packages/broker/src/core/merge/index.js";
+import { agentRerunOf, syncSummaryCheck } from "../../packages/broker/src/core/merge/index.js";
 import { CommandRecorder } from "../../packages/worker/src/verification/recorder.js";
 import { partRecorder, partRecordingExtension, recordPart, rootedReplay } from "../../packages/worker/src/verification/part-recorder.js";
 import { ORG, mergeWorld } from "../support/merge-world.js";
@@ -42,9 +42,11 @@ describe("the Rovara Check never says Ready for a head whose rerun of the builde
     const pr = w.prs[0]!;
     const task = await w.task();
     const host = (await w.host.repository("web", 1, "app", ORG))!.codeHost;
-    const result = await syncSummaryCheck({ store: w.store, now: () => 5, source: { enabled: () => true, proofStanding: async () => PROVEN_6_OF_6 } }, {
-      task: { ...task, orgId: ORG, workflow: { ...task.workflow, candidate: { digest: candidateDigest }, verification } as unknown as WorkflowSnapshot }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG },
-      status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
+    const workflow = { ...task.workflow, candidate: { digest: candidateDigest }, verification } as unknown as WorkflowSnapshot;
+    // Batch A L1: the rerun is one of the standing's facts (`agentRerunOf`, read by the pass); the Check is its projection.
+    const result = await syncSummaryCheck({ store: w.store, now: () => 5, source: { enabled: () => true } }, {
+      task: { ...task, orgId: ORG, workflow }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG },
+      status: { headRevision: pr.head, draft: false, state: "open" }, standing: headStanding(PROVEN_6_OF_6, { agentRerun: agentRerunOf(workflow) }),
     });
     expect(result).toBe("written");
     return pr.model.summaryChecks[pr.model.summaryChecks.length - 1]!.payload;

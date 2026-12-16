@@ -93,13 +93,13 @@ describe("no daily limit for a customer (emergency stop off, the default)", () =
 describe("the staff emergency stop (CoreCompanyEmergencyStop on)", () => {
   it("refuses every new start and model call with its own words, stops a run in flight and leaves automatic fixing no room; off, none of that", async () => {
     const stopped = setup(STOPPED);
-    expect((await stopped.admission.stage(start(1))).decision).toMatchObject({ allowed: false, code: "company_day_cap", message: EMERGENCY_STOP_WORDS });
-    expect(await stopped.admission.admit({ companyId: ORG, idempotencyKey: "k", action: "model.call", estimate: { cost: { micros: 1_000, currency: "USD" } } })).toMatchObject({ allowed: false, code: "company_day_cap", message: EMERGENCY_STOP_WORDS });
-    expect(await runSpendState({ store: stopped.store, ledger: stopped.ledger, settings: STOPPED, now: stopped.now }, ORG, taskId(1))).toBe("company_day_cap");
+    expect((await stopped.admission.stage(start(1))).decision).toMatchObject({ allowed: false, code: "install_paused", message: EMERGENCY_STOP_WORDS, stop: { limit: "install_paused" } });
+    expect(await stopped.admission.admit({ companyId: ORG, idempotencyKey: "k", action: "model.call", estimate: { cost: { micros: 1_000, currency: "USD" } } })).toMatchObject({ allowed: false, code: "install_paused", message: EMERGENCY_STOP_WORDS, stop: { limit: "install_paused" } });
+    expect(await runSpendState({ store: stopped.store, ledger: stopped.ledger, settings: STOPPED, now: stopped.now }, ORG, taskId(1))).toBe("install_paused");
     await stopped.store.put({ item: { ...taskKey(taskId(1)), companyId: ORG, taskId: taskId(1) } });
     expect(await hostedAutofixDayBudgetHasRoom({ store: stopped.store, companyId: ORG, settings: STOPPED, now: stopped.now })({ companyId: ORG, taskId: taskId(1), project: "p" } as never, 3)).toBe(false);
     // The run-start gate says the same plain words, never "reached today's spending limit".
-    expect(await stopped.admission.admit({ companyId: ORG, idempotencyKey: "r", action: RUN_START_ACTION, subject: { type: "task", id: taskId(1) } })).toMatchObject({ allowed: false, code: "company_day_cap", message: EMERGENCY_STOP_WORDS });
+    expect(await stopped.admission.admit({ companyId: ORG, idempotencyKey: "r", action: RUN_START_ACTION, subject: { type: "task", id: taskId(1) } })).toMatchObject({ allowed: false, code: "install_paused", message: EMERGENCY_STOP_WORDS, stop: { limit: "install_paused" } });
     expect(EMERGENCY_STOP_WORDS).not.toMatch(/limit|tomorrow/iu);
     const normal = setup(OFF);
     expect(await startTask(normal, 1)).toMatchObject({ allowed: true });

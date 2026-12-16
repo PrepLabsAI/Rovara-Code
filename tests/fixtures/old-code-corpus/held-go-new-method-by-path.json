@@ -1,0 +1,80 @@
+{
+ "id": "held-go-new-method-by-path",
+ "language": "go",
+ "runner": "go-test",
+ "source": "shape",
+ "heldOut": true,
+ "note": "A new method; its new test file named by path. B: the compiler's `has no field or method` line as a build-output event; C' builds the package file alone.",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "new_code_missing_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "go",
+  "args": [
+   "test",
+   "./stack/peek_test.go",
+   "./stack/stack.go"
+  ]
+ },
+ "base": {
+  "go.mod": "module example.com/fxstack\n\ngo 1.26\n",
+  "stack/stack.go": "package stack\n\n// Stack is a LIFO.\ntype Stack struct{ items []int }\n\n// Push adds an item.\nfunc (s *Stack) Push(v int) { s.items = append(s.items, v) }\n"
+ },
+ "head": {
+  "stack/stack.go": "package stack\n\n// Stack is a LIFO.\ntype Stack struct{ items []int }\n\n// Push adds an item.\nfunc (s *Stack) Push(v int) { s.items = append(s.items, v) }\n\n// Peek returns the top item.\nfunc (s *Stack) Peek() int { return s.items[len(s.items)-1] }\n",
+  "stack/peek_test.go": "package stack\n\nimport \"testing\"\n\nfunc TestPeek(t *testing.T) {\n\ts := &Stack{}\n\ts.Push(1)\n\tif s.Peek() != 1 {\n\t\tt.Fatal(\"peek\")\n\t}\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "go",
+   "args": [
+    "test",
+    "./stack/peek_test.go",
+    "./stack/stack.go"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Action\":\"run\",\"Package\":\"command-line-arguments\",\"Test\":\"TestPeek\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Test\":\"TestPeek\",\"Output\":\"=== RUN   TestPeek\\n\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Test\":\"TestPeek\",\"Output\":\"--- PASS: TestPeek (0.00s)\\n\"}\n{\"Action\":\"pass\",\"Package\":\"command-line-arguments\",\"Test\":\"TestPeek\",\"Elapsed\":0}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"PASS\\n\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"ok  \\tcommand-line-arguments\\t0.002s\\n\"}\n{\"Action\":\"pass\",\"Package\":\"command-line-arguments\",\"Elapsed\":0.002}\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "go",
+   "args": [
+    "test",
+    "./stack/peek_test.go",
+    "./stack/stack.go"
+   ],
+   "exitCode": 1,
+   "stdout": "{\"ImportPath\":\"command-line-arguments [command-line-arguments.test]\",\"Action\":\"build-output\",\"Output\":\"# command-line-arguments [command-line-arguments.test]\\n\"}\n{\"ImportPath\":\"command-line-arguments [command-line-arguments.test]\",\"Action\":\"build-output\",\"Output\":\"stack/peek_test.go:8:7: s.Peek undefined (type *Stack has no field or method Peek)\\n\"}\n{\"ImportPath\":\"command-line-arguments [command-line-arguments.test]\",\"Action\":\"build-fail\"}\n{\"Time\":\"2026-12-15T20:13:36.858338Z\",\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Time\":\"2026-12-15T20:13:36.858426Z\",\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"FAIL\\tcommand-line-arguments [build failed]\\n\"}\n{\"Time\":\"2026-12-15T20:13:36.858437Z\",\"Action\":\"fail\",\"Package\":\"command-line-arguments\",\"Elapsed\":0,\"FailedBuild\":\"command-line-arguments [command-line-arguments.test]\"}\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "./stack/peek_test.go",
+    "./stack/stack.go"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "stat ./stack/peek_test.go: no such file or directory\n"
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "./stack/stack.go"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"?   \\tcommand-line-arguments\\t[no test files]\\n\"}\n{\"Action\":\"skip\",\"Package\":\"command-line-arguments\",\"Elapsed\":0}\n",
+   "stderr": ""
+  }
+ ]
+}

@@ -215,11 +215,15 @@ describe("the service adds the verdict to the Check the host asked for", () => {
   });
   const SOURCE: SummaryCheckSource = { enabled: () => true };
 
-  it("without a summaryCheck option nothing is written (as before)", async () => {
+  // Batch A L1: the pass stores the head's merge standing even with the gate off (the card and the notice read it), so the record exists; what stays as before is that no Check is written and no run is recorded for one.
+  it("without a summaryCheck option no Check is written; only the standing is stored, marked as having no Check", async () => {
     const w = await world();
     await trackingOf(w, undefined).sweep();
     expect(w.pr.model.summaryChecks).toEqual([]);
-    expect(await w.world.store.get(summaryCheckKey(ORG, TASK_ID, w.pr.repositoryId, w.pr.number))).toBeUndefined();
+    const record = await w.world.store.get(summaryCheckKey(ORG, TASK_ID, w.pr.repositoryId, w.pr.number));
+    expect(record?.["checkOff"]).toBe(true);
+    expect(record?.["standing"]).toBeDefined();
+    for (const written of ["runId", "digest", "confirmedDigest", "status", "conclusion"]) expect(record?.[written], written).toBeUndefined();
   });
   // Mutant W1: the service does not give the Check a verdict source.
   it("with one, the Check's text carries the description's verdict", async () => {

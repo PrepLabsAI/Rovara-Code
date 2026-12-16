@@ -1,7 +1,7 @@
 // SPEND-UNREPORTED-RUN item 1: an ENDED model run that sent no usage report is settled by the broker, so a task's spend can always be read. Three cases, in this order (the money review decides the rule):
 //   (i) the gateway's own record of the run's calls is in the task's ledger: a $0 marker, nothing added, no hold touched;
 //   (ii) zero ONLY when the run never reached a machine: a $0 marker;
-//   (iii) neither knowable (arch ruling): ONLY the hold's room is booked as a marked estimate (not topped up to a fixed estimate) and the rest released; never left unsettled.
+//   (iii) neither knowable (arch ruling): ONLY the hold's room is booked as a PENDING estimate (ESTIMATE-PENDING, owner decision 4: never spend, never against the limit) and the hold released; never left unsettled.
 // Real in-memory store, the real ledger, the real hosted money stop, the real spend reader and settler. The clock is a variable: a run is settled only after a short grace.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -73,7 +73,8 @@ async function world(options: { company?: OrgId; hold?: number; withSettle?: boo
   const run = async (id: string) => await store.get(operationKey(company, workspaceId, id));
   const entry = async (entryId: string) => await store.get({ pk: costPartition(company, taskId), sk: `ENTRY#${entryId}` });
   const total = async () => (await store.get({ pk: costPartition(company, taskId), sk: "TOTAL" }))?.["micros"];
-  return { store, ledger, clock, taskId, workspaceId, reservationId, spend, settle, addRun, book, run, entry, total, reasons, logs, moneyStop, settleCalls: () => settleCalls, hold: () => store.get(holdKey(company, reservationId)), day: () => store.get(companyDayKey(company, new Date(START).toISOString().slice(0, 10))) };
+  const pending = async () => (await store.get({ pk: costPartition(company, taskId), sk: "TOTAL" }))?.["estimateMicros"] ?? 0;
+  return { store, ledger, clock, taskId, workspaceId, reservationId, spend, settle, addRun, book, run, entry, total, pending, reasons, logs, moneyStop, settleCalls: () => settleCalls, hold: () => store.get(holdKey(company, reservationId)), day: () => store.get(companyDayKey(company, new Date(START).toISOString().slice(0, 10))) };
 }
 
 /** The reader's answer, or the refusal. */
@@ -87,12 +88,13 @@ describe("no ended run status can leave a task's spend unreadable", () => {
     expect(without.reasons).toEqual(["run_unreported"]);
     const w = await world();
     const id = await w.addRun({ status });
-    // Nothing is knowable (no gateway record, no complete log): case (iii), only the hold's room ($3) booked as a marked estimate.
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    // Nothing is knowable (no gateway record, no complete log): case (iii), only the hold's room ($3) as a PENDING estimate: never spend.
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
     expect(w.reasons).toEqual([]);
     expect(await w.run(id)).not.toHaveProperty("usageUnflushed");
-    expect(await w.hold()).toMatchObject({ state: "released", keptMicros: 0, drawnMicros: 3_000_000 });
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ micros: 3_000_000, chargeStatus: "estimated", modelId: "hold-estimate" });
+    expect(await w.hold()).toMatchObject({ state: "released", keptMicros: 0, drawnMicros: 0 });
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: 3_000_000, chargeStatus: "estimated", modelId: "hold-estimate" });
     expect(w.logs.filter((entry) => entry["event"] === "task_flow.unreported_run_settled")).toEqual([{ component: "task-flow", event: "task_flow.unreported_run_settled", case: "estimate", taskId: w.taskId }]);
   });
 
@@ -102,7 +104,8 @@ describe("no ended run status can leave a task's spend unreadable", () => {
     const w = await world();
     await w.addRun({ status, workflowMode: mode });
     expect(await runsOwed(w.store, A, w.taskId), "owed before (the hold sweep never counted a SUCCEEDED run)").toBe(status !== "SUCCEEDED");
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
     expect(await runsOwed(w.store, A, w.taskId), "booked after").toBe(false);
   });
 
@@ -115,7 +118,7 @@ describe("no ended run status can leave a task's spend unreadable", () => {
   });
 
   // The shape an earlier release left (its lost-run rule kept the whole hold and topped the estimate up): still read, and a hold that cannot be read still refuses (rule 8: stored records read tolerantly).
-  it("a lost run an earlier release kept as an estimate (INTERRUPTED, marked unflushed, hold settled estimated, estimate entry booked) is readable, with what its hold kept added; a hold that cannot be read refuses", async () => {
+  it("a lost run an earlier release kept as an estimate (INTERRUPTED, marked unflushed, hold settled estimated, estimate entry booked) is readable; ESTIMATE-PENDING: what its hold kept is NOT added (and its hold is not read)", async () => {
     const legacy = async (w: Awaited<ReturnType<typeof world>>) => {
       const id = await w.addRun({ status: "INTERRUPTED", usageUnflushed: true });
       await closeHold(w.store, w.reservationId, { kind: "settle", actualMicros: undefined, estimated: { operationId: id } }, () => new Date(START));
@@ -124,20 +127,20 @@ describe("no ended run status can leave a task's spend unreadable", () => {
     };
     const w = await world();
     await legacy(w);
-    expect(await read(w.spend, w.taskId)).toBe(5);
+    // The earlier release booked its estimate into the total ($2: the audited repair, scripts/repair-estimate-rows.ts, takes such rows out); the hold's kept room is never added now.
+    expect(await read(w.spend, w.taskId)).toBe(2);
     expect(w.settleCalls(), "nothing owed: no settle").toBe(0);
     const gone = await world();
     await legacy(gone);
     await gone.store.delete({ key: holdKey(A, gone.reservationId) });
-    expect(await read(gone.spend, gone.taskId)).toBe(TASK_SPEND_UNKNOWN);
-    expect(gone.reasons).toEqual(["unreadable_figures"]);
+    expect(await read(gone.spend, gone.taskId)).toBe(2);
   });
 
   it("a run marked unflushed with nothing booked for it (a lost run: nothing is booked when it is lost) is settled by the next read like any ended run: the hold's room, never the whole hold topped up", async () => {
     const w = await world();
     const id = await w.addRun({ status: "INTERRUPTED", usageUnflushed: true });
-    expect(await read(w.spend, w.taskId)).toBe(3);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ micros: 3_000_000, chargeStatus: "estimated" });
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: 3_000_000, chargeStatus: "estimated" });
     expect(await w.hold()).toMatchObject({ state: "released" });
   });
 });
@@ -180,8 +183,9 @@ describe("case (ii): zero only when the run never reached a machine", () => {
   ])("a run on a machine is NOT proved no-call by %s: the estimate", async (_label, events) => {
     const w = await world();
     await w.addRun({ status: "FAILED", workflowMode: "SETUP_AGENT", events });
-    expect(await read(w.spend, w.taskId)).toBe(3);
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
+    expect(await read(w.spend, w.taskId)).toBe(0);
   });
 
   it("a report that arrives AFTER a settlement is booked exactly, on top", async () => {
@@ -193,46 +197,52 @@ describe("case (ii): zero only when the run never reached a machine", () => {
   });
 });
 
-describe("case (iii): nothing is knowable, only the hold's room is booked, as a marked estimate (arch ruling)", () => {
-  it("books exactly the hold's room on the task, marked estimated for the run, and releases the hold: never topped up", async () => {
+describe("case (iii): nothing is knowable, only the hold's room, as a PENDING estimate (never spend: owner decision 4)", () => {
+  it("books exactly the hold's room as pending for the run, and releases the hold: never topped up, never spend, never on the day", async () => {
     const w = await world({ hold: 3_000_000 });
     const id = await w.addRun({ status: "SUCCEEDED" });
-    expect(await read(w.spend, w.taskId)).toBe(3);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ micros: 3_000_000, chargeStatus: "estimated" });
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: 3_000_000, chargeStatus: "estimated" });
     expect(await w.hold()).toMatchObject({ state: "released" });
-    // The day counts it once: drawn from the hold, not added to it.
-    expect(await w.day()).toMatchObject({ usdMicros: 3_000_000, reservedMicros: 0, loadMicros: 3_000_000 });
+    // Not on the day: the hold is given back and nothing is booked as spend.
+    expect(await w.day()).toMatchObject({ reservedMicros: 0, loadMicros: 0 });
     const small = await world({ hold: 500_000 });
     await small.addRun({ status: "FAILED" });
-    expect(await read(small.spend, small.taskId), "a hold smaller than the fixed estimate is NOT topped up").toBe(0.5);
+    expect(await read(small.spend, small.taskId)).toBe(0);
+    expect(await small.pending(), "a hold smaller than the fixed estimate is NOT topped up").toBe(500_000);
     const big = await world({ hold: 5_500_000 });
     await big.addRun({ status: "FAILED" });
-    expect(await read(big.spend, big.taskId), "the hold, whatever the fixed estimate").toBe(5.5);
+    expect(await read(big.spend, big.taskId)).toBe(0);
+    expect(await big.pending(), "the hold, whatever the fixed estimate").toBe(5_500_000);
   });
 
   it("only the room the hold still has: what usage already drew is booked once, in its own entries", async () => {
     const w = await world({ hold: 3_000_000 });
     await w.addRun({ status: "SUCCEEDED", booked: 1_000_000 });
     await w.addRun({ status: "FAILED" });
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    expect(await read(w.spend, w.taskId)).toBe(1);
+    expect(await w.pending()).toBe(2_000_000);
   });
 
-  it("a task with no hold of its own books a marked $0 (the run still counts as booked, the figure reads)", async () => {
+  it("a task with no hold of its own pends what it has left under its limit (ADMISSION-SAFETY), never spend (the run still counts as booked, the figure reads)", async () => {
     const w = await world({ hold: 0 });
     const id = await w.addRun({ status: "FAILED" });
     expect(await read(w.spend, w.taskId)).toBe(0);
-    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ micros: 0, chargeStatus: "estimated" });
+    expect(await w.entry(unreportedSettleEntryId(id))).toMatchObject({ estimatePending: true, estimateMicros: SETTINGS.taskCapMicros, chargeStatus: "estimated" });
   });
 
-  it("a SECOND unreported run is brought to the cap (its hold is already closed; at most two runs per task are counted this way), a third adds nothing: once each, never two estimates of one hold", async () => {
+  it("ADMISSION-SAFETY: a SECOND unreported run (the hold given back) pends what the task has left under its limit, and a third nothing more: pending reaches the limit, never passes it, and is never spend", async () => {
     const w = await world();
     await w.addRun({ status: "FAILED" });
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
     await w.addRun({ status: "FAILED" });
-    expect(await read(w.spend, w.taskId)).toBe(5);
-    expect(await read(w.spend, w.taskId)).toBe(5);
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(SETTINGS.taskCapMicros);
     await w.addRun({ status: "FAILED" });
-    expect(await read(w.spend, w.taskId)).toBe(5);
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(SETTINGS.taskCapMicros);
   });
 
   it("the estimate alone never reaches a $5 or $6 cap: a hold of $2 under a $5 cap leaves room, where the fixed estimate used to end the task at its limit", async () => {
@@ -240,7 +250,7 @@ describe("case (iii): nothing is knowable, only the hold's room is booked, as a 
       const w = await world({ hold: 2_000_000 });
       await w.addRun({ status: "FAILED" });
       const spent = await read(w.spend, w.taskId);
-      expect(spent).toBe(2);
+      expect(spent).toBe(0);
       expect(spent as number).toBeLessThan(cap);
     }
   });
@@ -254,7 +264,8 @@ describe("when, how often, and for whom", () => {
     expect(w.reasons).toEqual(["run_unreported"]);
     expect(await w.hold()).toMatchObject({ state: "open" });
     w.clock.now += 2_000;
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    expect(await read(w.spend, w.taskId)).toBe(0);
+    expect(await w.pending()).toBe(3_000_000);
   });
 
   it("an end time that cannot be read is 'not yet': the grace is never skipped for it", async () => {
@@ -271,7 +282,7 @@ describe("when, how often, and for whom", () => {
     await read(w.spend, w.taskId);
     const [total, day] = [await w.total(), await w.day()];
     expect(await w.settle(w.taskId)).toEqual([]);
-    expect(await read(w.spend, w.taskId)).toBe(3);
+    expect(await read(w.spend, w.taskId)).toBe(0);
     expect([await w.total(), await w.day()]).toEqual([total, day]);
   });
 
@@ -297,7 +308,7 @@ describe("when, how often, and for whom", () => {
     expect(first.message).toBe(TASK_SPEND_UNKNOWN);
     expect(JSON.stringify([first.message, w.reasons])).not.toContain("secret-detail");
     fail = false;
-    expect(await spend(w.taskId)).toBe(3);
+    expect(await spend(w.taskId)).toBe(0);
   });
 
   it("settles only the company's own task and run: another company's task is nothing to this company's settler, and its money is not touched", async () => {

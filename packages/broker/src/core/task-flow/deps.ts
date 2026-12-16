@@ -1,7 +1,8 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
 import type { AppNote, LockfileRegenerationEntry, DesignReviewTier, MutationCheckSetting, PreviewV2, ProofLedgerRecord } from "@agentx/contracts";
 import type { LedgerKeepInput } from "../proof/proof-ledger.js";
-import type { AgentXError, PromptChecksPayload, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
+import type { AgentXError, JsonValue, PromptChecksPayload, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
+import type { QueuedStart } from "./task-queue.js";
 /** The project's AI source as the dispatch carries it (see `promptChecksAccess`). */
 export type PromptChecksAccess = NonNullable<PromptChecksPayload["access"]>;
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
@@ -578,6 +579,11 @@ export interface TaskFlowDeps {
    * review is exactly what it was. It only ADDS an opinion beside the reviews; it never changes what the first reviews decide, except that an `on` opinion that blocks holds the step.
    */
   secondReview?: Pick<SecondReview, "prepare" | "opinionOf" | "prLines" | "mergeWait" | "operationEnded" | "releaseHold"> & Partial<Pick<SecondReview, "prStatus">>;
+  /**
+   * A Get ready run that waited in the person's line is started (owner decision 8, 2026-12-15): the host starts it as the setup run does (its own access rule, audit row and kept rows), from what the line entry kept (`setup`, a
+   * `QueuedSetupRun`). Set by the host that serves Get ready; absent: a queued Get ready run is stopped with the reason in words, never started.
+   */
+  queuedSetupStart?: (caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart; setup: JsonValue }) => Promise<unknown>;
   /** Lane L9-wire: called once per start, before the transaction is built. Its items join the start's transaction. */
   startExtras?: (input: StartExtrasInput) => StartExtras;
   /**

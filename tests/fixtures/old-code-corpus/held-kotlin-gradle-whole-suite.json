@@ -1,0 +1,76 @@
+{
+ "id": "held-kotlin-gradle-whole-suite",
+ "language": "kotlin",
+ "runner": "gradle-test",
+ "source": "shape",
+ "heldOut": true,
+ "note": "Beta X10's shape: the whole Gradle suite; the change's new Kotlin test class does not compile on the old code (kotlinc 2.x words), so no report there. C is the check's own command and passes.",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "needs_change_to_load"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "./gradlew",
+  "args": [
+   "--console=plain",
+   "test"
+  ]
+ },
+ "base": {
+  "build.gradle.kts": "plugins { kotlin(\"jvm\") version \"2.4.21\" }\nrepositories { mavenCentral() }\ndependencies { testImplementation(kotlin(\"test\")) }\ntasks.test { useJUnitPlatform() }\n",
+  "settings.gradle.kts": "rootProject.name = \"fx\"\n",
+  "gradlew": "#!/bin/sh\nexec gradle \"$@\"\n",
+  "src/main/kotlin/demo/Text.kt": "package demo\n\nfun shout(text: String): String = text.uppercase()\n",
+  "src/test/kotlin/demo/ShoutTest.kt": "package demo\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass ShoutTest {\n    @Test fun shoutsLoudly() = assertEquals(\"A\", shout(\"a\"))\n}\n"
+ },
+ "head": {
+  "src/main/kotlin/demo/Text.kt": "package demo\n\nfun shout(text: String): String = text.uppercase()\n\nfun wordCount(text: String): Int = text.split(Regex(\"\\\\s+\")).count { it.isNotEmpty() }\n",
+  "src/test/kotlin/demo/TextTest.kt": "package demo\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass TextTest {\n    @Test fun wordCountCountsWords() = assertEquals(2, wordCount(\"a b\"))\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test"
+   ],
+   "exitCode": 0,
+   "stdout": "> Task :compileKotlin\n> Task :compileTestKotlin\n> Task :test\n\nBUILD SUCCESSFUL in 6s\n4 actionable tasks: 4 executed\n",
+   "stderr": "",
+   "report": {
+    "file": "build/test-results/test/TEST-demo.TextTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.TextTest\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"wordCountCountsWords()\" classname=\"demo.TextTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test"
+   ],
+   "exitCode": 1,
+   "stdout": "> Task :compileKotlin\n> Task :compileTestKotlin FAILED\ne: file:///w/src/test/kotlin/demo/TextTest.kt:7:50 Unresolved reference 'wordCount'.\n\nFAILURE: Build failed with an exception.\n\nBUILD FAILED in 9s\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "./gradlew",
+   "args": [
+    "--console=plain",
+    "test"
+   ],
+   "exitCode": 0,
+   "stdout": "> Task :compileKotlin\n> Task :compileTestKotlin\n> Task :test\n\nBUILD SUCCESSFUL in 6s\n4 actionable tasks: 4 executed\n",
+   "stderr": "",
+   "report": {
+    "file": "build/test-results/test/TEST-demo.ShoutTest.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"demo.ShoutTest\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\" timestamp=\"2026-12-15T20:00:00\" hostname=\"w\" time=\"0.02\">\n  <properties/>\n  <testcase name=\"shoutsLoudly()\" classname=\"demo.ShoutTest\" time=\"0.004\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n"
+   }
+  }
+ ]
+}

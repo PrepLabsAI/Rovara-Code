@@ -237,7 +237,7 @@ describe("the run price and the rate quote reads: one quick retry of a read that
     expect(await rateReader((async (_u: unknown, init?: RequestInit) => (++calls === 1 ? hangsUntilAborted(init?.signal) : new Response(missing))))(A, "claude-sonnet-4-6")).toEqual({ state: "not_priced" });
     expect(calls).toBe(2);
     calls = 0;
-    expect(await rateReader((async () => { calls += 1; return new Response("down", { status: 503 }); }))(A, "claude-sonnet-4-6")).toEqual({ state: "read_failed" });
+    expect(await rateReader((async () => { calls += 1; return new Response("down", { status: 503 }); }))(A, "claude-sonnet-4-6")).toEqual({ state: "read_failed", transient: true });
     expect(calls).toBe(2);
     calls = 0;
     expect(await rateReader((async () => { calls += 1; return new Response("{}", { status: 401 }); }))(A, "claude-sonnet-4-6")).toEqual({ state: "read_failed" });

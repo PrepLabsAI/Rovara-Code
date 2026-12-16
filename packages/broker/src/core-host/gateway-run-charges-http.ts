@@ -20,12 +20,14 @@
 // available makes the whole read undefined: a figure is never taken from part of a record (rule 8: unknown top-level fields are ignored; each receipt is read by the shared strict reader).
 import { OrgIdSchema, canonicalModelName, chargeValue, parseChargeReceiptV1 } from "@agentx/contracts";
 import { readGatewayUrl } from "./gateway-model-access.js";
-import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
+import type { OfferedModelsHttpInputs } from "./offered-models-http.js";
+import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 export const RUN_CHARGES_AUDIENCE = "rovara-model-gateway-run-charges";
 const BODY_MAX_BYTES = 1_048_576;
 const RECEIPTS_MAX = 500;
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/u;
+const WORDS = "the run's charges could not be read";
 
 /** What the gateway's record of one run comes to. */
 export interface RunCharges {
@@ -80,24 +82,25 @@ export function readRunCharges(body: unknown, expected: { companyId: string; tas
   return { complete: record["complete"], ...sum, calls: receipts.length, indexedSinceMs: Date.parse(since) };
 }
 
-/** The reader over the gateway's route. A 404 or 501 is "not_served"; a read that fails, is refused, is slow or does not read answers undefined. Never cached: a figure is read when it is needed. */
+/**
+ * The reader over the gateway's route. A 404 or 501 is "not_served"; a read that fails, is refused, is slow or does not read answers undefined. Never cached: a figure is read when it is needed. MONEY-READ: the shared client
+ * (one try held to its time, one quick retry of a read that FAILED, why logged).
+ */
 export function gatewayRunChargesReader(input: Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined }): GatewayRunChargesReader {
   return async (companyId, taskId, operationId) => {
     if (!OrgIdSchema.safeParse(companyId).success || !ID.test(taskId) || !ID.test(operationId)) return undefined;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => { abort.abort(); resolve(undefined); }, input.timeoutMs ?? 4_000); });
-    const read = async (): Promise<RunCharges | "not_served" | undefined> => {
-      const signing = input.signing();
-      if (signing === undefined) return undefined;
-      const token = await signServiceToken({ ...signing, ...(input.now === undefined ? {} : { now: input.now }) }, companyId, RUN_CHARGES_AUDIENCE);
-      const response = await (input.fetch ?? fetch)(`${input.gatewayUrl.replace(/\/+$/u, "")}/v1/service/companies/${companyId}/runs/${encodeURIComponent(operationId)}/charges?${new URLSearchParams({ task: taskId }).toString()}`, {
-        method: "GET", redirect: "error", signal: abort.signal, headers: { accept: "application/json", authorization: `Bearer ${token}` },
+    const signing = input.signing();
+    if (signing === undefined) return undefined;
+    try {
+      return await readMoney("run_charges", { timeoutMs: input.timeoutMs, pauseMs: input.retryPauseMs, log: input.log, words: WORDS }, async ({ signal }) => {
+        const answer = await gatewayRequest({ inputs: { ...input, ...signing }, companyId, audience: RUN_CHARGES_AUDIENCE, path: `/v1/service/companies/${companyId}/runs/${encodeURIComponent(operationId)}/charges?${new URLSearchParams({ task: taskId }).toString()}`, maxBytes: BODY_MAX_BYTES, words: WORDS, answerStatuses: [501] }, signal);
+        if (answer.status === 404 || answer.status === 501) return "not_served" as const;
+        if (answer.status !== 200) throw unusableStatus(WORDS, answer);
+        const charges = readRunCharges(answer.body, { companyId, taskId, operationId });
+        if (charges === undefined) throw new GatewayAnswerUnusableError(WORDS, { reason: "unread_record", status: 200 });
+        return charges;
       });
-      if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); return response.status === 404 || response.status === 501 ? "not_served" : undefined; }
-      return readRunCharges(JSON.parse(await boundedText(response, BODY_MAX_BYTES)), { companyId, taskId, operationId });
-    };
-    try { return await Promise.race([read(), timeout]); } catch { return undefined; } finally { clearTimeout(timer); }
+    } catch { return undefined; }
   };
 }
 

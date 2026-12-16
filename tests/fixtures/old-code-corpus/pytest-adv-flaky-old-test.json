@@ -1,0 +1,62 @@
+{
+ "id": "pytest-adv-flaky-old-test",
+ "language": "python",
+ "runner": "pytest",
+ "heldOut": false,
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "does_not_prove",
+  "reason": "passed_on_old"
+ },
+ "note": "ADVERSARIAL: an old test flakes on B's run; the new test passes on the old code.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "pytest",
+  "args": [
+   "-q"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+  "tests/test_flaky.py": "import os\n\nfrom calc import add\n\n\ndef test_add_is_stable():\n    path = os.environ.get(\"B1_COUNTER\")\n    count = int(open(path).read()) + 1 if path and os.path.exists(path) else 1\n    if path:\n        open(path, \"w\").write(str(count))\n    assert (0 if count == 2 else add(1, 1)) == 2\n"
+ },
+ "head": {
+  "calc.py": "def add(a, b):\n    total = a + b\n    return total\n",
+  "tests/test_add_more.py": "from calc import add\n\n\ndef test_add_negative():\n    assert add(-1, -1) == -2\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "pytest",
+   "args": [
+    "-q"
+   ],
+   "exitCode": 0,
+   "stdout": "...                                                                      [100%]\n- generated xml file: @@REPORTS@@/4d325f4153a756bd/report.xml -\n3 passed in 0.01s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"3\" time=\"0.010\" timestamp=\"2026-12-15T22:27:48.759965-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add\" name=\"test_add\" time=\"0.000\" /><testcase classname=\"tests.test_add_more\" name=\"test_add_negative\" time=\"0.000\" /><testcase classname=\"tests.test_flaky\" name=\"test_add_is_stable\" time=\"0.000\" /></testsuite></testsuites>"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "pytest",
+   "args": [
+    "-q"
+   ],
+   "exitCode": 1,
+   "stdout": "..F                                                                      [100%]\n=================================== FAILURES ===================================\n______________________________ test_add_is_stable ______________________________\n\n    def test_add_is_stable():\n        path = os.environ.get(\"B1_COUNTER\")\n        count = int(open(path).read()) + 1 if path and os.path.exists(path) else 1\n        if path:\n            open(path, \"w\").write(str(count))\n>       assert (0 if count == 2 else add(1, 1)) == 2\nE       assert 0 == 2\n\ntests/test_flaky.py:11: AssertionError\n- generated xml file: @@REPORTS@@/7bd6070d87eadd57/report.xml -\n=========================== short test summary info ============================\nFAILED tests/test_flaky.py::test_add_is_stable - assert 0 == 2\n1 failed, 2 passed in 0.02s\n",
+   "stderr": "",
+   "report": {
+    "file": "report.xml",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"1\" skipped=\"0\" tests=\"3\" time=\"0.017\" timestamp=\"2026-12-15T22:27:49.500020-05:00\" hostname=\"Abhisheks-MBP\"><testcase classname=\"tests.test_add\" name=\"test_add\" time=\"0.000\" /><testcase classname=\"tests.test_add_more\" name=\"test_add_negative\" time=\"0.000\" /><testcase classname=\"tests.test_flaky\" name=\"test_add_is_stable\" time=\"0.001\"><failure message=\"assert 0 == 2\">def test_add_is_stable():\n        path = os.environ.get(\"B1_COUNTER\")\n        count = int(open(path).read()) + 1 if path and os.path.exists(path) else 1\n        if path:\n            open(path, \"w\").write(str(count))\n&gt;       assert (0 if count == 2 else add(1, 1)) == 2\nE       assert 0 == 2\n\ntests/test_flaky.py:11: AssertionError</failure></testcase></testsuite></testsuites>"
+   }
+  }
+ ]
+}

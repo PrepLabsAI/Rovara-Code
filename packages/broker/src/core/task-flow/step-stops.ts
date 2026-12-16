@@ -1,8 +1,8 @@
 // The typed stops of the steps a person sees stop most: a planning (or reading) step that failed, and the model call under it. One place, so every end of such a step words and types its stop the same way.
 // The decision is made on the model-call monitor's class and signal (modelCallStopOf), never on a sentence; an end with nothing typed to go on is the last-resort PLATFORM_ERROR, with a reference support can look up.
-import { GATEWAY_STOPS, ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_SIGNAL, SPEND_LIMIT_STATES, budgetExhaustedWords, modelCallFactsOfNote, stopOf, type GatewayStopCode, type Stop, type TypedStop } from "@agentx/contracts";
+import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, SPEND_LIMIT_STATES, modelCallFactsOfNote, readStop, stopOf, stopReasonWords, type Stop, type StopLimit, type TypedStop } from "@agentx/contracts";
 import { stopRefOf } from "../task-view/stop-ref.js";
-import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, modelCallStopOf } from "@agentx/model-runtime/provider-failure";
+import { modelCallStopOf } from "@agentx/model-runtime/provider-failure";
 
 export { stopRefOf };
 
@@ -14,27 +14,32 @@ export function stepEndStopOf(error: string | undefined, input: { operationId: s
 }
 
 /**
- * The spending-limit stop a step ended with when its error is that limit's own words and no typed `stop` came with it (a worker older than W-STOP, or a refusal that reached the step as text): the company's month, the project's, a person's,
- * the install's day and upkeep's limit, and the used-up Rovara AI allowance (its gateway words too). Exact words only, never a guess at other text; undefined for anything else.
+ * B3: the stop kinds a step that was REFUSED its model call pauses at, whichever step it is (the worker's typed `stop`, from model-runtime's fixed refusal): the install's paused AI, the gateway's company stops (no monthly AI limit;
+ * Rovara AI not confirmed) and the run's price grant no longer fitting. Each blocks the step with its own words and typed stop, and waits for Retry.
  */
-export function limitStopOfWords(error: string | undefined): Stop | undefined {
+const STEP_PAUSE_KIND_LIST: readonly StopLimit[] = ["ai_paused", "limit_not_set", "ai_not_confirmed", "price_rose", "price_changed"];
+const STEP_PAUSE_KINDS: ReadonlySet<string> = new Set<string>(STEP_PAUSE_KIND_LIST);
+/** The pause a refused step's typed stop is, or undefined for any other end. */
+export const stepPauseOf = (stop: Stop | undefined): Stop | undefined => (stop !== undefined && STEP_PAUSE_KINDS.has(stop.limit) ? stop : undefined);
+
+/** The kinds the narrow fallback below knows by their exact words: the spending limits a company's people read about, the allowance, the own-account pause, and the step pauses. */
+const WORDED_KINDS: readonly StopLimit[] = [...SPEND_LIMIT_STATES, "rovara_allowance", "customer_source", "customer_source_held", ...STEP_PAUSE_KIND_LIST];
+
+/**
+ * NARROW FALLBACK (B3), the only place a stop is read from words: an end that came with NO typed `stop` from a worker of the release before B3 (its run was in flight across the deploy), whose error is exactly one stop's own sentence
+ * (or the not-allowed error that carries it). Exact words only, never a guess at other text; undefined for anything else, and for every end that carries a typed stop. The caller logs each use
+ * (`task_flow.stop_read_from_words`), so the fallback is seen to go quiet and is deleted one release after B3.
+ */
+export function legacyStopOfWords(error: string | undefined): Stop | undefined {
   if (error === undefined) return undefined;
   const text = error.replace(/^MODEL_NOT_ALLOWED: /u, "");
   if (text === ROVARA_AI_ALLOWANCE_USED_MESSAGE) return { limit: "rovara_allowance" };
-  const limit = [...SPEND_LIMIT_STATES, "rovara_allowance" as const, "customer_source" as const, "customer_source_held" as const].find((kind) => budgetExhaustedWords(kind) === text);
-  return limit === undefined ? undefined : { limit };
+  const kind = WORDED_KINDS.find((entry) => stopReasonWords(entry) === text);
+  return kind === undefined ? undefined : readStop({ limit: kind });
 }
 
 /** The stop of a plan the model wrote that could not be read, once the automatic second run is spent. */
 export const planUnreadableStop = (attempts: boolean): TypedStop => stopOf("MODEL_BAD_ANSWER", { step: "plan" }, attempts ? { attempts: 2 } : {});
-
-/** The gateway's fixed stops by the sentence a step ends with when it is refused (the worker's error text is the sentence; Pi carries only text), each with its typed stop, so the typed stop is read from the same row as the sentence and never matched again. */
-export const GATEWAY_REFUSALS: ReadonlyArray<{ words: string; stop: TypedStop }> = [
-  ...(Object.keys(GATEWAY_STOPS) as GatewayStopCode[]).map((code) => ({ words: GATEWAY_STOPS[code].message, stop: modelCallStopOf({ class: "request-rejected", signal: GATEWAY_STOPS[code].signal, status: GATEWAY_STOPS[code].status }) })),
-  { words: ROVARA_AI_PAUSED_MESSAGE, stop: stopOf("AI_NOT_SET_UP", { reason: "paused" }) },
-  { words: RUN_PRICE_REFUSED_MESSAGE, stop: modelCallStopOf({ class: "request-rejected", signal: RUN_PRICE_REFUSED_SIGNAL, status: 409 }) },
-  { words: RUN_PRICE_ROSE_MESSAGE, stop: modelCallStopOf({ class: "request-rejected", signal: RUN_PRICE_ROSE_SIGNAL, status: 409 }) },
-];
 
 /** The typed stop of a planning or reading step that ended in failure; a planned gate (a limit pause, a re-approval) is never a stop. */
 export const workflowStepStop = (planned: boolean, error: string | undefined, operation: { id: string; workflowMode?: string | undefined }): TypedStop | undefined =>

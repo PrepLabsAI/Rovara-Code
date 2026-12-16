@@ -1,0 +1,80 @@
+{
+ "id": "held-go-adv-broken-toolchain",
+ "language": "go",
+ "runner": "go-test",
+ "source": "beta-real",
+ "heldOut": true,
+ "note": "ADVERSARIAL (beta X9's first attempt, its own words): after head ran, the old-code runs cannot get the Go toolchain go.mod asks for. Plain text, no events, on B and C' alike.",
+ "truth": "does_not_prove",
+ "expected": {
+  "verdict": "could_not_run_on_old",
+  "reason": "unrecognized_failure_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "go",
+  "args": [
+   "test",
+   "./sliceutil/chunk_test.go",
+   "./sliceutil/sliceutil.go"
+  ]
+ },
+ "base": {
+  "go.mod": "module example.com/fxgosmall\n\ngo 1.26\n",
+  "sliceutil/sliceutil.go": "package sliceutil\n\n// Reverse returns the items in reverse order.\nfunc Reverse[T any](items []T) []T {\n\tout := make([]T, 0, len(items))\n\tfor i := len(items) - 1; i >= 0; i-- {\n\t\tout = append(out, items[i])\n\t}\n\treturn out\n}\n"
+ },
+ "head": {
+  "sliceutil/sliceutil.go": "package sliceutil\n\n// Reverse returns the items in reverse order.\nfunc Reverse[T any](items []T) []T {\n\tout := make([]T, 0, len(items))\n\tfor i := len(items) - 1; i >= 0; i-- {\n\t\tout = append(out, items[i])\n\t}\n\treturn out\n}\n\n// Chunk splits items into consecutive groups of at most size items.\nfunc Chunk[T any](items []T, size int) [][]T {\n\tout := make([][]T, 0, (len(items)+size-1)/size)\n\tfor size < len(items) {\n\t\titems, out = items[size:], append(out, items[:size])\n\t}\n\treturn append(out, items)\n}\n",
+  "sliceutil/chunk_test.go": "package sliceutil\n\nimport \"testing\"\n\nfunc TestChunk(t *testing.T) {\n\tif got := Chunk([]int{1, 2, 3}, 2); len(got) != 2 {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/chunk_test.go",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"command-line-arguments\"}\n{\"Action\":\"run\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\",\"Output\":\"=== RUN   TestChunk\\n\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\",\"Output\":\"--- PASS: TestChunk (0.00s)\\n\"}\n{\"Action\":\"pass\",\"Package\":\"command-line-arguments\",\"Test\":\"TestChunk\",\"Elapsed\":0}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"PASS\\n\"}\n{\"Action\":\"output\",\"Package\":\"command-line-arguments\",\"Output\":\"ok  \\tcommand-line-arguments\\t0.002s\\n\"}\n{\"Action\":\"pass\",\"Package\":\"command-line-arguments\",\"Elapsed\":0.002}\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/chunk_test.go",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "go: downloading go1.27.5 (linux/amd64)\ngo: download go1.27.5: golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64: dial tcp: lookup proxy.golang.org: no such host\n"
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "go: downloading go1.27.5 (linux/amd64)\ngo: download go1.27.5: golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64: dial tcp: lookup proxy.golang.org: no such host\n"
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "./sliceutil/chunk_test.go",
+    "./sliceutil/sliceutil.go"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "go: downloading go1.27.5 (linux/amd64)\ngo: download go1.27.5: golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64: dial tcp: lookup proxy.golang.org: no such host\n"
+  }
+ ]
+}

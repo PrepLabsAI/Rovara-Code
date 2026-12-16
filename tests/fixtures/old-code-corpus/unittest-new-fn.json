@@ -1,0 +1,72 @@
+{
+ "id": "unittest-new-fn",
+ "language": "python",
+ "runner": "unittest (no row)",
+ "heldOut": false,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "new_code_missing_on_old"
+ },
+ "noReports": true,
+ "note": "No runner row: the text fallback reads the missing new name.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "python3",
+  "args": [
+   "-m",
+   "unittest",
+   "tests.test_median"
+  ]
+ },
+ "base": {
+  "conftest.py": "",
+  "calc.py": "def add(a, b):\n    return a + b\n",
+  "tests/__init__.py": "",
+  "tests/test_add.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+ },
+ "head": {
+  "calc.py": "def add(a, b):\n    return a + b\n\n\ndef median(values):\n    ordered = sorted(values)\n    middle = len(ordered) // 2\n    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2\n",
+  "tests/test_median.py": "import unittest\n\nfrom calc import median\n\n\nclass MedianTest(unittest.TestCase):\n    def test_odd(self):\n        self.assertEqual(median([3, 1, 2]), 2)\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "python3",
+   "args": [
+    "-m",
+    "unittest",
+    "tests.test_median"
+   ],
+   "exitCode": 0,
+   "stdout": "",
+   "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n"
+  },
+  {
+   "side": "B",
+   "executable": "python3",
+   "args": [
+    "-m",
+    "unittest",
+    "tests.test_median"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "E\n======================================================================\nERROR: test_median (unittest.loader._FailedTest.test_median)\n----------------------------------------------------------------------\nImportError: Failed to import test module: test_median\nTraceback (most recent call last):\n  File \"~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/unittest/loader.py\", line 141, in loadTestsFromName\n    module = __import__(module_name)\n  File \"@@ROOT@@/tests/test_median.py\", line 3, in <module>\n    from calc import median\nImportError: cannot import name 'median' from 'calc' (@@ROOT@@/calc.py)\n\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n"
+  },
+  {
+   "side": "C",
+   "executable": "python3",
+   "args": [
+    "-m",
+    "unittest",
+    "tests.test_median"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderr": "E\n======================================================================\nERROR: test_median (unittest.loader._FailedTest.test_median)\n----------------------------------------------------------------------\nImportError: Failed to import test module: test_median\nTraceback (most recent call last):\n  File \"~/.local/share/uv/python/cpython-3.13.17-macos-aarch64-none/lib/python3.13/unittest/loader.py\", line 141, in loadTestsFromName\n    module = __import__(module_name)\nModuleNotFoundError: No module named 'tests.test_median'\n\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n"
+  }
+ ]
+}

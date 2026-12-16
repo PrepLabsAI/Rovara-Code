@@ -8,6 +8,7 @@
 // beside new ones, the chance that all of them reach new ones is small, and a yes is remembered for one minute only (a no for ten seconds). Deploying the gateway stack first closes the window completely.
 import https from "node:https";
 import { readGatewayUrl } from "./gateway-model-access.js";
+import { GatewayReadFailedError, isTransientStatus, readMoney } from "./gateway-read-retry.js";
 
 const ASKS = 6;
 const KNOWN_FOR_MS = 60_000;
@@ -18,7 +19,7 @@ const BODY_MAX = 4_096;
 /** One health request on its own new connection: the status and the body (cut at 4 KB), or undefined when nothing answered. */
 export type HealthGet = (url: string, timeoutMs: number) => Promise<{ status: number; body: string } | undefined>;
 
-export interface GatewayProbeInputs { gatewayUrl: string; get?: HealthGet | undefined; now?: () => number; timeoutMs?: number; asks?: number }
+export interface GatewayProbeInputs { gatewayUrl: string; get?: HealthGet | undefined; now?: () => number; timeoutMs?: number; asks?: number; /** MONEY-READ: the pause before an ask that got no answer is asked again, and where the read's lines go (tests shorten and keep them). */ pauseMs?: number; log?: ((entry: Record<string, unknown>) => void) | undefined }
 
 /** The real request: a fresh agent per call (no kept-alive connection, so the load balancer chooses a gateway task each time), no redirect followed. */
 const freshConnectionGet: HealthGet = (url, timeoutMs) => new Promise((resolve) => {
@@ -61,8 +62,17 @@ function createGatewayCapabilityProbe(inputs: GatewayProbeInputs, capability: Ga
   const url = `${inputs.gatewayUrl.replace(/\/+$/u, "")}/healthz`;
   let answer: { value: boolean; until: number } | undefined;
   let pending: Promise<boolean> | undefined;
+  // MONEY-READ: each health ask goes through the shared client: one that got NO answer (nothing answered in time, a dropped connection, a 5xx, 408 or 429) is asked once more on a new connection, quickly; an answer that
+  // says the capability is missing (or any other answer) is a no at once. So one slow or reset health answer on a fresh process no longer reads as "the gateway does not enforce it" (the source pin's refusal of every
+  // pinned call, which the run-price read then reported as "does not know this model's price": W9 1215c, UAT-22 1215d).
+  const healthOnce = async (): Promise<{ status: number; body: string } | undefined> => readMoney("gateway_capabilities", { timeoutMs: inputs.timeoutMs ?? TIMEOUT_MS, pauseMs: inputs.pauseMs, log: inputs.log, words: "the gateway's health could not be read" }, async ({ timeoutMs }) => {
+    const answer = await get(url, timeoutMs).catch(() => undefined);
+    if (answer === undefined) throw new GatewayReadFailedError("the gateway's health could not be read", { reason: "network" });
+    if (isTransientStatus(answer.status)) throw new GatewayReadFailedError("the gateway's health could not be read", { reason: "status", status: answer.status });
+    return answer;
+  }).catch(() => undefined);
   const ask = async (): Promise<boolean> => {
-    for (let i = 0; i < (inputs.asks ?? ASKS); i++) if (!says(await get(url, inputs.timeoutMs ?? TIMEOUT_MS).catch(() => undefined), capability)) return false;
+    for (let i = 0; i < (inputs.asks ?? ASKS); i++) if (!says(await healthOnce(), capability)) return false;
     return true;
   };
   return async () => {

@@ -184,6 +184,30 @@ export function mergeAskOf(proof: ProofSummary | undefined, options: {
   return { state, ask, oneTap: row.oneTap, openLabel: row.openLabel, headline: mergeHeadlineOf(state, counts, { noRecord: options.noRecord }), primary: row.primary, mergeLabel: row.mergeLabel };
 }
 
+/**
+ * Batch A L1: the same answer as `mergeAskOf`, READ from a stored merge standing (the one the sweep computed and the "Rovara" Check shows) instead of worked out from a proof record. `ready` is the standing's own: a proven
+ * standing that is not ready (a failed rerun of Rovara's own tests, a full suite not run, CI not readable) keeps its words but never offers the one-press Merge nor the primary look, so the card is Ready exactly where the Check is green.
+ */
+export function mergeAskOfStanding(
+  standing: { state: MergeProofState; counts?: Omit<MergeAskCounts, "reviewPending"> | undefined; noRecord?: true | undefined },
+  options: { ready: boolean; hostHold?: MergeHostHold | undefined; pullRequestUrl?: string | undefined },
+): MergeAsk & { headline: string; primary: boolean; mergeLabel: string; whyNot?: string } {
+  if (standing.state === "host_blocked" && options.hostHold !== undefined) {
+    const row = MERGE_ASK_TABLE.host_blocked;
+    const said = mergeHostWordsOf(options.hostHold, options.pullRequestUrl);
+    return { state: "host_blocked", ask: MERGE_HOST_ASKS[options.hostHold], oneTap: false, openLabel: row.openLabel, headline: said.headline, primary: false, mergeLabel: row.mergeLabel, whyNot: said.whyNot };
+  }
+  const row = MERGE_ASK_TABLE[standing.state];
+  const counts = standing.counts;
+  const ask = standing.state === "failed" && counts !== undefined && counts.failed === 0 ? FAILED_CHECK_ASK : row.ask;
+  const headline = mergeHeadlineOf(standing.state, counts, { noRecord: standing.noRecord });
+  // Ready is the standing's alone: a proven state that is not ready is never one press and never primary.
+  const ready = standing.state === "proven" && options.ready;
+  return { state: standing.state, ask, oneTap: row.oneTap && ready, openLabel: row.openLabel, headline: standing.state === "proven" && !ready ? MERGE_PROVEN_NOT_READY_HEADLINE : headline, primary: row.primary && ready, mergeLabel: row.mergeLabel };
+}
+/** The card's words for a proven head the standing does not call ready (what holds it is on GitHub's "Rovara" Check and on the task page). */
+export const MERGE_PROVEN_NOT_READY_HEADLINE = "Review needed: the requirements are proven, but something else holds this pull request. Open the task to see it.";
+
 /** What a core carries that the table changes. */
 type MergeAskCore = { status: string; headline: string; action?: TaskViewAction | undefined; wait?: { code: string } | undefined };
 

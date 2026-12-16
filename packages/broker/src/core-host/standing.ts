@@ -61,7 +61,7 @@ export async function standingOf(input: HostedSetupRunInput, project: string): P
 }
 
 /** The audit record of one act, naming the person and why they were allowed. */
-export function auditEvent(input: HostedSetupRunInput, action: CodeAuditAction, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
+export function auditEvent(input: Pick<HostedSetupRunInput, "companyId" | "now" | "principal">, action: CodeAuditAction, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
   return {
     eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId }, action,
     subject: { type: "project", id: project }, details: { project, basis, ...details },

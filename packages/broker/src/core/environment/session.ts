@@ -18,6 +18,8 @@ import { ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, E
 import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
 import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "./run-state.js";
+import { queuedRunKey, queuedRunTaskId } from "./queued-run.js";
+import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "./keys.js";
 import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
 import { oneReason, reviewOf } from "./review.js";
@@ -40,7 +42,7 @@ type RepoPin = Descriptor["repos"][number];
 export interface EnvironmentSessionStarter {
   /** Starts the run as the person. A repeat of `requestId` answers the first run's task and starts nothing. A pointer that moved (another run began) is `WORKSPACE_BUSY`. */
   start(request: { requestId: string; project: string; text: string; seenTaskId: string | undefined; environment: Descriptor; /** The repositories a Continue keeps: their rows are copied under the new task in the start's own transaction (`carryItems`). */ carried: readonly Carried[] }): Promise<{ taskId: string; duplicate: boolean }>;
-  /** Cancels the run's task (the task flow's own cancel). */
+  /** Cancels the run's task (the task flow's own cancel); a run that still waits in line leaves the line. */
   cancel(request: { taskId: string; requestId: string }): Promise<void>;
 }
 
@@ -61,6 +63,13 @@ export interface EnvironmentSessionDeps extends SetupAgentReadDeps {
    * nothing (a repository that passes costs only machine minutes to run again).
    */
   image?: (() => Promise<string | undefined> | string | undefined) | undefined;
+  /**
+   * Who reads (the signed-in person). A run that waits in line waits in its STARTER's line: only the starter is told their place's words and the tasks that hold their places (titles, of any project). Anyone else who may read
+   * the project's run (any project member) gets neutral words and no holders. Absent: nobody is the starter (neutral words).
+   */
+  reader?: { personId: string; provider: string } | undefined;
+  /** The install's open-workspace limits, when the flow has them: a run that waits in line says whether the company is full. */
+  limits?: Parameters<typeof queuePlaceOf>[0]["limits"];
   /** The fixed label the AI knows the person who pressed by (the same one a live message has). Needed only for a start with a `note`. */
   sender?: string | undefined;
   /**
@@ -96,6 +105,9 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
   if (first !== undefined) return { status: 200, started: first };
   await deps.requireNewWork?.(project);
   if (before.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
+  // A run of this project already waits in line (owner decision 8): another press answers that run (a repeat, 200), never a second one. A marker whose task no longer waits is stale and goes.
+  const waiting = await waitingRunOf(deps, project);
+  if (waiting !== undefined) return { status: 200, started: waiting };
   const plan = await planRun(deps, project, latest.definition.repositories, parsed.data, before.pointer?.taskId);
   const services = await servicesPlanOf(deps, project, latest.definition, plan.descriptor.repos.map((entry) => entry.repo));
   const environment: Descriptor = { reason: before.pointer === undefined ? "first" : "again", ...plan.descriptor, ...(services === undefined ? {} : { testServices: services }) };
@@ -208,7 +220,40 @@ async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: 
   const task = await readTaskRecord(deps, taskId);
   if (task?.environmentRun === undefined || task.project !== project) return undefined;
   const carried = task.environmentRun.carried;
-  return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })), ...(carried === undefined ? {} : { carried: carried.map((entry) => ({ repo: entry.repo })) }) };
+  const queued = await queuedOf(deps, task);
+  return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })), ...(carried === undefined ? {} : { carried: carried.map((entry) => ({ repo: entry.repo })) }), ...(queued === undefined ? {} : { queued }) };
+}
+
+/** What a reader who did not start a waiting Get ready run is told of it: no place's words of the starter's line, no reason, and none of the starter's tasks. */
+export const QUEUED_RUN_NEUTRAL_WORDS = "Get ready is waiting for a free place.";
+
+/** Whether the reader started this run (the line it waits in is theirs), as `readsOwnQueue` reads a queued task (core-host/app/task-view.ts). */
+const readerStarted = (deps: Pick<EnvironmentSessionDeps, "reader">, task: Partial<TaskRecord>): boolean =>
+  deps.reader !== undefined && task.developerId === deps.reader.personId && task.provider === deps.reader.provider;
+
+/**
+ * Where a run that waits in line stands, in the words the task's own line uses ("Queued (2nd in line). ..."): its place, why it waits and the tasks that hold the person's places. Undefined for a run that is not waiting.
+ * Only the run's starter is told the words, the reason and the holders (their own tasks' titles, of any project); any other reader gets `QUEUED_RUN_NEUTRAL_WORDS` and no holders.
+ */
+async function queuedOf(deps: EnvironmentSessionDeps, task: StoredDocument & Partial<TaskRecord>): Promise<EnvironmentSessionStarted["queued"]> {
+  if (task.queued === undefined || task.closedAt !== undefined || typeof task.taskId !== "string" || typeof task.developerId !== "string") return undefined;
+  const place = await queuePlaceOf({ store: deps.store, companyId: deps.companyId, ...(deps.limits === undefined ? {} : { limits: deps.limits }) }, task as Parameters<typeof queuePlaceOf>[1]).catch(() => undefined);
+  if (place === undefined) return undefined;
+  if (!readerStarted(deps, task)) return { position: place.position, words: QUEUED_RUN_NEUTRAL_WORDS, holders: [] };
+  return { position: place.position, words: place.words, reason: place.why.reason, holders: (place.holding ?? []).map((holder) => ({ taskId: holder.taskId, sessionId: holder.sessionId, title: holder.title, needsPerson: holder.needsPerson })) };
+}
+
+/** The project's Get ready run that waits in line, as the start answers it (a stale marker, whose task no longer waits, is taken away). */
+async function waitingRunOf(deps: EnvironmentSessionDeps, project: string): Promise<EnvironmentSessionStarted | undefined> {
+  const taskId = await queuedRunTaskId(deps.store, deps.companyId, project);
+  if (taskId === undefined) return undefined;
+  const task = await readTaskRecord(deps, taskId);
+  if (task?.queued === undefined || task.closedAt !== undefined) {
+    // Only the stale marker read here: a press that queued a new run meanwhile wrote a marker naming ITS task, and that one must stay (or the project could get two runs waiting).
+    await deps.store.transact([{ kind: "delete", key: queuedRunKey(deps.companyId, project), condition: when.eq("taskId", taskId) }]).catch(() => undefined);
+    return undefined;
+  }
+  return startedOf(deps, project, taskId);
 }
 
 // ---- read
@@ -245,6 +290,9 @@ export async function readRows(deps: { store: Pick<DocumentStore, "query"> }, sc
 async function statusOf(deps: EnvironmentSessionDeps, project: string, task: StoredDocument & Partial<TaskRecord>, isCurrent: boolean): Promise<{ status: EnvironmentRunView["status"]; stop?: string; failure?: string }> {
   const end = task.environmentRunEnd;
   if (end !== undefined) return { status: end.status, ...(end.stop === undefined ? {} : { stop: end.stop }), ...(end.failure === undefined ? {} : { failure: end.failure }) };
+  // A run that left the line before it started: stopped by the person who pressed Stop, or by the queue with its reason in words (a project, a setting or a limit changed while it waited). It never ran, so it is not "stale".
+  if (task.closedAt !== undefined && task.queuedFrom === undefined && task.setupAgentStop !== undefined) return { status: "stopped", stop: "stopped_by_person", failure: SETUP_AGENT_FAILURES.stopped_by_person };
+  if (task.closedAt !== undefined && task.queuedFrom === undefined && typeof task.queueStopped === "string") return { status: "failed", stop: queueStopOf(task), failure: task.queueStopped };
   if (!isCurrent) return { status: "failed", stop: "infrastructure", failure: SETUP_AGENT_FAILURES.stale };
   const state = await readState(deps, project, 0);
   if (state.view.status === "running") return { status: "running" };
@@ -252,18 +300,27 @@ async function statusOf(deps: EnvironmentSessionDeps, project: string, task: Sto
   return { status: stopped ? "stopped" : "failed", ...(state.view.stop === undefined ? {} : { stop: state.view.stop }), ...(state.view.failure === undefined ? {} : { failure: state.view.failure }) };
 }
 
+/** B3: why the line stopped a run before it started: the refusal's typed stop reason (the emergency stop, a spending limit, spend that could not be read) when it carried one, never told as the machine's fault; else `infrastructure`. */
+const queueStopOf = (task: Partial<TaskRecord>): string => (typeof task.queueStopKind === "string" ? task.queueStopKind : "infrastructure");
+
+/** Where the run stands: a run that waits in line is running (its place is told beside it), any other is read from its own end or the project's pointer. */
+const standingOfRun = async (deps: EnvironmentSessionDeps, project: string, task: StoredDocument & Partial<TaskRecord>, isCurrent: boolean, waiting: boolean): ReturnType<typeof statusOf> =>
+  waiting ? { status: "running" } : statusOf(deps, project, task, isCurrent);
+
 /** `GET .../environment/session?task=<id>`: ONE read of a run (the current or last one when no task is named). */
 export async function readEnvironmentSession(deps: EnvironmentSessionDeps, project: string, taskId?: string): Promise<EnvironmentRunView> {
   const orgId = deps.companyId;
   const pointer = await deps.store.get(setupAgentKey(orgId, project));
   const currentId = pointer?.["entityType"] === "SETUP_AGENT" && pointer["orgId"] === orgId && typeof pointer["taskId"] === "string" ? pointer["taskId"] : undefined;
-  const id = taskId ?? currentId;
+  // A run waiting in line is the project's newest run: a read that names none reads it (the page then says where it stands).
+  const id = taskId ?? (await waitingRunOf(deps, project))?.taskId ?? currentId;
   const none: EnvironmentRunView = EnvironmentRunViewSchema.parse({ status: "none", failure: undefined, todos: [], repos: [], cost: { aiCents: 0 } });
   if (id === undefined) return none;
   const task = await readTaskRecord(deps, id);
   // Another project's, another company's or a non-session task reads as no run (never a hint that it exists).
   if (task === undefined || (task.companyId ?? task.orgId) !== orgId || task.project !== project || task.purpose !== "setup_agent" || task.environmentRun === undefined) return none;
-  const standing = await statusOf(deps, project, task, id === currentId);
+  const queued = await queuedOf(deps, task);
+  const standing = await standingOfRun(deps, project, task, id === currentId, queued !== undefined);
   const rows = await readRows(deps, { orgId, project, taskId: id });
   const running = standing.status === "running";
   const run = task.environmentRun;
@@ -276,7 +333,7 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
   const todos = todosOf({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, hasRow: rows.has(entry.repo), fixed: !entry.carried && (rows.get(entry.repo)?.aiCents ?? 0) > 0, carried: entry.carried })) });
   return EnvironmentRunViewSchema.parse({
     status: standing.status, sessionId: typeof task.sessionId === "string" ? task.sessionId : id, taskId: id, ...(task.createdAt === undefined ? {} : { startedAt: String(task.createdAt) }),
-    reason: run.reason, ...(standing.stop === undefined ? {} : { stop: standing.stop }), ...(standing.failure === undefined ? {} : { failure: standing.failure }),
+    reason: run.reason, ...(queued === undefined ? {} : { queued }), ...(standing.stop === undefined ? {} : { stop: standing.stop }), ...(standing.failure === undefined ? {} : { failure: standing.failure }),
     todos, repos, promptLocations: await readLocations(deps.store, { orgId, project, taskId: id }), summary: summaryOf(repos), ...reportPart(reportOf({ status: standing.status, repos })),
     continue: continueFor({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, row: rows.get(entry.repo) })) }),
     cost: { aiCents, ...(run.continueOf === undefined ? {} : { earlierAiCents: run.earlierAiCents ?? 0 }) },
@@ -313,6 +370,14 @@ export async function stopEnvironmentSession(deps: EnvironmentSessionDeps, proje
   const latest = await deps.latest(project);
   if (latest === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist`);
   const state = await readState(deps, project, latest.revision);
+  // A run that still waits in line leaves the line (free: it started nothing).
+  const waiting = await waitingRunOf(deps, project);
+  if (waiting !== undefined) {
+    if (deps.starter === undefined) throw agentXError("NOT_FOUND", "getting a project ready with Rovara is not set up in this deployment");
+    await deps.store.update({ key: taskKey(waiting.taskId), ops: [change.setIfAbsent("setupAgentStop", { by: stoppedBy, at: new Date(deps.now()).toISOString() })], condition: when.present() });
+    await deps.starter.cancel({ taskId: waiting.taskId, requestId: derivedStopId(waiting.taskId, parsed.data.requestId) });
+    return { status: 202, view: await readEnvironmentSession(deps, project, waiting.taskId) };
+  }
   const live = state.view.status === "running" && state.pointer !== undefined;
   if (!live) return { status: 200, view: await readEnvironmentSession(deps, project) };
   if (deps.starter === undefined) throw agentXError("NOT_FOUND", "getting a project ready with Rovara is not set up in this deployment");

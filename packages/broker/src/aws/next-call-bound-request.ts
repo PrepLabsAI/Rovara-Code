@@ -4,6 +4,8 @@
 // task as unknown spend (the owner's rule: an unknown spending bound fails closed).
 //
 // The broker side (`answerNextCallBound`) is a plain function over what it is given, with no router in it: the helper function BrokerModelAccess (model-access-helper.ts) serves the event under the broker's role.
+import { GatewayReadFailedError } from "../core-host/gateway-read-retry.js";
+import { NEXT_CALL_READ_FAILED } from "../core-host/next-call-bound.js";
 import { OrgIdSchema, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { z } from "zod";
@@ -64,6 +66,7 @@ export async function answerNextCallBound(event: unknown, deps: NextCallBoundDep
     const micros = await reader(asked.companyId, task.project, task.modelChange, asked.taskId);
     return typeof micros === "number" && Number.isSafeInteger(micros) && micros >= 0 ? { state: "known", micros } : unknown("bound_unavailable");
   } catch {
+    // A gateway read that got no answer (`NEXT_CALL_READ_FAILED`) or a store that failed: worth asking again.
     return unknown("read_failed");
   }
 }
@@ -95,6 +98,10 @@ export function nextCallReaderFromBroker(env: NodeJS.ProcessEnv, clientConfigura
     } catch (error) {
       return unknownBound(companyId, "invoke", error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError") ? "timeout" : "invoke_failed");
     }
-    return answer.state === "known" ? answer.micros : unknownBound(companyId, "broker", answer.reason);
+    if (answer.state === "known") return answer.micros;
+    unknownBound(companyId, "broker", answer.reason);
+    // MONEY-READ: the broker's gateway read got NO answer (after the shared client's retry): a read failure, which the run-start gate asks again for when the run is redelivered; any other unknown stops at once.
+    if (answer.reason === "read_failed") throw new GatewayReadFailedError(NEXT_CALL_READ_FAILED, { reason: "broker_read_failed" });
+    return undefined;
   };
 }

@@ -1,0 +1,74 @@
+{
+ "id": "go-x9-package-run-filter",
+ "language": "go",
+ "runner": "go-test",
+ "source": "beta-real",
+ "heldOut": false,
+ "note": "Beta X9 check 1 (E2E 1215c): the package by path with a -run filter; the new test file breaks the package's test build on the old code. C is the check's own command (the package is there).",
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "new_code_missing_on_old"
+ },
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "go",
+  "args": [
+   "test",
+   "-run",
+   "TestReverse|TestUniqueWords",
+   "./wordutil/"
+  ]
+ },
+ "base": {
+  "go.mod": "module example.com/fxgonewer\n\ngo 1.26\n",
+  "wordutil/wordutil.go": "package wordutil\n\nimport \"strings\"\n\n// Reverse reverses a word.\nfunc Reverse(s string) string {\n\tr := []rune(s)\n\tfor i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {\n\t\tr[i], r[j] = r[j], r[i]\n\t}\n\treturn string(r)\n}\n\n// Count counts words.\nfunc Count(s string) int { return len(strings.Fields(s)) }\n",
+  "wordutil/wordutil_test.go": "package wordutil\n\nimport \"testing\"\n\nfunc TestReverse(t *testing.T) {\n\tif Reverse(\"ab\") != \"ba\" {\n\t\tt.Fatal(\"reverse\")\n\t}\n}\n"
+ },
+ "head": {
+  "wordutil/wordutil.go": "package wordutil\n\nimport \"strings\"\n\n// Reverse reverses a word.\nfunc Reverse(s string) string {\n\tr := []rune(s)\n\tfor i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {\n\t\tr[i], r[j] = r[j], r[i]\n\t}\n\treturn string(r)\n}\n\n// Count counts words.\nfunc Count(s string) int { return len(strings.Fields(s)) }\n\n// UniqueWords returns the distinct words of a text in the order they first appear.\nfunc UniqueWords(text string) []string {\n\tseen := map[string]bool{}\n\tout := []string{}\n\tfor _, w := range strings.Fields(text) {\n\t\tif !seen[w] {\n\t\t\tseen[w] = true\n\t\t\tout = append(out, w)\n\t\t}\n\t}\n\treturn out\n}\n",
+  "wordutil/uniquewords_test.go": "package wordutil\n\nimport \"testing\"\n\nfunc TestUniqueWords(t *testing.T) {\n\tif got := UniqueWords(\"a b a\"); len(got) != 2 {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}\n"
+ },
+ "runs": [
+  {
+   "side": "H",
+   "executable": "go",
+   "args": [
+    "test",
+    "-run",
+    "TestReverse|TestUniqueWords",
+    "./wordutil/"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"example.com/fxgonewer/wordutil\"}\n{\"Action\":\"run\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\",\"Output\":\"=== RUN   TestReverse\\n\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\",\"Output\":\"--- PASS: TestReverse (0.00s)\\n\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\",\"Elapsed\":0}\n{\"Action\":\"run\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestUniqueWords\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestUniqueWords\",\"Output\":\"=== RUN   TestUniqueWords\\n\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestUniqueWords\",\"Output\":\"--- PASS: TestUniqueWords (0.00s)\\n\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestUniqueWords\",\"Elapsed\":0}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Output\":\"PASS\\n\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Output\":\"ok  \\texample.com/fxgonewer/wordutil\\t0.002s\\n\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Elapsed\":0.002}\n",
+   "stderr": ""
+  },
+  {
+   "side": "B",
+   "executable": "go",
+   "args": [
+    "test",
+    "-run",
+    "TestReverse|TestUniqueWords",
+    "./wordutil/"
+   ],
+   "exitCode": 1,
+   "stdout": "{\"ImportPath\":\"example.com/fxgonewer/wordutil [example.com/fxgonewer/wordutil.test]\",\"Action\":\"build-output\",\"Output\":\"# example.com/fxgonewer/wordutil [example.com/fxgonewer/wordutil.test]\\n\"}\n{\"ImportPath\":\"example.com/fxgonewer/wordutil [example.com/fxgonewer/wordutil.test]\",\"Action\":\"build-output\",\"Output\":\"wordutil/uniquewords_test.go:6:12: undefined: UniqueWords\\n\"}\n{\"ImportPath\":\"example.com/fxgonewer/wordutil [example.com/fxgonewer/wordutil.test]\",\"Action\":\"build-fail\"}\n{\"Time\":\"2026-12-15T20:13:36.858338Z\",\"Action\":\"start\",\"Package\":\"example.com/fxgonewer/wordutil\"}\n{\"Time\":\"2026-12-15T20:13:36.858426Z\",\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Output\":\"FAIL\\texample.com/fxgonewer/wordutil [build failed]\\n\"}\n{\"Time\":\"2026-12-15T20:13:36.858437Z\",\"Action\":\"fail\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Elapsed\":0,\"FailedBuild\":\"example.com/fxgonewer/wordutil [example.com/fxgonewer/wordutil.test]\"}\n",
+   "stderr": ""
+  },
+  {
+   "side": "C",
+   "executable": "go",
+   "args": [
+    "test",
+    "-run",
+    "TestReverse|TestUniqueWords",
+    "./wordutil/"
+   ],
+   "exitCode": 0,
+   "stdout": "{\"Action\":\"start\",\"Package\":\"example.com/fxgonewer/wordutil\"}\n{\"Action\":\"run\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\",\"Output\":\"=== RUN   TestReverse\\n\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\",\"Output\":\"--- PASS: TestReverse (0.00s)\\n\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Test\":\"TestReverse\",\"Elapsed\":0}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Output\":\"PASS\\n\"}\n{\"Action\":\"output\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Output\":\"ok  \\texample.com/fxgonewer/wordutil\\t0.002s\\n\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/fxgonewer/wordutil\",\"Elapsed\":0.002}\n",
+   "stderr": ""
+  }
+ ]
+}

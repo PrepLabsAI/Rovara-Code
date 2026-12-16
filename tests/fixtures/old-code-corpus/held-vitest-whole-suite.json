@@ -1,0 +1,60 @@
+{
+ "id": "held-vitest-whole-suite",
+ "language": "node",
+ "runner": "vitest",
+ "heldOut": true,
+ "truth": "proves",
+ "expected": {
+  "verdict": "proves_change",
+  "reason": "failed_on_old"
+ },
+ "note": "A new function, the whole vitest suite as the check.",
+ "command": {
+  "cwd": ".",
+  "timeoutSeconds": 120,
+  "executable": "vitest",
+  "args": [
+   "run"
+  ]
+ },
+ "base": {
+  "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"scripts\":{\"test\":\"vitest run\"}}",
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n",
+  "test/upper.test.js": "import { test, expect } from \"vitest\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper works\", () => {\n  expect(upper(\"ab\")).toBe(\"AB\");\n});\n"
+ },
+ "head": {
+  "src/text.js": "export function upper(s) {\n  return s.toUpperCase();\n}\n\nexport function slugify(s) {\n  return s.trim().toLowerCase().replace(/\\s+/g, \"-\");\n}\n",
+  "test/slugify.test.js": "import { test, expect } from \"vitest\";\nimport { slugify } from \"../src/text.js\";\n\ntest(\"slugify works\", () => {\n  expect(slugify(\"A b\")).toBe(\"a-b\");\n});\n"
+ },
+ "source": "local-real",
+ "runs": [
+  {
+   "side": "H",
+   "executable": "vitest",
+   "args": [
+    "run"
+   ],
+   "exitCode": 0,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n ✓ test/slugify.test.js (1 test) 2ms\n ✓ test/upper.test.js (1 test) 2ms\n\n Test Files  2 passed (2)\n      Tests  2 passed (2)\n   Start at  22:36:16\n   Duration  104ms (transform 55%, import 28%, worker 10%, tests 7%)\n\nJSON report written to @@REPORTS@@/c010be52ea0c5a26/vitest.json\n",
+   "stderr": "",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":2,\"numPassedTestSuites\":2,\"numFailedTestSuites\":0,\"numPendingTestSuites\":0,\"numTotalTests\":2,\"numPassedTests\":2,\"numFailedTests\":0,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392176964,\"success\":true,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"slugify works\",\"status\":\"passed\",\"title\":\"slugify works\",\"duration\":0.948750000000004,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392177067,\"endTime\":1797392177067.9487,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/slugify.test.js\"},{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"upper works\",\"status\":\"passed\",\"title\":\"upper works\",\"duration\":0.8587500000000006,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392177068,\"endTime\":1797392177068.8586,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/upper.test.js\"}]}"
+   }
+  },
+  {
+   "side": "B",
+   "executable": "vitest",
+   "args": [
+    "run"
+   ],
+   "exitCode": 1,
+   "stdout": "\n RUN  v5.1.2 @@ROOT@@\n\n ✓ test/upper.test.js (1 test) 2ms\n ❯ test/slugify.test.js (1 test | 1 failed) 3ms\n   × slugify works 2ms\n\n Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 1 passed (2)\n   Start at  22:36:17\n   Duration  107ms (transform 51%, import 28%, worker 12%, tests 9%)\n\nJSON report written to @@REPORTS@@/e30a1ee4f33ac196/vitest.json\n",
+   "stderr": "\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  test/slugify.test.js > slugify works\nTypeError: slugify is not a function\n ❯ test/slugify.test.js:5:10\n      3|\n      4| test(\"slugify works\", () => {\n      5|   expect(slugify(\"A b\")).toBe(\"a-b\");\n       |          ^\n      6| });\n      7|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\n\n",
+   "report": {
+    "file": "vitest.json",
+    "text": "{\"numTotalTestSuites\":2,\"numPassedTestSuites\":1,\"numFailedTestSuites\":1,\"numPendingTestSuites\":0,\"numTotalTests\":2,\"numPassedTests\":1,\"numFailedTests\":1,\"numPendingTests\":0,\"numTodoTests\":0,\"snapshot\":{\"added\":0,\"failure\":false,\"filesAdded\":0,\"filesRemoved\":0,\"filesRemovedList\":[],\"filesUnmatched\":0,\"filesUpdated\":0,\"matched\":0,\"total\":0,\"unchecked\":0,\"uncheckedKeysByFile\":[],\"unmatched\":0,\"updated\":0,\"didUpdate\":false},\"startTime\":1797392177834,\"success\":false,\"testResults\":[{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"slugify works\",\"status\":\"failed\",\"title\":\"slugify works\",\"duration\":1.8579999999999899,\"failureMessages\":[\"TypeError: (0 , __vite_ssr_import_1__.slugify) is not a function\\n    at @@ROOT@@/test/slugify.test.js:5:10\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1695:35\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:26\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3402:20\\n    at new Promise (<anonymous>)\\n    at runWithCancel (file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3397:10)\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3381:20\\n    at new Promise (<anonymous>)\\n    at runWithTimeout (file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3339:10)\\n    at file://~/web/op-batchB-oldrun-1216/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3989:64\"],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392177939,\"endTime\":1797392177940.858,\"status\":\"failed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/slugify.test.js\"},{\"assertionResults\":[{\"ancestorTitles\":[],\"fullName\":\"upper works\",\"status\":\"passed\",\"title\":\"upper works\",\"duration\":1.0776659999999936,\"failureMessages\":[],\"meta\":{},\"tags\":[],\"benchmarks\":[]}],\"startTime\":1797392177939,\"endTime\":1797392177940.0776,\"status\":\"passed\",\"message\":\"\",\"name\":\"@@ROOT@@/test/upper.test.js\"}]}"
+   }
+  }
+ ]
+}

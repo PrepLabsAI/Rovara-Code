@@ -6,7 +6,7 @@
 // The queue applies to the person's own limit and to the install's: a start made while the install is full waits in the person's line too (the sweep starts it when a place frees anywhere, the oldest waiting task of anyone first, so nobody is passed over for ever). A setup run or a wiki build (which are not a person's tasks) is never queued.
 // The same line holds a run resumed after its task waited on a person, when the person is full (`resume-line.ts`): one first-in-first-out line, oldest first.
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
-import { recordAudit, stageAudit } from "./admission.js";
+import { admissionStopOf, recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
 import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
@@ -18,8 +18,12 @@ import { readTask, taskViewOf } from "./reads.js";
 import { toDocument, type QueueRecordFields, type TaskRecord } from "./records.js";
 import { iso, limitsOf, log, newId } from "./support.js";
 import { startFenceItems, withoutStartFence } from "./start-fence.js";
+import { queuedRunLeaveItem } from "../environment/queued-run.js";
+import { SETUP_AGENT_BUSY } from "../environment/run-state.js";
 
 export const QUEUE_FULL_WORDS = `you already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start; cancel one, or wait for a task to finish`;
+/** The same refusal for a Get ready press (a sentence a page shows as it is: capitalised and ended, and it says what to do next). */
+export const QUEUE_FULL_SETUP_WORDS = `You already have ${String(QUEUE_PER_PERSON_MAX)} tasks waiting to start. Cancel one, or wait for a task to finish, then press Get ready again.`;
 /** What a start from the queue needs from the entry: the ids the queued task already has, and the quote it was given. */
 export interface QueuedStart { taskId: string; workspaceId: string; conversationId: string; queuedAt: string; startComparison: TaskRecord["startComparison"] }
 
@@ -41,6 +45,11 @@ export interface QueueFacts {
   charge: WorkspaceCharge;
   quote: () => Promise<TaskRecord["startComparison"]>;
   limitFor: (comparison: TaskRecord["startComparison"]) => Pick<TaskRecord, "taskLimitMicros">;
+  /**
+   * A Get ready run that waits (owner decision 8, 2026-12-15): what the queued run keeps. `run` is its line entry's own facts (`QueuedSetupRun`, plain data), `fields` the task record's setup fields (the same ones the started task has), `items`
+   * the writes that go in the queueing transaction (the project's queued-run marker), and `taken` whether the project already has a Get ready run waiting (a lost transaction then means that, not a full line).
+   */
+  setup?: { run: JsonValue; fields: Pick<TaskRecord, "purpose" | "setupAgentLimits" | "setupAgentCarryOver" | "environmentRun">; items: (taskId: string, at: string) => TransactItem[]; taken: () => Promise<boolean> };
 }
 
 /** An id the queued task already has (a start from the queue), or a new one. */
@@ -88,7 +97,12 @@ const countDown = (companyId: string, developerId: string): TransactItem => ({
 async function refuseQueueFull(deps: TaskFlowDeps, facts: QueueFacts): Promise<never> {
   const developerId = facts.caller.principal.personId;
   await recordAudit(deps, { eventId: `task.start_refused:${facts.taskId}`, actor: { type: "person", id: developerId }, action: "task.start_refused", subject: { type: "task", id: facts.taskId }, details: { project: facts.project, code: "WORKSPACE_LIMIT", queueFull: true } });
-  throw agentXError("WORKSPACE_LIMIT", QUEUE_FULL_WORDS);
+  throw agentXError("WORKSPACE_LIMIT", facts.setup === undefined ? QUEUE_FULL_WORDS : QUEUE_FULL_SETUP_WORDS);
+}
+
+/** A Get ready press that lost its transaction because the project already has a run waiting: the one answer is that it is busy (the marker is there), not a full line. */
+async function refuseIfRunWaiting(facts: QueueFacts): Promise<void> {
+  if (facts.setup !== undefined && await facts.setup.taken()) throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
 }
 
 /** Makes the queued task, its index row, its start-request entry and its idempotency record in one transaction. The most a person may have waiting is held by the transaction itself, not by a read before it. */
@@ -103,12 +117,14 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }),
     ...(comparison === undefined ? {} : { startComparison: comparison }),
     ...facts.limitFor(comparison),
+    ...(facts.setup?.fields ?? {}),
     origin: facts.origin, client: facts.client, project: facts.project, title: facts.title, workspaceId: newId(deps), ownerKey: facts.ownerKey, conversationId: newId(deps), startingRevision: facts.revision,
     charge: facts.charge, shared: facts.share !== undefined, ...(facts.share === undefined ? {} : { share: facts.share }), requestText: facts.requestText, createdAt: at, updatedAt: at, queued: { at },
   };
   const entry: QueueEntry = {
     ...queueEntryKey(deps.companyId, developerId, at, taskId), entityType: "TASK_QUEUE_ENTRY", companyId: deps.companyId, developerId, taskId, title: facts.title, queuedAt: at,
     request: JSON.parse(JSON.stringify(facts.value ?? null)) as JsonValue, caller: callerRecord(caller),
+    ...(facts.setup === undefined ? {} : { setup: facts.setup.run }),
   };
   const items: TransactItem[] = [
     { kind: "put", item: entry, condition: when.absent() },
@@ -116,6 +132,7 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     // The company's list of people with a line, for the sweep that starts what a freed place anywhere makes room for.
     { kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } },
     { kind: "put", item: toDocument(task), condition: when.absent() },
+    ...(facts.setup?.items(taskId, at) ?? []),
     // The caller's fence (a Slack thread's guard row, the checks of the host's view of the company) is part of THIS transaction too: the start from the queue runs later, outside the caller's call, so a fence not written here is never written
     // (a queued Slack task had no guard row, and its thread's replies were taken for new questions; beta 2026-12-15).
     ...startFenceItems({ taskId, workspaceId: task.workspaceId, project: facts.project, title: facts.title, principal: caller.principal, client: facts.client, receivedAt: at, origin: facts.origin, ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) }),
@@ -128,7 +145,9 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
       await notify(deps, { kind: "queued", task });
       return queuedResult(deps, task, false);
     }
-    // Lost: the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count above the line is put right and the start tried once more.
+    // Lost: another Get ready run of the project queued first (its marker is there), the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count
+    // above the line is put right and the start tried once more.
+    await refuseIfRunWaiting(facts);
     const waiting = startsOf(await listQueue(deps, developerId));
     if (waiting.length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
     await deps.store.transact([{ kind: "update", key: queueCountKey(deps.companyId, developerId), ops: [change.set("count", waiting.length)], condition: when.gte("count", QUEUE_PER_PERSON_MAX) }]);
@@ -140,7 +159,7 @@ export interface LimitGateInput {
   charge: WorkspaceCharge;
   limits: { member: number; organization: number };
   fromQueue: QueuedStart | undefined;
-  /** A setup run or a wiki build: never queued. */
+  /** A wiki build is never queued; a Get ready run is, when it brings its own facts (`QueueFacts.setup`). */
   queueable: boolean;
   facts: QueueFacts;
   refuse: (error: AgentXError) => Promise<never>;
@@ -201,7 +220,7 @@ export function queueStartItems(deps: Pick<TaskFlowDeps, "companyId">, developer
 export const indexCondition = (from: QueuedStart | undefined): { condition: Condition } | Record<string, never> => (from === undefined ? { condition: when.absent() } : {});
 
 /** Stops a queued task that was cancelled or can no longer start: the task is closed (it never held anything), leaves the line, and says why when it was stopped. Answers false when it was not waiting any more. */
-async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "cancelled" | "stopped"; actorId: string; reason?: string }): Promise<boolean> {
+async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "cancelled" | "stopped"; actorId: string; reason?: string; stopKind?: string }): Promise<boolean> {
   const at = iso(deps);
   const queuedAt = task.queued?.at;
   if (queuedAt === undefined) return false;
@@ -210,10 +229,12 @@ async function endQueued(deps: TaskFlowDeps, task: TaskRecord, how: { kind: "can
     countDown(deps.companyId, task.developerId),
     {
       kind: "update", key: taskKey(task.taskId),
-      ops: [change.set("closedAt", at), change.set("updatedAt", at), change.remove("queued"), ...(how.reason === undefined ? [] : [change.set("queueStopped", how.reason)])],
+      ops: [change.set("closedAt", at), change.set("updatedAt", at), change.remove("queued"), ...(how.reason === undefined ? [] : [change.set("queueStopped", how.reason)]), ...(how.stopKind === undefined ? [] : [change.set("queueStopKind", how.stopKind)])],
       condition: when.and(when.exists("queued"), when.notExists("closedAt")),
     },
     { kind: "update", key: taskIndexKey(task.developerId, task.createdAt, task.taskId), ops: [change.set("status", "CLOSED"), change.set("updatedAt", at)], condition: when.present() },
+    // A Get ready run that leaves the line takes the project's queued-run marker with it, in the same transaction.
+    ...(task.purpose === "setup_agent" ? [queuedRunLeaveItem(deps.companyId, task.project)] : []),
     ...stageAudit(deps, { eventId: `task.queue_${how.kind}:${task.taskId}`, actor: { type: how.kind === "cancelled" ? "person" : "system", id: how.actorId }, action: how.kind === "cancelled" ? "task.queue_cancelled" : "task.queue_stopped", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
   ]);
   if (result.applied && how.kind === "stopped") await notify(deps, { kind: "stopped", task, ...(how.reason === undefined ? {} : { reason: how.reason }) });
@@ -241,7 +262,22 @@ const stopReasonOf = (error: unknown): string => {
   return error.message.replace(`${error.code}: `, "").slice(0, 300);
 };
 
-type QueueStarter = (deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart }) => Promise<unknown>;
+/** B3: the refusal's typed stop reason (an admission refusal's `detail.stop`), kept beside its words, so a reader never tells the kind from the sentence. */
+const stopKindOf = (error: unknown): { stopKind?: string } => {
+  const kind = error instanceof AgentXError ? admissionStopOf(error)?.limit : undefined;
+  return kind === undefined ? {} : { stopKind: kind };
+};
+
+/** `setup`: a Get ready run's own facts (`QueueEntry.setup`); the flow starts such an entry through the host (`TaskFlowDeps.queuedSetupStart`), any other through its own start. */
+export type QueueStarter = (deps: TaskFlowDeps, caller: TaskStartCaller, value: unknown, run: { fromQueue: QueuedStart; setup?: JsonValue }) => Promise<unknown>;
+
+/**
+ * An entry that cannot start JUST NOW for a reason of its own that will pass (a Get ready run whose project has another run going, or whose person's standing could not be read): it keeps its place and is tried first on the next
+ * pass, but it does not hold up the entries behind it, which are looked at in their order (`pumpOnce`'s `skip`). Not an `AgentXError`: it never stops the entry.
+ */
+export class QueuedEntryBlocked extends Error {
+  override name = "QueuedEntryBlocked";
+}
 
 /** A fault that says nothing about whether the task may start (a store or network fault, a lost race after every try): the task keeps its place in line rather than being stopped for it. */
 const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXError) || error.code === "WORKSPACE_BUSY";
@@ -250,20 +286,24 @@ const isPassingFault = (error: unknown): boolean => !(error instanceof AgentXErr
  * Starts one waiting task through the flow's own start; one that can no longer start is stopped with the reason (never left in the line, never spending). A passing fault leaves it waiting, first in line, for the next place given
  * back or the next start; false then, so the caller stops for now.
  */
-async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean> {
+async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord, queuedAt: string, start: QueueStarter): Promise<boolean | "blocked"> {
   try {
     // The queued task's own start: never under the fence of the call that set it off (another person's or another thread's start); its own fence was written when it queued.
-    await withoutStartFence(() => start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison } }));
+    await withoutStartFence(() => start(deps, callerOf(entry), entry.request, { fromQueue: { taskId: task.taskId, workspaceId: task.workspaceId, conversationId: task.conversationId, queuedAt, startComparison: task.startComparison }, ...(entry.setup === undefined ? {} : { setup: entry.setup }) }));
     const now = await readTask(deps, task.taskId);
     if (now !== undefined && now.queued === undefined && now.closedAt === undefined) await notify(deps, { kind: "started", task: now });
     return true;
   } catch (error) {
+    if (error instanceof QueuedEntryBlocked) {
+      log(deps, { event: "task_flow.queued_start_blocked", taskId: task.taskId });
+      return "blocked";
+    }
     if (isPassingFault(error)) {
       log(deps, { event: "task_flow.queued_start_deferred", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
       return false;
     }
     log(deps, { event: "task_flow.queued_start_stopped", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-    await endQueued(deps, task, { kind: "stopped", actorId: "queue", reason: stopReasonOf(error) });
+    await endQueued(deps, task, { kind: "stopped", actorId: "queue", reason: stopReasonOf(error), ...stopKindOf(error) });
     return true;
   }
 }
@@ -271,11 +311,14 @@ async function startOne(deps: TaskFlowDeps, entry: QueueEntry, task: TaskRecord,
 /** What one step of a person's line did: the head left the line ("moved"), the line is empty or has no room ("stop"), or nothing changed and the line is read again ("again"). */
 type PumpStep = "moved" | "again" | "stop";
 
-/** One step of the person's line: the head is started (a start), granted its place (a resume) or dropped when stale, while the person and the install have room. */
-async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { member: number; organization: number }, start: QueueStarter): Promise<PumpStep> {
+/**
+ * One step of the person's line: the first entry not blocked in this pass (`skip`: the entries that answered `QueuedEntryBlocked`) is started (a start), granted its place (a resume) or dropped when stale, while the person and the
+ * install have room. A blocked entry keeps its place (it is only passed over in this pass, so it is tried first on the next) and the step answers "again", so the entry behind it is looked at; entries that can start keep their order.
+ */
+async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { member: number; organization: number }, start: QueueStarter, skip: Set<string> = new Set()): Promise<PumpStep> {
   const developerId = developerOfCharge(charge);
   if (await limitReached(deps.store, charge, limits) !== undefined) return "stop";
-  const [entry] = await listQueue(deps, developerId, 1);
+  const entry = skip.size === 0 ? (await listQueue(deps, developerId, 1))[0] : (await listQueue(deps, developerId)).find((candidate) => !skip.has(candidate.taskId));
   if (entry === undefined) return "stop";
   // A run resumed after its task waited on a person: its place is taken and its run sent again (`resume-line.ts`).
   if (entry.resume !== undefined) return (await grantResume(deps, entry, developerId)) ? "moved" : "again";
@@ -284,7 +327,9 @@ async function pumpOnce(deps: TaskFlowDeps, charge: WorkspaceCharge, limits: { m
     await deps.store.transact([{ kind: "delete", key: queueEntryKey(deps.companyId, developerId, entry.queuedAt, entry.taskId), condition: when.present() }, countDown(deps.companyId, developerId)]);
     return "moved";
   }
-  return (await startOne(deps, entry, task, task.queued.at, start)) ? "moved" : "stop";
+  const started = await startOne(deps, entry, task, task.queued.at, start);
+  if (started === "blocked") { skip.add(entry.taskId); return "again"; }
+  return started ? "moved" : "stop";
 }
 
 /**
@@ -295,7 +340,8 @@ export async function startNextQueued(deps: TaskFlowDeps, charge: WorkspaceCharg
   try {
     const limits = await limitsOf(deps);
     await syncParkedPlaces(deps, charge);
-    for (let steps = 0; steps <= LINE_READ_MAX; steps += 1) if (await pumpOnce(deps, charge, limits, start) === "stop") return;
+    const skip = new Set<string>();
+    for (let steps = 0; steps <= LINE_READ_MAX; steps += 1) if (await pumpOnce(deps, charge, limits, start, skip) === "stop") return;
   } catch (error) {
     log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
   }
@@ -362,7 +408,7 @@ async function walkPeople(deps: TaskFlowDeps, from: string | undefined, maxPages
 }
 
 /** A person whose line the sweep still pumps: the time their head entry joined, and how many steps their line has taken this sweep. */
-interface LineHead { developerId: string; at: string; steps: number }
+interface LineHead { developerId: string; at: string; steps: number; /** The entries of this line blocked in this sweep (`QueuedEntryBlocked`): passed over until the next sweep. */ skip: Set<string> }
 
 const chargeOf = (deps: TaskFlowDeps, developerId: string): WorkspaceCharge => developerCharge({ companyId: deps.companyId, developerId });
 const headAt = async (deps: TaskFlowDeps, developerId: string): Promise<string | undefined> => (await listQueue(deps, developerId, 1))[0]?.queuedAt;
@@ -375,7 +421,7 @@ async function lineHeads(deps: TaskFlowDeps, people: readonly string[]): Promise
     await syncParkedPlaces(deps, chargeOf(deps, developerId));
     const at = await headAt(deps, developerId);
     if (at === undefined) await clearPersonMarker(deps, developerId);
-    else heads.push({ developerId, at, steps: 0 });
+    else heads.push({ developerId, at, steps: 0, skip: new Set() });
   }
   return heads;
 }
@@ -391,7 +437,7 @@ async function pumpOldestFirst(deps: TaskFlowDeps, people: readonly string[], st
     heads.sort(olderFirst);
     const head = heads[0]!;
     head.steps += 1;
-    const step = await pumpOnce(deps, chargeOf(deps, head.developerId), limits, start).catch((error: unknown) => {
+    const step = await pumpOnce(deps, chargeOf(deps, head.developerId), limits, start, head.skip).catch((error: unknown) => {
       log(deps, { event: "task_flow.queue_pump_failed", error: error instanceof Error ? error.name : "unknown" });
       return "stop" as const;
     });

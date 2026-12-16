@@ -25,6 +25,7 @@ import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read
 import { readsOwnQueue } from "./app/task-view.js";
 import { mergeHostHoldOf, mergeNoCiOf, taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { mergeRowOf } from "../core/task-view/view-more.js";
+import { readTaskStandings } from "../core/merge/merge-standing.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { ChatThreads } from "./chat-threads.js";
@@ -37,6 +38,7 @@ import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { memoizedRead } from "../core/request-read-memo.js";
 import { WEB_APPROVAL_REASON } from "../core/design-review/approval.js";
 import { withSharedDocumentLoads } from "../developer/plan-document-reader.js";
+import { sourceStopHostOf } from "./company-records-gateway.js";
 
 /** What the hosted install gives the registry for a chat: the chat seam (which company a workspace is, which person an account is), the install's proof key, and the company's approval gate. */
 export interface TaskActionChat {
@@ -407,7 +409,9 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     // The task's own page (its session's address) for "Copy task link"; the company's admins for the words a plan above the spending limit says and for "Remind the admins".
     const taskUrl = (_taskId: string, task?: { sessionId?: string | undefined }): string | undefined => sessionPageUrl(origin(), task?.sessionId);
     // The web's plan host is the one that takes typed reasons (the chat's does not): "Approve anyway" and "Release the hold" are offered only there, and Slack is given a link to the page.
-    return { deps, options: { roundCap }, taskUrl, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }), ...(companyAdmins === undefined ? {} : { admins: { list: companyAdmins } }) };
+    // B3 + B5-HOLDS: the gateway's project source stops of this company, for the Continue an owner or admin chooses at a paused own AI account.
+    const sourceStops = sourceStopHostOf(target.wiring.companyRecordsGateway, target.runtime.companyId);
+    return { deps, options: { roundCap }, taskUrl, ...(plan === undefined ? {} : { plan }), ...(plan?.decidesHighRisk === true ? { takesReasons: true as const } : {}), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }), ...(companyAdmins === undefined ? {} : { admins: { list: companyAdmins } }), ...(sourceStops === undefined ? {} : { sourceStops }) };
   }
 
   async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions, web = false): Promise<TaskStanding | undefined> {
@@ -439,13 +443,15 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     if (served === undefined || standingOptions?.rowProof !== true || !rowWaitsForMerge(served.view)) return served;
     // The row says what the merge ask table says for how much of the pull request is proven (never "Ready to merge" for work that is not), and its press never merges in one tap unless it is fully proven.
     // TODAY-SPEED 1214: every row that waits to be merged reads it (the chips show the counts to every reader), once per task for a request: the proof and the no-CI mark are the task's, whoever asks.
-    const { proof, noCi, host } = await memoizedRead(rowProofMemoName(task), async () => ({
+    const { proof, noCi, host, stored } = await memoizedRead(rowProofMemoName(task), async () => ({
       proof: await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined),
       noCi: (await mergeNoCiOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true,
       // #2177: what the code host's own merge rules say (the row never reads "Ready to merge" while the host holds the pull request); the task's too, whoever asks.
       host: await mergeHostHoldOf(target.runtime.flow.deps.store, target.runtime.companyId, task).catch(() => undefined),
+      // Batch A L1: the stored merge standing the card and the "Rovara" Check read: the row's merge ask and its one press come from it (`mergeAskForPerson`), never worked out here.
+      stored: await readTaskStandings(target.runtime.flow.deps.store, target.runtime.companyId, task.taskId).catch(() => undefined),
     }));
-    const row = mergeRowOf(served.view, proof, { noCi, ...host });
+    const row = mergeRowOf(served.view, proof, { noCi, ...host, stored });
     return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
   }
 

@@ -42,6 +42,16 @@ describe("the plan check's ends, for a plan check", () => {
     expect(await workflowOf(w)).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING", critique: { status: "stopped_at_limit", limit: "other" } });
   });
 
+  it("B3: is refused by a pause that is no limit (the emergency stop, a failed money read): not checked, never told as stopped at its limit", async () => {
+    for (const limit of ["install_paused", "spend_unknown", "spend_read_failed"]) {
+      const w = await world({ mode: "never" });
+      await toPlanCheck(w);
+      const check = await nextJob(w);
+      await finish(w, check.operation, undefined, "FAILED", "Rovara has paused new AI work for maintenance. Try again later.", { limit } as never);
+      expect(await workflowOf(w)).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING", critique: { status: "done", critiques: [] } });
+    }
+  });
+
   it("could not read the rules it applies: not checked, never blocked", async () => {
     const w = await world({ mode: "never" });
     await toPlanCheck(w);
