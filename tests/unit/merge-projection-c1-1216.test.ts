@@ -6,13 +6,14 @@
 //   2. the two observed cases: an unjudged standing with no proven requirement shows Checking, and so does a head with no standing stored yet;
 //   3. the notice's hold has a time cap, for every reason it can hold (no standing, a Check GitHub never shows, a Check still in progress, a store that fails).
 import { describe, expect, it } from "vitest";
-import { EMPTY_PROOF, rovaraCheckOf, type ProofCheck, type ProofRequirement, type ProofSummary, type TaskViewCore } from "../../packages/contracts/src/index.js";
+import { EMPTY_PROOF, mergeHostWordsOf, rovaraCheckOf, type ProofCheck, type ProofRequirement, type ProofSummary, type TaskViewCore } from "../../packages/contracts/src/index.js";
 import {
   COULD_NOT_FINISH_HEADLINE, READY_NOTICE_CONFIRM_MAX_MS, checkInputOf, computeMergeStanding, mergeNoticeHeld, personMergeView, readTaskStandings, summaryCheckKey,
   type MergeStandingFacts, type MergeStandingProof,
 } from "../../packages/broker/src/core/merge/index.js";
 import { mergeRowOf } from "../../packages/broker/src/core/task-view/view-more.js";
 import { ORG, TASK_ID, mergeWorld, wrapStore } from "../support/merge-world.js";
+import { storedStandingsOf } from "../support/stored-standings.js";
 
 const requirement = (id: string, state: "proven" | "not_proven" | "could_not_check" | "failed"): ProofRequirement => ({
   id, text: `Requirement ${id}`, status: state === "proven" ? "proven" : "not_proven", state,
@@ -205,4 +206,26 @@ describe("the notice's hold has a time cap, for every reason it holds", () => {
     const w = await worldWith(undefined);
     expect(await mergeNoticeHeld(w.store, ORG, TASK_ID, { wait: { code: "QUESTION" as never } }, { nowMs: 0 })).toBe(false);
   });
+});
+
+describe("a host-held card and row keep the held pull request's link, with no read", () => {
+  const URL_OF = (n: number): string => `https://github.com/acme/app/pull/${String(n)}`;
+  const summary = (): ProofSummary => { const proven = PROVEN; if (proven.kind !== "summary") throw new Error("fixture"); return proven.summary; };
+  const holds = ["needs_review", "checks_pending", "blocked", "unknown"] as const;
+  for (const hold of holds) {
+    it(`${hold}: the reason names the held pull request's own address, taken from the task's pull requests`, () => {
+      const stored = storedStandingsOf(summary(), { hostHold: hold });
+      const pullRequests = [{ repositoryId: "app", number: 2, url: URL_OF(2) }, { repositoryId: "app", number: 1, url: URL_OF(1) }, { repositoryId: "other", number: 1, url: "https://github.com/acme/other/pull/1" }];
+      const view = personMergeView(stored, { nowMs: 2, pullRequests });
+      expect(view.ask.state).toBe("host_blocked");
+      // The same words as the table says for this hold and this address.
+      expect(view.ask.whyNot).toBe(mergeHostWordsOf(hold, URL_OF(1)).whyNot);
+      const row = mergeRowOf(core(), summary(), { stored, nowMs: 2, pullRequests }).view;
+      expect(row.action).toMatchObject({ allowed: false, kind: "secondary", whyNot: mergeHostWordsOf(hold, URL_OF(1)).whyNot });
+      // A given address wins; no list and no address is the reason alone, never another pull request's link.
+      expect(personMergeView(stored, { nowMs: 2, pullRequests, pullRequestUrl: URL_OF(9) }).ask.whyNot).toBe(mergeHostWordsOf(hold, URL_OF(9)).whyNot);
+      expect(personMergeView(stored, { nowMs: 2 }).ask.whyNot).toBe(mergeHostWordsOf(hold).whyNot);
+      expect(personMergeView(stored, { nowMs: 2, pullRequests: [{ repositoryId: "app", number: 7, url: URL_OF(7) }] }).ask.whyNot).toBe(mergeHostWordsOf(hold).whyNot);
+    });
+  }
 });

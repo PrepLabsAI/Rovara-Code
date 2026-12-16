@@ -448,7 +448,7 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       proof: await proofSummaryOfTask(target.runtime.flow.deps, task, task.workflow).catch(() => undefined),
       stored: await readTaskStandings(target.runtime.flow.deps.store, target.runtime.companyId, task.taskId).catch(() => undefined),
     }));
-    const row = mergeRowOf(served.view, proof, { stored });
+    const row = mergeRowOf(served.view, proof, { stored, pullRequests: task.workflow?.pullRequests });
     return { ...served, view: row.view, ...(row.rowProof === undefined ? {} : { proof: row.rowProof }) };
   }
 

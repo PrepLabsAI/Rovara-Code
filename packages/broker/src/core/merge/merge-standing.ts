@@ -226,7 +226,7 @@ export const COULD_NOT_FINISH_HEADLINE = "Review needed: Rovara couldn't finish 
  *   - every head's Check finished: the stored standing's words, and Ready (one press, primary) exactly where every Check is green.
  * `final` is "every Check is completed"; `kind` is the Check's class. `options.nowMs` is the clock the Check's "could not finish in time" rule reads (default: now).
  */
-export function personMergeView(stored: TaskStandings | undefined, options: { pullRequestUrl?: string | undefined; nowMs?: number | undefined } = {}): PersonMergeView {
+export function personMergeView(stored: TaskStandings | undefined, options: { pullRequestUrl?: string | undefined; /** The task's pull requests as its record holds them (`workflow.pullRequests`): the held one's address is taken from here, with no read. */ pullRequests?: ReadonlyArray<{ repositoryId: string; number: number; url?: string | undefined }> | undefined; nowMs?: number | undefined } = {}): PersonMergeView {
   if (stored === undefined || !stored.complete || stored.standings.length === 0) return CHECKING_VIEW;
   const nowMs = options.nowMs ?? Date.now();
   const checks = stored.standings.map((entry) => rovaraCheckOf(checkInputOf(entry.standing, { firstSeenAtMs: entry.firstSeenAtMs ?? entry.standing.at, nowMs })));
@@ -241,7 +241,10 @@ export function personMergeView(stored: TaskStandings | undefined, options: { pu
     return { ask: { state: "could_not_check", ask: row.ask, oneTap: false, openLabel: row.openLabel, headline: COULD_NOT_FINISH_HEADLINE, primary: false, mergeLabel: row.mergeLabel }, final: true, kind: "review" };
   }
   const ready = task.ready && checks.every((check) => check.conclusion === "success");
-  const ask = mergeAskOfStanding(task.proof, { ready, ...(task.hostHold === undefined ? {} : { hostHold: task.hostHold }), ...(options.pullRequestUrl === undefined ? {} : { pullRequestUrl: options.pullRequestUrl }) });
+  // The address the host's reason names: the one given, else the held pull request's own (the stored standing says which one holds; the task's record says its address).
+  const held = stored.standings.find((entry) => entry.standing.hostHold !== undefined);
+  const url = options.pullRequestUrl ?? (held === undefined ? undefined : options.pullRequests?.find((pullRequest) => pullRequest.repositoryId === held.repositoryId && pullRequest.number === held.number)?.url);
+  const ask = mergeAskOfStanding(task.proof, { ready, ...(task.hostHold === undefined ? {} : { hostHold: task.hostHold }), ...(url === undefined ? {} : { pullRequestUrl: url }) });
   return { ask, final: true, kind: ready ? "ready" : "review" };
 }
 

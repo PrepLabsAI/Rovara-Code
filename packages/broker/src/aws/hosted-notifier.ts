@@ -16,7 +16,7 @@ import { readTask } from "../core/task-flow/reads.js";
 import { mergeNoticeHeld, personMergeView, readTaskStandings } from "../core/merge/merge-standing.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
-import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
+import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
 import type { QuestionLine } from "../core/notifier/render.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { taskKey } from "../core/task-flow/keys.js";
@@ -27,6 +27,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
 import { agentActivityIdOf } from "./linear-app-intake.js";
+import type { TaskRecord } from "../core/task-flow/records.js";
 
 export interface HostedNotifierInputs {
   companyId: OrgId;
@@ -77,10 +78,9 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
   const { companyId, store, flow, threads } = inputs;
   const pageOf = (task: { sessionId?: string | undefined; project?: string | undefined }): string | undefined => (task.sessionId === undefined ? projectPageUrl(inputs.origin(), task.project) : sessionPageUrl(inputs.origin(), task.sessionId));
   /** The merge ask of a task that waits to be merged: the one projection (`personMergeView`) of its stored merge standing, the card's and the Check's own. "Checking" while none is stored for every open pull request or its Check is in progress; a read that fails is "Checking" too, never Ready. */
-  const storedMergeAskOf = async (record: Parameters<typeof mergeHostHoldOf>[2]): Promise<ReturnType<typeof personMergeView>["ask"]> => {
-    const host = await mergeHostHoldOf(store, companyId, record).catch(() => undefined);
+  const storedMergeAskOf = async (record: TaskRecord): Promise<ReturnType<typeof personMergeView>["ask"]> => {
     const stored = await readTaskStandings(store, companyId, record.taskId).catch(() => undefined);
-    return personMergeView(stored, { nowMs: inputs.now(), pullRequestUrl: host?.pullRequestUrl }).ask;
+    return personMergeView(stored, { nowMs: inputs.now(), pullRequests: record.workflow?.pullRequests }).ask;
   };
   const ticketDeps: TicketUpdatesDependencies = {
     store, now: inputs.now, scope: { orgId: companyId }, log: inputs.log, pageOf, taskUrl: undefined,

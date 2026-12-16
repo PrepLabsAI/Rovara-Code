@@ -58,9 +58,9 @@ export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: Proof
  * progress, the row says "Checking". The proof only gives the row's chips (`undefined`: it could not be read). `noCi` and `hostHold` are no longer read (the stored standing holds them); they stay in the type so a caller
  * need not change. A row that does not wait to be merged is returned as it is.
  */
-export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, options: { noCi?: boolean; hostHold?: MergeHostHold | undefined; pullRequestUrl?: string | undefined; stored?: TaskStandings | undefined; /** The clock the Check's "could not finish in time" rule reads (default: now). */ nowMs?: number | undefined } = {}): { view: TaskViewCore; rowProof?: TaskRowProof } {
+export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, options: { noCi?: boolean; hostHold?: MergeHostHold | undefined; pullRequestUrl?: string | undefined; stored?: TaskStandings | undefined; /** The task's pull requests (`workflow.pullRequests`): the held one's address for the host's reason, with no read. */ pullRequests?: ReadonlyArray<{ repositoryId: string; number: number; url?: string | undefined }> | undefined; /** The clock the Check's "could not finish in time" rule reads (default: now). */ nowMs?: number | undefined } = {}): { view: TaskViewCore; rowProof?: TaskRowProof } {
   if (core.wait?.code !== "READY_TO_MERGE") return { view: core };
-  const view = withMergeAsk(core, personMergeView(options.stored, { pullRequestUrl: options.pullRequestUrl, nowMs: options.nowMs }).ask);
+  const view = withMergeAsk(core, personMergeView(options.stored, { pullRequestUrl: options.pullRequestUrl, pullRequests: options.pullRequests, nowMs: options.nowMs }).ask);
   return { view, ...(proof?.summary === undefined ? {} : { rowProof: { level: proof.level, counts: proof.summary.counts } }) };
 }
 

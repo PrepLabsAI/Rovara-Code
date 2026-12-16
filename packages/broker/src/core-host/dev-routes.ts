@@ -792,7 +792,7 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   // Batch C C1: the card's ask is the one projection (`personMergeView`) of the stored merge standing (the one the "Rovara" Check shows and the notice waits for), never worked out here. "Checking" until the sweep stored
   // one for every open pull request and Rovara has judged the head; never a final live-proof answer.
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, record.taskId).catch(() => undefined);
-  const ask = personMergeView(stored, { pullRequestUrl: host?.pullRequestUrl }).ask;
+  const ask = personMergeView(stored, { pullRequestUrl: host?.pullRequestUrl, pullRequests: record.workflow?.pullRequests }).ask;
   return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask };
 }
 
@@ -1125,7 +1125,7 @@ async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewC
   // The proof is read only for the row's chips (its counts); the ask itself is the stored standing's (`personMergeView`): no no-CI or code-host read per row.
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, task.taskId).catch(() => undefined);
-  return mergeRowOf(core, proof, { stored });
+  return mergeRowOf(core, proof, { stored, pullRequests: task.workflow?.pullRequests });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {
