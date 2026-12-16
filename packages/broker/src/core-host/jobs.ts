@@ -13,6 +13,7 @@ import { REVIEW_START_MIN_MS } from "../core/build-step/tier-checks.js";
 import { TASK_END_RECONCILE_MIN_MS } from "../aws/task-end-reconcile.js";
 import { NOTICES_RESERVED_MS } from "../aws/milestone-home.js";
 import { DECISIONS_RECONCILE_MIN_MS } from "./decisions-reconcile.js";
+import { PENDING_START_NEEDS_MS } from "../core/environment/pending-start.js";
 import type { CoreRuntime, CoreServiceName } from "./core-runtime.js";
 
 export type JobTrigger = { kind: "schedule"; rate: string } | { kind: "stream"; on: "outbox-insert" };
@@ -75,13 +76,15 @@ export const CORE_JOBS: readonly CoreJob[] = [
 
 /**
  * C2: a scheduled job's least useful time for one company (`runPerCompany` never gives a company less): the merge pass needs a whole job and the time to start a test review; the tier pass the time to start a review;
- * the notices pass the floors of the reconciles that run after its notices. Others have none.
+ * the notices pass the floors of the reconciles that run after its notices; the Get ready starts pass the time one start needs (a pass begins a start only with `PENDING_START_NEEDS_MS` left, so an even split below it starts
+ * nothing for any company). Others have none.
  */
 export function companyShareMinMs(job: Pick<CoreJob, "name">): number {
   // Read when asked, never at load (the modules these come from may load after this one).
   if (job.name === "merge-tracking") return Math.max(ROW_MIN_MS, TEST_REVIEW_START_MIN_MS);
   if (job.name === "tier-checks") return REVIEW_START_MIN_MS;
   if (job.name === "notify-deliver") return Math.max(TASK_END_RECONCILE_MIN_MS, DECISIONS_RECONCILE_MIN_MS);
+  if (job.name === "get-ready-starts") return PENDING_START_NEEDS_MS;
   return 0;
 }
 
