@@ -62,7 +62,7 @@ describe("controlRunOf: the tests that passed in C and in H, unedited", () => {
     ["C lists fewer passed tests than its totals", { control: { ...report([["tests/a.test.js::keep1", "passed"]]), totals: { passed: 5, failed: 0, skipped: 0, error: 0 } } }, "report_cut"],
     ["H lists fewer passed tests than its totals", { head: { ...report([["tests/a.test.js::keep1", "passed"]], "b".repeat(64)), totals: { passed: 9, failed: 0, skipped: 0, error: 0 } } }, "report_cut"],
   ] as const)("keeps nothing when %s", (_name, over, state) => {
-    const run = controlRunOf(input(over as Partial<ControlRunInput>));
+    const run = controlRunOf(input(over));
     expect(run.tests).toBe(state);
     expect(run.keptPassed).toEqual([]);
     expect(run.keptPassedCount).toBe(0);
