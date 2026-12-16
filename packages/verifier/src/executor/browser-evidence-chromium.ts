@@ -13,6 +13,7 @@
 // a login (the sign-in runs in its own context, which is never recorded), and the recording of a page is kept only when that page failed or showed errors: every other recording is deleted unread.
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { request } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -20,15 +21,28 @@ import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
 import {
   BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, createBrowserTraceRecorder, isBrowserEvidenceRoute, isWebm, scrubVisibleText,
-  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion,
+  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
-import { assertionCheckFor, checkAfterLoad, signedOutPathOf, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
+import { assertionCheckFor, assertionViewportsFor, checkAfterLoad, mergeAssertionChecks, signedOutPathOf, withVerdicts, type AssertionCheck, type ExecutorAssertion, type MeasureContext } from "./browser-evidence-assertions.js";
+import { MEASURE_CONTEXT_OPTIONS, PAGE_MEASURE_VIEWPORTS, type PageMeasured, type PageMeasureViewport } from "./page-measure.js";
 
 /** The e2e capture's JPEG quality and screenshot timeout (web-runtime.ts). */
 const SCREENSHOT_QUALITY = 70;
 const SCREENSHOT_TIMEOUT_MS = 5_000;
-const VIEWPORT = { width: 1280, height: 720 } as const;
+/** The pictures' viewport (desktop). A measured assertion that names another viewport gets its own measure-only visit at that size (BV2). */
+const VIEWPORT = PAGE_MEASURE_VIEWPORTS.desktop;
+/** Every context's fixed environment: reduced motion, light scheme, UTC, en-US, scale 1 (BV2 determinism), with service workers blocked and no downloads. */
+const CONTEXT_BASE = { ...MEASURE_CONTEXT_OPTIONS, serviceWorkers: "block", acceptDownloads: false } as const;
+
+/** axe-core's source from the pinned package, read once; undefined when it is not installed (an `axeRulePasses` assertion is then "could not check"). */
+let axeSourceRead: Promise<string | undefined> | undefined;
+export function axeCoreSource(): Promise<string | undefined> {
+  axeSourceRead ??= (async () => {
+    try { return await readFile(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8"); } catch { return undefined; }
+  })();
+  return axeSourceRead;
+}
 const READY_POLL_MS = 200;
 const PROBE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 3_000;
@@ -372,6 +386,9 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
   let session: Awaited<ReturnType<BrowserContext["storageState"]>> | undefined;
   const secretMasks = input.signIn === undefined ? [] : browserEvidenceSecretMasks(input.signIn.values);
   /** Only the app's own origin is loaded: anything else (a font, an analytics call, a redirect away, a third-party frame) is aborted. */
+  // BV2: the base side's readings of the measured kinds, by assertion id: the live canary on the change's side plants them.
+  const baseMeasured = new Map<string, PageMeasured>();
+  const measureContextFor = async (side: BrowserEvidenceSide): Promise<Omit<MeasureContext, "measured">> => ({ axeSource: await axeCoreSource(), canary: side === "after", ...(side === "after" ? { baseMeasured } : {}) });
   const onlyOwnOrigin = (context: BrowserContext, ms: () => number) => bounded(context.route("**/*", (routed) => (originOf(routed.request().url()) === origin ? routed.continue() : routed.abort("blockedbyclient"))), ms());
   return Object.freeze({
     startApp: (side: BrowserEvidenceSide, options: { timeoutMs: number }) => input.app.start(side, options.timeoutMs),
@@ -384,7 +401,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       const left = () => Math.max(1, deadline - Date.now());
       let context: BrowserContext | undefined;
       try {
-        context = await bounded(input.browser.newContext({ viewport: VIEWPORT, serviceWorkers: "block", acceptDownloads: false }), left());
+        context = await bounded(input.browser.newContext({ viewport: { ...VIEWPORT }, ...CONTEXT_BASE }), left());
         await onlyOwnOrigin(context, left);
         const page: Page = await bounded(context.newPage(), left());
         const response = await bounded(page.goto(new URL(sign.form.path, origin).href, { waitUntil: "load", timeout: left() }), left());
@@ -412,22 +429,22 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
       }
     },
-    async capture(_side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer> {
+    async capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly ExecutorAssertion[] }): Promise<BrowserEvidenceCaptureAnswer> {
       // Nothing is recorded unless the run asks (and a run with a sign-in never asks: the recipe refuses the two together).
-      if (options.video !== true || input.signIn !== undefined) return captureOnce(route, options, undefined);
+      if (options.video !== true || input.signIn !== undefined) return captureOnce(side, route, options, undefined);
       let dir: string | undefined;
       try { dir = await mkdtemp(join(tmpdir(), "rovara-be-video-")); } catch { dir = undefined; }
       let recorded: Video | undefined;
       const started = Date.now();
       const flags = { raw: false, scanned: false };
       try {
-        let answer = await captureOnce(route, options, dir === undefined ? undefined : { dir, onPage: (page) => { recorded = page.video() ?? undefined; } }, flags);
+        let answer = await captureOnce(side, route, options, dir === undefined ? undefined : { dir, onPage: (page) => { recorded = page.video() ?? undefined; } }, flags);
         // Recording must never cost the pictures: a context that cannot record (no encoder in this image, a refused write) fails the capture, so the page is taken once more without recording, with the time that is left,
         // and its video is "not recorded". A page that failed for any other reason fails the same way the second time and says so.
         let noRecorder = false;
         if (dir !== undefined && !answer.ok && answer.reason === "capture_failed") {
           const left = options.timeoutMs - (Date.now() - started);
-          if (left >= 2_000) { answer = await captureOnce(route, { ...options, timeoutMs: left }, undefined, flags); noRecorder = true; }
+          if (left >= 2_000) { answer = await captureOnce(side, route, { ...options, timeoutMs: left }, undefined, flags); noRecorder = true; }
         }
         // A page whose text a mask had to rewrite (or that could not be read) was not showing fixture data only. Its recording is never kept, and the answer says so for EVERY page, healthy or not: the run drops every video on it.
         // A page that could not be photographed or ran out of time on the recorded side was not read to the end: it is treated as showing something, like a page whose text was rewritten.
@@ -449,12 +466,45 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
    * One visit to a page: the picture (`visitPage`), and, when the run carries assertions for this page, their verdicts. The verdicts are the page's own and do not depend on the picture: a page whose picture was withheld still
    * says whether the element was there. An assertion nobody evaluated (the page did not load, the time ran out) is `not_run`.
    */
-  async function captureOnce(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; assertions?: readonly PageAssertion[] }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean } = { raw: false, scanned: false }): Promise<BrowserEvidenceCaptureAnswer> {
-    const check = assertionCheckFor(options.assertions, route);
-    return withVerdicts(await visitPage(route, options, recording, flags, check), check);
+  async function captureOnce(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; assertions?: readonly ExecutorAssertion[] }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean } = { raw: false, scanned: false }): Promise<BrowserEvidenceCaptureAnswer> {
+    const all = assertionCheckFor(options.assertions, route);
+    // BV2: desktop assertions ride on the picture's visit; each other viewport the page's assertions name gets one measure-only visit at its size (no picture), with an equal share of the page's time.
+    const others = assertionViewportsFor(options.assertions, route).filter((viewport) => viewport !== "desktop");
+    const share = others.length === 0 ? options.timeoutMs : Math.floor(options.timeoutMs / (others.length + 1));
+    const desktop = assertionCheckFor(options.assertions, route, "desktop");
+    const answer = await visitPage(side, route, { ...options, timeoutMs: share }, recording, flags, desktop);
+    const checks = [desktop];
+    for (const viewport of others) {
+      const check = assertionCheckFor(options.assertions, route, viewport);
+      if (check !== undefined) await measureVisit(side, route, viewport, check, share);
+      checks.push(check);
+    }
+    mergeAssertionChecks(all, checks, side === "before" ? baseMeasured : undefined);
+    return withVerdicts(answer, all);
   }
 
-  async function visitPage(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean }, check: AssertionCheck | undefined): Promise<BrowserEvidenceCaptureAnswer> {
+  /** A measure-only visit at one viewport: the same origin rule, sign-in session and fixed environment as the picture's visit, the page's assertions at that size, and no picture. Whatever is not evaluated stays `not_run`. */
+  async function measureVisit(side: BrowserEvidenceSide, route: string, viewport: PageMeasureViewport, check: AssertionCheck, timeoutMs: number): Promise<void> {
+    if (!isBrowserEvidenceRoute(route)) return;
+    const url = new URL(route, origin);
+    if (url.origin !== origin || (input.signIn !== undefined && session === undefined)) return;
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    const left = () => Math.max(1, deadline - Date.now());
+    let context: BrowserContext | undefined;
+    try {
+      context = await bounded(input.browser.newContext({ viewport: { ...PAGE_MEASURE_VIEWPORTS[viewport] }, ...CONTEXT_BASE, ...(session === undefined ? {} : { storageState: session }) }), left());
+      await onlyOwnOrigin(context, left);
+      const page: Page = await bounded(context.newPage(), left());
+      let crashed = false;
+      page.on("crash", () => { crashed = true; });
+      const response = await bounded(page.goto(url.href, { waitUntil: "load", timeout: left() }), left());
+      await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed, signedOutPathOf(input.signIn, url), await measureContextFor(side));
+    } catch { /* an assertion nobody evaluated is not_run */ } finally {
+      if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
+    }
+  }
+
+  async function visitPage(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean }, check: AssertionCheck | undefined): Promise<BrowserEvidenceCaptureAnswer> {
     if (!isBrowserEvidenceRoute(route)) return { ok: false, reason: "page_did_not_load" };
     const url = new URL(route, origin);
     if (url.origin !== origin) return { ok: false, reason: "page_did_not_load" };
@@ -464,7 +514,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
     try {
       // A run with a sign-in that did not work (or was never made) takes no page: a signed-out page photographed as the signed-in one would be a false picture.
       if (input.signIn !== undefined && session === undefined) return { ok: false, reason: "capture_failed" };
-      context = await bounded(input.browser.newContext({ viewport: VIEWPORT, serviceWorkers: "block", acceptDownloads: false, ...(session === undefined ? {} : { storageState: session }),
+      context = await bounded(input.browser.newContext({ viewport: { ...VIEWPORT }, ...CONTEXT_BASE, ...(session === undefined ? {} : { storageState: session }),
         ...(recording === undefined ? {} : { recordVideo: { dir: recording.dir, size: { ...BROWSER_EVIDENCE_VIDEO_SIZE } } }) }), left());
       await onlyOwnOrigin(context, left);
       const page: Page = await bounded(context.newPage(), left());
@@ -508,7 +558,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
           flags.scanned = true;
         }
         // Rung 2: the plan's assertions, on the page as the app painted it (before any mask or freeze), read-only. Only verdicts are kept. A page that is not the app's own answers nothing.
-        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed, signedOutPathOf(input.signIn, url));
+        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed, signedOutPathOf(input.signIn, url), await measureContextFor(side));
         if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return { ok: false, reason: "page_did_not_load" };
         // Sent back to the login page: the session did not hold, and the login form is not the picture of this page.
         if (input.signIn !== undefined && url.pathname !== input.signIn.form.path && new URL(page.url()).pathname === input.signIn.form.path) return { ok: false, reason: "capture_failed" };
