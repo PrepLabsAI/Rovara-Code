@@ -11,6 +11,7 @@ import { ROW_MIN_MS } from "../services/merge-tracking.js";
 import { TEST_REVIEW_START_MIN_MS } from "../core/build-step/test-review-run.js";
 import { REVIEW_START_MIN_MS } from "../core/build-step/tier-checks.js";
 import { TASK_END_RECONCILE_MIN_MS } from "../aws/task-end-reconcile.js";
+import { NOTICES_RESERVED_MS } from "../aws/milestone-home.js";
 import { DECISIONS_RECONCILE_MIN_MS } from "./decisions-reconcile.js";
 import type { CoreRuntime, CoreServiceName } from "./core-runtime.js";
 
@@ -81,6 +82,16 @@ export function companyShareMinMs(job: Pick<CoreJob, "name">): number {
   return 0;
 }
 
+/**
+ * C2: the least time left that still lets a company's job do its ESSENTIAL first step, so a company is deferred only below it (distinct from `companyShareMinMs`, which sizes a share). The merge pass and the tier pass have nothing
+ * smaller than their share floor. The notices pass delivers notices first (`NOTICES_RESERVED_MS`, what a pass always leaves them) and runs its reconciles only above their own minimums, so a company with that much left is run, never
+ * made to wait for the next 5-minute run behind the companies before it.
+ */
+export function companyStartMinMs(job: Pick<CoreJob, "name">): number {
+  if (job.name === "notify-deliver") return Math.min(companyShareMinMs(job), NOTICES_RESERVED_MS);
+  return companyShareMinMs(job);
+}
+
 /** The `source` of the event a core job schedule sends to the broker: `{ source: "agentx.core-job", job: <name> }`. */
 export const CORE_SCHEDULE_SOURCE: typeof CORE_JOB_EVENT_SOURCE = CORE_JOB_EVENT_SOURCE;
 
@@ -125,7 +136,7 @@ export interface CompanyRunReport {
  * `rotation` (the caller passes `rotationAt`'s turn number, never a counter it keeps), and a company not reached before the budget runs out is `deferred`, not failed. Each company's work is told the
  * time that is LEFT of the budget, not the whole of it: its fair share of what is left (that time split over the companies not yet run; what a company leaves unused goes to the ones after it).
  */
-export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number; minShareMs?: number }): Promise<CompanyRunReport[]> {
+export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number; minShareMs?: number; minStartMs?: number }): Promise<CompanyRunReport[]> {
   const count = companies.length;
   if (count === 0) return [];
   const fixed = [...companies].sort();
@@ -134,12 +145,15 @@ export async function runPerCompany(companies: readonly string[], work: (company
   const deadline = options.nowMs() + options.budgetMs;
   const reports: CompanyRunReport[] = [];
   const floor = Math.max(0, options.minShareMs ?? 0);
+  // A company is deferred only when less than this is left (the job's essential first step does not fit); never above the share floor. Default: the share floor.
+  const startMin = Math.min(floor, Math.max(0, options.minStartMs ?? floor));
   for (const [index, companyId] of ordered.entries()) {
     const left = deadline - options.nowMs();
-    // Batch C lane C2: each company's fair share of what is left: the time left split evenly over the companies not yet run, but never less than the job's least useful time (`minShareMs`): a share below it
-    // only cuts the job off every run. When less than that is left, the companies after are deferred to a later run, where the rotating start puts them first; the first company of a run always runs. The time a
+    // Batch C lane C2: each company's fair share of what is left: the time left split evenly over the companies not yet run, but never less than the job's least useful time (`minShareMs`) while that much is left: a share below it
+    // only cuts the job off every run. A company with less left than `minStartMs` (the job's essential first step; default the floor) is deferred to a later run, where the rotating start puts them first; one with
+    // more than that but less than the floor is run with what is left (its optional work skips itself below its own minimums); the first company of a run always runs. The time a
     // company does not use goes on to the next ones (each share is taken from what is left when its turn comes).
-    if (left <= 0 || (index > 0 && left < floor)) { reports.push({ companyId, outcome: "deferred" }); continue; }
+    if (left <= 0 || (index > 0 && left < startMin)) { reports.push({ companyId, outcome: "deferred" }); continue; }
     const share = Math.min(left, Math.max(floor, Math.floor(left / (count - index))));
     try {
       reports.push({ companyId, outcome: "ran", report: await work(companyId, share) });

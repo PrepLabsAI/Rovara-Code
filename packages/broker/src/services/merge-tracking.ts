@@ -591,6 +591,10 @@ interface RunningJob {
   committing: boolean;
   /** At least one pull request's commit was begun in this job. */
   committedAny: boolean;
+  /** How many pull requests' commits were begun in this job. */
+  commits: number;
+  /** Whether the job's allowance was cut (its store cap, its failed store call, its GitHub requests, its refused commit): the rest of the job's pull requests write nothing. */
+  cutNow: () => boolean;
   refused: boolean;
   standingRefused: boolean;
   /** A step of the commit failed (a store call of the head's records, the Check's write): no notice, and the row is read again. */
@@ -611,6 +615,7 @@ function commitGate(target: TaskFlowDeps["store"]): TaskFlowDeps["store"] {
           if (job.refused || !job.commitRoom() || !job.control.openCommit()) { job.refused = true; throw new PassBudgetExhausted(); }
           job.committing = true;
           job.committedAny = true;
+          job.commits += 1;
         }
         try {
           const written = await Reflect.apply(value, on, args) as { applied?: boolean } | undefined;
@@ -724,6 +729,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     loadTaskFresh,
     // C2: the head's records go through the commit gate: a job begins its commit (standing, then Check) only with its reserve, or writes nothing (`commitGate`).
     bookStore: commitGate(bookStore),
+    // C2: what the running job has used up (cut or not, and how many pull requests it committed), for the cursor of a task of several pull requests (`trackTask`).
+    jobProgress: () => { const job = runningJobs.getStore(); return job === undefined ? undefined : { cut: job.cutNow(), commits: job.commits }; },
+    // C2: the row's cursor (the pull request a cut job resumes at) is written to the store a job's cap never cuts, and outside a commit.
+    cursorStore: bookStore,
     ...(options.summaryCheck === undefined ? {} : { summaryCheck: summaryCheckOf(options.summaryCheck, verdictSource) }),
     ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     log: (event, fields) => log({ component: "merge_tracking", event, ...fields }),
@@ -1201,7 +1210,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     };
     try {
       const { value, cost: reads } = await inRowRead(() => jobScope(async (control) => {
-        const job: RunningJob = { control, committing: false, committedAny: false, refused: false, standingRefused: false, commitFailed: false, commitRoom: () => jobsEnd - now() >= commitMs && requests.openCommit(),
+        const job: RunningJob = { control, committing: false, committedAny: false, commits: 0, cutNow: () => job.refused || control.cost().capHit || control.cost().faulted || requests.cut(), refused: false, standingRefused: false, commitFailed: false, commitRoom: () => jobsEnd - now() >= commitMs && requests.openCommit(),
           endCommit: () => { control.closeCommit(); requests.closeCommit(); } };
         return await runningJobs.run(job, async () => {
           try {

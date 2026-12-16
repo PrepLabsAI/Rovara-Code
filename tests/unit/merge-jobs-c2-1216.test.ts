@@ -19,7 +19,8 @@ import { MERGE_COMMIT_RESERVE, MERGE_JOB_MAX, mergeJobBounds, type MergeJobLimit
 import { forgetFeedbackCollections, forgetRateThrottle, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
 import { rovaraCheckSource } from "../../packages/broker/src/services/rovara-check.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { companyShareMinMs, runPerCompany } from "../../packages/broker/src/core-host/jobs.js";
+import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/sweep.js";
+import { companyShareMinMs, companyStartMinMs, runPerCompany } from "../../packages/broker/src/core-host/jobs.js";
 import { makeDue } from "../support/merge-due.js";
 
 beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
@@ -412,6 +413,57 @@ describe("each pull request of a job commits on its own (review of #2243)", () =
   }, 120_000);
 });
 
+describe("a job cut by its store cap resumes at the pull request it stopped at (review of #2243)", () => {
+  const standings = async (w: World): Promise<number> => (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items.filter((item) => item["entityType"] === "ROVARA_CHECK" && item["standing"] !== undefined).length;
+
+  it("a task whose job's store cap is reached after one pull request still reaches all of its pull requests over successive jobs, at every cap from one pull request's cost up", async () => {
+    // One pull request's whole cost (the least cap a job commits one with), from a task of one.
+    let least = 0;
+    for (let operations = 1; operations <= 400 && least === 0; operations += 1) {
+      const w = await host();
+      await enrolAll(w, ORG, [TASK_ID]);
+      const lines: Array<Record<string, unknown>> = [];
+      await servicesOf(w, { lines, limits: { operations, items: MERGE_JOB_MAX.items, bytes: MERGE_JOB_MAX.bytes } })["merge-tracking"].pass({ budgetMs: 20_000 });
+      if (lines.find((line) => line["event"] === "merge job cost")?.["outcome"] === "committed") least = operations;
+    }
+    expect(least).toBeGreaterThan(0);
+    let partly = 0;
+    for (const operations of [least, least + 8, least + 24, least + 48, least + 96]) {
+      const w = await host({ repositories: ["app", "docs", "lib"] });
+      await enrolAll(w, ORG, [TASK_ID]);
+      const limits = { operations, items: MERGE_JOB_MAX.items, bytes: MERGE_JOB_MAX.bytes };
+      let jobs = 0;
+      while (await standings(w) < 3 && jobs < 6) {
+        const lines: Array<Record<string, unknown>> = [];
+        await servicesOf(w, { lines, limits })["merge-tracking"].pass({ budgetMs: 20_000 });
+        if (lines.some((line) => line["event"] === "merge job cost" && line["outcome"] === "partly_committed")) partly += 1;
+        jobs += 1;
+        w.clock.ms += 10 * MINUTE;
+      }
+      // Each job commits the pull requests its cap lets it, from where the last one stopped: three pull requests take at most three jobs.
+      expect(await standings(w), `cap of ${String(operations)} operations after ${String(jobs)} jobs`).toBe(3);
+      expect(jobs, `cap of ${String(operations)} operations`).toBeLessThanOrEqual(3);
+    }
+    // The cut was real (a job that stopped part-way) for the tight caps.
+    expect(partly).toBeGreaterThan(0);
+  }, 600_000);
+
+  it("the row's cursor stays on the cut pull request (written outside the cut job's cap) and returns to the first when the task is read to its end", async () => {
+    const w = await host({ repositories: ["app", "docs", "lib"] });
+    await enrolAll(w, ORG, [TASK_ID]);
+    const get = w.h.store.get.bind(w.h.store);
+    let failed = false;
+    w.h.store.get = async (key) => { if (!failed && key.sk.startsWith("MERGE_TRACKING#docs")) { failed = true; throw new PassBudgetExhausted(); } return await get(key); };
+    await servicesOf(w)["merge-tracking"].pass({ budgetMs: 20_000 });
+    expect(failed).toBe(true);
+    expect((await w.h.store.get(recoveryRowKey(TASK_ID)))?.["trackingCursor"]).toBe(1);
+    w.clock.ms += 2 * MINUTE;
+    await servicesOf(w)["merge-tracking"].pass({ budgetMs: 20_000 });
+    expect(await standings(w)).toBe(3);
+    expect((await w.h.store.get(recoveryRowKey(TASK_ID)))?.["trackingCursor"] ?? 0).toBe(0);
+  }, 120_000);
+});
+
 describe("each pull request's commit is clean (review of #2243): a fault at any store call of a three-pull-request job", () => {
   const digests = async (w: World) => {
     const records = (await w.h.store.query({ pk: mergeStandingPk(ORG) })).items.filter((item) => item["entityType"] === "ROVARA_CHECK");
@@ -443,6 +495,52 @@ describe("each pull request's commit is clean (review of #2243): a fault at any 
       }
     }
   }, 900_000);
+});
+
+describe("a company is deferred only when the job's essential first step cannot fit (review of #2243)", () => {
+  const companies = Array.from({ length: 5 }, (_, n) => `org_${String.fromCharCode(97 + n).repeat(20)}`);
+
+  it("notify-deliver, five companies, the first of them using 9 s of the 20 s pass: every company's notices are delivered in the same run", async () => {
+    const budgetMs = 20_000;
+    const floor = companyShareMinMs({ name: "notify-deliver" });
+    const start = companyStartMinMs({ name: "notify-deliver" });
+    expect(start).toBeGreaterThan(0);
+    expect(start).toBeLessThan(floor);
+    for (let rotation = 0; rotation < companies.length; rotation += 1) {
+      let clock = 0;
+      const delivered: string[] = [];
+      let first = true;
+      const reports = await runPerCompany(companies, async (companyId, leftMs) => {
+        // The notices (one second) are delivered whenever the company is run; the first company's other work takes 9 s, the others' none (their reconciles skip below their own minimums).
+        delivered.push(companyId);
+        clock += first ? 9_000 : 1_000;
+        first = false;
+        return { leftMs };
+      }, { rotation, budgetMs, nowMs: () => clock, minShareMs: floor, minStartMs: start });
+      expect(reports.map((entry) => entry.outcome), `rotation ${String(rotation)}`).toEqual(companies.map(() => "ran"));
+      expect(delivered, `rotation ${String(rotation)}`).toHaveLength(companies.length);
+      // A company run with less than the share floor is told exactly what is left (never more than there is).
+      for (const entry of reports) expect((entry.report as { leftMs: number }).leftMs).toBeLessThanOrEqual(budgetMs);
+    }
+  });
+
+  it("a company is deferred only below the start minimum: with less left than a delivery needs it waits, with that much left it runs with what is left", async () => {
+    const floor = companyShareMinMs({ name: "notify-deliver" });
+    const start = companyStartMinMs({ name: "notify-deliver" });
+    for (const left of [start - 1, start, floor - 1, floor]) {
+      let clock = 0;
+      const told: number[] = [];
+      const reports = await runPerCompany(companies.slice(0, 2), async (_companyId, leftMs) => { told.push(leftMs); clock += 20_000 - left; return {}; }, { rotation: 0, budgetMs: 20_000, nowMs: () => clock, minShareMs: floor, minStartMs: start });
+      expect(reports[0]!.outcome).toBe("ran");
+      expect(reports[1]!.outcome, `left ${String(left)}`).toBe(left >= start ? "ran" : "deferred");
+      if (left >= start) expect(told[1], `left ${String(left)}`).toBe(left);
+    }
+  });
+
+  it("the start minimum never exceeds the share floor, for any job (the merge and tier passes keep their floors)", () => {
+    for (const name of ["merge-tracking", "tier-checks", "notify-deliver", "session-sweep"]) expect(companyStartMinMs({ name })).toBeLessThanOrEqual(companyShareMinMs({ name }));
+    expect(companyStartMinMs({ name: "merge-tracking" })).toBe(companyShareMinMs({ name: "merge-tracking" }));
+  });
 });
 
 describe("a scheduled run never gives a company less than the job's least useful time (review of #2243)", () => {

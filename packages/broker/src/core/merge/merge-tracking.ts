@@ -206,6 +206,16 @@ export interface MergeTrackingDependencies {
    */
   bookStore?: DocumentStore;
   /**
+   * C2: the store the row's `trackingCursor` is written to: the host's bookkeeping store, which a job's own cap never cuts (a cursor written through the capped `store` of the very job the cap cut would be lost, and the next job would
+   * read the task's first pull request again). Absent: `store`.
+   */
+  cursorStore?: DocumentStore;
+  /**
+   * C2: where the running job stands (a job of the sweep only): whether its allowance was cut (its store cap, a failed store call, its GitHub requests, a refused commit), and how many pull requests' commits it has begun. A cut
+   * is often swallowed by the step that met it (a read that failed reads as "nothing"), so the pass could not tell from a throw alone which pull request it stopped at. Absent: the thrown cuts only.
+   */
+  jobProgress?(): { cut: boolean; commits: number } | undefined;
+  /**
    * Batch A L1: the task-wide facts of the merge standing, read ONCE per pull request pass with the task the row holds, through the same readers the merge card uses (the proof record, `pullRequestReadyOf`, `growthOwedFor`,
    * `mergeNoCiOf`, `mergeHostHoldOf`, over one read of the tracking items). A proof that cannot be read, or facts that take longer than `PROOF_READ_MAX_MS`, are `unread` (no answer). Absent: no standing is stored.
    */
@@ -828,6 +838,19 @@ export async function trackPullRequest(deps: MergeTrackingDependencies, taskId: 
   return (await trackTask(deps, taskId)).result;
 }
 
+/** The failures that mean "the pass ran out of allowance at this pull request" (not a fault of the pull request): the cursor stays on it. */
+const CURSOR_CUTS: ReadonlySet<PassFailureClass> = new Set(["request_cap", "pass_allowance"]);
+
+/**
+ * Where a pass the job's allowance cut resumes: at the pull request `at` it was working on (the ones before it were read, committed or skipped), or the one after it when that one's commit was begun. Undefined when nothing
+ * was cut. The cut shows as a thrown allowance error, or in the job's progress: a step that met the cut often swallowed it (a read that failed reads as nothing).
+ */
+function resumeAtOf(deps: Pick<MergeTrackingDependencies, "jobProgress">, at: number, before: { commits: number } | undefined, error?: unknown): number | undefined {
+  const after = deps.jobProgress?.();
+  if (!((error !== undefined && CURSOR_CUTS.has(failureClassOf(error))) || after?.cut === true)) return undefined;
+  return at + (before !== undefined && after !== undefined && after.commits > before.commits ? 1 : 0);
+}
+
 export async function trackTask(deps: MergeTrackingDependencies, taskId: string): Promise<TrackOutcome> {
   const first = await deps.loadTask(taskId);
   if (first === undefined || first.closedAt !== undefined || first.releasedAt !== undefined || first.orgId === undefined || !tracksMerge(first.workflow)) {
@@ -851,24 +874,36 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
   const standings = new Map<string, Promise<RepositoryStanding>>();
   const setCursor = async (value: number): Promise<void> => {
     if (row === undefined || (row["trackingCursor"] ?? 0) === value) return;
-    await deps.store.update({ key: rowKey, ops: [change.set(["trackingCursor"], value)], condition: when.present() }).catch(() => undefined);
+    await (deps.cursorStore ?? deps.store).update({ key: rowKey, ops: [change.set(["trackingCursor"], value)], condition: when.present() }).catch(() => undefined);
   };
   let changed = false;
   let anyNotOpen = false;
   let recheckAt: number | undefined;
+  // A step the job's allowance cut leaves the cursor on the pull request it was working on (see `resumeAtOf`), then fails as it did.
+  const guarded = async <T>(position: number, before: { commits: number } | undefined, step: () => Promise<T>): Promise<T> => {
+    try {
+      return await step();
+    } catch (error) {
+      const resume = resumeAtOf(deps, cursor + position, before, error);
+      if (resume !== undefined) await setCursor(resume);
+      throw error;
+    }
+  };
+  let cutAt: number | undefined;
   for (const [position, listedPullRequest] of pullRequests.entries()) {
-    const task = await deps.loadTask(taskId);
+    // The task is read again at each pull request (a cut there leaves the cursor on this pull request too).
+    const before = deps.jobProgress?.();
+    const task = await guarded(position, before, () => deps.loadTask(taskId));
     if (task === undefined || task.closedAt !== undefined || task.releasedAt !== undefined || task.orgId !== orgId || !tracksMerge(task.workflow)) return { result: changed ? "changed" : "gone", anyNotOpen };
     const pullRequest = task.workflow.pullRequests?.find((entry) => entry.repositoryId === listedPullRequest.repositoryId && entry.number === listedPullRequest.number);
     if (pullRequest === undefined) continue;
-    let one: Awaited<ReturnType<typeof trackOne>>;
     const seen: PassSeen = {};
-    try {
-      one = await trackOne(deps, { ...task, orgId, workflow: task.workflow }, pullRequest, settings, budget, standings, seen, openedAt);
-    } catch (error) {
-      if (error instanceof TrackingRequestCapError) await setCursor(cursor + position);
-      throw error;
-    }
+    // The pass was cut at this pull request (its request allowance, or the job's own allowance: its store cap, the commit's reserve): the next pass starts HERE, not at the first pull request again, so a task whose job
+    // always runs out on a pull request still reaches the ones after it over successive jobs. The ones before it were read, committed or skipped by this pass.
+    const tracked = { ...task, orgId, workflow: task.workflow };
+    const one = await guarded(position, before, () => trackOne(deps, tracked, pullRequest, settings, budget, standings, seen, openedAt));
+    // A cut that a step swallowed (a read that failed reads as nothing): the pass stops here, and the next one starts at this pull request (or the next, if this one's commit was begun), not at the first.
+    cutAt = resumeAtOf(deps, cursor + position, before);
     changed ||= one.changed;
     anyNotOpen ||= one.notOpen;
     if (one.recheckAt !== undefined) recheckAt = recheckAt === undefined ? one.recheckAt : Math.min(recheckAt, one.recheckAt);
@@ -883,9 +918,9 @@ export async function trackTask(deps: MergeTrackingDependencies, taskId: string)
       if (reminded?.recheckAt !== undefined) recheckAt = recheckAt === undefined ? reminded.recheckAt : Math.min(recheckAt, reminded.recheckAt);
     }
     // An action changed the workflow: the other pull requests are decided on the next pass, from the workflow as it now is.
-    if (one.acted) break;
+    if (one.acted || cutAt !== undefined) break;
   }
-  await setCursor(0);
+  await setCursor(cutAt !== undefined && cutAt < listed.length ? cutAt : 0);
   // The replies a landed push of an automatic comment fix left to send: a courtesy, so a failure is logged and never fails the pass (a rate limit goes up to the sweep).
   if (deps.sendFeedbackReplies !== undefined) {
     const fresh = await deps.loadTask(taskId);
