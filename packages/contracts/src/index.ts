@@ -243,6 +243,7 @@ export * from "./setup-draft.js";
 export * from "./seed-command.js";
 export * from "./setup-run.js";
 export * from "./setup-outcome.js";
+export * from "./setup-network-block.js";
 export * from "./budget-stop.js";
 export * from "./stop-reason.js";
 export * from "./money-words.js";
