@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { INSTALL_PAUSED_WORDS } from "@agentx/contracts";
 import { queuedRunKey } from "../../packages/broker/src/core/environment/queued-run.js";
+import { QUEUED_RUN_NEUTRAL_WORDS } from "../../packages/broker/src/core/environment/session.js";
 import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { queuedSetupStarterOf, routeHostedEnvironmentSession, type HostedSessionInput } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { createSessionStartExtras } from "../../packages/broker/src/core-host/app/session-start.js";
@@ -265,6 +266,28 @@ describe("a queued Get ready run starts from the line", () => {
     const stopped = (await readTask(h.deps, queued.body.taskId))!;
     expect([stopped.queued, stopped.queueStopped]).toEqual([undefined, expect.stringContaining("not available here")]);
     expect(await h.store.get(queuedRunKey(COMPANY, "payments"))).toBeUndefined();
+  });
+});
+
+describe("who is told the starter's line (privacy: the GET is open to every project member)", () => {
+  it("the starter sees their place's words and the tasks holding their places; another member sees neutral words, no holders and no title", async () => {
+    const { h } = await world();
+    await task(h, "secret title of the starter's own task");
+    const queued = await press(h);
+    const own = await call(h, "view", "GET", `${BASE}?task=${queued.body.taskId}`);
+    expect(own.body.queued?.holders.map((holder) => holder.title)).toEqual(["secret title of the starter's own task"]);
+    expect(own.body.queued?.words).not.toBe(QUEUED_RUN_NEUTRAL_WORDS);
+    const member = { ...h.owner.principal, personId: "dev_another_member" };
+    for (const path of [BASE, `${BASE}?task=${queued.body.taskId}`]) {
+      const other = await call(h, "view", "GET", path, undefined, member);
+      expect(other.body).toMatchObject({ status: "running", taskId: queued.body.taskId, queued: { position: 1, words: QUEUED_RUN_NEUTRAL_WORDS, holders: [] } });
+      expect(other.body.queued?.reason).toBeUndefined();
+      expect(JSON.stringify(other.body)).not.toContain("secret title");
+    }
+    // A press by another member answers the run already waiting, with the same neutral words.
+    const second = await call(h, "manage", "POST", BASE, { requestId: newRequestId() }, member);
+    expect(second.body.queued).toMatchObject({ words: QUEUED_RUN_NEUTRAL_WORDS, holders: [] });
+    expect(JSON.stringify(second.body)).not.toContain("secret title");
   });
 });
 

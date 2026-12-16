@@ -63,6 +63,11 @@ export interface EnvironmentSessionDeps extends SetupAgentReadDeps {
    * nothing (a repository that passes costs only machine minutes to run again).
    */
   image?: (() => Promise<string | undefined> | string | undefined) | undefined;
+  /**
+   * Who reads (the signed-in person). A run that waits in line waits in its STARTER's line: only the starter is told their place's words and the tasks that hold their places (titles, of any project). Anyone else who may read
+   * the project's run (any project member) gets neutral words and no holders. Absent: nobody is the starter (neutral words).
+   */
+  reader?: { personId: string; provider: string } | undefined;
   /** The install's open-workspace limits, when the flow has them: a run that waits in line says whether the company is full. */
   limits?: Parameters<typeof queuePlaceOf>[0]["limits"];
   /** The fixed label the AI knows the person who pressed by (the same one a live message has). Needed only for a start with a `note`. */
@@ -219,11 +224,23 @@ async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: 
   return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })), ...(carried === undefined ? {} : { carried: carried.map((entry) => ({ repo: entry.repo })) }), ...(queued === undefined ? {} : { queued }) };
 }
 
-/** Where a run that waits in line stands, in the words the task's own line uses ("Queued (2nd in line). ..."): its place, why it waits and the tasks that hold the person's places. Undefined for a run that is not waiting. */
+/** What a reader who did not start a waiting Get ready run is told of it: no place's words of the starter's line, no reason, and none of the starter's tasks. */
+export const QUEUED_RUN_NEUTRAL_WORDS = "Get ready is waiting for a free place.";
+
+/** Whether the reader started this run (the line it waits in is theirs), as `readsOwnQueue` reads a queued task (core-host/app/task-view.ts). */
+const readerStarted = (deps: Pick<EnvironmentSessionDeps, "reader">, task: Partial<TaskRecord>): boolean =>
+  deps.reader !== undefined && task.developerId === deps.reader.personId && task.provider === deps.reader.provider;
+
+/**
+ * Where a run that waits in line stands, in the words the task's own line uses ("Queued (2nd in line). ..."): its place, why it waits and the tasks that hold the person's places. Undefined for a run that is not waiting.
+ * Only the run's starter is told the words, the reason and the holders (their own tasks' titles, of any project); any other reader gets `QUEUED_RUN_NEUTRAL_WORDS` and no holders.
+ */
 async function queuedOf(deps: EnvironmentSessionDeps, task: StoredDocument & Partial<TaskRecord>): Promise<EnvironmentSessionStarted["queued"]> {
   if (task.queued === undefined || task.closedAt !== undefined || typeof task.taskId !== "string" || typeof task.developerId !== "string") return undefined;
   const place = await queuePlaceOf({ store: deps.store, companyId: deps.companyId, ...(deps.limits === undefined ? {} : { limits: deps.limits }) }, task as Parameters<typeof queuePlaceOf>[1]).catch(() => undefined);
-  return place === undefined ? undefined : { position: place.position, words: place.words, reason: place.why.reason, holders: (place.holding ?? []).map((holder) => ({ taskId: holder.taskId, sessionId: holder.sessionId, title: holder.title, needsPerson: holder.needsPerson })) };
+  if (place === undefined) return undefined;
+  if (!readerStarted(deps, task)) return { position: place.position, words: QUEUED_RUN_NEUTRAL_WORDS, holders: [] };
+  return { position: place.position, words: place.words, reason: place.why.reason, holders: (place.holding ?? []).map((holder) => ({ taskId: holder.taskId, sessionId: holder.sessionId, title: holder.title, needsPerson: holder.needsPerson })) };
 }
 
 /** The project's Get ready run that waits in line, as the start answers it (a stale marker, whose task no longer waits, is taken away). */

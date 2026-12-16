@@ -163,6 +163,8 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
       ...servicesPlanOf(flow),
       stopperName: async (by) => input.wiring.displayName?.(by),
       limits: flow.limits,
+      // Only the run's starter is told their line's words and the tasks holding their places (`queuedOf`).
+      reader: { personId: input.principal.personId, provider: input.principal.provider },
       starter: {
         async start(request) {
           const run: QueuedSetupRun = { requestId: request.requestId, project: request.project, text: request.text, environment: request.environment, carried: request.carried, basis, rerun: request.environment.reason === "again" };
