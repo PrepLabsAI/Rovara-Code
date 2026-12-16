@@ -273,6 +273,9 @@ describe("the health route's grants (A13)", () => {
       // CONNECTORS J4 and J5: the Jira bell's delivery claims (SOURCE_DELIVERY#jira, by Atlassian's identifier), the comment reader's once-claims (JIRA_COMMENT#<company>, by the comment's id) and the one-refusal markers
       // (REFUSAL_TOLD#<company>#<source>, by ticket and account), kept 14 and 30 days, then expired. Not durable records: a bell only means "look now", a comment's effect is stored on the task, and a marker only stops a repeat.
       "packages/broker/src/aws/source-wiring.ts", "packages/broker/src/core/sources/jira-comments.ts",
+      // Batch C C1: the merge sweep's stored final proof summary (`proof#<task>#<digest>`, in the "Rovara" Check's partition): a CACHE of a value that is read in full when it is missing, read for at most 15 minutes and
+      // expired after 30 days. Not a durable record (the proof is rebuilt from the task's own records), and no other file shares its key, so the TTL deletes nothing else.
+      "packages/broker/src/core/merge/proof-store.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

@@ -8,7 +8,7 @@ import type { EvidenceView, ProofSummary, TaskView, TaskViewCore, TaskViewMergeA
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, mergeAskOf, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS, WorkflowResolveFindingsInputSchema, type WorkflowSnapshot } from "@agentx/contracts";
+import { routeNotServed, errorBody, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS, WorkflowResolveFindingsInputSchema, type WorkflowSnapshot } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -97,7 +97,7 @@ import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js"
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
 import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf, taskHasProofRecord } from "../core/build-step/requirement-proof.js";
-import { mergeAskForPerson, readTaskStandings } from "../core/merge/merge-standing.js";
+import { personMergeView, readTaskStandings, type PersonMergeAsk } from "../core/merge/merge-standing.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -778,7 +778,7 @@ async function planBasisOf(target: Mounted, record: TaskRecord, caller: Deployed
  * What the view says while Merge is the move: the merge's own risk, what Merge asks of this reader, and the merge ask table's answer for how much of the pull request is proven (`merge-ask.ts`), all from the same proof record. While the proof's count waits on
  * the code host's list of changed files the proof is unread, so the ask is "review", never "ready".
  */
-async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskStanding, who: { caller: DeployedCaller; membership: CompanyMembership }, proof: { fullProof: ProofSummary | undefined; countHeld: boolean }): Promise<{ risk?: "low" | "medium" | "high" | undefined; approval?: TaskViewMergeApproval | undefined; ask?: ReturnType<typeof mergeAskOf> | undefined }> {
+async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskStanding, who: { caller: DeployedCaller; membership: CompanyMembership }, proof: { fullProof: ProofSummary | undefined; countHeld: boolean }): Promise<{ risk?: "low" | "medium" | "high" | undefined; approval?: TaskViewMergeApproval | undefined; ask?: PersonMergeAsk | undefined }> {
   if (served.view.action?.id !== "task.merge") return {};
   const flow = target.runtime.flow.deps;
   const risk = served.view.status === "needs_you" ? await target.mergeRisk?.(who.membership, who.caller, record).catch(() => undefined) : undefined;
@@ -789,10 +789,10 @@ async function mergeMembersOf(target: Mounted, record: TaskRecord, served: TaskS
   const noRecord = proof.fullProof === undefined && !taskHasProofRecord(record.workflow);
   // The code host's own merge rules (a required approving review, required checks): a pull request GitHub refuses is never offered as ready, so the person is told before the press, and again after a reload (retest defect 6).
   const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, record).catch(() => undefined);
-  // Batch A L1: the card's ask is READ from the stored merge standing (the one the "Rovara" Check shows and the notice waits for), never worked out here. Before the sweep stored one for every open pull request, the proof's
-  // own words, never Ready (`notReadyAsk`).
+  // Batch C C1: the card's ask is the one projection (`personMergeView`) of the stored merge standing (the one the "Rovara" Check shows and the notice waits for), never worked out here. "Checking" until the sweep stored
+  // one for every open pull request and Rovara has judged the head; never a final live-proof answer.
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, record.taskId).catch(() => undefined);
-  const ask = mergeAskForPerson(stored, mergeAskOf(proof.countHeld ? undefined : proof.fullProof, { noCi, noRecord, ...host }), host?.pullRequestUrl);
+  const ask = personMergeView(stored, { pullRequestUrl: host?.pullRequestUrl, pullRequests: record.workflow?.pullRequests }).ask;
   return { risk, approval: mergeApprovalOf(served.view, proof.fullProof, served.standing.actions, { countHeld: proof.countHeld, noCi, noRecord, acceptedFindings }), ask };
 }
 
@@ -1122,12 +1122,10 @@ function rowStatusExtras(ctx: RouteContext): InvolvedRowExtras {
 async function mergeRowOfTask(target: Mounted, task: TaskRecord, core: TaskViewCore): Promise<ReturnType<typeof mergeRowOf>> {
   if (core.wait?.code !== "READY_TO_MERGE") return { view: core };
   const flow = target.runtime.flow.deps;
+  // The proof is read only for the row's chips (its counts); the ask itself is the stored standing's (`personMergeView`): no no-CI or code-host read per row.
   const proof = task.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, task, task.workflow).catch(() => undefined);
-  const noCi = (await mergeNoCiOf(flow.store, target.runtime.companyId, task).catch(() => undefined))?.noCi === true;
-  const host = await mergeHostHoldOf(flow.store, target.runtime.companyId, task).catch(() => undefined);
-  // Batch A L1: the row's merge ask is read from the stored merge standing, as the card's is (`mergeAskForPerson`).
   const stored = await readTaskStandings(flow.store, target.runtime.companyId, task.taskId).catch(() => undefined);
-  return mergeRowOf(core, proof, { noCi, ...host, stored });
+  return mergeRowOf(core, proof, { stored, pullRequests: task.workflow?.pullRequests });
 }
 
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {

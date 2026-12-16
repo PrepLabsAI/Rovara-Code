@@ -17,6 +17,7 @@ import { readKnownFailingMarks, knownFailingTaskBranches, verificationResultsEna
 import { usableBaselineForResults } from "../test-env/nightly-usable.js";
 import { isFixedEnvironmentNote } from "./test-result-items.js";
 import { ranNoChecks } from "./agent-rerun.js";
+import { readUnavailable } from "../read-unavailable.js";
 import {
   autoFixDecision, classifyBlockedWorkflow, isBrowserRunnerBlock, E2E_PROJECT_CHECK_ID, isValidTestId,
   type AutoFixBudget, type AutoFixCode, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingCodeReason, type TestingPartialReason, type TestingReason, type TestingResult,
@@ -312,7 +313,7 @@ export async function alreadyFailingForResults(deps: Pick<TestEnvDeps, "store" |
     // No usable complete baseline means the whole exemption read is unavailable.
     if (baseline === undefined) return [];
     return [...baseline.failed, ...marks.marks.map(({ name, checkId }) => ({ name, checkId }))];
-  } catch { return []; }
+  } catch { readUnavailable("known_failing"); return []; }
 }
 
 export async function classifyStoredTestingResult(deps: Pick<TestEnvDeps, "store" | "now" | "env">, input: Omit<ResultInput, "alreadyFailing"> & { companyId: OrgId; project: string; taskId: string }): Promise<ResultOutcome> {

@@ -6,17 +6,17 @@
 //   sinks     the company's chat adapter, its Linear agent-activity client and the web sink (a person's inbox row, chat and email: `core/notifier/web-sink.ts`)
 //   people    the people who follow the task on the web (the owner and co-owners, the followers, the admins of a plan that waits on one) and the notes kept on the task for them (the reminder to the admins, an admin's stop)
 // It is on for every company: there is no switch and no per-environment setting.
-import { OVERRIDE_WORDS, approvedAnywayLine, mergeAskOf, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
+import { OVERRIDE_WORDS, approvedAnywayLine, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
 import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, webPeopleOf, webSink, type PeopleOf, type NotifyResult, type WebNote } from "../core/notifier/index.js";
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { mergeAskForPerson, mergeNoticeHeld, notReadyAsk, readTaskStandings } from "../core/merge/merge-standing.js";
+import { mergeNoticeHeld, personMergeView, readTaskStandings } from "../core/merge/merge-standing.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
-import { assembleTaskView, mergeHostHoldOf, type TaskStanding } from "../core/task-view/index.js";
+import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
 import type { QuestionLine } from "../core/notifier/render.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { taskKey } from "../core/task-flow/keys.js";
@@ -27,6 +27,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
 import { agentActivityIdOf } from "./linear-app-intake.js";
+import type { TaskRecord } from "../core/task-flow/records.js";
 
 export interface HostedNotifierInputs {
   companyId: OrgId;
@@ -76,15 +77,10 @@ function chatContextOf(asked: { questions?: QuestionLine[] }, documentUrl: strin
 export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
   const { companyId, store, flow, threads } = inputs;
   const pageOf = (task: { sessionId?: string | undefined; project?: string | undefined }): string | undefined => (task.sessionId === undefined ? projectPageUrl(inputs.origin(), task.project) : sessionPageUrl(inputs.origin(), task.sessionId));
-  /** The merge ask of a task that waits to be merged, read from its stored merge standing; the proof's own words without Ready while none is stored for every open pull request. */
-  const storedMergeAskOf = async (record: Parameters<typeof mergeHostHoldOf>[2], proof: Parameters<typeof mergeAskOf>[0]): Promise<ReturnType<typeof mergeAskOf> | undefined> => {
-    try {
-      const host = await mergeHostHoldOf(store, companyId, record);
-      return mergeAskForPerson(await readTaskStandings(store, companyId, record.taskId), mergeAskOf(proof, host ?? {}), host?.pullRequestUrl);
-    } catch {
-      // A read that fails is never Ready: the proof's words, without the one-press Merge.
-      return notReadyAsk(mergeAskOf(proof));
-    }
+  /** The merge ask of a task that waits to be merged: the one projection (`personMergeView`) of its stored merge standing, the card's and the Check's own. "Checking" while none is stored for every open pull request or its Check is in progress; a read that fails is "Checking" too, never Ready. */
+  const storedMergeAskOf = async (record: TaskRecord): Promise<ReturnType<typeof personMergeView>["ask"]> => {
+    const stored = await readTaskStandings(store, companyId, record.taskId).catch(() => undefined);
+    return personMergeView(stored, { nowMs: inputs.now(), pullRequests: record.workflow?.pullRequests }).ask;
   };
   const ticketDeps: TicketUpdatesDependencies = {
     store, now: inputs.now, scope: { orgId: companyId }, log: inputs.log, pageOf, taskUrl: undefined,
@@ -101,7 +97,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       // The proof record of the task's current code, read the way the task page reads it (`proofSummaryOfTask`, only for a task with a candidate), so Slack and Linear say the one proof the page says.
       const proof = record.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow as TaskFlowDeps, record, record.workflow).catch(() => undefined);
       // Batch A L1: what the merge asks is READ from the stored merge standing (the one the card and the "Rovara" Check show), never worked out here. Before the sweep stored one, the proof's own words, never Ready.
-      const mergeAsk = served.view.wait?.code === "READY_TO_MERGE" ? await storedMergeAskOf(record, proof) : undefined;
+      const mergeAsk = served.view.wait?.code === "READY_TO_MERGE" ? await storedMergeAskOf(record) : undefined;
       return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(mergeAsk === undefined ? {} : { mergeAsk }), ...(served.card === undefined ? {} : { card: served.card }) });
     },
     // Batch A L1: a notice about a pull request that waits to be merged is said from the stored merge standing only once GitHub was confirmed to show it (no timer: beta 2026-12-15 Slack said "Ready" before the Check, and a

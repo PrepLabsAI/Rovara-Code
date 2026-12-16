@@ -24,6 +24,7 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { CREATOR, LINEAR_USER, TEAM, person, world } from "../support/merge-real-host-world.js";
 import { OWNER_PERSON_ID, mergeWorld, pressAsOwner, TASK_ID } from "../support/merge-world.js";
 import { ORG } from "../support/service-host.js";
+import { storedStandingsOf } from "../support/stored-standings.js";
 
 // The proof the test says the task has: absent means "the real one" (this world's own proof names no requirement). `proofSummaryOfTask` is the only thing replaced.
 const held = vi.hoisted(() => ({ proof: undefined as ProofSummary | undefined }));
@@ -142,9 +143,11 @@ describe("the merge ask table: a pending review shows \"checking\" and offers no
   });
 
   it("a list row of a pending pull request says checking and is not a one-tap merge; Home opens the task for every gap", () => {
-    const row = mergeRowOf(core(), PENDING_PROOF);
+    // A judged standing whose test review is still being asked: no Merge at all. (Rovara not having judged the head yet is another "Checking": it keeps a quiet Merge, `keepMerge`.)
+    const row = mergeRowOf(core(), PENDING_PROOF, { stored: storedStandingsOf(PENDING_PROOF), nowMs: 2 });
     expect(row.view.action).toBeUndefined();
     expect(row.view.mergeAsk).toMatchObject({ state: "checking", oneTap: false });
+    expect(mergeRowOf(core(), PENDING_PROOF).view.action).toMatchObject({ id: "task.merge", kind: "secondary" });
     for (const gap of GAPS) {
       const ask = mergeAskOf(gap.proof, { noRecord: gap.noRecord });
       const needs = needsOf(core(), { taskId: TASK_ID, mergeRisk: "low", mergeOneTap: ask.oneTap, offers: [{ id: "task.merge", label: "Merge", risk: "irreversible" } as never] });
