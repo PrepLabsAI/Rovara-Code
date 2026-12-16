@@ -12,7 +12,7 @@
 //   - A notice that says the pull request is ready (or what Review is needed) waits until the Check on GitHub was confirmed to show the stored standing (the Check was read back, or seen on the next pass): no timer.
 import { createHash } from "node:crypto";
 import {
-  MERGE_ASK_TABLE, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
+  MERGE_ASK_TABLE, MERGE_PROOF_WORDS, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
   type RovaraCheckProofStanding, type TaskView,
 } from "@agentx/contracts";
 import { readMergeTracking } from "./store.js";
@@ -220,6 +220,18 @@ const CHECKING_VIEW: PersonMergeView = {
 export const COULD_NOT_FINISH_HEADLINE = "Review needed: Rovara couldn't finish checking this pull request. Open the task to see what it has so far.";
 
 /**
+ * E2E-C W9: every head judged and the task's proof waiting on a test review (the standing "checking": its Check is in progress, never final): the table's own "checking" words. The quiet Merge stays drawn, as on every
+ * "Checking" card (owner, Batch C: `keepMerge`), never the one-press Ready merge. The merge core refuses a press while a review is pending (owner 2026-12-13: the proof is not final, on every route), so the button says why
+ * (`whyNot`: the core's own refusal words) rather than refusing in silence; it is pressable again once the review lands or is ended (`TEST_REVIEW_GIVE_UP_MS`). Undefined otherwise (a head not judged yet reads `CHECKING_VIEW`).
+ */
+function reviewPendingView(stored: TaskStandings): PersonMergeView | undefined {
+  if (!stored.standings.every((entry) => entry.standing.judged)) return undefined;
+  const task = taskStandingOf(stored);
+  if (task?.proof.state !== "checking") return undefined;
+  return { ask: { ...mergeAskOfStanding(task.proof, { ready: false }), keepMerge: true, whyNot: MERGE_PROOF_WORDS.reviewPending }, final: false, kind: "checking" };
+}
+
+/**
  * THE one projection of a pull request's merge state for a person (Batch C, C1): the task card, the Home and list rows, the notice's view, and (through the same `checkInputOf` and `rovaraCheckOf`) the "Rovara" Check on
  * GitHub all say what this says. It reads the stored standings only (`readTaskStandings`; undefined: the read failed), never a proof worked out at read time:
  *   - no standing stored for every open pull request, or any head's Check still in progress (not judged yet, the full suite running, still inside its time): "Checking", never final, never one press;
@@ -230,7 +242,7 @@ export function personMergeView(stored: TaskStandings | undefined, options: { pu
   if (stored === undefined || !stored.complete || stored.standings.length === 0) return CHECKING_VIEW;
   const nowMs = options.nowMs ?? Date.now();
   const checks = stored.standings.map((entry) => rovaraCheckOf(checkInputOf(entry.standing, { firstSeenAtMs: entry.firstSeenAtMs ?? entry.standing.at, nowMs })));
-  if (checks.some((check) => check.status !== "completed")) return CHECKING_VIEW;
+  if (checks.some((check) => check.status !== "completed")) return reviewPendingView(stored) ?? CHECKING_VIEW;
   const task = taskStandingOf(stored);
   if (task === undefined) return CHECKING_VIEW;
   // Checking always ends: a head whose Check would still be running (in progress at the moment it was first seen) and which GitHub now shows finished as neutral ("could not finish in time") is a finished review, said as the

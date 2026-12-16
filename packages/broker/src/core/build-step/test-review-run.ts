@@ -40,11 +40,17 @@ export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string):
 const SOURCE_FILE_MAX_CHARS = 12_000;
 const SOURCES_MAX_CHARS = 120_000;
 
+/**
+ * E2E-C W9: the failure kept for a review the merge sweep ended without an answer (its looks used up, or its time past: `changed-files.ts` `reviewOwedTests`). Final for the same code, and read like any review that could not run:
+ * "Couldn't check: Rovara's test could not be reviewed", never "being reviewed" for good and never a pass. No call is made for it.
+ */
+export const TEST_REVIEW_GAVE_UP = "gave_up";
+
 /** How many times one requirement's review is asked for the same code when the asking fails without an answer. After this many it stays "could not check". */
 export const TEST_REVIEW_ATTEMPTS_MAX = 3;
 
 /** The failures that are final for the same code: the answer was paid for but did not read (`malformed`), or the code itself cannot be reviewed (nothing to read, too much to read), or a call was sent and not answered in time (`sent_unanswered`: it may be paid for). Every other failure is an outage before any request went out, a missing model or reviewer, a refused model or a limit: not paid for, so asked again. */
-const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_large", SENT_UNANSWERED, STARTUP_UNCLEAR, NOT_ANSWERED]);
+const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_large", SENT_UNANSWERED, STARTUP_UNCLEAR, NOT_ANSWERED, TEST_REVIEW_GAVE_UP]);
 
 /** A kept review that is never asked again: a review that ran, a paid failure, or any failure that has been asked `TEST_REVIEW_ATTEMPTS_MAX` times. */
 export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || FINAL_FAILURES.has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
@@ -277,6 +283,8 @@ export interface TestReviewRunInput {
   paidStore?: TaskFlowDeps["store"] | undefined;
   /** When the pass ends (ms since the epoch): a review is not started with less than `TEST_REVIEW_START_MIN_MS` left (the next pass asks it). Absent: no end is known. */
   endsAt?: number | undefined;
+  /** W9: the sweep ends every review still owed: each is kept as `TEST_REVIEW_GAVE_UP` (final), with no call and no time needed. Absent: the reviews are asked. */
+  giveUp?: true | undefined;
 }
 
 /** The least time a pass must have left to start a review (a model call): one started later outlasts the pass, and the host that runs it may stop before its answer is kept. */
@@ -401,14 +409,14 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
   // Read once for every review of this pass, and only when one is owed.
   const context = await reviewContextOf(input.files.filter((file) => isTestPath(file.path) && file.status !== "removed"), input.readHeadFile);
-  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, context, testSources: testSourcesOf(input.files), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
   // A stale row is cleared before the owed keys are noted (its answers, counts and owed keys judged another measurement and none of them is read): cleared after, in `keepReview`, it would drop the keys this pass just noted,
   // and a pass that stopped part-way would leave a row that reads "settled" with a requirement never answered.
   if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
   // Noted before the first ask: a pass that stops part-way leaves the rest owed on the row, and the sweep asks them (`hasUnsettled`).
   await noteOwed(paying, location.workspaceKey, digest, ask.testSources, [...owed.values()].flatMap((entry) => entry.requirements.map((requirement) => testReviewKeyForRequirement(entry.checkId, requirement.id))));
   for (const [key, owedReview] of owed) {
-    if (!timeToStartReview(deps, input.endsAt)) { done.deferred += 1; continue; }
+    if (input.giveUp !== true && !timeToStartReview(deps, input.endsAt)) { done.deferred += 1; continue; }
     const result = await askOneReview(paying, task, ask, key, owedReview);
     if (result === "lost") done.lost += 1;
     if (result === "asked") done.asked += 1;
@@ -416,7 +424,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   return done;
 }
 
-interface OneReviewInput { proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
+interface OneReviewInput { giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
 
 /** One test's review, under its claim: "lost" when another asker holds it, "settled" when every answer was kept meanwhile, "asked" when this pass asked and kept the answers. The claim is always given back. */
 async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, key: string, owedReview: OwedReview): Promise<"lost" | "settled" | "asked"> {
@@ -432,7 +440,7 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     const requirements = owedReview.requirements.filter((requirement) => fresh === undefined || !isSettledIn(fresh, testReviewKeyForRequirement(checkId, requirement.id)));
     if (requirements.length === 0) return "settled";
     // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such for every requirement asked: each says why in words, and the task never waits on it. A test review is never made unmetered.
-    const stopped: TestReviewOutcome | undefined = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" } : undefined;
+    const stopped: TestReviewOutcome | undefined = input.giveUp === true ? { ran: false, failure: TEST_REVIEW_GAVE_UP } : call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" } : undefined;
     const answers: TestReviewAnswers = stopped !== undefined || call === undefined || checking === undefined ? Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]))
       : await reviewRovaraTest({ call, model: checking, requirements, testDiff, context, codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked), meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context)) })
         .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));
@@ -504,6 +512,12 @@ async function letGoOfUnowedKeys(store: TaskFlowDeps["store"], key: DocumentKey,
   await store.update({ key, ops: [change.set("owed", {})], condition: when.present() }).catch(() => undefined);
 }
 
+/** The test text the rules read: from the files given; W9: when the sweep ends the reviews with no diff to read, the text the row kept for this same code (never an empty text that would change a rule's reading). */
+const sourcesFor = (input: TestReviewRunInput, kept: KeptRow | undefined): ChangedTestSource[] => {
+  const given = testSourcesOf(input.files);
+  return input.giveUp === true && given.length === 0 ? [...(kept?.rules.testSources ?? [])] : given;
+};
+
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<TestReviewRunOutcome> {
   const { workflow, proof, read } = input;
   const digest = workflow.candidate?.digest;
@@ -512,7 +526,7 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const location = await workspaceKeys(deps, task.workspaceId);
     // A settled row is not a reason to stop here (1214): a requirement added to the plan, or reworded, since the row was kept has no answer for its words and is owed one (`owedTestChecks`).
     const kept = await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(proof.testProof), claimTextsOf(proof.plan));
-    const testSources = testSourcesOf(input.files);
+    const testSources = sourcesFor(input, kept);
     const live: KeptRules = { reviews: {}, testSources };
     const parts = proofParts(workflow, withTestRules(proof, live), read);
     // No requirement is carried by a test of Rovara's own (a run-record verdict is no test): the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
@@ -520,7 +534,8 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const asked = await askOwedReviews(deps, task, input, parts, digest, kept);
     if (asked.asked > 0) return "reviewed";
     // Another asker holds an owed one (it writes it, or its claim goes stale and a later pass asks), or the pass had no time to start one: a later pass asks.
-    if (asked.lost > 0 || asked.deferred > 0) return "waiting";
+    // W9: said, so a review that keeps waiting is visible (another asker held it, or the pass was short).
+    if (asked.lost > 0 || asked.deferred > 0) { log(deps, { event: "test_review.waiting", taskId: task.taskId, lost: asked.lost, deferred: asked.deferred }); return "waiting"; }
     // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): a key noted as owed for a requirement that left the plan is let go, so the row does not read "unsettled" for good.
     if (kept !== undefined) {
       await letGoOfUnowedKeys(input.paidStore ?? deps.store, testReviewsKey(location.workspaceKey, digest), kept);

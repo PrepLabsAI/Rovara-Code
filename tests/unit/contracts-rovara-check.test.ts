@@ -34,8 +34,12 @@ describe("the conclusion table (O48, owner 2026-12-14)", () => {
     expect(of({ proof: detailOnly })).toMatchObject({ conclusion: "success", title: "Proven 5 of 5 by Rovara's checks; 2 implementation details not proven (does not decide the merge)" });
     expect(of({ proof: standing("proven", { total: 5, proven: 5, detailsNotProven: 1 }), ci: "none" }).title).toBe("Proven 5 of 5 by Rovara's checks; 1 implementation detail not proven (does not decide the merge); no CI on this repository");
   });
-  it("a test review still being asked: neutral", () => {
-    expect(of({ proof: standing("checking", { total: 6, proven: 4 }) })).toMatchObject({ status: "completed", conclusion: "neutral", title: "Review needed: Rovara is still checking the tests" });
+  it("a test review still being asked: in progress (the card says Checking), and neutral 'could not finish' once past its time (W9)", () => {
+    const checking = of({ proof: standing("checking", { total: 6, proven: 4 }) });
+    expect(checking).toMatchObject({ status: "in_progress", title: "Rovara is still checking the tests" });
+    expect(checking.conclusion).toBeUndefined();
+    expect(of({ proof: standing("checking", { total: 6, proven: 4 }), nowMs: T0 + ROVARA_CHECK_STALE_MS + 1 })).toMatchObject({ status: "completed", conclusion: "neutral", title: "Rovara could not finish in time (it does not block the merge)" });
+    expect(of({ proof: standing("checking", { total: 6, proven: 4 }), stopped: true })).toMatchObject({ status: "completed", conclusion: "neutral" });
   });
   it.each([
     ["none proven", standing("none", { total: 6, proven: 0 }), "Review needed: 0 of 6 proven"],
@@ -84,8 +88,9 @@ describe("the conclusion table (O48, owner 2026-12-14)", () => {
   it("the title and the counts are one voice for every state, and each state is covered", () => {
     for (const state of MERGE_PROOF_STATES) {
       const out = of({ proof: standing(state, { total: 6, proven: 3, couldNotCheck: 1, failed: 1 }) });
-      expect(out.status).toBe("completed");
-      expect(out.conclusion).toBe(state === "proven" ? "success" : "neutral");
+      // W9: a test review still pending is in progress (the card says Checking); every other state is a finished Check.
+      expect(out.status).toBe(state === "checking" ? "in_progress" : "completed");
+      expect(out.conclusion).toBe(state === "proven" ? "success" : state === "checking" ? undefined : "neutral");
     }
   });
 });

@@ -218,16 +218,16 @@ type MergeAskCore = { status: string; headline: string; action?: TaskViewAction 
 export function withMergeAsk<T extends MergeAskCore>(core: T, ask: ReturnType<typeof mergeAskOf> & { keepMerge?: true | undefined }): T & { mergeAsk?: MergeAsk } {
   if (core.wait?.code !== "READY_TO_MERGE" || core.action?.id !== "task.merge") return core;
   const { headline, primary, mergeLabel, whyNot, keepMerge, ...sent } = ask;
-  // While a test review is pending there is no Merge at all (the table says "checking"): the card carries the headline and the other moves; the merge core refuses a press that comes by any other route.
-  // `keepMerge` (owner, Batch C): the card that says Rovara is still checking the pull request (it has not judged the head yet, or no standing is stored) keeps its Merge as a quiet button, never the one-press Ready merge:
-  // a person who merges on purpose, knowing Rovara is still checking, may.
+  // A "checking" ask without `keepMerge` draws no Merge: the card carries the headline and the other moves; the merge core refuses a press that comes by any other route while a test review is pending.
+  // `keepMerge` (owner, Batch C): the card that says Rovara is still checking the pull request keeps its Merge as a quiet button, never the one-press Ready merge: a person who merges on purpose, knowing Rovara is still
+  // checking, may. While a test review is pending (W9) the core refuses that press, so the ask carries `whyNot` and the button is drawn but says why (below), never a silent refusal.
   if (ask.state === "checking" && keepMerge !== true) {
     const checking: Partial<T> = { ...core };
     delete checking.action;
     return { ...checking, ...(core.status === "needs_you" ? { headline } : {}), mergeAsk: sent } as T & { mergeAsk?: MergeAsk };
   }
   const base: TaskViewAction = { ...core.action, label: mergeLabel === "Merge" ? core.action.label : mergeLabel, kind: primary ? "primary" : "secondary" };
-  // The host's rule holds the pull request: Merge is drawn but cannot be pressed, and says why (a reader who could not press it anyway keeps their own reason).
+  // The host's rule holds the pull request, or (W9) a test review is still pending: Merge is drawn but cannot be pressed, and says why (a reader who could not press it anyway keeps their own reason).
   const action: TaskViewAction = whyNot !== undefined && core.action.allowed ? { ...base, allowed: false, whyNot } : base;
   return { ...core, ...(core.status === "needs_you" ? { headline } : {}), action, mergeAsk: sent };
 }
