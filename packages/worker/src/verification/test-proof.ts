@@ -268,7 +268,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   }
   // P3: the control run (C), then the build-file guard (BH), each only for the checks whose answer needs it. B1: C's command leaves out the words that select a test file the change added.
   const runnerOf = (index: number) => runnerIdOf(commands[index]!, options.rootPath);
-  await addControl(pending, onOriginal, { signal: options.signal, runnerOf, controlOf: (index, runner) => controlCommandOf(commands[index]!, runner, addedFromFolder(perRepository, options.rootPath, commands[index]!.cwd)), passedOf: (index, report) => trustedTestsOf(views, index, report, (status) => status === "passed") });
+  await addControl(pending, onOriginal, { signal: options.signal, runnerOf, controlOf: (index, runner) => controlCommandOf(commands[index]!, runner, addedFromFolder(perRepository, options.rootPath, commands[index]!.cwd)), passedOf: (index, report) => trustedTestsOf(views, index, report, (status) => status === "passed"), reportsTrusted: options.untrustedReports !== true });
   await addHeadBuild(pending, onOriginal, { views, signal: options.signal, newCodeFor, changedSources });
   const { perCheck, perTest } = readingsOf(runIndexes, pending, settledItems, options.signal.aborted);
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -409,7 +409,11 @@ const passedIdsOf = (report: Extract<CommandRunReport, { state: "read" }> | unde
 function trustedTestsOf(context: ViewContext, index: number, side: CommandRunReport | undefined, wanted: (status: TestResultStatus) => boolean): ReadonlySet<string> | undefined {
   const head = context.headReports.get(`readiness:${index}`);
   if (context.options.untrustedReports === true || head === undefined || side?.state !== "read" || side.digest === head.digest) return undefined;
-  return new Set(side.tests.filter((test) => wanted(test.status)).map((test) => test.id));
+  const listed = side.tests.filter((test) => wanted(test.status));
+  // Review of #2236: a report cut at COMMAND_RUN_TESTS_MAX keeps failures first and drops passed tests: a list that is not all of the run's tests with this status never stands for the run (a flaky old test past the cut would read new).
+  const all = (["passed", "failed", "error", "skipped"] as const).filter((status) => wanted(status)).reduce((sum, status) => sum + side.totals[status], 0);
+  if (listed.length !== all) return undefined;
+  return new Set(listed.map((test) => test.id));
 }
 
 interface ViewContext {
@@ -507,9 +511,11 @@ interface ControlContext {
   controlOf: (index: number, runner: RunnerId | undefined) => ProjectCommand | undefined;
   /** The tests C's own trusted report shows passing (`trustedTestsOf`). */
   passedOf: (index: number, report: CommandRunReport | undefined) => ReadonlySet<string> | undefined;
+  /** Review of #2236: whether the original side's reports are Rovara's own (the clean round), not the coding run's sandbox's. */
+  reportsTrusted: boolean;
 }
 
-async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, { signal, runnerOf, controlOf, passedOf }: ControlContext): Promise<void> {
+async function addControl(pending: readonly PendingCheck[], onOriginal: OnOriginal, { signal, runnerOf, controlOf, passedOf, reportsTrusted }: ControlContext): Promise<void> {
   const wanted = pending.filter((one) => needsControl(one.facts));
   if (wanted.length === 0 || signal.aborted) return;
   const planned = await plannedControls(wanted, runnerOf, controlOf);
@@ -518,13 +524,26 @@ async function addControl(pending: readonly PendingCheck[], onOriginal: OnOrigin
   for (const [position, one] of wanted.entries()) {
     const entry = run.entries[position];
     if (entry === undefined) continue;
-    const report = run.structured.get(one.index);
-    const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
-    const builtNothingMatched = await controlBuiltNothing(one, entry, ran > 0, runnerOf);
-    const passedTests = passedOf(one.index, report);
-    one.facts.control = { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}), ...(passedTests === undefined ? {} : { passedTests }) };
+    const control = await controlFactOf(one, entry, run.structured.get(one.index), planned.has(one.index), { runnerOf, passedOf, reportsTrusted });
+    if (control !== undefined) one.facts.control = control;
   }
 }
+
+/** C's facts for one check (undefined: C says nothing, and stays unknown). */
+async function controlFactOf(one: PendingCheck, entry: CheckEntry, report: CommandRunReport | undefined, isPlanned: boolean, context: Pick<ControlContext, "runnerOf" | "passedOf" | "reportsTrusted">): Promise<CheckFacts["control"]> {
+  const ran = report?.state === "read" ? report.totals.passed + report.totals.failed + report.totals.error + report.totals.skipped : 0;
+  // Review of #2236: a PLANNED control (the check's command with the added test files left out) that ran no test, for a runner that loads code only through its tests, imported nothing of the old code (an old code with no
+  // test of its own: pytest's exit 5 "no tests ran", vitest's "No test files found", node --test with no file). It is no control: C stays unknown, exactly as before B1. The issue-3 "nothing matched" reading was made for the check's
+  // OWN filter (the runner collected and built everything first), never for a planned command, whose "nothing" means nothing was there. A report the coding run's sandbox could have written never shows that a test ran.
+  if (isPlanned && (!context.reportsTrusted || ran === 0) && !BUILDS_BEFORE_TESTS.has((await context.runnerOf(one.index)) ?? "")) return undefined;
+  const builtNothingMatched = !isPlanned && await controlBuiltNothing(one, entry, ran > 0, context.runnerOf);
+  const passedTests = context.passedOf(one.index, report);
+  const listCut = report?.state === "read" && report.truncated;
+  return { after: entry.after, exitCode: entry.exitCode, ranAndFailed: report?.state === "read" && report.totals.failed + report.totals.error > 0, ...(builtNothingMatched ? { builtNothingMatched: true } : {}), ...(passedTests === undefined ? {} : { passedTests }), ...(listCut ? { listCut } : {}) };
+}
+
+/** Review of #2236: runners that compile the code under test before they look for a test (a planned control of theirs that ran no test still built the old code: Go's file list, cargo's crate, Gradle's and Maven's main sources). */
+const BUILDS_BEFORE_TESTS: ReadonlySet<string> = new Set<RunnerId>(["go-test", "cargo-test", "nextest", "gradle-test", "maven-surefire", "dotnet-test"]);
 
 /** B1: the control's own command for each check whose command selects a test file the change added. */
 async function plannedControls(wanted: readonly PendingCheck[], runnerOf: ControlContext["runnerOf"], controlOf: ControlContext["controlOf"]): Promise<Map<number, ProjectCommand>> {

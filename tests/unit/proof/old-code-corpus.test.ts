@@ -78,6 +78,68 @@ describe("B1 old-code corpus", () => {
     }
   });
 
+  // Review of #2236 (adversarial, written by the reviewer, not scored in the table): two ways the B1 reading could credit a test that PASSES on the old code.
+  describe("review adversarial cases", () => {
+    const junit = (cases: ReadonlyArray<{ classname: string; name: string; error?: string; failure?: string }>): string => {
+      const errors = cases.filter((one) => one.error !== undefined).length;
+      const failures = cases.filter((one) => one.failure !== undefined).length;
+      const body = cases.map((one) => `<testcase classname="${one.classname}" name="${one.name}" time="0.000"${one.error === undefined && one.failure === undefined ? " />" : `>${one.error === undefined ? `<failure message="assert">${one.failure!}</failure>` : `<error message="collection failure">${one.error}</error>`}</testcase>`}`).join("");
+      return `<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="${String(errors)}" failures="${String(failures)}" skipped="0" tests="${String(cases.length)}" time="0.1">${body}</testsuite></testsuites>`;
+    };
+    const pytestRun = (side: RecordedRun["side"], args: string[], exitCode: number, stdout: string, cases: Parameters<typeof junit>[0]): RecordedRun => ({ side, executable: "pytest", args, exitCode, stdout, stderr: "", report: { file: "report.xml", text: junit(cases) } });
+    const CALC = "def add(a, b):\n    return a + b\n";
+    const REFACTOR = "def add(a, b):\n    return sum((a, b))\n";
+
+    // The old code has NO test of its own, so the planned control (`pytest -q`, the new file left out) collects nothing: exit 5, "no tests ran", which the issue-3 rule reads as "built". It imported no module, so it says
+    // nothing about the old code. B's collection error here is the machine's (no space left), and the new test passes on the old code: a credit would be a false "fails without the change". Mainline left C unknown here.
+    it("a planned control that ran no test is no control (empty old suite)", async () => {
+      const newTest = "from calc import add\n\n\ndef test_add_again():\n    assert add(2, 2) == 4\n";
+      const corpusCase: CorpusCase = {
+        id: "review-pytest-adv-empty-old-suite", language: "python", runner: "pytest", source: "shape", heldOut: true, truth: "does_not_prove", expected: { verdict: "", reason: "" }, note: "",
+        command: { cwd: ".", timeoutSeconds: 120, executable: "pytest", args: ["-q", "tests/test_add_again.py"] },
+        base: { "conftest.py": "", "calc.py": CALC, "tests/__init__.py": "" }, head: { "calc.py": REFACTOR, "tests/test_add_again.py": newTest },
+        runs: [
+          pytestRun("H", ["-q", "tests/test_add_again.py"], 0, ".  [100%]\n1 passed in 0.01s\n", [{ classname: "tests.test_add_again", name: "test_add_again" }]),
+          pytestRun("B", ["-q", "tests/test_add_again.py"], 2, "ERROR collecting tests/test_add_again.py\nE   OSError: [Errno 28] No space left on device\n!!! Interrupted: 1 error during collection !!!\n1 error in 0.05s\n", [{ classname: "", name: "tests.test_add_again", error: "OSError: [Errno 28] No space left on device" }]),
+          pytestRun("C", ["-q"], 5, "\nno tests ran in 0.00s\n", []),
+          pytestRun("C", ["-q", "tests/test_add_again.py"], 4, "\nno tests ran in 0.00s\n", []),
+        ],
+      };
+      for (const text of [true, false]) {
+        const { proof, unrecorded } = await replay(corpusCase, text);
+        expect(unrecorded).toEqual([]);
+        expect(provesAny(itemsOf(proof)), `text=${String(text)}`).toBe(false);
+      }
+    });
+
+    // A whole-suite node:test check over more tests than a report keeps (COMMAND_RUN_TESTS_MAX, passed tests cut first; node:test's report names no file, so the check is read as a whole). An OLD test flakes in B; C passed it, but
+    // C's kept list was cut before it, so the flake guard cannot see it, and "every failing test is new" takes it for a new test. A cut list is not the run's tests.
+    it("a truncated report's test list never stands for the run (flake hidden past the cut)", async () => {
+      const xml = (cases: ReadonlyArray<{ name: string; failure?: string }>): string => `<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n${cases.map((one) => (one.failure === undefined ? `\t<testcase name="${one.name}" time="0.0001" classname="test"/>` : `\t<testcase name="${one.name}" time="0.0001" classname="test" failure="${one.failure}">\n\t\t<failure type="testCodeFailure" message="${one.failure}">${one.failure}</failure>\n\t</testcase>`)).join("\n")}\n</testsuites>\n`;
+      const nodeRun = (side: RecordedRun["side"], exitCode: number, stdout: string, cases: Parameters<typeof xml>[0]): RecordedRun => ({ side, executable: "node", args: ["--test"], exitCode, stdout, stderr: "", report: { file: "node.xml", text: xml(cases) } });
+      const many = Array.from({ length: 5_001 }, (_, index) => ({ name: `old ${String(index)}` }));
+      const flaky = many[0]!;
+      const fresh = { name: "upper again" };
+      const corpusCase: CorpusCase = {
+        id: "review-node-adv-truncated-flake", language: "node", runner: "node-test", source: "shape", heldOut: true, truth: "does_not_prove", expected: { verdict: "", reason: "" }, note: "",
+        command: { cwd: ".", timeoutSeconds: 120, executable: "node", args: ["--test"] },
+        base: { "package.json": "{\"name\":\"fx\",\"type\":\"module\"}", "src/text.js": "export const upper = (s) => s.toUpperCase();\n", "test/many.test.js": "// 5001 generated tests\n" },
+        head: { "src/text.js": "export const upper = (s) => String(s).toUpperCase();\n", "test/upper-more.test.js": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { upper } from \"../src/text.js\";\n\ntest(\"upper again\", () => {\n  assert.equal(upper(\"xy\"), \"XY\");\n});\n" },
+        runs: [
+          nodeRun("H", 0, "# tests 5002\n# pass 5002\n# fail 0\n", [flaky, fresh, ...many.slice(1)]),
+          nodeRun("B", 1, "not ok 1 - old 0\n  error: |-\n    Expected values to be strictly equal:\n    'flake' !== 'A'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n# tests 5002\n# pass 5001\n# fail 1\n", [{ ...flaky, failure: "Expected values to be strictly equal: 'flake' !== 'A'" }, fresh, ...many.slice(1)]),
+          // C lists the flaky test LAST: it is past the 5 000 kept.
+          nodeRun("C", 0, "# tests 5001\n# pass 5001\n# fail 0\n", [...many.slice(1), flaky]),
+        ],
+      };
+      for (const text of [true, false]) {
+        const { proof, unrecorded } = await replay(corpusCase, text);
+        expect(unrecorded).toEqual([]);
+        expect(provesAny(itemsOf(proof)), `text=${String(text)}`).toBe(false);
+      }
+    });
+  });
+
   afterAll(() => {
     const table = (rows: readonly Scored[], key: "full" | "bare") => {
       const correct = rows.filter((row) => (row.truth === "proves" ? provesAll(row[key]) : !provesAny(row[key]))).length;

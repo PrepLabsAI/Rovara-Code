@@ -6,9 +6,9 @@
  "truth": "proves",
  "expected": {
   "verdict": "proves_change",
-  "reason": "needs_change_to_load"
+  "reason": "new_code_missing_on_old"
  },
- "note": "A new file and a -k filter.",
+ "note": "A new file and a -k filter. Review of #2236: the planned control `pytest -q -k ...` ran no test (exit 5), so it is no control (C unknown) and the text decides.",
  "command": {
   "cwd": ".",
   "timeoutSeconds": 120,

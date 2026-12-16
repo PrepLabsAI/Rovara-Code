@@ -43,24 +43,47 @@ const VALUE_SELECTORS: Partial<Record<RunnerId, ReadonlyArray<readonly [string, 
   "gradle-test": [["--tests", gradlePatternIsAdded]],
 };
 
-/** One word of the check's command, kept, dropped, or rewritten (Maven's `-Dtest=` with only some classes added). */
+/** One word's fate: kept, dropped, or rewritten (Maven's `-Dtest=` with only some classes added); `skipNext`: the word was a flag whose value (the next word) is dropped with it. */
+type WordFate = { kind: "keep" } | { kind: "drop"; skipNext?: boolean } | { kind: "rewrite"; to: string | undefined };
+
+function fateOf(runner: RunnerId, word: string, next: string | undefined, added: readonly string[]): WordFate {
+  const selectors = VALUE_SELECTORS[runner] ?? [];
+  const pair = selectors.find(([flag]) => word === flag);
+  if (pair !== undefined && next !== undefined && pair[1](next, added)) return { kind: "drop", skipNext: true };
+  const inline = selectors.find(([flag]) => word.startsWith(`${flag}=`));
+  if (inline !== undefined && inline[1](word.slice(inline[0].length + 1), added)) return { kind: "drop" };
+  if (runner === "maven-surefire" && word.startsWith("-Dtest=")) {
+    const left = mavenTestsLeft(word.slice("-Dtest=".length), added);
+    if (left !== undefined) return { kind: "rewrite", to: left.length > 0 ? `-Dtest=${left.join(",")}` : undefined };
+  }
+  return !word.startsWith("-") && added.includes(asPath(word)) ? { kind: "drop" } : { kind: "keep" };
+}
+
+/**
+ * Review of #2236: `go test ./x/new_test.go` (a test in package x_test, which needs no other file) with the file left out is `go test`, the module root's package: not the package the check tested, and often one with no Go file.
+ * With no Go file left, C runs the dropped files' packages instead (`go test ./x`), so it builds the old code the new test needed. A package the change added is not there on the old code: C then fails, and stays unknown.
+ */
+function goPackagesOf(runner: RunnerId, dropped: readonly string[], kept: readonly string[]): string[] {
+  const files = runner === "go-test" ? dropped.filter((word) => word.endsWith(".go")) : [];
+  if (files.length === 0 || kept.some((word) => word.endsWith(".go"))) return [];
+  return [...new Set(files.map((word) => { const folder = posix.dirname(asPath(word)); return folder === "." ? "." : `./${folder}`; }))];
+}
+
+/** The check's command words without those that select an added test file. */
 function wordsAfter(runner: RunnerId, args: readonly string[], added: readonly string[]): { args: string[]; dropped: boolean } {
   const kept: string[] = [];
+  const droppedWords: string[] = [];
   let dropped = false;
-  const selectors = VALUE_SELECTORS[runner] ?? [];
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index]!;
-    const pair = selectors.find(([flag]) => word === flag);
-    if (pair !== undefined && index + 1 < args.length && pair[1](args[index + 1]!, added)) { dropped = true; index += 1; continue; }
-    const inline = selectors.find(([flag]) => word.startsWith(`${flag}=`));
-    if (inline !== undefined && inline[1](word.slice(inline[0].length + 1), added)) { dropped = true; continue; }
-    if (runner === "maven-surefire" && word.startsWith("-Dtest=")) {
-      const left = mavenTestsLeft(word.slice("-Dtest=".length), added);
-      if (left !== undefined) { dropped = true; if (left.length > 0) kept.push(`-Dtest=${left.join(",")}`); continue; }
-    }
-    if (!word.startsWith("-") && added.includes(asPath(word))) { dropped = true; continue; }
-    kept.push(word);
+    const fate = fateOf(runner, word, args[index + 1], added);
+    if (fate.kind === "keep") { kept.push(word); continue; }
+    dropped = true;
+    if (fate.kind === "rewrite") { if (fate.to !== undefined) kept.push(fate.to); continue; }
+    droppedWords.push(word);
+    if (fate.skipNext === true) index += 1;
   }
+  kept.push(...goPackagesOf(runner, droppedWords, kept));
   // `npm test -- tests/new.test.js` without the file leaves a `--` with nothing after it.
   if (dropped && kept.at(-1) === "--") kept.pop();
   return { args: kept, dropped };

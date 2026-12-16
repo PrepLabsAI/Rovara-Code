@@ -18,6 +18,9 @@ describe("controlCommandOf", () => {
     ["gradle --tests of a new class (X1)", command("./gradlew", "--console=plain", "test", "--tests", "demo.StringsTest"), "gradle-test", ["src/test/java/demo/StringsTest.java"], ["--console=plain", "test"]],
     ["gradle --tests of a method of a new class", command("./gradlew", "test", "--tests", "demo.StringsTest.capitalize", "--tests", "demo.OldTest"), "gradle-test", ["src/test/java/demo/StringsTest.java"], ["test", "--tests", "demo.OldTest"]],
     ["maven -Dtest of a new class (X2)", command("./mvnw", "-B", "test", "-Dtest=CalcTest"), "maven-surefire", ["src/test/java/demo/CalcTest.java"], ["-B", "test"]],
+    // Review of #2236: with no Go file left, C runs the dropped file's package, not the module root's.
+    ["go, a lone new x_test file by path", command("go", "test", "-v", "./wordutil/words_ext_test.go"), "go-test", ["wordutil/words_ext_test.go"], ["test", "-v", "./wordutil"]],
+    ["go, a lone new test file at the root", command("go", "test", "new_test.go"), "go-test", ["new_test.go"], ["test", "."]],
     ["maven -Dtest with an old class kept", command("mvn", "test", "-Dtest=CalcTest#gcd,OldTest"), "maven-surefire", ["src/test/java/demo/CalcTest.java"], ["test", "-Dtest=OldTest"]],
   ] as const)("%s", (_name, check, runner, added, args) => {
     expect(controlCommandOf(check, runner, added)).toEqual({ ...check, args });

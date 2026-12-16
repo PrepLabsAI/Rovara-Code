@@ -74,7 +74,8 @@ export interface CheckFacts {
    * C, when it ran; `ranAndFailed`: its own report shows a test of the old code failing or erroring (C's failure is then the old suite's, not "nothing to run"). `builtNothingMatched` (issue 3, owner option A): C failed only because the
    * check's filter named no test the old code has, in the runner's exact words and with no build or load error (`controlBuiltNothingMatched`): the old code built, and the new test did not exist there yet. It reads as a control that passed.
    */
-  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean; builtNothingMatched?: boolean; /** B1: the tests C's own trusted report shows passing, by id. */ passedTests?: ReadonlySet<string> }) | undefined;
+  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean; builtNothingMatched?: boolean; /** B1: the tests C's own trusted report shows passing, by id. */ passedTests?: ReadonlySet<string>;
+    /** Review of #2236: C's trusted report was cut (more tests than a report keeps), so its list cannot show that an old test failing in B passed in C. */ listCut?: boolean }) | undefined;
   /** B1: every test file the change touched is one it ADDED (no test file of the old code was edited), so no old test's id stands for a test the change rewrote. */
   testFilesOnlyAdded?: boolean;
   /** B1: the tests head's own trusted report shows passing, by id. With C's passing ids and `testFilesOnlyAdded`, a test head passed that the old code's own run does not have is one of the change's new tests, even for a runner whose report names no file. */
@@ -181,7 +182,7 @@ function checkReading(facts: CheckFacts): Reading {
   // an added name): with no control it is a load failure, never a credit.
   if (control === "unknown") return checkWithoutControl(facts, base.kind);
   if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
-  if (oldTestFlaked(facts)) return UNRECOGNIZED_ON_OLD;
+  if (oldTestFlaked(facts) || flakeHiddenByCut(facts, base.kind)) return UNRECOGNIZED_ON_OLD;
   if (base.kind === "ran") return newTestsFailedOnly(facts) ? FAILED_ON_OLD : UNRECOGNIZED_ON_OLD;
   if (base.kind === "assertion" || base.kind === "exception") return facts.base.text;
   if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;
@@ -197,6 +198,9 @@ function oldTestFlaked(facts: CheckFacts): boolean {
   const passed = facts.control?.passedTests;
   return facts.testFilesOnlyAdded === true && passed !== undefined && (facts.base.failedTests ?? []).some((id) => passed.has(id));
 }
+
+/** Review of #2236: tests failed in B, but C's report was cut, so the flake guard cannot see whether one of them is an old test that passed in C: never a credit from a test that ran (an assertion, an exception, the report). */
+const flakeHiddenByCut = (facts: CheckFacts, kind: CheckClass["kind"]): boolean => facts.control?.listCut === true && (kind === "assertion" || kind === "exception" || kind === "ran") && (facts.base.failedTests?.length ?? 0) > 0;
 
 /**
  * B1: every test B's report shows failing is one of the change's NEW tests: head passed it, and the old code's own run (C) does not have it (and the change edited no old test file, so a new id is a new test). The test RAN on the old
