@@ -256,6 +256,28 @@ function headBuildWithoutReport(run: SideRun): Reading {
   return cls.kind === "load" || cls.kind === "new_code" ? NEEDS_CHANGE_TO_LOAD : UNRECOGNIZED_ON_OLD;
 }
 
+// ---- Batch P, P1 (DEEP-DIVE-PROVEN-RATE C5, cell L2): BH in B's place when the check needs the change's build files
+//
+// L2: the check is a Gradle task the change ADDS to its build file. On B (the old build) the task does not exist, so every reading is "could not run", and C (the same old build) cannot answer either. BH (the original SOURCE with
+// the change's test AND build files) differs from H only in the change's code files, so it can: a test that ran there and failed, or a compile failure naming only code the change added, can come only from those code files, and a BH
+// that passes reads "passes without the change" (the safe direction: the build change alone carried it). Read with no control (C ran the old build, not BH's), so only what needs no control credits, exactly as for a B with no build
+// change. Never when the old suite itself fails here (C failed), when the build-file guard's BH already decided, or when B already measured something (any reading that is not "could not run" stays B's).
+
+/** Whether BH must run in B's place: a build file and a code file changed, C did not show the old suite failing, no BH ran yet, and every reading of B (the whole check, and each new test when read per test) is "could not run". */
+export function headBuildReplacesBase(facts: CheckFacts): boolean {
+  if (!facts.buildChanged || !facts.sourceChanged || facts.headBuild !== undefined || controlOf(facts) === "failed") return false;
+  const readings = [decideCheck(facts), ...(perTestMode(facts) ? facts.newTests!.map((id) => decideTest(facts, id)) : [])];
+  return readings.every((value) => value.verdict === "could_not_run_on_old");
+}
+
+/** The facts read on BH in B's place: BH holds head's build files, so the build is no difference any more (`buildChanged` false), and C, a run of the OLD build, is no control for it. */
+export function headBuildAsBase(facts: CheckFacts, run: SideRun, newTests: readonly string[] | undefined): CheckFacts {
+  return {
+    base: run, newTests, buildChanged: false, sourceChanged: facts.sourceChanged,
+    ...(facts.testFilesOnlyAdded === undefined ? {} : { testFilesOnlyAdded: facts.testFilesOnlyAdded }), ...(facts.headPassed === undefined ? {} : { headPassed: facts.headPassed }),
+  };
+}
+
 // ---- which changed files are build files, and which are test support
 
 const STACK_BUILD_FILES: readonly string[] = [...new Set(STACK_ROWS.flatMap((row) => [
