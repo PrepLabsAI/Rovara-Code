@@ -13,26 +13,38 @@ type Key = { pk: string; sk: string };
  * Without a pointer the newest non-candidate row is the project's latest by definition; one that does not read is refused the same way.
  */
 export async function readNamedCompanyRevisionRow(client: Client, tableName: string, company: OrgId, project: string): Promise<Record<string, unknown> | undefined> {
-  const pk = projectPk(company, project);
-  const own = (row: Record<string, unknown> | undefined) => row !== undefined && row.pk === pk && ownPartitionRow(row, company);
-  const readable = (row: Record<string, unknown>) => readStoredProject(row.definition).success && typeof (row.definition as { revision?: unknown }).revision === "number";
   const get = async (key: Key) => (await client.send(new GetCommand({ TableName: tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> } | undefined)?.Item;
+  const pointer = catalogRevisionPointer(await get(orgProjectCatalogKey(company, project)), company, project);
+  if (pointer !== undefined) return pointedRevisionRow(await get(projectRevisionKey(company, project, pointer)), company, project);
+  return newestRevisionRow(client, tableName, company, project);
+}
+
+/** The revision a company's catalogue row names for a project: a positive safe integer on this company's own catalogue key, else undefined (no pointer: the newest non-candidate row decides). */
+export function catalogRevisionPointer(catalog: Record<string, unknown> | undefined, company: OrgId, project: string): number | undefined {
   const catalogKey = orgProjectCatalogKey(company, project);
-  const catalog = await get(catalogKey);
   const pointer = catalog?.latestRevision;
-  if (catalog !== undefined && catalog.pk === catalogKey.pk && catalog.sk === catalogKey.sk && typeof pointer === "number" && Number.isSafeInteger(pointer) && pointer > 0) {
-    const named = await get(projectRevisionKey(company, project, pointer));
-    if (named === undefined) throw new ProjectRevisionUnreadableError();
-    if (!own(named)) return undefined;
-    if (!readable(named)) throw new ProjectRevisionUnreadableError();
-    return named;
-  }
+  return catalog !== undefined && catalog.pk === catalogKey.pk && catalog.sk === catalogKey.sk && typeof pointer === "number" && Number.isSafeInteger(pointer) && pointer > 0 ? pointer : undefined;
+}
+
+const ownRow = (row: Record<string, unknown> | undefined, company: OrgId, project: string): row is Record<string, unknown> => row !== undefined && row.pk === projectPk(company, project) && ownPartitionRow(row, company);
+const readableRow = (row: Record<string, unknown>) => readStoredProject(row.definition).success && typeof (row.definition as { revision?: unknown }).revision === "number";
+
+/** The revision row the catalogue names, as read: missing or unreadable is refused (arch rule 9), another company's or partition's is absent. */
+export function pointedRevisionRow(named: Record<string, unknown> | undefined, company: OrgId, project: string): Record<string, unknown> | undefined {
+  if (named === undefined) throw new ProjectRevisionUnreadableError();
+  if (!ownRow(named, company, project)) return undefined;
+  if (!readableRow(named)) throw new ProjectRevisionUnreadableError();
+  return named;
+}
+
+/** No catalogue pointer: the newest non-candidate revision row (one query of the project's own partition); one that does not read is refused. */
+export async function newestRevisionRow(client: Client, tableName: string, company: OrgId, project: string): Promise<Record<string, unknown> | undefined> {
   const response = await client.send(new QueryCommand({
     TableName: tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-    ExpressionAttributeValues: { ":pk": pk, ":rev": PROJECT_REVISION_SK_PREFIX }, ScanIndexForward: false, Limit: 20, ConsistentRead: true,
+    ExpressionAttributeValues: { ":pk": projectPk(company, project), ":rev": PROJECT_REVISION_SK_PREFIX }, ScanIndexForward: false, Limit: 20, ConsistentRead: true,
   })) as { Items?: Array<Record<string, unknown>> } | undefined;
   const newest = (response?.Items ?? []).find((item) => item.candidate !== true);
-  if (!own(newest)) return undefined;
-  if (!readable(newest!)) throw new ProjectRevisionUnreadableError();
+  if (!ownRow(newest, company, project)) return undefined;
+  if (!readableRow(newest)) throw new ProjectRevisionUnreadableError();
   return newest;
 }

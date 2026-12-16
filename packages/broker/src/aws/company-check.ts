@@ -178,8 +178,11 @@ export function boundedCompanyReads(client: { send(command: unknown): Promise<un
     }),
     read: <T>(work: () => Promise<T>, readFiles = 0) => run(work, (result) => Array.isArray(result) ? result.length : result === undefined ? 0 : 1, readFiles),
     client: { send: (command: unknown): Promise<unknown> => run(() => client.send(command), (result) => {
-      const response = result as { Item?: unknown; Items?: unknown[] } | undefined;
-      return (response?.Item === undefined ? 0 : 1) + (Array.isArray(response?.Items) ? response.Items.length : 0);
+      const response = result as { Item?: unknown; Items?: unknown[]; Responses?: Record<string, unknown> } | undefined;
+      // A batch read (BatchGetItem) counts every row it hands back, across its tables, as single reads would.
+      const batched = response?.Responses !== null && typeof response?.Responses === "object"
+        ? Object.values(response.Responses).reduce<number>((sum, rows) => sum + (Array.isArray(rows) ? rows.length : 0), 0) : 0;
+      return (response?.Item === undefined ? 0 : 1) + (Array.isArray(response?.Items) ? response.Items.length : 0) + batched;
     }) },
   };
 }
