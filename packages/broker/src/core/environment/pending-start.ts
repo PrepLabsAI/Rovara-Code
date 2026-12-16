@@ -10,7 +10,7 @@
 // The start is the core's own `POST .../environment/session`, as the person who created the project, with their standing read live; its request id is made from the row, so a second try of the same project is the first run's
 // duplicate (200), never a second run. Every project therefore ends in exactly one of: a run (started or queued in the line), a WAIT row, a NOTSTARTED row; the one case with none of them (the store would not take any row) is
 // answered to the creator in the create's own answer (core: the bulk answer says `not_started`).
-import { INDEX_EXPIRY_ATTRIBUTE, change, orgScoped, queryAll, when, type DocumentKey, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, change, orgScoped, when, type DocumentKey, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 
 /** How long a WAIT row may be kept by the store (the pass gives up on it after `PENDING_START_WAIT_MAX_MS`, so the store's expiry is only the safety net behind it). */
@@ -157,7 +157,8 @@ export async function recordNotStarted(store: Pick<DocumentStore, "transact">, i
     [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(input.nowMs / 1000) + NOT_STARTED_KEEP_SECONDS,
   };
   try {
-    const result = await store.transact([{ kind: "put", item: row }, ...(input.hadRow ? [{ kind: "delete" as const, key: pendingStartKey(input.orgId, input.project) }] : [])]);
+    // The WAIT row must still be there: a person's own press (or the create's own start) that settled it since this pass read it means the project has a run, and no "not started" record or notice is owed.
+    const result = await store.transact([{ kind: "put", item: row }, ...(input.hadRow ? [{ kind: "delete" as const, key: pendingStartKey(input.orgId, input.project), condition: when.exists("requestId") }] : [])]);
     return result.applied;
   } catch {
     return false;
@@ -183,11 +184,18 @@ export async function readGetReady(store: Pick<DocumentStore, "get">, orgId: Org
 const numberOf = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
 /**
- * The company's WAIT rows, oldest first: a paged scan of the partition's WAIT rows (up to `PENDING_START_SCAN_MAX`), sorted by when each was made. The keys are by project, so the order is made here and holds however many rows there
- * are, up to the scan bound; a row that does not read is left out.
+ * The company's WAIT rows, oldest first: a paged scan of the partition's WAIT rows (at most `PENDING_START_SCAN_MAX`, read in key order), sorted by when each was made. The keys are by project, so the order is made here: it is
+ * exact up to the scan bound; past it, the rows read are the first by project name, and the rest are read as those are started. A row that does not read is left out.
  */
 export async function listPendingStarts(store: Pick<DocumentStore, "query">, orgId: OrgId): Promise<PendingStart[]> {
-  const items = await queryAll(store, { pk: pendingStartPartition(orgId), sk: { op: "beginsWith", prefix: WAIT_PREFIX } });
+  // Bounded: pages are read only until `PENDING_START_SCAN_MAX` rows are in hand, so a pass's read cost never grows with the partition.
+  const items: StoredDocument[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await store.query({ pk: pendingStartPartition(orgId), sk: { op: "beginsWith", prefix: WAIT_PREFIX }, limit: PENDING_START_SCAN_MAX - items.length, ...(cursor === undefined ? {} : { cursor }) });
+    items.push(...page.items);
+    cursor = page.cursor;
+  } while (cursor !== undefined && items.length < PENDING_START_SCAN_MAX);
   const rows: PendingStart[] = [];
   for (const item of items.slice(0, PENDING_START_SCAN_MAX)) {
     if (item["entityType"] !== "GET_READY_PENDING" || item["state"] !== "waiting" || item["orgId"] !== orgId || typeof item["project"] !== "string" || typeof item["personId"] !== "string" || typeof item["requestId"] !== "string") continue;

@@ -6,7 +6,7 @@ import { INDEX_EXPIRY_ATTRIBUTE } from "@agentx/contracts";
 import { EnvironmentSessionStartRequestSchema } from "@preplabsai/rovara-code-api";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
-  NOT_STARTED_KEEP_SECONDS, NOT_STARTED_WORDS, PENDING_START_ATTEMPTS_MAX, PENDING_START_KEEP_SECONDS, PENDING_START_WAIT_MAX_MS, isNotStartedReason, listPendingStarts, notStartedKey, notStartedReasonOf, pendingAnswerOf, pendingRequestId,
+  NOT_STARTED_KEEP_SECONDS, NOT_STARTED_WORDS, PENDING_START_ATTEMPTS_MAX, PENDING_START_KEEP_SECONDS, PENDING_START_SCAN_MAX, PENDING_START_WAIT_MAX_MS, isNotStartedReason, listPendingStarts, notStartedKey, notStartedReasonOf, pendingAnswerOf, pendingRequestId,
   pendingStartKey, readGetReady, recordNotStarted, recordPendingStarts, runPendingStarts, settlePendingStart,
   type PendingStart, type PendingStartAnswer,
 } from "../../packages/broker/src/core/environment/pending-start.js";
@@ -282,6 +282,36 @@ describe("the order of the starts", () => {
     const { sink } = quiet();
     await runPendingStarts({ store, orgId: ORG, now: () => 1_000_000 + count, budgetMs: 1_000, needsMs: 1, atOnce: 1, start: start.run, log: sink });
     expect(start.asked.slice(0, 5)).toEqual(made.slice(0, 5).map((entry) => entry.project));
+  });
+});
+
+describe("the cost of a pass's read (re-review)", () => {
+  it("reads at most PENDING_START_SCAN_MAX rows however many the company has, in a bounded number of pages", async () => {
+    const store = new MemoryDocumentStore();
+    const count = PENDING_START_SCAN_MAX + 200;
+    const projects = Array.from({ length: count }, (_, index) => `p-${String(index).padStart(4, "0")}`);
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects, nowMs: 1_000_000 });
+    const query = store.query.bind(store);
+    const pages: number[] = [];
+    store.query = async (request) => { const page = await query(request); pages.push(page.items.length); return page; };
+    const rows = await listPendingStarts(store, ORG);
+    expect(rows).toHaveLength(PENDING_START_SCAN_MAX);
+    expect(pages.reduce((sum, items) => sum + items, 0)).toBe(PENDING_START_SCAN_MAX);
+  });
+});
+
+describe("a row settled while the pass was deciding (re-review)", () => {
+  it("a person's own press that settled the row first leaves no not-started record and tells nobody", async () => {
+    const store = new MemoryDocumentStore();
+    await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: ["web"], nowMs: 1_000_000 });
+    const told: string[] = [];
+    const { sink } = quiet();
+    // The start answers a refusal no retry changes, but by then the person's own press started the run and settled the row.
+    await runPendingStarts({ store, orgId: ORG, now: () => 1_000_100, budgetMs: 30_000, needsMs: 1, log: sink, tell: async (personId) => { told.push(personId); },
+      start: async () => { await settlePendingStart(store, ORG, "web"); return { kind: "gone", reason: "refused", code: "WORKSPACE_BUSY" } satisfies PendingStartAnswer; } });
+    expect(await store.get(notStartedKey(ORG, "web"))).toBeUndefined();
+    expect(await readGetReady(store, ORG, "web")).toBeUndefined();
+    expect(told).toEqual([]);
   });
 });
 
