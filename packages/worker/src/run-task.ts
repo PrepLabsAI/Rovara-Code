@@ -636,7 +636,7 @@ async function runTask(
   }
   // Plan 6 Task 15: a coding run that fixes a pull request that is already open says what it is for, so the progress reads right.
   if (invocation.payload.workflowFix !== undefined) {
-    const reason = { ci: "failing CI checks", conflict: "a conflict with its base branch", feedback: "review comments" }[invocation.payload.workflowFix.source];
+    const reason = { ci: "failing CI checks", conflict: "a conflict with its base branch", feedback: "review comments", tests: "a test the independent review said does not check its requirement" }[invocation.payload.workflowFix.source];
     onDiagnostic(`Rovara is fixing the open pull request: ${reason}.`);
   }
   if (fileToolsNote !== undefined) onDiagnostic(fileToolsNote);

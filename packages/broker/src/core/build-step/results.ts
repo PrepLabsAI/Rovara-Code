@@ -38,6 +38,7 @@ import { ledgerPartOf } from "./ledger-part.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reportsOnlyToolStartupFailures, reportsOnlyUnstartedServices, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
+import { testsRoundEndedItems, testsRoundEndedWorkflow, type TEST_STRENGTH_ENDED_WORDS } from "./test-strengthening.js";
 import { enforceLoginBypass, withLoginBypass, type BuiltLoginBypass } from "./login-bypass-gate.js";
 import { withBuildOutsidePlanNote } from "./tier-checks.js";
 import { reportedDiffRead } from "./changed-files.js";
@@ -110,6 +111,19 @@ export async function commitAndContinue(deps: TaskFlowDeps, task: TaskRecord, ne
   if (!committed || row === undefined || row.kind !== "put") return;
   const kind = row.item["kind"] as "CHECKS" | "REVIEW" | "PUBLISH" | "AUTOFIX";
   await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind, error: error instanceof Error ? error.name : "unknown" }));
+}
+
+/**
+ * P6 (C9): ends a test-strengthening round where it began (`test-strengthening.ts`), in one commit with the milestone that says so. False (nothing written) when the workflow is not in such a round or it cannot be rewound, so
+ * the caller blocks the step as it always did; a commit that loses a race with another change counts as ended (the task moved on, and this result changes nothing).
+ */
+export async function endTestsRound(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, why: keyof typeof TEST_STRENGTH_ENDED_WORDS, now: string, fences: readonly TransactItem[] = []): Promise<boolean> {
+  const rewound = await testsRoundEndedWorkflow(deps, task, workflow);
+  if (rewound === undefined) return false;
+  await commitAndContinue(deps, task, rewound, now, undefined, [], [...fences, ...testsRoundEndedItems(deps, task, workflow, rewound, why)]);
+  log(deps, { event: "build_step.test_strengthening_ended", taskId: task.taskId, why });
+  await Promise.resolve(deps.milestones?.deliver(task.taskId)).catch(() => undefined);
+  return true;
 }
 
 // ---- coding, and a rerun of the checks
@@ -211,6 +225,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   const now = iso(deps);
   const reported = recordOf(ended.outcome?.kind === "built" ? ended.outcome.result : undefined);
   if (ended.status !== "SUCCEEDED") {
+    // P6 (C9): a strengthening round whose coding run did not finish ends where it began; the pull request is as it was and nobody is asked.
+    if (await endTestsRound(deps, task, workflow, "run", now)) return;
     // A coding run that left the code as it was reports what it found (redacted and bounded again here); it is kept only with that stop.
     const reason = blockReasonOfFailedRun(mode, ended, workflow);
     const blocked = withStoppedRunProgress(blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]), ...stoppedAt(ended, reason) }), { workflow, operation, mode, now });
@@ -395,6 +411,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     next = await withBuildOutsidePlanNote(deps, task, next, await reportedDiffRead(deps, task.workspaceId).catch(() => undefined));
   } catch (error) {
     log(deps, { event: "build_step.verification_blocked", taskId: task.taskId, operationId: operation.id, errorName: error instanceof Error ? error.name : "unknown", reason: failure, ...(detail === undefined ? {} : { detail }) });
+    // P6 (C9): a strengthening round whose code could not be recorded as checked (it changed nothing, the checks could not be read, ...) ends where it began instead of blocking the task on an extra.
+    if (await endTestsRound(deps, task, workflow, failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? "nothing" : "checks", now, e2eFences)) return;
     if (failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing && workflow.fixSource === "ci") {
       // A round for failing CI that left the code as the pull request holds it: the failure is not this change's, so a person is asked to look (the round stays counted).
       next = endWorkflowCiFixUnrelated(workflow, now);

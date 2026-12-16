@@ -266,6 +266,7 @@ const READERS: Record<string, string> = {
   "core/build-step/results.ts": "ON: the plan's predicted result for each proposed check (expectOnBase) decides which may read already failing after the change; a plan that cannot be read predicts nothing, so only a run of the test suite qualifies",
   "core/build-step/start.ts": "ON: general-fakes payload from the approved plan, the coding prompt, the review plan, and the eval request (first pass reads nothing)",
   "core/build-step/test-review-run.ts": "ON: the review of Rovara's own test reads the run's test services back (through kept-test-services.ts, over the company-bound reader) so the reviewer is told which services Rovara provided; any fault reads none and the review is asked as before",
+  "core/build-step/test-strengthening.ts": "ON: the approved plan's requirement words are what a kept review is read against and what the one strengthening round is told; an unreadable plan starts no round (nothing is then asked of the builder)",
   "core/build-step/test-change-gate.ts": "ON: the approved plan's expected test changes (and the request) judge the existing tests a build changed; an unreadable plan leaves the change unchecked and logged, never held",
   "core/build-step/tier-checks.ts": "ON: the plan's named files scope the change tier (an outside-plan code file raises it)",
   "core/design-review/design-proof.ts": "DORMANT on hosted: no design review is wired (deps.designReview unset)",
