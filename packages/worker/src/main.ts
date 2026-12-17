@@ -23,7 +23,7 @@ import { maintainPullRequest } from "./maintain-pull-request.js";
 import { WorkerCancellationController } from "./cancel.js";
 import { closeInvocationResult } from "./close-workspace.js";
 import { advertisedInvocationFeatures, anotherOperationActive, createWorkerServerState, startWorkerServer } from "./server.js";
-import { consoleWorkerLog, logBrowserRunnerStatus, logWorkerStarted } from "./worker-log.js";
+import { consoleWorkerLog, logBrowserRunnerStatus, logPushTryFailed, logWorkerStarted } from "./worker-log.js";
 import { invokeAuthenticationFromEnvironment } from "./invoke-auth.js";
 import { installBuildSystemProfiles } from "./build-systems.js";
 import { modelFallbackReporter, resolveTaskSessionModel, secondReviewerRuntimes, taskMissingKeyAuthorizer } from "./task-model.js";
@@ -307,6 +307,7 @@ const state = createWorkerServerState(
           pullRequestSink: callbacks.pullRequestSink,
           codeBuildSink: callbacks.codeBuildSink,
           otherOperationActive: () => anotherOperationActive(state, invocation.operationId),
+          pushRetry: { onFailure: (event) => logPushTryFailed(consoleWorkerLog, { operationId: invocation.operationId, ...event }) },
         });
       }
       if (invocation.kind === "maintain") {

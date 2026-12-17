@@ -120,6 +120,17 @@ export function logUsageNote(sink: WorkerLogSink, event: "usage.baseline_unavail
   write(sink, "error", () => ({ component: "worker", event, invocationId: /^[0-9a-f-]{36}$/iu.test(operationId) ? operationId : "unknown" }));
 }
 
+/**
+ * E2E-C r2: one line for each failed try of a publication's push (push-retry.ts): the try, Git's answer as a label from the fixed list (`GIT_CAUSES`, never its text) and whether another try with a fresh credential follows.
+ * So a push GitHub refused once and took on the second try is seen, and so is the cause of one that was not tried again.
+ */
+export function logPushTryFailed(sink: WorkerLogSink, input: { operationId: string; attempt: number; cause: GitCause; retrying: boolean }): void {
+  write(sink, input.retrying ? "info" : "error", () => ({
+    component: "worker", event: "publish.push_try_failed", invocationId: /^[0-9a-f-]{36}$/iu.test(input.operationId) ? input.operationId : "unknown",
+    attempt: Number.isInteger(input.attempt) && input.attempt > 0 && input.attempt < 10 ? input.attempt : undefined, gitCause: checked(input.cause, ENUM_VALUE), retrying: input.retrying,
+  }));
+}
+
 /** One line, every boot, whatever the runtime state: an empty stream then means the worker never started, not that it was quiet. */
 export function logWorkerStarted(sink: WorkerLogSink, input: WorkerStartedInput): void {
   write(sink, "info", () => {

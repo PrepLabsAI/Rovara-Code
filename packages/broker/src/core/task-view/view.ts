@@ -9,7 +9,7 @@
 import {
   CI_SETTLING_WORDS, PLAN_CARD_WORDS, PULL_REQUEST_CHECKING_WORDS, PULL_REQUEST_OPEN_LABEL, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_STATES, limitStopOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, SOURCE_STOP_ASK_ADMIN, isProjectSourceStop, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
+  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, MERGE_NOT_READY_MESSAGES, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, ROVARA_ALLOWANCE_REASON, SPEND_LIMIT_STATES, limitStopOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, SOURCE_STOP_ASK_ADMIN, isProjectSourceStop, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
 import { failedCheckNameOf, typedBlockStopOf } from "./blocked-why.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";
@@ -460,7 +460,7 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const firstStepStarted = firstStepStartedOf(input);
   return {
     stage, status, headline: clip(headlineOf(status, stage, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
-    ...(action === undefined ? {} : { action }), secondary: endMovesOf([...(stop === undefined ? own.secondary : stop.secondary), ...stopWhileWorkingOf(input, status, stop === undefined && gate === undefined)], action, input, status),
+    ...(action === undefined ? {} : { action }), secondary: endMovesOf([...(stop === undefined ? own.secondary : stop.secondary), ...stopWhileWorkingOf(input, status, stop === undefined && gate === undefined), ...quietMergeWhileChangingOf(input, status, stop === undefined && gate === undefined)], action, input, status),
     ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted,
     ...queueMembersOf(input, status, firstStepStarted),
     ...((open) => (open === undefined ? {} : { pullRequestOpen: open }))(pullRequestOpenOf(input, stage, status)),
@@ -475,6 +475,28 @@ function stopWhileWorkingOf(input: ViewInput, status: TaskViewStatus, nothingEls
   if (!nothingElse || (status !== "working" && status !== "queued")) return [];
   return actionsFor({ primary: [], secondary: ["task.stop"] }, input.actions).secondary;
 }
+
+/** The steps of a round that changes a pull request that is already open: coding, its checks and reviews, and the push of the new head. */
+const CHANGING_STAGES: ReadonlySet<string> = new Set(["IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST"]);
+
+/** Rovara is changing a pull request that is open (a fix or follow-up round, or the push of its new head): the stage the merge core answers "I'm still changing this pull request." for (`workflowRefusal`). */
+function changingOpenPullRequest(workflow: StandingFacts["workflow"]): boolean {
+  if (workflow === undefined || !(workflow.pullRequests ?? []).some((pullRequest) => pullRequest.required && (pullRequest.state === "OPEN" || pullRequest.state === "UNKNOWN"))) return false;
+  return CHANGING_STAGES.has(workflow.stage) || (workflow.stage === "WAIT_FOR_MERGE" && workflow.state !== "BLOCKED" && workflow.fixSource !== undefined);
+}
+
+/**
+ * E2E-C r2 (W9 follow-up, owner): while Rovara works on a pull request that is already open, the card keeps its quiet Merge, as the "Checking" card does (`keepMerge`, D2/C1), drawn but NOT pressable, with the merge core's own
+ * refusal as the reason: the core refuses a press until the round is over and the new head is checked. Never primary, never one press. Only for the task owner or an admin (the people a merge ask is drawn for), only where
+ * nothing else is asked of the reader, and never on top of a merge offer the reader already has.
+ */
+function quietMergeWhileChangingOf(input: ViewInput, status: TaskViewStatus, nothingElse: boolean): TaskViewAction[] {
+  if (!nothingElse || status !== "working" || !(input.readerIsOwner === true || input.readerIsAdmin === true) || !changingOpenPullRequest(input.facts.workflow)) return [];
+  if (input.actions.some((offer) => offer.id === "task.merge")) return [];
+  return [{ id: "task.merge", label: QUIET_MERGE_LABEL, allowed: false, whyNot: MERGE_NOT_READY_MESSAGES.changing, kind: "secondary" }];
+}
+/** The quiet Merge's words: the merge ask's own label (`mergeLabel`). */
+const QUIET_MERGE_LABEL = "Merge";
 
 /**
  * JOURNEY-CODE (J2): every open task carries its Close for the person who holds it, beside whatever else the state asks: a person always has a way to end a task that went the wrong way. Closing is always the task owner's, so a reader who does not hold

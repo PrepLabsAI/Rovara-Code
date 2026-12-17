@@ -2,7 +2,12 @@
 // (verification/candidate.ts) both read it here. Nothing of Git's text, a path or a command line is ever copied out.
 
 export const GIT_CAUSES = ["ignored-path", "beyond-symlink", "index-lock", "pathspec-no-match", "bad-object", "no-space", "permission-denied", "ignore-check-failed", "other"] as const;
-export type GitCause = (typeof GIT_CAUSES)[number];
+/**
+ * What a remote said to a push or a fetch (E2E-C r2): a refusal by the host's rules, a refused update, no permission, a credential the host did not take, a repository it did not find, the host's own fault, or the connection.
+ * Apart from GIT_CAUSES (the snapshot's causes, each with its own phrase on the task page): a remote's answer is never a reason a snapshot failed.
+ */
+export const REMOTE_GIT_CAUSES = ["remote-policy-refused", "push-rejected", "remote-permission-refused", "auth-refused", "repository-not-found", "remote-server-error", "connection-failed"] as const;
+export type GitCause = (typeof GIT_CAUSES)[number] | (typeof REMOTE_GIT_CAUSES)[number];
 /** What Git said, as a label: each pattern is Git's own wording for one known failure. The text itself is never copied (it names repository paths); a failure none of them covers is `other`. */
 const GIT_CAUSE_PATTERNS: ReadonlyArray<readonly [GitCause, RegExp]> = [
   ["ignored-path", /paths are ignored by one of your \.gitignore files/u],
@@ -12,6 +17,14 @@ const GIT_CAUSE_PATTERNS: ReadonlyArray<readonly [GitCause, RegExp]> = [
   ["bad-object", /Not a valid object name|bad object|bad (?:tree|commit|blob) object|failed to unpack tree object|missing (?:blob|tree|commit)\b|unable to read (?:tree|sha1 file)/iu],
   ["no-space", /No space left on device/u],
   ["permission-denied", /Permission denied/u],
+  // The remote's answers, refusals first: a protected branch or a hook's "no" is never mistaken for a connection fault, and a 403 never for a credential GitHub did not know yet.
+  ["remote-policy-refused", /\bGH0\d\d\b|protected branch|\[remote rejected\]|hook declined|refusing to allow/iu],
+  ["push-rejected", /\[rejected\]|non-fast-forward|\(fetch first\)|Updates were rejected/u],
+  ["remote-permission-refused", /Permission to \S+ denied|The requested URL returned error: 403/u],
+  ["auth-refused", /Authentication failed|Invalid username or (?:password|token)|The requested URL returned error: 401|could not read (?:Username|Password)/iu],
+  ["repository-not-found", /Repository not found|repository '[^']*' not found|The requested URL returned error: 404/u],
+  ["remote-server-error", /The requested URL returned error: 5\d\d|Internal Server Error|Service Unavailable|Bad Gateway/u],
+  ["connection-failed", /Connection reset|Connection timed out|Connection refused|Could not resolve host|Failed to connect|Operation timed out|RPC failed|early EOF|remote end hung up|Empty reply from server|SSL_ERROR|SSL_read|GnuTLS|TLS connection|unable to access/iu],
 ];
 const IGNORE_CHECK_FAILED = /could not tell which hidden paths Git already ignores/u;
 
@@ -39,6 +52,11 @@ function gitFailureIn(chain: readonly Error[]): { text: string; exitCode?: numbe
  * The worker wraps a failed Git command as the `cause` of a plain sentence ("candidate repository x is not a readable Git worktree"), so the line would say only `internal`. This reads the cause chain for a failed Git
  * command and returns a label from a fixed list and Git's exit status, nothing of its text.
  */
+/** The label of what Git printed (`text`: its stderr, and for a push its porcelain stdout too), from the fixed list; nothing of the text is kept. */
+export function gitCauseOfText(text: string): GitCause {
+  return GIT_CAUSE_PATTERNS.find(([, pattern]) => pattern.test(text))?.[0] ?? "other";
+}
+
 export function gitCauseOf(error: unknown): { cause: GitCause; exitCode?: number } | undefined {
   const chain = causeChain(error);
   const failure = gitFailureIn(chain);

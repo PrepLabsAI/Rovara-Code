@@ -1,7 +1,7 @@
 // W1: the merge-tracking sweep's budgets, fairness, settle and rate-limit rules. The three reads of a row (verify, feedback, reconcile) are replaced by hooks so a test can make any of them stall, fail or answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeDue } from "../support/merge-due.js";
-import { mergeDuePk } from "../../packages/broker/src/core/merge/merge-due.js";
+import { mergeDuePk, mergeDueSk } from "../../packages/broker/src/core/merge/merge-due.js";
 import { HostRateLimitError, change, companyScoped, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
@@ -487,6 +487,30 @@ describe("150 open pull requests, two rows read a pass", () => {
       hooks.current.reconcile = async (taskId) => { await writeItem(w, taskId, 1); return { kind: "OBSERVED", nextAt: settleEnds }; };
       await tracking.sweep({ budgetMs: 20_000 });
       expect(await w.row(id)).toMatchObject({ quiet: 0, nextAttemptAt: w.clock.ms + 60_000, recheckAt: settleEnds });
+    });
+
+    // E2E-C r2 (2026-12-17, S1): a read 57 s before the end of the no-CI wait used to put the row one poll on (at + 60 s), just past the next pass, and the result came two minutes after the wait ended.
+    it("a wait that ends sooner than the row's own poll is due EXACTLY at its end, and the first pass at or after it reads the row", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const [id] = await w.addTasks(1, 500) as [string];
+      await set(w, id, { nextAttemptAt: w.clock.ms });
+      const start = w.clock.ms;
+      const settleEnds = start + 57_000;
+      const reads: number[] = [];
+      hooks.current.reconcile = async (taskId) => { if (taskId === id) reads.push(w.clock.ms); return { kind: "OBSERVED", ...(w.clock.ms < settleEnds ? { nextAt: settleEnds } : {}) }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(reads).toEqual([start]);
+      const row = await w.row(id);
+      expect(row).toMatchObject({ recheckAt: settleEnds });
+      expect(row["dueSk"]).toBe(mergeDueSk("W", settleEnds, id));
+      // A pass a second before the end does not read it (its answer cannot have changed); the pass at the end does.
+      w.clock.ms = settleEnds - 1_000;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(reads).toEqual([start]);
+      w.clock.ms = settleEnds;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(reads).toEqual([start, settleEnds]);
     });
 
   });

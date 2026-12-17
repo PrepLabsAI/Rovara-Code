@@ -192,8 +192,12 @@ function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boole
   const soon = Math.min(soonest, reconciled.nextAt ?? Number.MAX_SAFE_INTEGER);
   return { result: { kind: "OBSERVED", nextAt: soon }, ...(read.reviewWaiting ? { recheckAt: soon } : namedRecheck(reconciled)), ...readState };
 }
-/** The end of a wait the reconcile named (`named`), kept on the row: never before the row's own next poll. Undefined when none was named or it has passed. */
-const recheckOf = (named: number | undefined, at: number, pollMs: number): number | undefined => (named !== undefined && named > at ? Math.max(at + pollMs, named) : undefined);
+/**
+ * The end of a wait the reconcile named (`named`), kept on the row EXACTLY: the row is due in the woken band at that time, so the first pass at or after it reads the row. E2E-C r2 (2026-12-17): it used to be held to no sooner
+ * than the row's own next poll (`at + pollMs`), so a read 57 s before the end of the "is there CI here" wait put the row one poll on, just past the next pass, and a no-CI pull request said "checking" two minutes after the
+ * wait ended. A pass reads the due index once, so a time named just ahead is read in the next pass, never in a loop. Undefined when none was named or it has passed.
+ */
+const recheckOf = (named: number | undefined, at: number): number | undefined => (named !== undefined && named > at ? named : undefined);
 
 // ---- the session timeline and the milestone hook
 
@@ -859,7 +863,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const hinted = result.nextAt === undefined ? at + wait : Math.min(at + wait, Math.max(at + pollMs, result.nextAt));
       // The read named when the answer changes by itself, and that time is kept, so the row is due in the woken band then. Kept too when it is later than the row's own next poll (web 2026-12-14: a new pull request's
       // "is there CI here" wait was dropped by its first read's change, and the row was not read at the end of the wait for 22 minutes).
-      const recheckAt = recheckOf(named, at, pollMs) ?? (result.nextAt !== undefined && hinted < at + wait ? hinted : undefined);
+      const recheckAt = recheckOf(named, at) ?? (result.nextAt !== undefined && hinted < at + wait ? hinted : undefined);
       return { nextAttemptAt: hinted, attempts: 0, quiet, updatedAt: new Date(at).toISOString(), lastObservedAt: at, lastAttemptAt: at, ...(changed ? { changedAt: at } : {}), ...(recheckAt === undefined ? {} : { recheckAt }) };
     }
     const attempts = row.attempts + 1;

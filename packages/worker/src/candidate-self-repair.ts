@@ -10,7 +10,7 @@
 import { lstat, readdir, realpath, rm, statfs } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { CandidateCaptureCause } from "@agentx/contracts";
+import { CANDIDATE_CAPTURE_REASONS, type CandidateCaptureCause } from "@agentx/contracts";
 import { isLockHeldError } from "./candidate-fs.js";
 import { causeChain, gitCauseOf } from "./git-failure-cause.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
@@ -36,7 +36,8 @@ export function captureCauseOf(error: unknown): CandidateCaptureCause {
   const chain = causeChain(new Error("candidate snapshot", { cause: error }));
   if (chain.some((entry) => isLockHeldError(entry))) return "index-lock";
   const git = gitCauseOf(new Error("candidate snapshot", { cause: error }))?.cause;
-  if (git !== undefined && git !== "other") return git;
+  // Only a cause a snapshot can have: a remote's answer (a push or fetch label) is not one, and says nothing about the snapshot.
+  if (git !== undefined && git !== "other" && Object.hasOwn(CANDIDATE_CAPTURE_REASONS, git)) return git as CandidateCaptureCause;
   for (const entry of chain) {
     const code = (entry as NodeJS.ErrnoException).code;
     const cause = typeof code === "string" ? ERRNO_CAUSES[code] : undefined;

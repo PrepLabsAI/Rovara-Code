@@ -1,5 +1,6 @@
 import type { ReadableStreamReadResult } from "node:stream/web";
 import { hostReadCancelled } from "./host-read-cancelled.js";
+import { waitUntilGitAccepts, type GitHubTokenReadinessOptions } from "./github-token-readiness.js";
 import { createHash, createSign } from "node:crypto";
 import { z } from "zod";
 import { PULL_REQUEST_BODY_MAX_CHARS, WORKING_BRANCH_PATTERN, agentXError, createCandidateManifest, isSafeE2ESourcePath, type AgentXError, type ClientRepositoriesResponse, type E2ESourceSnapshot } from "@agentx/contracts";
@@ -41,6 +42,11 @@ export interface GitHubAppCredentialProviderOptions {
   getPrivateKey: () => Promise<string>;
   fetchImplementation?: typeof fetch;
   now?: () => number;
+  /**
+   * The wait for GitHub to accept a repository token it has just issued (github-token-readiness.ts): `resolve` probes the git endpoint with the new token before handing it over. The broker sets it where it mints
+   * the clone and push tokens a worker uses (aws/github-credentials.ts). Absent: the token is handed over unchecked.
+   */
+  tokenReadiness?: GitHubTokenReadinessOptions;
 }
 
 export interface GitHubPullRequestInput {
@@ -208,9 +214,11 @@ export class GitHubAppCredentialProvider {
     access: RepositoryAccess = "clone",
   ): Promise<RepositoryCredential> {
     if (credentialRef !== this.options.credentialRef) return {};
-    const token = await this.createInstallationToken(parseGitHubRepository(repositoryUrl), {
+    const repository = parseGitHubRepository(repositoryUrl);
+    const token = await this.createInstallationToken(repository, {
       contents: access === "push" ? "write" : "read",
     });
+    await waitUntilGitAccepts({ readiness: this.options.tokenReadiness, fetchImplementation: this.fetchImplementation, now: this.now, repository, token, access });
     return { username: "x-access-token", password: token };
   }
 
