@@ -3,7 +3,7 @@
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
 import { testStrengthSection } from "./test-strength-lines.js";
-import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type LoginBypassFinding, type PrVerdict, type SetupFailureView, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { atWordBoundary, inertLine, publicSummaryLine } from "./inert-text.js";
 import { reviewModelLines } from "./review-model-lines.js";
@@ -36,6 +36,10 @@ const QUOTE_MAX = 200;
 export interface ChangedFilesRead {
   files: readonly ChangedFileEntry[];
   complete: boolean;
+  /** The diff text was not cut and its base was there (a list capped at its most files is still whole text). Absent: read as `complete`. */
+  textComplete?: boolean;
+  /** Every way to skip sign-in the diff text adds, over every path it shows (not only the listed files). Absent: read from the listed files. */
+  loginBypass?: readonly LoginBypassFinding[];
 }
 
 /** What the description needs beyond the workflow. */
