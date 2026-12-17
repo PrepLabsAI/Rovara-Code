@@ -14,7 +14,7 @@ const GOLDEN = new URL("../fixtures/scanner-golden.json", import.meta.url);
 
 const workflow = "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n      - run: npx playwright install --with-deps chromium\n";
 
-/** One repository per ecosystem and per line the scanner writes differently. Add a fixture freely (then take the golden again at a new version: a new fixture is new output). */
+/** One repository per ecosystem and per line the scanner writes differently. Add a fixture freely, then take the golden again (no version bump: a new fixture is no change to what the scanner writes). */
 const FIXTURES: Record<string, Files> = {
   "node npm with CI and playwright": { "package.json": JSON.stringify({ scripts: { test: "jest", lint: "eslint .", typecheck: "tsc --noEmit" }, devDependencies: { "@playwright/test": "1.48.0" } }), "package-lock.json": "{}", ".nvmrc": "20\n", ".github/workflows/ci.yml": workflow, ".npmrc": "@acme:registry=https://npm.pkg.github.com\n" },
   "node pnpm monorepo": { "package.json": JSON.stringify({ scripts: { test: "vitest run", build: "tsc" } }), "pnpm-lock.yaml": "lock", "apps/web/package.json": JSON.stringify({ scripts: { test: "jest" } }), "apps/web/package-lock.json": "{}" },
@@ -57,8 +57,9 @@ describe("the scanner's output is tied to SCANNER_VERSION", () => {
     const now = await outputs();
     const golden = readGolden();
     if (process.env["UPDATE_SCANNER_GOLDEN"] === "1") {
-      // Never new output under the version already in the file: that is exactly the change this guards.
-      if (golden !== undefined && golden.scannerVersion === SCANNER_VERSION && JSON.stringify(golden.outputs) !== JSON.stringify(now)) {
+      // Never new output for a kept fixture under the version already in the file: that is exactly the change this guards. A fixture new to the file (or one taken out) is no change to what the scanner writes.
+      const changed = golden === undefined || golden.scannerVersion !== SCANNER_VERSION ? [] : Object.keys(now).filter((name) => name in golden.outputs && JSON.stringify(golden.outputs[name]) !== JSON.stringify(now[name]));
+      if (changed.length > 0) {
         throw new Error(`The scanner's output changed but SCANNER_VERSION is still "${SCANNER_VERSION}". Bump SCANNER_VERSION in packages/environment/src/scan/index.ts, then take the golden again.`);
       }
       writeFileSync(GOLDEN, `${JSON.stringify({ scannerVersion: SCANNER_VERSION, outputs: now }, null, 2)}\n`);
@@ -66,10 +67,10 @@ describe("the scanner's output is tied to SCANNER_VERSION", () => {
     }
     expect(golden, "tests/fixtures/scanner-golden.json is missing: take it with UPDATE_SCANNER_GOLDEN=1").toBeDefined();
     expect(golden!.scannerVersion, `SCANNER_VERSION is "${SCANNER_VERSION}" but the golden was taken at "${golden!.scannerVersion}": take it again with UPDATE_SCANNER_GOLDEN=1`).toBe(SCANNER_VERSION);
-    for (const name of Object.keys(now)) {
+    for (const name of Object.keys(now).filter((name) => name in golden!.outputs)) {
       expect(now[name], `The scanner's output for "${name}" changed but SCANNER_VERSION is still "${SCANNER_VERSION}": remembered scans would keep the old lines. Bump SCANNER_VERSION, then take the golden again.`).toEqual(golden!.outputs[name]);
     }
-    expect(Object.keys(golden!.outputs).sort(), "the golden's fixtures are not the test's: take it again at a new version").toEqual(Object.keys(now));
+    expect(Object.keys(golden!.outputs).sort(), "the golden's fixtures are not the test's (one was added or taken out): take it again with UPDATE_SCANNER_GOLDEN=1, no version bump needed").toEqual(Object.keys(now));
   });
 
   it("covers every ecosystem the scanner reads, and the Composer line installs from source (P4)", async () => {

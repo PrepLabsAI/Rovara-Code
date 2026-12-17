@@ -3,7 +3,7 @@
 // 9 minutes later.
 //
 // What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once, the real reconcile, standing and Check) with 60 open pull requests and store calls that take time:
-//   1. a job cut before its commit is put back at the front of the WOKEN band, due one poll after its pass began (less the schedule's slack), so the NEXT pass runs it and commits: within 60 to 90 s of the cut, never
+//   1. a job cut before its commit is put back at the front of the WOKEN band, due at its pass's end, so the company's NEXT pass runs it and commits, however soon that starts (the companies' passes rotate): never
 //      after the queue. Past `CUT_REQUEUE_MAX` cuts in a row it waits in the timed band as a failed job does, and the other rows keep their share of every pass (the bands are taken in turn);
 //   2. a review starts only while its own time AND the commit after it are left (`REVIEW_COMMIT_RESERVE_MS`); otherwise it waits for the next pass, at the front of the woken band. A review that takes its whole time never
 //      cuts its own job's commit, wherever the job falls in the pass;
@@ -21,7 +21,7 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { mergeDueEntryOf, mergeDueMoveItems } from "../../packages/broker/src/core/merge/merge-due.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
-import { COMMIT_RESERVE_MS, CUT_REQUEUE_MAX, PASS_START_SLACK_MS, REVIEW_COMMIT_RESERVE_MS, forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
+import { COMMIT_RESERVE_MS, CUT_REQUEUE_MAX, REVIEW_COMMIT_RESERVE_MS, forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
 import { TEST_REVIEW_START_MIN_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 
@@ -106,7 +106,7 @@ const committed = (outcome: string | undefined): boolean => outcome === "committ
 const dueOf = async (w: World, taskId: string) => mergeDueEntryOf((await w.h.store.get(recoveryRowKey(taskId)))?.["dueSk"]);
 
 describe("a job cut before its commit is committed by the next pass, under load", () => {
-  it("60 open pull requests: a review that outruns its time cuts the commit; the row is due at the front of the woken band one poll after its pass began, and the next pass commits it (60 to 90 s after the cut)", async () => {
+  it("60 open pull requests: a review that outruns its time cuts the commit; the row is due at the front of the woken band at its pass's end, and the next pass commits it (60 to 90 s after the cut)", async () => {
     const target = TASK_ID;
     const w = await world(60, [target]);
     // A review that takes longer than its own time and the reserve together (a slow model call): the commit cannot fit.
@@ -116,11 +116,14 @@ describe("a job cut before its commit is committed by the next pass, under load"
     expect(seen[0]).toMatchObject({ outcome: "cut_before_commit", reason: "commit_reserve" });
     expect(review.visits).toEqual(["asked"]);
     const cutAt = start + seen[0]!.ms!;
-    // Put back at the front of the woken band: one poll after the pass began, less the schedule's slack. The claim's attempt stays (one cut in a row).
-    expect(await dueOf(w, target)).toMatchObject({ band: "W", atMs: start + MINUTE - PASS_START_SLACK_MS });
-    expect(await w.h.store.get(recoveryRowKey(target))).toMatchObject({ attempts: 1, nextAttemptAt: start + MINUTE - PASS_START_SLACK_MS });
+    // Put back at the front of the woken band: at the pass's end (its 20 s window), or just after the job when the job ran past it, never inside the pass and well before the next minute. The claim's attempt stays (one cut in a row).
+    const putBack = (await dueOf(w, target))!;
+    expect(putBack.band).toBe("W");
+    expect(putBack.atMs).toBeGreaterThanOrEqual(start + 20_000);
+    expect(putBack.atMs).toBeLessThan(start + 30_000);
+    expect(await w.h.store.get(recoveryRowKey(target))).toMatchObject({ attempts: 1, nextAttemptAt: putBack.atMs });
     const fromNext = w.lines.length;
-    // The next pass of the minute schedule runs it first: the kept answer is read, and the card is committed. (It is due by the slack before the minute, so a pass up to that early reads it too.)
+    // The next pass of the minute schedule runs it first: the kept answer is read, and the card is committed.
     const next = await passes(w, target, 1, start + MINUTE);
     // No starvation: the put-back row takes one woken slot, first, and the pass runs timed rows beside it (the bands are taken in turn).
     const ranNext = w.lines.slice(fromNext).filter((line) => line["event"] === "merge job cost").map((line) => line["taskId"]);
@@ -129,12 +132,27 @@ describe("a job cut before its commit is committed by the next pass, under load"
     expect(next[0]!.outcome, JSON.stringify(next)).toSatisfy(committed);
     expect(review.visits).toEqual(["asked", "kept"]);
     const committedAt = next[0]!.at + next[0]!.ms!;
-    // The bound: the row is run again one poll after the cut job's pass began (the next pass), and committed within that job: at most one minute plus one job (20 s) after the cut job began, whatever else is due.
+    // The bound: the row is run again by the next pass, and committed within that job: at most one minute plus one job (20 s) after the cut job began, whatever else is due.
     console.log(JSON.stringify({ open: 60, cutJobEndedMs: cutAt - start, rerunAtMs: next[0]!.at - start, committedAtMs: committedAt - start }));
     expect(next[0]!.at - start).toBeLessThanOrEqual(MINUTE);
     expect(committedAt - start).toBeGreaterThanOrEqual(MINUTE);
     expect(committedAt - start).toBeLessThanOrEqual(MINUTE + 20_000);
     expect(await w.h.store.get(recoveryRowKey(target))).toMatchObject({ attempts: 0 });
+  }, 600_000);
+
+  it("the company's next pass starts well under one poll later (its passes rotate behind other companies': third in one minute, first in the next): the put-back row is still read by that next pass", async () => {
+    const target = TASK_ID;
+    const w = await world(60, [target]);
+    Object.assign(review, { taskId: target, ms: 20_000 - REVIEW_COMMIT_RESERVE_MS + 1_000 });
+    // This minute the company ran third (40 s into the scheduled run); the next minute it runs first (0 s in): 20 s after this pass began.
+    const start = w.clock.ms + 40_000;
+    const seen = await passes(w, target, 1, start);
+    expect(seen[0]).toMatchObject({ outcome: "cut_before_commit", reason: "commit_reserve" });
+    const next = await passes(w, target, 1, Math.max(w.clock.ms, start + 20_000));
+    // Well under one poll after this pass began: a row due one poll on (less a few seconds) would have waited for the pass after.
+    expect(next[0]!.at - start).toBeLessThan(MINUTE - 20_000);
+    expect(next[0]!.outcome, JSON.stringify(next)).toSatisfy(committed);
+    expect(review.visits).toEqual(["asked", "kept"]);
   }, 600_000);
 
   // Two ways a job fails after a review: cut before its commit (the review took the commit's reserve), and a job whose read failed (this world's verify answers "could not read", a task failure).

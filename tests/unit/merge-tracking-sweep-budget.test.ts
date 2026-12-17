@@ -9,7 +9,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS, PASS_START_SLACK_MS, REVIEW_COMMIT_RESERVE_MS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS, REVIEW_COMMIT_RESERVE_MS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -391,9 +391,9 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     // E2E-C r2 alarm 1: the verify is given the pass's end less the review's commit reserve, so a review starts only with its own time and the commit after it left.
     expect(passes[0]?.endsAt).toBe(at + 1_000 - REVIEW_COMMIT_RESERVE_MS);
     const waiting = await w.row(TASK_ID);
-    // Due in the woken band one poll after the pass BEGAN (less the schedule's slack), so the next pass reads it, never the one after.
-    expect(waiting).toMatchObject({ attempts: 0, nextAttemptAt: at + 60_000, recheckAt: at + 60_000 - PASS_START_SLACK_MS });
-    expect(waiting["dueSk"]).toBe(mergeDueSk("W", at + 60_000 - PASS_START_SLACK_MS, TASK_ID));
+    // Due in the woken band at the pass's END (never inside it), so the company's next pass reads it whenever it starts, never the one after.
+    expect(waiting).toMatchObject({ attempts: 0, nextAttemptAt: at + 60_000, recheckAt: at + 1_000 });
+    expect(waiting["dueSk"]).toBe(mergeDueSk("W", at + 1_000, TASK_ID));
     // Positive control: with no review waiting, a row read once names no recheck of its own.
     hooks.current.verify = async () => "already";
     w.clock.ms += 61_000;

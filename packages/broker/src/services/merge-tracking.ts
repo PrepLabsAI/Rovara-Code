@@ -931,12 +931,6 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     return await writeRow(row.taskId, move.items) === true ? at : undefined;
   };
 
-  /** A settled row's fields and its next due entry; a job put back for the next pass (`requeue`, E2E-C r2 alarm 1) is due in the woken band at that time, whatever its result. */
-  const settledDue = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number, recheckAt?: number, requeue?: number): { fields: Record<string, number | string>; to: { band: MergeDueBand; atMs: number } } => {
-    if (requeue === undefined) { const fields = settleFields(row, result, changed, at, recheckAt); return { fields, to: nextDueOf(fields) }; }
-    return { fields: { ...settleFields(row, result, changed, at), nextAttemptAt: requeue }, to: { band: "W", atMs: requeue } };
-  };
-
   const settle = async (row: DueRow, claimSk: string, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number, requeue?: number): Promise<void> => {
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more jobs. The row and its entry go; the task's history stays on the task.
@@ -948,10 +942,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // A failed job says so, in fixed words: its class (never the error's own text), how many jobs in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
     if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
-    const { fields, to } = settledDue(row, result, changed, at, recheckAt, requeue);
+    // A job cut after some of its pull requests committed is put back for the next pass (`requeue`): the woken band, at that time.
+    const fields = requeue === undefined ? settleFields(row, result, changed, at, recheckAt) : { ...settleFields(row, result, changed, at), nextAttemptAt: requeue };
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...("recheckAt" in values ? [] : [change.remove("recheckAt")]), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
     // A hint (a wake) that came after the job claimed this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the job saw and it still names the claim's entry.
-    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to, ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
+    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to: requeue === undefined ? nextDueOf(fields) : { band: "W", atMs: requeue }, ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
     if (applied === false) await settleHinted(row.taskId, { observed: result.kind === "OBSERVED", fields, ops, at });
   };
 
