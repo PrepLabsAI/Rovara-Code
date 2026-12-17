@@ -100,7 +100,9 @@ describe.each([15, 40])("%i projects made at once", (count) => {
   it("each pass starts a few within its time and leaves the rest; passes go on until every project has been started exactly once and no row is left", async () => {
     const store = new MemoryDocumentStore();
     await recordPendingStarts(store, { orgId: ORG, personId: ADA, projects: names(count), nowMs: Date.now() });
-    const start = fakeStart();
+    // Each start takes 25 ms, so a pass (100 ms, a start needs 40 ms left, 4 at once) begins its starts at 0, 25 and 50 ms at the soonest: at most 4 x 3 = 12, under 15 whatever the timer slack (slack only makes a
+    // wave later). With 20 ms starts a fourth wave at exactly 60 ms had 40 ms left, so 16 could fit and a fast runner started all 15 in one pass (CI 2026-12-17): a boundary of the test's numbers, not of the pass.
+    const start = fakeStart({ ms: 25 });
     const { sink } = quiet();
     let passes = 0;
     for (; passes < count && (await rowsOf(store)).length > 0; passes += 1) {
@@ -109,7 +111,7 @@ describe.each([15, 40])("%i projects made at once", (count) => {
       const report = await pass(store, start, sink);
       // Always some progress, never every row of a big company in one pass, and no start begun with less than a start needs (40 ms) left of the pass's 100 ms (a few ms of timer slack).
       expect(report.started).toBeGreaterThan(0);
-      if (count === 40) expect(report.started).toBeLessThan(40);
+      expect(report.started).toBeLessThanOrEqual(4 * (Math.floor((100 - 40) / 25) + 1));
       expect(start.beganAt.slice(seen).filter((at) => at - from > 100 - 40 + 15)).toEqual([]);
       expect(report.found).toBe(before);
       expect(report.started + report.notReached).toBe(before);
