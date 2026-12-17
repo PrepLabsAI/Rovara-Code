@@ -131,26 +131,36 @@ async function lookAt(ports: TestReviewPassPorts, due: DueTask): Promise<{ outco
   // A read that fails (the pass's store allowance used up, a store that did not answer) says nothing about the task: the row stays (`failed`, after the others), never let go as if the task were not this company's.
   const record = await readTask(ports.flow, taskId).then((read) => ({ read }), () => undefined);
   const task = record?.read?.companyId === ports.companyId && record.read.closedAt === undefined ? record.read : undefined;
-  let outcome: TaskReviewsOutcome | undefined = record === undefined ? "failed" : task === undefined ? "not_verified" : undefined;
-  let waitedWithPriority = false;
-  let pauseUntil: number | undefined;
-  if (task !== undefined) {
-    const { beforeRequest, stop } = ports.readBudget({ requests: TEST_REVIEW_TASK_MAX_REQUESTS, ms: Math.max(1, Math.min(TEST_REVIEW_TASK_MAX_MS, ports.endsAt - ports.now())) });
-    try {
-      outcome = await reviewOwedTestsOfTask(ports.flow, task, { paidStore: ports.paidStore, endsAt: ports.endsAt, beforeRequest, onReviewWaiting: () => { waitedWithPriority = true; } });
-    } catch (error) {
-      // Only a code host's "slow down" reaches here (every other failure is the look's own `failed`): every task waits for it.
-      pauseUntil = hostRateLimitRetryAt(error);
-      if (pauseUntil === undefined) ports.log({ component: "test_review_pass", event: "test_review.look_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
-    } finally {
-      stop();
-    }
-  }
+  const first: TaskReviewsOutcome | undefined = record === undefined ? "failed" : task === undefined ? "not_verified" : undefined;
+  const asked = task === undefined ? { outcome: first, waitedWithPriority: false } : await askTask(ports, task);
+  const { outcome, waitedWithPriority, pauseUntil } = asked;
   await settleRow(ports, due, rowMoveOf(outcome, waitedWithPriority));
-  if (wakesRow(due, outcome) && await ports.wake(taskId).then(() => true, () => false) && outcome !== "settled") {
-    await ports.paidStore.update({ key: testReviewDueKey(ports.companyId, taskId), ops: [change.set("wokeAt", ports.now())], condition: when.present() }).catch(() => undefined);
-  }
+  await wakeMergeRow(ports, due, outcome);
   return { ...(outcome === undefined ? {} : { outcome }), ...(pauseUntil === undefined ? {} : { pauseUntil }) };
+}
+
+/** One task's owed reviews, asked in the task's own request allowance. A code host's "slow down" is the only failure that reaches the caller as a pause; every other failure is the look's own `failed`. */
+async function askTask(ports: TestReviewPassPorts, task: NonNullable<Awaited<ReturnType<typeof readTask>>>): Promise<{ outcome?: TaskReviewsOutcome | undefined; waitedWithPriority: boolean; pauseUntil?: number | undefined }> {
+  const { beforeRequest, stop } = ports.readBudget({ requests: TEST_REVIEW_TASK_MAX_REQUESTS, ms: Math.max(1, Math.min(TEST_REVIEW_TASK_MAX_MS, ports.endsAt - ports.now())) });
+  let waitedWithPriority = false;
+  try {
+    const outcome = await reviewOwedTestsOfTask(ports.flow, task, { paidStore: ports.paidStore, endsAt: ports.endsAt, beforeRequest, onReviewWaiting: () => { waitedWithPriority = true; } });
+    return { outcome, waitedWithPriority };
+  } catch (error) {
+    // Only a code host's "slow down" reaches here (every other failure is the look's own `failed`): every task waits for it.
+    const pauseUntil = hostRateLimitRetryAt(error);
+    if (pauseUntil === undefined) ports.log({ component: "test_review_pass", event: "test_review.look_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return { waitedWithPriority, pauseUntil };
+  } finally {
+    stop();
+  }
+}
+
+/** Wakes the task's merge row when the look calls for it (`wakesRow`), and notes the wake on the due row (not for a settled look, which woke only to make up a lost wake). */
+async function wakeMergeRow(ports: TestReviewPassPorts, due: DueTask, outcome: TaskReviewsOutcome | undefined): Promise<void> {
+  if (wakesRow(due, outcome) && await ports.wake(due.taskId).then(() => true, () => false) && outcome !== "settled") {
+    await ports.paidStore.update({ key: testReviewDueKey(ports.companyId, due.taskId), ops: [change.set("wokeAt", ports.now())], condition: when.present() }).catch(() => undefined);
+  }
 }
 
 /**
