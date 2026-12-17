@@ -646,11 +646,30 @@ export async function restoreDependencies(root: string, plan: DependencyPlan, wo
     bytes += await treeBytes(from);
     const to = join(cache, relative);
     if (await isLink(to)) throw new Error("the workspace's cache folder is a link");
+    // The folder is the sandbox's: a link anywhere in what is already there (an earlier try, or a reading step, put `vcs/x.git/HEAD -> <elsewhere>`) would have the worker's `cp` write the entry's files through it (GNU cp opens an existing
+    // destination file without removing it first). Composer's own cache holds no link, so any link is refused, not judged.
+    if (await holdsLink(to)) throw new Error("the workspace's cache folder holds a link");
     await mkdir(to, { recursive: true });
     await run("cp", ["-RP", `${from}/.`, to], { maxBuffer: 1 << 20 });
     await run("chmod", ["-R", "u+w", to], { maxBuffer: 1 << 20 });
   }
   return bytes;
+}
+
+/** Whether the folder (when there is one) holds a symbolic link at any depth; links are never followed. Past the walk limit it counts as holding one. */
+async function holdsLink(folder: string): Promise<boolean> {
+  if ((await lstat(folder).catch(() => undefined))?.isDirectory() !== true) return false;
+  let seen = 0;
+  const stack = [folder];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      seen += 1;
+      if (seen > WALK_MAX_ENTRIES || entry.isSymbolicLink()) return true;
+      if (entry.isDirectory()) stack.push(join(current, entry.name));
+    }
+  }
+  return false;
 }
 
 /** Removes the entries least recently used (marker time) until the store is under `capBytes`; `keep` is never removed. */

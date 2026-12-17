@@ -623,7 +623,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
       const say = options.onDiagnostic ?? logPreparationDiagnostic;
       await (options.warmDependencies ?? warmTaskDependenciesIn)({
         shell: options.taskShell ?? taskShellSelection(), rootPath: canonicalRoot, taskId: options.creationIdentity ?? "agentx-worker", log: say,
-        repositories: manifest.repositories.map((entry) => ({ path: entry.path, commit: entry.resolvedCommit })),
+        // The commit the workspace holds: a pull request's head when one was checked out over the resolved commit (its composer.json is the one the setup installs).
+        repositories: manifest.repositories.map((entry) => ({ path: entry.path, commit: entry.checkedOut?.headSha ?? entry.resolvedCommit })),
       }).catch((error: unknown) => { say(`the package cache could not be prepared (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}); setup runs as it always did`); });
     }
     // SETUP-L9-SHELL: the setup commands are one GROUP, and their shell lines share one shell session (shell-session.ts). A resumed preparation cannot skip the steps it had finished when a line is a shell line: what they

@@ -1,7 +1,7 @@
 // PC (Composer package cache): a task's preparation fills and restores the machine's dependency store before the project's own setup runs (dependency-warm.ts), the way the clean proof round already does for its install.
 // Real files in temp folders and real git repositories; the container that downloads is a seam that writes what Composer would (a mirror of each package's git history under the cache folder).
 import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -184,6 +184,31 @@ describe("isolation: what a workspace writes never reaches the store or another 
   });
 });
 
+describe("review 2264: a link already inside the workspace's Composer cache is never written through", () => {
+  it("a link deep in the cache (an earlier try or a reading step put it there) refuses the restore and leaves its target untouched", async () => {
+    const run = spy();
+    const w = await workspace("deeplink", COMPOSER_FILES);
+    const outside = join(base, "outside-file");
+    await writeFile(outside, "KEEP");
+    await mkdir(cacheOf(w.root), { recursive: true });
+    await symlink(outside, join(cacheOf(w.root), "HEAD"));
+    const log: string[] = [];
+    const result = await warmTaskDependencies(options(w, { prefetchFor: run.prefetch(), log }));
+    expect(result.failed).toEqual(["repo/app"]);
+    expect(await readFile(outside, "utf8")).toBe("KEEP");
+    expect(log[0]).toContain("holds a link");
+  });
+
+  it("a cache folder with no link is merged into as before (a second repository's, or an earlier try's half-made cache)", async () => {
+    const run = spy();
+    const w = await workspace("merge", COMPOSER_FILES);
+    await put(w.root, ".agentx-cache/composer/vcs/earlier.git/HEAD", "earlier");
+    expect((await warmTaskDependencies(options(w, { prefetchFor: run.prefetch() }))).restored).toEqual(["repo/app"]);
+    expect(await readFile(join(w.root, ".agentx-cache/composer/vcs/earlier.git/HEAD"), "utf8")).toBe("earlier");
+    expect(await readFile(join(cacheOf(w.root), "HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+});
+
 describe("a miss that cannot be filled falls back to exactly what happened before", () => {
   it("a failed prefetch keeps nothing, restores nothing, says why in one line and never throws", async () => {
     const w = await workspace("fail", COMPOSER_FILES);
@@ -275,6 +300,24 @@ describe("in a preparation: the cache is in place before the project's own setup
     expect(manifest.complete).toBe(true);
     expect(manifest.setupOutcome?.setup).toBe("ok");
     expect(seen).toEqual([{ cache: false }]);
+  });
+
+  it("review 2264: a resumed preparation whose setup already finished a step does not warm again (only the first try of the setup)", async () => {
+    const source = await workspace("src4", COMPOSER_FILES);
+    const rootPath = await realpath(await mkdtemp(join(base, "prep-")));
+    const materializer: RepositoryMaterializer = async (_repository, destination) => { await git("git", ["clone", "--quiet", join(source.root, source.path), destination]); };
+    let called = 0;
+    let calls = 0;
+    const once = () => prepareWorkspace({
+      rootPath, materializer, warmDependencies: async () => { called += 1; return { restored: [], failed: [] }; },
+      project: { name: "app", revision: 1, repositories: [{ name: "app", url: "http://127.0.0.1/app.git", path: "repo/app", defaultBranch: "main", credentialRef: "app-readwrite" }],
+        setup: [{ cwd: "repo/app", executable: "composer", args: ["install"], timeoutSeconds: 600 }, { cwd: "repo/app", executable: "composer", args: ["dump-autoload"], timeoutSeconds: 600 }], readiness: [], orchestratorInstructions: "Delegate all code changes to the remote worker." },
+      commandRunner: async () => { calls += 1; return calls === 2 ? { exitCode: 1, stdout: "", stderr: "boom" } : { exitCode: 0, stdout: "", stderr: "" }; },
+    });
+    await expect(once()).rejects.toThrow();
+    expect(called).toBe(1);
+    await once();
+    expect(called).toBe(1);
   });
 
   it("a project with no setup step does not warm anything (nothing waits on the download)", async () => {
