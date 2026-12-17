@@ -10,6 +10,7 @@ import { CUSTOMER_SOURCE_HELD_CAUSE, CUSTOMER_SOURCE_STOP_CAUSE } from "./custom
 import { budgetExhaustedWords } from "./limit-words.js";
 import { legacyWorkflowStopOf, stopSentence, workflowStopOf, type StopLimit } from "./budget-stop.js";
 import { INSTALL_PAUSED_WORDS, SPEND_READ_FAILED_STOP_REASON, SPEND_UNKNOWN_STOP_REASON } from "./stop-reason.js";
+import { isKeptClosedHost } from "./setup-network-block.js";
 
 /** AI-ALLOWANCE 1214: the `reason` of the AI_NOT_SET_UP stop a task paused at the company's used-up one-time Rovara AI allowance carries (the stop limit `rovara_allowance`). */
 export const ROVARA_ALLOWANCE_REASON = "allowance_used";
@@ -89,11 +90,18 @@ export const CUSTOMER_SOURCE_SHORT = "your own AI account is paused";
 /** B3: the few words of the stops a reason names that are no spending limit: Rovara's AI paused (by the operator or the emergency stop), and a budget no customer sets. */
 const PAUSED_SHORT = "Rovara's AI is paused";
 const BUDGET_SHORT = "the AI budget ran out";
+/**
+ * E2E-C r2 alarm 3 (HO-01): a restore stopped at a host Rovara keeps closed on purpose (`KEPT_CLOSED_HOSTS`, GitHub's API) is not "the registry", and an admin cannot allow it. Composer's case: it tried a `dist` zipball from GitHub's
+ * API because its line had no `--prefer-source` (a project setup read before Rovara's Composer line changed); Get ready reads the project again and writes the line that installs from source.
+ */
+const closedHostCause = (registry: string, host: string): string => (registry === "Packagist"
+  ? `Composer tried to download packages from GitHub's API (${host}), which Rovara keeps closed, so setup could not install the project's dependencies. Rovara installs them from source instead: run Get ready again to refresh the project's setup, then start the step again.`
+  : `Setup tried to download the project's dependencies from ${host}, which Rovara keeps closed, so nothing was built. Change the project's setup so it installs without that host, then start the step again.`);
 const shortOf = (code: StopCode, params: StopParams): string => {
   if (isCustomerSourceStop(code, params)) return CUSTOMER_SOURCE_SHORT;
   if (code === "AI_NOT_SET_UP" && (param(params, "reason") === "paused" || param(params, "reason") === MAINTENANCE_REASON)) return PAUSED_SHORT;
   if (code === "COMPANY_LIMIT_REACHED" && param(params, "state") === BUDGET_STATE) return BUDGET_SHORT;
-  if (code === "INSTALL_FAILED" && param(params, "registry") !== undefined) return "a package registry can't be reached";
+  if (code === "INSTALL_FAILED" && param(params, "registry") !== undefined) return isKeptClosedHost(param(params, "host")) ? "setup tried a host Rovara keeps closed" : "a package registry can't be reached";
   const limit = code === "COMPANY_LIMIT_REACHED" ? spendLimitOf(params) : undefined;
   return limit === undefined ? STOP_SHORT_WORDS[code] : SPEND_LIMIT_SHORT[limit];
 };
@@ -180,6 +188,7 @@ export const STOP_TABLE: Record<StopCode, Row> = {
     cause: (p) => {
       // HO-03: a restore that could not reach its package registry says which registry, and that it is the machines' network that stopped it, never the project's code (`setupNetworkBlockOf`).
       const registry = param(p, "registry");
+      if (registry !== undefined && isKeptClosedHost(param(p, "host"))) return closedHostCause(registry, param(p, "host")!);
       if (registry !== undefined) return `Rovara could not reach the ${registry} package registry${param(p, "host") === undefined ? "" : ` (${param(p, "host")})`}, so setup could not install the project's dependencies and nothing was built. An admin can allow it in the project's allowed domains, then start the step again.`;
       return "Installing the project's dependencies failed, so nothing could be built. Fix the project's setup, then start the step again.";
     },

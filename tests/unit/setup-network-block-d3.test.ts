@@ -1,6 +1,6 @@
 // HO-03 (E2E-C alarm 4): a restore that could not REACH its package registry is the environment's failure and is worded as such, for every package manager, never as a failed test.
 import { describe, expect, it } from "vitest";
-import { networkBlockOfText, setupNetworkBlockOf, stopOf, typedStopOf, type SetupOutcome } from "@agentx/contracts";
+import { DEFAULT_AGENT_ALLOW_DOMAINS, KEPT_CLOSED_HOSTS, networkBlockOfText, setupNetworkBlockOf, stopOf, typedStopOf, type SetupOutcome } from "@agentx/contracts";
 
 const failed = (failure: { stage?: "setup" | "readiness"; command?: string; summary?: string; outputTail?: string }): SetupOutcome => ({
   setup: "failed", readinessSkipped: true, failed: [{ stage: failure.stage ?? "setup", index: 0, reason: "exited", exitCode: 1, ...failure }],
@@ -112,5 +112,40 @@ describe("the stop for a registry that could not be reached", () => {
 
   it("is the typed stop a blocked workflow carries, read back with its parameters", () => {
     expect(typedStopOf({ state: "BLOCKED", blockReason: stop.cause, blockStop: { reason: stop.cause, stop } })).toMatchObject({ code: "INSTALL_FAILED", params: { registry: "NuGet", host: "api.nuget.org" } });
+  });
+});
+
+// E2E-C r2 alarm 3 (HO-01): a Composer line with no `--prefer-source` (a project setup read before P4) fetched `dist` zipballs from api.github.com, which the DNS firewall blocked. The reader names Composer's ecosystem rightly;
+// the words must not call GitHub's API "the Packagist registry", and must not tell an admin to allow a host Rovara keeps closed on purpose.
+describe("a restore stopped at a host Rovara keeps closed (GitHub's API)", () => {
+  const HO01 = "Failed to download phar-io/version from dist: curl error 6 while downloading https://api.github.com/repos/phar-io/version/zipball/abc: Could not resolve host: api.github.com";
+
+  it("reads as Composer at api.github.com, and the words say Composer tried GitHub's API, which Rovara keeps closed, and that Rovara installs from source; Get ready refreshes the setup", () => {
+    const block = setupNetworkBlockOf(failed({ command: "composer install", outputTail: HO01 }));
+    expect(block).toEqual({ registry: "Packagist", host: "api.github.com" });
+    const stop = stopOf("INSTALL_FAILED", { ...block! });
+    expect(stop.cause).toContain("Composer tried to download packages from GitHub's API (api.github.com), which Rovara keeps closed");
+    expect(stop.cause).toContain("Rovara installs them from source instead");
+    expect(stop.cause).toContain("run Get ready again to refresh the project's setup");
+    expect(stop.cause).not.toContain("Packagist");
+    expect(stop.cause).not.toMatch(/allowed domains|allow it/u);
+    expect(stop.cause.length).toBeLessThanOrEqual(300);
+    expect(stop.short).toBe("setup tried a host Rovara keeps closed");
+  });
+
+  it("for every registry: a kept-closed host is never named the registry, nor offered to an admin to allow; any other host keeps the registry's words", () => {
+    for (const [registry] of UNREACHABLE) {
+      for (const host of KEPT_CLOSED_HOSTS) {
+        const cause = stopOf("INSTALL_FAILED", { registry, host }).cause;
+        expect(cause, `${registry} ${host}`).not.toMatch(/package registry|allowed domains|allow it/u);
+        expect(cause, `${registry} ${host}`).toContain(host);
+        expect(cause, `${registry} ${host}`).toContain("which Rovara keeps closed");
+      }
+      expect(stopOf("INSTALL_FAILED", { registry, host: "registry.example.com" }).cause).toContain(`Rovara could not reach the ${registry} package registry (registry.example.com)`);
+    }
+  });
+
+  it("a host kept closed is really closed: it is not on the machines' default allow list", () => {
+    for (const host of KEPT_CLOSED_HOSTS) expect(DEFAULT_AGENT_ALLOW_DOMAINS, host).not.toContain(host);
   });
 });

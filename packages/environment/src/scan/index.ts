@@ -17,7 +17,12 @@ import { readRegistries } from "./registries.js";
 import type { BuildDetection, BuildDetector } from "./types.js";
 import { readVersions } from "./versions.js";
 
-export const SCANNER_VERSION = "1";
+/**
+ * The version of the scan's output. A remembered scan (`ENVSCAN`, `ENVSCANLAST`) is read only at this version, so a change to what the scanner writes MUST bump it, or every scan remembered before the change keeps the old lines
+ * (E2E-C r2 alarm 3: P4 changed the Composer line to install from source, the version stayed "1", and a PHP task ran the old `composer install` from a scan made the day before). Guarded by
+ * tests/unit/environment-scanner-golden-1217.test.ts: CI fails when the output for its fixture set changes and this does not.
+ */
+export const SCANNER_VERSION = "2";
 /** Bounds (constants, not settings). */
 export const SCAN_LIMITS = { folders: 8, reads: 60, depth: 3, workflowFiles: 20, workflowBytes: 64 * 1024, install: 64, checks: 32 } as const;
 

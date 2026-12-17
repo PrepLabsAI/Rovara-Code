@@ -206,7 +206,11 @@ export type VerifyOutcome = "verified" | "already" | "not_applicable" | "unavail
  * What a bounded pass gives the verification for the reviews of Rovara's own tests (`runTestReviews`): the store it is built on (a review's writes go there, so a paid answer is kept), when it ends (a review is not started too late),
  * and a note that a review is still owed and waits for a later pass (the caller reads the row again soon). All absent where the pass has no time bound.
  */
-export interface VerifyPassOptions { paidStore?: TaskFlowDeps["store"] | undefined; endsAt?: number | undefined; onReviewWaiting?: (() => void) | undefined }
+export interface VerifyPassOptions {
+  paidStore?: TaskFlowDeps["store"] | undefined; endsAt?: number | undefined; onReviewWaiting?: (() => void) | undefined;
+  /** E2E-C r2 alarm 1: this pass asked a review and kept its answer (a model call spent the pass's time), so the caller reads the row again soon to commit what the answer changed. */
+  onReviewAsked?: (() => void) | undefined;
+}
 
 /**
  * Reads the changed files of the task's pull requests from the code host and judges the risk from them, once for the code the pull requests hold. Only when every pull request is open, holds the checked candidate, and the
@@ -309,6 +313,7 @@ async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: Te
   const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt });
   const reviewed = combinedReviewOutcome(tests, kinds);
   if (reviewed === "waiting") pass.onReviewWaiting?.();
+  if (reviewed === "reviewed") pass.onReviewAsked?.();
   return reviewed;
 }
 
