@@ -54,7 +54,9 @@ it("composes exactly the three L3 company passes, and the change-triggered sessi
   const options = { companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms) };
   await w.h.store.transact(createTaskSessionItems({ orgId: B, sessionId: taskSessionId("8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6"), taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", project: "web", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Other", owner: testOwnerPrincipal(), origin: "app", payer: { kind: "member", developerId: "a".repeat(64) } as never, now: "2026-11-09T10:00:00.000Z" }));
   const services = createBrokerCoreServices(options);
-  expect(Object.keys(services).sort()).toEqual(["merge-tracking", "notify-deliver", "session-refresh", "session-sweep", "tier-checks"]);
+  expect(Object.keys(services).sort()).toEqual(["merge-tracking", "notify-deliver", "session-refresh", "session-sweep", "test-reviews", "tier-checks"]);
+  // Lane R: the test reviews pass runs over its company's own due list (empty here): it looks at nothing.
+  expect(await services["test-reviews"].pass({ budgetMs: 1000 })).toMatchObject({ due: 0, looked: 0 });
   expect(await services["session-sweep"].pass({ budgetMs: 1000 })).toMatchObject({ visited: 1 });
   expect(await services["merge-tracking"].pass({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
   for (const orgId of [ORG, B]) await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${orgId}#person#session#ready`, orgId, developerId: "person", sessionId: "session", kind: "ready", at: "2026-11-09T10:00:00.000Z" } });

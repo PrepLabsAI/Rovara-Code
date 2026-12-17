@@ -1,19 +1,14 @@
-// E2E-C r2 alarm 1 (HO-09, 2026-12-17): the card stayed on "Checking" for 24 minutes at about 60 open pull requests. The merge job runs the reviews of Rovara's own tests inside its 20 s window: a review started with just over its
-// own least time left used the commit's reserve, the job was cut before its commit (`commit_reserve`), and the cut row was claimed into the TIMED band one poll on, where it sorted behind every overdue quiet row and ran 7 and
-// 9 minutes later.
+// E2E-C r2 alarm 1 (HO-09, 2026-12-17): the card stayed on "Checking" for 24 minutes at about 60 open pull requests. A merge job whose time ran out before its commit (`commit_reserve`) was claimed into the TIMED band one poll
+// on, where it sorted behind every overdue quiet row and ran 7 and 9 minutes later.
 //
-// What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once, the real reconcile, standing and Check) with 60 open pull requests and store calls that take time:
-//   1. a job cut before its commit is put back at the front of the WOKEN band, due at its pass's end, so the company's NEXT pass runs it and commits, however soon that starts (the companies' passes rotate): never
-//      after the queue. Past `CUT_REQUEUE_MAX` cuts in a row it waits in the timed band as a failed job does, and the other rows keep their share of every pass (the bands are taken in turn);
-//   2. a review starts only while its own time AND the commit after it are left (`REVIEW_COMMIT_RESERVE_MS`); otherwise it waits for the next pass, at the front of the woken band. A review that takes its whole time never
-//      cuts its own job's commit, wherever the job falls in the pass;
-//   3. a job that asked a review is read again by the next pass too (the answer's words reach the card a minute later).
-// The review is simulated where the real one is called (`verifyPublishedChanges`, given the pass's `endsAt`): it takes simulated time, starts only under the same rule as `runTestReviews` (`TEST_REVIEW_START_MIN_MS` before
-// `endsAt`), is kept once answered (`paidStore`), and then the real verify runs.
+// What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once, the real reconcile, standing and Check) with 60 open pull requests and store calls that take time: a job cut before its
+// commit is put back at the front of the WOKEN band, due at its pass's end, so the company's NEXT pass runs it and commits, however soon that starts (the companies' passes rotate): never after the queue. Past
+// `CUT_REQUEUE_MAX` cuts in a row it waits in the timed band as a failed job does, and the other rows keep their share of every pass (the bands are taken in turn).
+// Lane R (E2E-C r3): the job's time is used up here by a slow verify (a slow code host read); the reviews of Rovara's own tests are no longer the job's at all (they run in the `test-reviews` pass: test-review-pass-1217 and
+// test-review-pass-load-1217), so the job is never given a time to start one.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { companyScoped } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
-import { makeDue } from "../support/merge-due.js";
 import { TASK_ID } from "../support/merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
@@ -21,32 +16,32 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { mergeDueEntryOf, mergeDueMoveItems } from "../../packages/broker/src/core/merge/merge-due.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
-import { COMMIT_RESERVE_MS, CUT_REQUEUE_MAX, REVIEW_COMMIT_RESERVE_MS, forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
-import { TEST_REVIEW_START_MIN_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { COMMIT_RESERVE_MS, CUT_REQUEUE_MAX, forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 
-/** The simulated review of the task under test: how long it takes, whether it was kept, and what each visit did. */
-const review = vi.hoisted(() => ({ taskId: "", ms: 0, kept: false, offsetMs: 0, clock: undefined as undefined | { ms: number }, visits: [] as Array<"asked" | "waited" | "kept"> }));
+/** The slow verify of the task under test: how long its first visit takes, whether it was done, and what each visit did; and whether any visit was given a time to start a review. */
+const review = vi.hoisted(() => ({ taskId: "", ms: 0, kept: false, offsetMs: 0, clock: undefined as undefined | { ms: number }, visits: [] as Array<"asked" | "waited" | "kept">, reviewTimes: 0 }));
 
 vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (importOriginal) => {
   const real = await importOriginal<typeof ChangedFilesModule>();
   return {
     ...real,
     verifyPublishedChanges: async (deps: Parameters<typeof real.verifyPublishedChanges>[0], task: { taskId: string }, beforeRequest?: () => void, pass: ChangedFilesModule.VerifyPassOptions = {}) => {
+      // Lane R: the job never has a time to start a review, nor anything to tell it one waits or was asked.
+      if (pass.endsAt !== undefined || pass.onReviewWaiting !== undefined || pass.onReviewAsked !== undefined) review.reviewTimes += 1;
       if (task.taskId === review.taskId && review.clock !== undefined) {
-        // `offsetMs`: the first visit's job starts this late in its pass (the jobs before it in its slot, its own reads before the review).
         if (review.visits.length === 0) review.clock.ms += review.offsetMs;
         if (review.kept) review.visits.push("kept");
-        // The same rule as `runTestReviews` (`timeToStartReview`): a review starts only with `TEST_REVIEW_START_MIN_MS` before the pass's `endsAt`.
-        else if (pass.endsAt === undefined || pass.endsAt - review.clock.ms >= TEST_REVIEW_START_MIN_MS) { review.clock.ms += review.ms; review.kept = true; review.visits.push("asked"); pass.onReviewAsked?.(); }
-        else { review.visits.push("waited"); pass.onReviewWaiting?.(); }
+        else { review.clock.ms += review.ms; review.kept = true; review.visits.push("asked"); }
       }
       return await real.verifyPublishedChanges(deps, task as never, beforeRequest, pass);
     },
   };
 });
 
-beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); Object.assign(review, { taskId: "", ms: 0, kept: false, offsetMs: 0, clock: undefined, visits: [] }); });
+beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); Object.assign(review, { taskId: "", ms: 0, kept: false, offsetMs: 0, clock: undefined, visits: [], reviewTimes: 0 }); });
+/** A verify that takes the job's time past its commit's reserve (the commit cannot fit): what a review inside the job used to take. */
+const SLOW_VERIFY_MS = 20_000 - COMMIT_RESERVE_MS - 2_300;
 
 const MINUTE = 60_000;
 /** Simulated time one store call takes (DynamoDB plus the GitHub round trips around it), as in merge-sweep-load-1216. */
@@ -106,11 +101,11 @@ const committed = (outcome: string | undefined): boolean => outcome === "committ
 const dueOf = async (w: World, taskId: string) => mergeDueEntryOf((await w.h.store.get(recoveryRowKey(taskId)))?.["dueSk"]);
 
 describe("a job cut before its commit is committed by the next pass, under load", () => {
-  it("60 open pull requests: a review that outruns its time cuts the commit; the row is due at the front of the woken band at its pass's end, and the next pass commits it (60 to 90 s after the cut)", async () => {
+  it("60 open pull requests: a verify that outruns its time cuts the commit; the row is due at the front of the woken band at its pass's end, and the next pass commits it (60 to 90 s after the cut)", async () => {
     const target = TASK_ID;
     const w = await world(60, [target]);
-    // A review that takes longer than its own time and the reserve together (a slow model call): the commit cannot fit.
-    Object.assign(review, { taskId: target, ms: 20_000 - REVIEW_COMMIT_RESERVE_MS + 1_000 });
+    // A verify that takes the job's time past the commit's reserve: the commit cannot fit.
+    Object.assign(review, { taskId: target, ms: SLOW_VERIFY_MS });
     const start = w.clock.ms;
     const seen = await passes(w, target, 1, start);
     expect(seen[0]).toMatchObject({ outcome: "cut_before_commit", reason: "commit_reserve" });
@@ -123,7 +118,7 @@ describe("a job cut before its commit is committed by the next pass, under load"
     expect(putBack.atMs).toBeLessThan(start + 30_000);
     expect(await w.h.store.get(recoveryRowKey(target))).toMatchObject({ attempts: 1, nextAttemptAt: putBack.atMs });
     const fromNext = w.lines.length;
-    // The next pass of the minute schedule runs it first: the kept answer is read, and the card is committed.
+    // The next pass of the minute schedule runs it first, and the card is committed.
     const next = await passes(w, target, 1, start + MINUTE);
     // No starvation: the put-back row takes one woken slot, first, and the pass runs timed rows beside it (the bands are taken in turn).
     const ranNext = w.lines.slice(fromNext).filter((line) => line["event"] === "merge job cost").map((line) => line["taskId"]);
@@ -143,7 +138,7 @@ describe("a job cut before its commit is committed by the next pass, under load"
   it("the company's next pass starts well under one poll later (its passes rotate behind other companies': third in one minute, first in the next): the put-back row is still read by that next pass", async () => {
     const target = TASK_ID;
     const w = await world(60, [target]);
-    Object.assign(review, { taskId: target, ms: 20_000 - REVIEW_COMMIT_RESERVE_MS + 1_000 });
+    Object.assign(review, { taskId: target, ms: SLOW_VERIFY_MS });
     // This minute the company ran third (40 s into the scheduled run); the next minute it runs first (0 s in): 20 s after this pass began.
     const start = w.clock.ms + 40_000;
     const seen = await passes(w, target, 1, start);
@@ -155,8 +150,8 @@ describe("a job cut before its commit is committed by the next pass, under load"
     expect(review.visits).toEqual(["asked", "kept"]);
   }, 600_000);
 
-  // Two ways a job fails after a review: cut before its commit (the review took the commit's reserve), and a job whose read failed (this world's verify answers "could not read", a task failure).
-  for (const [kind, reviewMs, outcome] of [["cut before its commit", 20_000 - COMMIT_RESERVE_MS + 500, "cut_before_commit"], ["failed after its review", 20_000 - REVIEW_COMMIT_RESERVE_MS + 1_000, "committed"]] as const) {
+  // A job cut before its commit every time (its verify takes the commit's reserve).
+  for (const [kind, reviewMs, outcome] of [["cut before its commit", 20_000 - COMMIT_RESERVE_MS + 500, "cut_before_commit"]] as const) {
     it(`past CUT_REQUEUE_MAX failures in a row (${kind}), the row waits in the timed band as a failed job does: a row that fails every time cannot take a woken slot each minute`, async () => {
       const target = TASK_ID;
       // The other 59 are open and quiet (due an hour on): the row under test is the one job of each pass.
@@ -168,7 +163,7 @@ describe("a job cut before its commit is committed by the next pass, under load"
       for (let minute = 0; minute <= CUT_REQUEUE_MAX; minute += 1) {
         w.clock.ms = Math.max(w.clock.ms, start + minute * MINUTE);
         const from = w.lines.length;
-        // Every visit asks a slow review again (never kept).
+        // Every visit is slow again.
         Object.assign(review, { kept: false, ms: reviewMs });
         await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
         outcomes.push(w.lines.slice(from).find((line) => line["event"] === "merge job cost" && line["taskId"] === target)?.["outcome"]);
@@ -184,28 +179,10 @@ describe("a job cut before its commit is committed by the next pass, under load"
   }
 });
 
-describe("a review never cuts its own job's commit", () => {
-  // The pull request under test is the one due; the other 59 are open and quiet (due an hour on), so the simulated clock is this job's own time. Its job starts 0 to 15 s into its pass. A row's FIRST job (its cold reads:
-  // its first standing and Check, about 6 s in this harness) can still be cut after a review: that is test 1's case, committed by the next pass.
-  for (const reviewMs of [TEST_REVIEW_START_MIN_MS / 2, TEST_REVIEW_START_MIN_MS - 1_000, TEST_REVIEW_START_MIN_MS]) {
-    it(`a review of ${String(reviewMs / 1000)} s (within its own time), its job starting anywhere in the pass: never cut for the commit's reserve; a review with no room waits for the next pass, at the front, and the card is committed`, async () => {
-      for (let offsetMs = 0; offsetMs <= 15_000; offsetMs += 1_000) {
-        const w = await world(60, [TASK_ID], 60 * MINUTE);
-        // A row read before (as HO-09's was: its standing and Check stand): the first job's cold reads (its first standing and Check) are not the review's. Then a new head wakes it, and its review is owed.
-        await passes(w, TASK_ID, 1);
-        const start = w.clock.ms + MINUTE;
-        await makeDue(w.h.store, ORG, TASK_ID, start, "W");
-        Object.assign(review, { taskId: TASK_ID, ms: reviewMs, kept: false, offsetMs, visits: [] });
-        const seen = await passes(w, TASK_ID, 3, start);
-        const where = `job ${String(offsetMs / 1000)} s into its pass: ${JSON.stringify(seen)} ${JSON.stringify(review.visits)}`;
-        expect(seen.filter((pass) => pass.outcome === "cut_before_commit"), where).toEqual([]);
-        // Asked in the first pass when the review and the commit after it fit, else waited once and asked by the next pass (the row is at the front of the woken band then).
-        expect([["asked", "kept"], ["waited", "asked"]], where).toContainEqual(review.visits.slice(0, 2));
-        // Positive control: a job at the front of its pass has the room, and asks it at once.
-        if (offsetMs === 0) expect(review.visits[0], where).toBe("asked");
-        // The row ran in each of the first two passes (a job that asked a review, or whose review waited, is read again by the next pass), and every job committed.
-        expect(seen.slice(0, 2).map((pass) => committed(pass.outcome)), where).toEqual([true, true]);
-      }
-    }, 900_000);
-  }
+describe("Lane R: the job is never given a time to start a review", () => {
+  it("60 open pull requests over several passes: no visit of any row is given an end to start a review by, or told one waits or was asked", async () => {
+    const w = await world(60, [TASK_ID]);
+    await passes(w, TASK_ID, 3);
+    expect(review.reviewTimes).toBe(0);
+  }, 600_000);
 });

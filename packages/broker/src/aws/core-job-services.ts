@@ -155,7 +155,7 @@ async function redeliverOwed(notifier: NonNullable<BrokerCoreServicesOptions["no
   return told;
 }
 
-type JobServices = Record<"merge-tracking" | "tier-checks" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
+type JobServices = Record<"merge-tracking" | "tier-checks" | "test-reviews" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
 
 /**
  * L4-RC: the deployed broker's job services, with the "Rovara" Check on for every company's tasks (owner decision 2026-11-17). The Check's "Details" has no link here: Code has no address for a core task's page (a core task's
@@ -325,5 +325,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     } },
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
     "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(rowTaskReads(store)).tracking.tierChecks({ endsAt: deadlineMs }) })),
+    // Lane R (E2E-C r3): the reviews of Rovara's own tests the merge jobs found owed have a pass of their own (core-host/jobs.ts `test-reviews`): the merge job never starts one, so a review is never put off for want of a job's time.
+    "test-reviews": pass(async (store, deadlineMs) => ({ ...(await trackingIn(rowTaskReads(store)).tracking.testReviews({ endsAt: deadlineMs })) })),
   };
 }

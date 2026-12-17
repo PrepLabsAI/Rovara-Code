@@ -9,7 +9,8 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS, REVIEW_COMMIT_RESERVE_MS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS } from "../../packages/broker/src/services/merge-tracking.js";
+import { testReviewDueKey } from "../../packages/broker/src/core/build-step/test-review-pass.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -379,26 +380,27 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     expect(settled["lastFailure"]).toBeUndefined();
   });
 
-  // Kills: a review of Rovara's own test that waits for a later pass (too little time left, another asker's claim) leaving the row to the slow round robin, where it is read last and never has the time to start it.
-  it("a test review that waits for a later pass has the row read again in one poll, as a fresh row; the verify is given the pass's end and the store it is built on", async () => {
+  // Kills (Lane R, E2E-C r3): the merge job starting a review of Rovara's own test in its own window (put off on almost every pass, cards on "Checking" for 20 to 40 minutes), and a job that re-reads its row every pass for a
+  // review it does not ask (each such visit is a slot taken from the other rows). The job only puts the task on the review pass's list; that pass wakes the row when the answer is kept.
+  it("the verify is given the store the pass is built on and the review pass's list, never an end to start a review by; the row keeps its normal wait", async () => {
     const w = await world({ bounded: { value: false } });
     const passes: Array<ChangedFilesModule.VerifyPassOptions | undefined> = [];
-    hooks.current.verify = async (_taskId, _beforeRequest, pass) => { passes.push(pass); pass?.onReviewWaiting?.(); return "already"; };
+    hooks.current.verify = async (_taskId, _beforeRequest, pass) => { passes.push(pass); await pass?.reviewsOwed?.(); return "already"; };
     const at = w.clock.ms;
     await w.tracking.sweep({ budgetMs: 1_000 });
     expect(passes).toHaveLength(1);
     expect(passes[0]?.paidStore).toBe(w.h.store);
-    // E2E-C r2 alarm 1: the verify is given the pass's end less the review's commit reserve, so a review starts only with its own time and the commit after it left.
-    expect(passes[0]?.endsAt).toBe(at + 1_000 - REVIEW_COMMIT_RESERVE_MS);
-    const waiting = await w.row(TASK_ID);
-    // Due in the woken band at the pass's END (never inside it), so the company's next pass reads it whenever it starts, never the one after.
-    expect(waiting).toMatchObject({ attempts: 0, nextAttemptAt: at + 60_000, recheckAt: at + 1_000 });
-    expect(waiting["dueSk"]).toBe(mergeDueSk("W", at + 1_000, TASK_ID));
-    // Positive control: with no review waiting, a row read once names no recheck of its own.
-    hooks.current.verify = async () => "already";
-    w.clock.ms += 61_000;
-    await w.tracking.sweep({ budgetMs: 1_000 });
-    expect((await w.row(TASK_ID))["recheckAt"]).toBeUndefined();
+    expect(passes[0]?.endsAt).toBeUndefined();
+    expect(passes[0]?.onReviewWaiting).toBeUndefined();
+    expect(passes[0]?.onReviewAsked).toBeUndefined();
+    // On the review pass's list, written to the store the pass is built on.
+    expect(await w.h.store.get(testReviewDueKey(ORG, TASK_ID))).toMatchObject({ entityType: "TEST_REVIEWS_DUE", companyId: ORG, taskId: TASK_ID, dueAt: at });
+    // The row is not put back for a review: its normal wait, in the timed band, no recheck of its own.
+    const read = await w.row(TASK_ID);
+    expect(read).toMatchObject({ attempts: 0 });
+    expect(read["nextAttemptAt"]).toBeGreaterThanOrEqual(at + 60_000);
+    expect(read["recheckAt"]).toBeUndefined();
+    expect(read["dueSk"]).toBe(mergeDueSk("T", read["nextAttemptAt"] as number, TASK_ID));
   });
 
   it("a finished read replaces the claim: nothing of it stays on a row that was read", async () => {
