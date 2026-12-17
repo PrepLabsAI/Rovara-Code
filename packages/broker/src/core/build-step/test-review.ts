@@ -20,6 +20,12 @@ import { TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, json
 /** The failure of a review call that was sent and not answered (a timeout, or a failure after the request went out): it may have been paid for, so the review is not asked again for the same code. */
 export const SENT_UNANSWERED = "sent_unanswered";
 
+/**
+ * The failure of a review call the pass cut off because its own time was running out (`TestReviewInput.cutByPassEnd`: its `timeoutMs` is the pass's remaining time less a commit margin): the call was cancelled, so the function never ends it half-way and
+ * leaves a claim to go stale. NOT final: the review is asked again by the next pass, as any failure that is not a sent-and-unanswered call is, at most `TEST_REVIEW_ATTEMPTS_MAX` times and under the per-head call count.
+ */
+export const CUT_SHORT = "cut_short";
+
 /** The failure of a review whose requirement needs the app's startup run, over a test that shows neither a start nor a build Rovara knows (`startup-coverage.ts`): the answer was paid for and the code is the same, so it is final: "couldn't check", never a pass. */
 export const STARTUP_UNCLEAR = "startup_unclear";
 
@@ -74,6 +80,8 @@ export interface TestReviewInput {
   keptTestFiles?: readonly ReviewContextFile[] | undefined;
   results: TestReviewResults;
   timeoutMs?: number | undefined;
+  /** `timeoutMs` is the pass's remaining time less a commit margin (`test-review-run.ts`), not the reviewer's own: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
+  cutByPassEnd?: true | undefined;
   /** The changed source holds a startup hook (`startup-coverage.ts` `sourceHasStartupHook`): a requirement about startup, or one that states a dependency condition, is then proved only by a test that runs startup. */
   codeHasStartup?: boolean | undefined;
   /** EMULATOR 1213: the AWS services (keys: `s3`, `dynamodb`, `sqs`) Rovara local AWS provided to the checks. The reviewer is told, and a condition that only says one of them is there is Rovara's, not the test's (`providedConditionOf`). */
@@ -352,8 +360,9 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
   try {
     text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review" }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
-    // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again. Anything that failed before a request went out is an outage, asked again.
-    return allOf(requirements, { ran: false, failure: error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
+    // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again; but one the pass cut short for its own end (`cutByPassEnd`) is asked again by the next pass. Anything that failed before a request went out is an outage, asked again.
+    const cutByPass = error instanceof TierReviewTimeout && input.cutByPassEnd === true;
+    return allOf(requirements, { ran: false, failure: cutByPass ? CUT_SHORT : error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) });
   }
   // A quoted condition line, and the startup coverage, are read from the test DIFF only (as before fix 4): never a line of the whole test file outside the hunks, which may be another, older test's setup (review of #2184: a
   // `delenv` in an existing test would read as the setup of a new test that never unsets anything), and never a line of a file the test only reads.

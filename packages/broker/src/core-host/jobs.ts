@@ -8,7 +8,7 @@
 import { CORE_JOB_EVENT_SOURCE, EVENT_STREAM_RELAY_LIMIT, UPKEEP_NIGHT_JOB } from "@agentx/contracts";
 import { sweepStaleWaits } from "../core/stale-wait/sweep.js";
 import { ROW_MIN_MS } from "../services/merge-tracking.js";
-import { TEST_REVIEW_START_MIN_MS } from "../core/build-step/test-review-run.js";
+import { TEST_REVIEW_TASK_MIN_MS } from "../core/build-step/test-review-pass.js";
 import { REVIEW_START_MIN_MS } from "../core/build-step/tier-checks.js";
 import { TASK_END_RECONCILE_MIN_MS } from "../aws/task-end-reconcile.js";
 import { NOTICES_RESERVED_MS } from "../aws/milestone-home.js";
@@ -50,6 +50,9 @@ export const CORE_JOBS: readonly CoreJob[] = [
   // The lighter flow's checks and the grown change's code and security reviews (model calls that take most of a pass): a pass of their own, so a busy sweep never starves them and they never take the sweep's time. Its exit margin (10 s of
   // the 30 s function) gives the reviews a 20 s pass of their own; a review that outlasts the pass is kept when it returns (`tier-review-budget.ts`) and its record is written by the next pass.
   { name: "tier-checks", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("tier-checks") },
+  // Lane R (E2E-C r3, owner choice (a)): the reviews of Rovara's own tests, in a pass of their own as the tier checks are. The merge job never starts one: it puts the task on this pass's due list and reads only kept answers; this
+  // pass asks them (several tasks at once, each its own request allowance) and wakes the task's merge row when an answer is kept. Its exit margin (10 s of the 30 s function) gives it a 20 s pass of its own.
+  { name: "test-reviews", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("test-reviews") },
   // Every minute: a pass over sessions whose task did not change is a list read and a batch read of the task records (`core/sessions/sweep.ts`), so the minute is what a changed session waits for (its requirements, design or plan card in the thread).
   { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: service("session-sweep") },
   // Its own exit margin (10 s of the 30 s function): the default margin left a pass of 10 s, below the floors of the work that runs in this pass after the notices (the task-end reconcile's 12 s, the "waiting on you"
@@ -75,14 +78,16 @@ export const CORE_JOBS: readonly CoreJob[] = [
 ];
 
 /**
- * C2: a scheduled job's least useful time for one company (`runPerCompany` never gives a company less): the merge pass needs a whole job and the time to start a test review; the tier pass the time to start a review;
+ * C2: a scheduled job's least useful time for one company (`runPerCompany` never gives a company less): the merge pass needs a whole job (Lane R: it no longer starts a test review); the tier pass the time to start a review;
+ * the test reviews pass the time to take one task (its reads and a review's start: `TEST_REVIEW_TASK_MIN_MS`, so a company it runs always starts its first review);
  * the notices pass the floors of the reconciles that run after its notices; the Get ready starts pass the time one start needs (a pass begins a start only with `PENDING_START_NEEDS_MS` left, so an even split below it starts
  * nothing for any company). Others have none.
  */
 export function companyShareMinMs(job: Pick<CoreJob, "name">): number {
   // Read when asked, never at load (the modules these come from may load after this one).
-  if (job.name === "merge-tracking") return Math.max(ROW_MIN_MS, TEST_REVIEW_START_MIN_MS);
+  if (job.name === "merge-tracking") return ROW_MIN_MS;
   if (job.name === "tier-checks") return REVIEW_START_MIN_MS;
+  if (job.name === "test-reviews") return TEST_REVIEW_TASK_MIN_MS;
   if (job.name === "notify-deliver") return Math.max(TASK_END_RECONCILE_MIN_MS, DECISIONS_RECONCILE_MIN_MS);
   if (job.name === "get-ready-starts") return PENDING_START_NEEDS_MS;
   return 0;
