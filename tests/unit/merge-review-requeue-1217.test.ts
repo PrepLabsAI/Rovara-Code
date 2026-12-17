@@ -1,7 +1,7 @@
 // E2E-C r2 alarm 1 (HO-09, 2026-12-17): the card stayed on "Checking" for 24 minutes at about 60 open pull requests. A merge job whose time ran out before its commit (`commit_reserve`) was claimed into the TIMED band one poll
 // on, where it sorted behind every overdue quiet row and ran 7 and 9 minutes later.
 //
-// What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once, the real reconcile, standing and Check) with 60 open pull requests and store calls that take time: a job cut before its
+// What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once here (`mergeJobsAtOnce`, below), the real reconcile, standing and Check) with 60 open pull requests and store calls that take time: a job cut before its
 // commit is put back at the front of the WOKEN band, due at its pass's end, so the company's NEXT pass runs it and commits, however soon that starts (the companies' passes rotate): never after the queue. Past
 // `CUT_REQUEUE_MAX` cuts in a row it waits in the timed band as a failed job does, and the other rows keep their share of every pass (the bands are taken in turn).
 // Lane R (E2E-C r3): the job's time is used up here by a slow verify (a slow code host read); the reviews of Rovara's own tests are no longer the job's at all (they run in the `test-reviews` pass: test-review-pass-1217 and
@@ -79,7 +79,9 @@ async function world(open: number, woken: readonly string[] = [], othersDueAt = 
     (w.h.store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { w.clock.ms += STORE_OP_MS; return await original(...args); };
   }
   const lines: Array<Record<string, unknown>> = [];
-  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
+  // Batch MR review: this clock moves for every store call of every job, so jobs that run together share its time; more slots here would only slow each job (the deployed function's store calls overlap). The pass keeps the four
+  // slots these numbers were measured at; the deployed slot count is proven on overlapping time in merge-own-shortfall-burst-1217.
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, mergeJobsAtOnce: 4, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
   review.clock = w.clock;
   return { ...w, ids, lines, services };
 }
@@ -153,7 +155,7 @@ describe("a job cut before its commit is committed by the next pass, under load"
 
   // A job cut before its commit every time (its verify takes the commit's reserve).
   for (const [kind, reviewMs, outcome] of [["cut before its commit", 20_000 - COMMIT_RESERVE_MS + 500, "cut_before_commit"]] as const) {
-    it(`past CUT_REQUEUE_MAX failures in a row (${kind}), the row waits in the timed band as a failed job does: a row that fails every time cannot take a woken slot each minute`, async () => {
+    it(`past CUT_REQUEUE_MAX failures in a row (${kind}), the row waits one poll in the timed band (Batch MR: a cut is the job's own shortfall): a row that fails every time cannot take a woken slot each minute`, async () => {
       const target = TASK_ID;
       // The other 59 are open and quiet (due an hour on): the row under test is the one job of each pass.
       const w = await world(60, [target], 60 * MINUTE);
@@ -161,8 +163,10 @@ describe("a job cut before its commit is committed by the next pass, under load"
       const start = w.clock.ms;
       const bands: Array<string | undefined> = [];
       const outcomes: unknown[] = [];
+      let passBegan = start;
       for (let minute = 0; minute <= CUT_REQUEUE_MAX; minute += 1) {
         w.clock.ms = Math.max(w.clock.ms, start + minute * MINUTE);
+        passBegan = w.clock.ms;
         const from = w.lines.length;
         // Every visit is slow again.
         Object.assign(review, { kept: false, ms: reviewMs });
@@ -171,11 +175,13 @@ describe("a job cut before its commit is committed by the next pass, under load"
         bands.push((await dueOf(w, target))?.band);
       }
       expect(outcomes).toEqual(Array.from({ length: CUT_REQUEUE_MAX + 1 }, () => outcome));
-      // The first CUT_REQUEUE_MAX are put back for the next pass, in the woken band; the next is left to its failure wait in the timed band (one poll times its attempts).
+      // The first CUT_REQUEUE_MAX are put back for the next pass, in the woken band; the next waits in the timed band, behind the woken rows: one poll after its pass began, for the next pass (Batch MR: a cut is the job's own
+      // shortfall, so the wait does not grow by a poll each cut until OWN_SHORTFALL_FAST_MAX of them).
       expect(bands).toEqual([...Array.from({ length: CUT_REQUEUE_MAX }, () => "W"), "T"]);
       const row = (await w.h.store.get(recoveryRowKey(target)))!;
       expect(row["attempts"]).toBe(CUT_REQUEUE_MAX + 1);
-      expect(row["nextAttemptAt"]).toBeGreaterThanOrEqual((row["lastAttemptAt"] as number) + CUT_REQUEUE_MAX * MINUTE);
+      expect(row["nextAttemptAt"]).toBe(passBegan + MINUTE);
+      expect(row["nextAttemptAt"]).toBeGreaterThan(row["lastAttemptAt"] as number);
     }, 600_000);
   }
 });

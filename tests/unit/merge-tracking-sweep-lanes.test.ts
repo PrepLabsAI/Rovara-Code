@@ -103,8 +103,9 @@ describe("jobs run several at once, each on its own allowance", () => {
     expect(single.seen.max).toBe(1);
   });
 
-  it("the deployed host runs four jobs at once", () => {
-    expect(MERGE_JOBS_AT_ONCE).toBe(4);
+  // Batch MR review (E2E-C r6): eight, so 40 new pull requests in one company with jobs of 5 to 9 s are all final within 20 minutes (merge-own-shortfall-burst-1217).
+  it("the deployed host runs eight jobs at once", () => {
+    expect(MERGE_JOBS_AT_ONCE).toBe(8);
   });
 
   it("runs every due job when the window has room for them: nine rows, three slots, none deferred, each with one cost line", async () => {

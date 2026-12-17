@@ -98,6 +98,11 @@ export interface BrokerCoreServicesOptions {
   now?: () => Date;
   /** C2: each merge job's store safety cap (`MERGE_JOB_MAX`); a test passes a smaller one to cut a job at every step. */
   mergeJobLimits?: Readonly<MergeJobLimits>;
+  /**
+   * How many merge jobs a pass runs at once (`MERGE_JOBS_AT_ONCE`). Only a test passes one: a load test whose clock moves for every store call of every job (so jobs running together share its time, which the deployed
+   * function's concurrent calls do not) keeps the slot count its numbers were measured at.
+   */
+  mergeJobsAtOnce?: number;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -188,12 +193,14 @@ const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_trac
  * standing that could not be read. They were dropped from the deployed logs, so NC2 (record success, GitHub neutral) could not be proven from them. Each names the task, the pull request and the head.
  */
 const STANDING_LOG_EVENTS = ["merge_standing.stored", "merge_standing.unread", "merge_standing.demoted", "merge_standing.moved_on", "merge_standing.record_conflict", "merge_standing.record_refused", "summary_check.written", "summary_check.drift_repaired", "summary_check.left_unread", "summary_check.no_permission", "summary_check.failed", "summary_check.stop_failed"] as const;
+/** Batch MR (E2E-C r6): the test reviews pass's own line per pass (how many tasks were due, looked at, reviewed, left waiting, left for the next pass) and a look that threw. They were dropped, so a load run could only infer the pass's due list. */
+const TEST_REVIEW_PASS_LOG_EVENTS = ["test_review.pass", "test_review.look_failed"] as const;
 /** C2: one line per merge job, with its costs per phase (the E2E checker reads it: "merge job cost"), and the one-time enrolment of a company's old rows in its due index. */
 export const MERGE_JOB_COST_EVENT = "merge job cost";
-const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", MERGE_JOB_COST_EVENT, "merge_due.enrolled", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS]);
+const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", MERGE_JOB_COST_EVENT, "merge_due.enrolled", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS, ...TEST_REVIEW_PASS_LOG_EVENTS]);
 const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted",
   "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied",
-  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed"] as const;
+  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed", "due", "looked", "reviewed", "waiting", "left"] as const;
 /** A job's costs per phase, kept only as numbers under fixed phase names (`MERGE_JOB_PHASES`). */
 function phasesOf(value: unknown): Record<string, { operations: number; items: number; bytes: number }> | undefined {
   if (value === null || typeof value !== "object") return undefined;
@@ -272,7 +279,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     const trackingDeps = depsFor(store);
     propagatePrFeedbackDecisions(flow.deps, trackingDeps);
     const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, paidStore: jobs?.paidStore ?? flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
-      ...(jobs === undefined ? {} : { jobScope: jobs.scope, jobsAtOnce: MERGE_JOBS_AT_ONCE }),
+      ...(jobs === undefined ? {} : { jobScope: jobs.scope, jobsAtOnce: options.mergeJobsAtOnce ?? MERGE_JOBS_AT_ONCE }),
       ciMode: ci.ciMode,
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
       ciEvidence: evalCheckEvidencePort({ store, companyId }),
