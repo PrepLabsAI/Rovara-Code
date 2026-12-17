@@ -40,6 +40,9 @@ describe("floors: a policy cannot switch a guard off", () => {
     expect(parse((policy) => ({ ...policy, viewports: { ...policy.viewports, Phone: { width: 375, height: 812 } } })).success).toBe(false);
     expect(parse((policy) => ({ ...policy, canaryRequiredFor: ["layout"] })).success).toBe(false);
     expect(parse((policy) => ({ ...policy, canaryRequiredFor: ["style", "style"] })).success).toBe(false);
+    expect(parse((policy) => ({ ...policy, canaryRequiredFor: [] })).success).toBe(false);
+    expect(parse((policy) => ({ ...policy, canaryRequiredFor: ["fits"] })).success).toBe(false);
+    expect(parse((policy) => ({ ...policy, canaryRequiredFor: ["fits", "style"] })).success).toBe(true);
   });
   it("refuses a family table with overlapping families, a repeated word, an empty range or a chroma floor under the neutral ceiling", () => {
     const families = base.colourFamilies;

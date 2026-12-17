@@ -175,6 +175,10 @@ describe("layout", () => {
     expect(verdict({ kind: "layout", by, test: { op: "widthAtLeast", px: 44 } }, boxes(box(0, 0, 43.5, 10)))).toBe("couldnt:within_band");
     expect(verdict({ kind: "layout", by, test: { op: "heightAtLeast", px: 44 } }, boxes(box(0, 0, 10, 48)))).toBe("pass");
     expect(verdict({ kind: "layout", by, test: { op: "heightAtMost", px: 44 } }, boxes(box(0, 0, 10, 48)))).toBe("fail");
+    // An empty box meets an "at most" for free: never a pass. An "at least" on it is a real failure.
+    expect(verdict({ kind: "layout", by, test: { op: "widthAtMost", px: 375 } }, boxes(box(0, 0, 0, 10)))).toBe("couldnt:empty_box");
+    expect(verdict({ kind: "layout", by, test: { op: "heightAtMost", px: 44 } }, boxes(box(0, 0, 10, 0)))).toBe("couldnt:empty_box");
+    expect(verdict({ kind: "layout", by, test: { op: "widthAtLeast", px: 44 } }, boxes(box(0, 0, 0, 10)))).toBe("fail");
   });
   it("notCovered reads the hit test's flag", () => {
     expect(verdict({ kind: "layout", by, test: { op: "notCovered" } }, { type: "flag", value: true })).toBe("pass");

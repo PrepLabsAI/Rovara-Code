@@ -4,7 +4,7 @@
 // A requirement is Proven by measure checks only when ALL of these hold:
 //   1. New code: every assertion linked to it passed on the change, recomputed from the measured reads (`judgePageMeasureSide`), at the screen size the check names.
 //   2. Old code: at least one POSITIVE assertion failed on the base in the same run, recomputed the same way. A crash, a blank page, a sign-in wall, an unstable read or a band is "couldn't check", never a failure.
-//   3. Canary: when the policy asks the live canary for that assertion's kind, the canary caught a planted break on the change.
+//   3. Canary: for EVERY linked assertion of a kind the policy asks the live canary for (witness or not), the canary caught a planted break on the change.
 //   4. Review: at least `policy.review.reviewsRequired` independent reviewers (never the builder's or the planner's model call) agreed that the checks say what the requirement says, having seen the requirement, the typed checks
 //      and the measured values on both sides (`pageMeasureReviewInputOf`): never page text, never pictures. One qualifying disagreement is "not proven". No review is "couldn't check". The review replaces rung 2's naming
 //      word list for these kinds; no new word list is added.
@@ -145,7 +145,7 @@ function candidateVerdict(judged: readonly Judged[]): Verdict | undefined {
   return unchecked === undefined ? undefined : withDetail({ result: "could_not_check", reason: "candidate_not_run" }, unchecked.after);
 }
 
-/** Rules 2 and 3: the positive assertions that failed on the base and whose canary (when the policy asks one) caught a planted break. */
+/** Rules 2 and 3: the positive assertions that failed on the base, once every linked assertion of a canary kind had its canary caught. */
 function witnessVerdict(judged: readonly Judged[], policy: PageMeasurePolicy): Verdict | { witnesses: Judged[] } {
   const positives = judged.filter((entry) => isPositivePageMeasureKind(entry.assertion.expectation.kind));
   if (positives.length === 0) return { result: "checked_not_proven", reason: "negative_only" };
@@ -154,10 +154,12 @@ function witnessVerdict(judged: readonly Judged[], policy: PageMeasurePolicy): V
     const unchecked = positives.find((entry) => entry.before.verdict !== "pass");
     return unchecked === undefined ? { result: "checked_not_proven", reason: "passes_without_change" } : withDetail({ result: "could_not_check", reason: "base_not_run" }, unchecked.before);
   }
-  const needsCanary = (entry: Judged): boolean => (policy.canaryRequiredFor as readonly string[]).includes(entry.assertion.expectation.kind);
-  const witnesses = failedBefore.filter((entry) => !needsCanary(entry) || entry.canary === "caught");
-  if (witnesses.length > 0) return { witnesses };
-  return failedBefore.some((entry) => entry.canary === "not_caught") ? { result: "checked_not_proven", reason: "canary_not_caught" } : { result: "could_not_check", reason: "canary_not_run" };
+  // The canary guards EVERY linked assertion of a kind the policy names, not only the witnesses (6.4: a check that cannot tell the difference makes the row "not proven"). Otherwise a style check whose canary was missed would ride
+  // to Proven on another assertion's base failure, with the part of the requirement it stands for never really checked.
+  const needsCanary = judged.filter((entry) => (policy.canaryRequiredFor as readonly string[]).includes(entry.assertion.expectation.kind));
+  if (needsCanary.some((entry) => entry.canary === "not_caught")) return { result: "checked_not_proven", reason: "canary_not_caught" };
+  if (needsCanary.some((entry) => entry.canary !== "caught")) return { result: "could_not_check", reason: "canary_not_run" };
+  return { witnesses: failedBefore };
 }
 
 /** Rule 4: the qualifying reviews of a requirement decide. */

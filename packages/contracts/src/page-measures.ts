@@ -37,10 +37,12 @@ const Finite = z.number().finite();
 // ---- locators
 
 /**
- * Where an assertion looks. As rung 2 (`getByRole(role, { name })` or `getByText(text)`), plus two switches that rung 2 could not say, both off by default (Playwright's default: a part of the text, any case):
- *   - `exact`: the whole text (or name) must match, spaces folded;
- *   - `caseSensitive`: letter case must match. W6 row 1 ("SHIPPED" matched the old "shipped") needs this.
- * The executor builds the match from the text itself (an escaped literal); a planner never sends a pattern.
+ * Where an assertion looks. As rung 2 (`getByRole(role, { name })` or `getByText(text)`), plus two switches, both off by default (Playwright's default: a part of the text, any case). The rule is the one agreed with the executor
+ * (BATCH-P-FIELDS, "BV2 executor <-> BV1 contract", item 1; `LocatorCaseRule` in page-checks.ts):
+ *   - `caseSensitive`: a part of the text, letter case must match. W6 row 1 ("SHIPPED" matched the old "shipped") needs this;
+ *   - `exact`: the whole text (or name), spaces folded, letter case must match (`exact` implies `caseSensitive`).
+ * A text locator with either is held to the RENDERED text (CSS `text-transform` counts); a role locator's name is the accessible name. The executor builds the match from the text itself (an escaped literal); a planner never
+ * sends a pattern.
  */
 export const PageMeasureLocatorSchema = z.union([
   z.object({ role: z.enum(PAGE_CHECK_ROLES), name: PagePlainTextSchema, exact: z.literal(true).optional(), caseSensitive: z.literal(true).optional() }).strict(),
@@ -275,7 +277,7 @@ export function pageMeasureChecksWithUnnamedWidth(checks: readonly PageMeasureCh
 
 // ---- measured values (what leaves the container: numbers, booleans and enums; never page text)
 
-/** An element's border box in CSS pixels, relative to the viewport's top-left corner. */
+/** An element's border box in CSS pixels, in DOCUMENT coordinates (the page as laid out at the viewport, unscrolled: the executor never scrolls a container to read it; BATCH-P-FIELDS, BV2 addendum). */
 export const PageBoxSchema = z.object({ x: Finite, y: Finite, width: Finite.min(0), height: Finite.min(0) }).strict();
 export type PageBox = z.infer<typeof PageBoxSchema>;
 
