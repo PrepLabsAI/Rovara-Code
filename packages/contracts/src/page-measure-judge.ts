@@ -136,7 +136,8 @@ function judgePair(test: Extract<PageLayoutTest, { of: unknown }>, subject: Page
 
 function judgeLayoutBoxes(test: Exclude<PageLayoutTest, { op: "notCovered" }>, measured: Extract<PageMeasuredValue, { type: "boxes" }>, policy: PageMeasurePolicy): PageJudgement {
   const { subject, other, viewport } = measured;
-  if ("px" in test) return pageThresholdJudgement(SIZE_MARGIN[test.op](subject, test.px), policy.bands.layoutBandPx);
+  // An empty box meets any "at most" for free (a collapsed or unpainted element): "couldn't check", never a pass. An "at least" on it is a real failure.
+  if ("px" in test) return (test.op === "widthAtMost" || test.op === "heightAtMost") && isEmpty(subject) ? couldNot("empty_box") : pageThresholdJudgement(SIZE_MARGIN[test.op](subject, test.px), policy.bands.layoutBandPx);
   if (test.op === "inViewportHalf") return judgeHalf(test.half, subject, viewport.width, policy.bands.layoutBandPx);
   return judgePair(test, subject, other, policy);
 }
