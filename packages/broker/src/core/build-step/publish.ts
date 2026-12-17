@@ -12,7 +12,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // committed head and re-read current authority at admission and callback. The spec gate, attribution trailers, build gates, and replace/revert are separate paths.
 import {
   workingBranchName, repositoriesNeedingPullRequest,
-  AgentXError, PullRequestResultSchema, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, agentXError, stopOf, blockWorkflow, change, when, registerWorkflowPullRequest, unblockWorkflowPublication, workflowPublicationRetryable, workflowRequestId,
+  AgentXError, PullRequestResultSchema, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, agentXError, blockWorkflow, change, when, registerWorkflowPullRequest, unblockWorkflowPublication, workflowPublicationRetryable, workflowRequestId,
   type ChangeRequestRef, type CodeHost, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
@@ -450,15 +450,14 @@ const endedFailureOf = (ended: Ended): PublicationEnd => ({ failure: ended.statu
 const errorCodeOf = (error: unknown): string | undefined => (error instanceof AgentXError ? error.code : undefined);
 
 /**
- * E2E-C r2 (F4): the publication's stop is typed (PLATFORM_ERROR, step `publish`, why from `PublicationFailure`) and carries the incident ref the task page shows (`stopRefOf(taskId:revision)`, the page's own seed, so
- * the stored stop, the page and this line agree), and the same ref is logged beside the task and the operation: a person who quotes INC-... to support leads to this line. The words and the Retry are unchanged.
+ * E2E-C r2 (F4): the publication's stop says why in a typed reason (`PublicationFailure`, and the error's code) and the incident ref the task page shows for it (the page's own `stopRefOf(taskId:revision)` of the blocked
+ * revision), logged beside the task and the operation: a person who quotes INC-... to support leads to this line. The stored block stays as it was (its sentence; the page types it PLATFORM_ERROR with that ref): a typed
+ * stop stored here would change the page's words ("Something failed on Rovara's side") and its button ("Retry now" for "Retry opening the pull request").
  */
 async function blockPublication(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, now: string, end: PublicationEnd): Promise<void> {
-  const { failure, code } = end;
-  const revision = workflow.revision + 1;
-  const incidentRef = stopRefOf(`${task.taskId}:${String(revision)}`);
-  const blocked = blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now, { typedStop: stopOf("PLATFORM_ERROR", { step: "publish", failure }, { incidentRef }) });
-  log(deps, { event: "build_step.publication_failed", taskId: task.taskId, operationId: operation.id, workspaceId: operation.workspaceId, failure, ...(code === undefined ? {} : { code }), incidentRef, workflowRevision: blocked.revision });
+  const blocked = blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now);
+  const incidentRef = stopRefOf(`${task.taskId}:${String(blocked.revision)}`);
+  log(deps, { event: "build_step.publication_failed", taskId: task.taskId, operationId: operation.id, workspaceId: operation.workspaceId, failure: end.failure, ...(end.code === undefined ? {} : { code: end.code }), incidentRef, workflowRevision: blocked.revision });
   await commitWorkflow(deps, task, blocked);
 }
 

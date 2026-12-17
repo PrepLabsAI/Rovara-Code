@@ -234,7 +234,7 @@ describe("F3/F4 through the real publication", () => {
     expect(lines.find((line) => line["event"] === "build_step.pull_request_callback_failed")).toMatchObject({ operationId: operation.id, step: "scope", code: "CALLBACK_FORBIDDEN" });
   });
 
-  it("a failed publication stops the task with a typed PLATFORM_ERROR whose incident ref is the one the page shows, and that ref is logged beside the task and the operation", async () => {
+  it("a failed publication logs a typed reason and the incident ref the page shows for its stop, beside the task and the operation", async () => {
     const { operation, lines, w, current, task } = await publishWorld();
     await recordPublished(w.h.deps, await current(), operation, { status: "FAILED", error: "RUNTIME_UNAVAILABLE: fatal: Authentication failed" });
     const stopped = await current();
@@ -242,12 +242,15 @@ describe("F3/F4 through the real publication", () => {
     const line = lines.find((entry) => entry["event"] === "build_step.publication_failed")!;
     expect(line).toMatchObject({ taskId: task.taskId, operationId: operation.id, failure: "worker_failed", code: "RUNTIME_UNAVAILABLE", workflowRevision: stopped.workflow!.revision });
     expect(line["incidentRef"]).toBe(stopRefOf(`${task.taskId}:${String(stopped.workflow!.revision)}`));
-    expect(stopped.workflow!.blockStop?.stop).toMatchObject({ code: "PLATFORM_ERROR", params: { step: "publish", failure: "worker_failed" }, incidentRef: line["incidentRef"] });
     expect(JSON.stringify(line)).not.toContain("Authentication failed");
     // The page: the same ref, the same Rovara-side stop, the block's own words.
     const facts = await standingFactsOf(w.h.deps, stopped);
-    const view = projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [], readerIsOwner: true, incidentSeed: task.taskId });
+    const retry = { id: "step.retry", label: "Retry opening the pull request", risk: "routine", needsDialog: false, binding: { revision: stopped.workflow!.revision } } as ActionOffer;
+    const view = projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [retry], readerIsOwner: true, incidentSeed: task.taskId });
     expect(view.stop).toMatchObject({ code: "PLATFORM_ERROR", incidentRef: line["incidentRef"] });
+    // The page's words and button are the publication's own, as before: no typed stop is stored over them.
+    expect(stopped.workflow!.blockStop).toBeUndefined();
+    expect(view.stop).toMatchObject({ cause: "Rovara couldn't open the pull request automatically. Use Retry opening the pull request to try again.", action: { id: "step.retry", label: "Retry opening the pull request" } });
   });
 });
 
