@@ -1,711 +1,598 @@
-// Typed browser assertions, the executor's half (BV2). Lane BV1 owns the plan's shapes (page-checks.ts, page-measures.ts); the executor reads them STRUCTURALLY through the types below, whose field names are agreed in
-// one-plan-1210/BATCH-P-FIELDS.md ("BV2 executor <-> BV1 contract"). A plan value is DATA: a role and a name or a text for a locator, a property from a fixed list, a relation from a fixed list, numbers. Nothing here builds a
-// selector or a script from a plan's words, and nothing a page says ever leaves: a reading is numbers and fixed enums only (`PageMeasured`).
+// Typed browser assertions, the executor's half (BV2), on BV1's contract (`page-measures.ts`, `page-measure-judge.ts`, `page-measure-policy.ts`). The executor MEASURES and sends the raw reads; BV1's judge recomputes every
+// verdict from them. Nothing here decides a proof.
 //
-// Measure, do not judge. Each kind reads numbers from the real browser and compares them with a typed comparator:
-//   style      the resolved value of one allow-listed property (`getComputedStyle`); colours are resolved by the browser itself (a 1x1 canvas), so `oklch()`, `color()`, names and `currentcolor` all read as sRGB bytes.
-//   layout     the boxes of one or two located elements (`getBoundingClientRect`) and their relation; `notCovered` asks the browser which element is at the centre point (a hit test).
-//   fits       no sideways scrolling at the viewport, and named elements fully inside its width.
-//   state      focus, focus within, expanded, checked, disabled, pressed, an open dialog, the page's path.
-//   accessible role and name from the accessibility tree (Playwright's own role locator), WCAG contrast from the resolved colours of the stack at the element's centre, target size from the box, and one axe-core rule.
+// What is read, per expectation kind (`PageMeasuredValue`, numbers, booleans and fixed enums only; no page text leaves):
+//   visible, hidden  a shown match (`flag` true) or none (`absent`); text: whether a shown match's whole rendered text equals the words.
+//   style            the resolved value of one allow-listed property: a colour WITH its alpha (BV1's judge says a transparent colour fails), a number, or a keyword of the property's list (`other` otherwise);
+//                    `colourDiffersFrom` reads both colours (`colourPair`).
+//   layout           both boxes and the screen size (`boxes`), or, for `notCovered`, whether the element is on top at its centre (`flag`).
+//   fits             the page's scroll width and client width, and one box per named element (`overflow`).
+//   state            the state's current value (`flag`); `urlIs` whether the path is the one named.
+//   accessible       role or name equal (`flag`), the text and background colours (`contrast`), the box (`boxes`), axe-core's two counts (`axe`).
+//   focusTrap        the four facts of the WAI-ARIA dialog pattern (`focusTrap`).
 //
-// Determinism (section 6.2): the caller's context emulates reduced motion, a light colour scheme, UTC, en-US and a device scale factor of 1 (`MEASURE_CONTEXT_OPTIONS`). Before any read the page's fonts are loaded and its
-// animations are put at their end (finite) or cancelled (infinite), as Playwright does for its pictures. Every measurement is then read twice, `STABLE_GAP_MS` apart: two different readings are "could not check", never a pass or a fail.
+// Security: every read, every element lookup and axe-core itself run in an ISOLATED world of the page (CDP `Page.createIsolatedWorld`), with our own pinned axe-core loaded into that world only (`page-measure-kit.ts`). The
+// page's scripts share the DOM but not that world's JavaScript: they cannot spoof `getComputedStyle`, `getBoundingClientRect`, `elementFromPoint` or `window.axe` there. Typed steps act through the browser's own input
+// (Playwright's mouse and keyboard), at points the isolated world measured.
 //
-// What counts as the element (section 7): only shown matches (Playwright's visibility, and a non-zero effective opacity); for style and layout, not covered at the centre either, so a styled hidden twin never stands in for the visible one.
-// Several matches must agree: matches that disagree on the verdict are "could not check". A reading that cannot be made honestly (a gradient or image under the text, a colour that is not opaque, a family colour on a border) is
-// "could not check" with a fixed reason, never a guess.
+// Determinism (section 6.2): measure visits run in their own context (reduced motion, light scheme, UTC, en-US, scale 1: `MEASURE_CONTEXT_OPTIONS`), never the picture's; before any read the fonts are loaded and animations put at
+// their end. Each read is taken `policy.stableReads` times, `STABLE_GAP_MS` apart; reads that differ are "couldn't check" (`unstable_read`).
 //
-// The live canary (section 6.4): after a style or fits assertion PASSED on the change, the page is broken on purpose in the browser only (the base side's measured value, an inverted colour, or an over-wide element), read
-// again, and restored. An assertion that still passes cannot see what it claims to check: its verdict becomes "could not check" with `canary: "missed"`. A canary never makes anything pass.
-import type { Locator, Page } from "playwright-core";
-import { PAGE_CHECK_ROLES, type BrowserEvidenceAssertionResult, type PageCheckRole } from "@agentx/contracts";
+// Several shown matches: one read when their judgements agree (the first match's), "couldn't check" (`matches_differ`) when they do not. For style, layout and contrast a covered match does not count (a styled twin under
+// an overlay never stands in for the shown element).
+//
+// The live canary (section 6.4), on the change's side after a pass, for the kinds the policy names: a value that would FAIL the check (the base side's read, else a contrasting one, chosen by BV1's own judge) is planted
+// in the browser only, the check is read again (fail: `caught`; pass: `not_caught`; anything else: `not_run`), and the page is put back and CHECKED. A restore that does not check out is surfaced (`canaryRestoreFailed`), the
+// canary reads `not_run`, and no later canary runs on that page. Canaries run only in measure visits, which are never recorded or photographed: no picture or video can show a planted value.
+import type { CDPSession, Page } from "playwright-core";
+import {
+  PAGE_STYLE_PROPERTIES, judgePageMeasure, pageViewportKeyOf, pageViewportSizeOf, parsePageColour,
+  type PageColour, type PageJudgeCouldNotCheck, type PageMeasureAssertion, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasurePolicy,
+  type PageMeasureRun, type PageMeasureSide, type PageMeasureStep, type PageMeasuredValue, type PageStyleValueType, type PageViewportSize,
+} from "@agentx/contracts";
+import { installMeasureKit, type KitElementReading, type KitLocator, type MeasureKit } from "./page-measure-kit.js";
 
-// ---- the plan's shapes, as the executor reads them
-
-/** The viewports a check may name (B5): phone 375, tablet 768, desktop 1280. Absent means desktop, the size of today's pictures. */
-export const PAGE_MEASURE_VIEWPORTS = { phone: { width: 375, height: 812 }, tablet: { width: 768, height: 1024 }, desktop: { width: 1280, height: 720 } } as const;
-export type PageMeasureViewport = keyof typeof PAGE_MEASURE_VIEWPORTS;
-export const DEFAULT_MEASURE_VIEWPORT: PageMeasureViewport = "desktop";
-
-/**
- * A locator: a role and a name, or a text. Default: a part of the text, any case (Playwright's default, unchanged). `caseSensitive`: a part of the text, exact letter case. `exact`: the whole text, exact letter case.
- * A TEXT locator with either flag is matched on the RENDERED text (`innerText`, so CSS `text-transform` counts); a ROLE locator's name is the accessible name.
- */
-export type MeasureLocator =
-  | { role: PageCheckRole; name: string; caseSensitive?: boolean | undefined; exact?: boolean | undefined }
-  | { text: string; caseSensitive?: boolean | undefined; exact?: boolean | undefined };
-
-export const MEASURE_STYLE_PROPERTIES = ["color", "background-color", "border-top-color", "font-weight", "font-size", "text-transform", "text-decoration-line", "opacity", "display", "cursor"] as const;
-export type MeasureStyleProperty = (typeof MEASURE_STYLE_PROPERTIES)[number];
-const COLOUR_PROPERTIES: ReadonlySet<string> = new Set(["color", "background-color", "border-top-color"]);
-const NUMBER_PROPERTIES: ReadonlySet<string> = new Set(["font-weight", "font-size", "opacity"]);
-
-/** The keywords a keyword property may read as. Anything else reads `other`: a computed value can hold page text (`cursor: url(...)`), and none ever leaves. */
-export const MEASURE_KEYWORDS = {
-  "text-transform": ["none", "capitalize", "uppercase", "lowercase", "full-width", "full-size-kana"],
-  "text-decoration-line": ["none", "underline", "overline", "line-through", "underline line-through", "underline overline", "overline line-through", "underline overline line-through", "blink"],
-  display: ["none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "table", "table-row", "table-cell", "list-item", "contents", "flow-root"],
-  cursor: ["auto", "default", "pointer", "text", "wait", "progress", "help", "move", "not-allowed", "grab", "grabbing", "crosshair", "none", "context-menu", "cell", "copy", "alias", "no-drop", "zoom-in", "zoom-out"],
-} as const satisfies Partial<Record<MeasureStyleProperty, readonly string[]>>;
-
-export type MeasureStyleComparator =
-  | { colourIs: { hex: string; tolerance?: number | undefined } | { family: string } }
-  | { colourDiffersFrom: MeasureLocator; minDistance?: number | undefined }
-  | { equalsKeyword: string }
-  | { atLeast: number }
-  | { atMost: number };
-
-export const MEASURE_LAYOUT_RELATIONS = ["rightOf", "leftOf", "above", "below", "inside", "noOverlap", "alignedWith", "inViewportHalf", "widthAtMost", "notCovered"] as const;
-export type MeasureLayoutRelation = (typeof MEASURE_LAYOUT_RELATIONS)[number];
-export const MEASURE_EDGES = ["left", "right", "top", "bottom", "centerX", "centerY"] as const;
-export type MeasureEdge = (typeof MEASURE_EDGES)[number];
-
-export const MEASURE_STATES = ["focused", "focusWithin", "expanded", "checked", "disabled", "pressed", "dialogOpen", "urlIs"] as const;
-export type MeasureState = (typeof MEASURE_STATES)[number];
-
-export const MEASURE_ACCESSIBLE_CHECKS = ["hasName", "hasRole", "contrastAtLeast", "targetAtLeast", "axeRulePasses"] as const;
-export type MeasureAccessibleCheck = (typeof MEASURE_ACCESSIBLE_CHECKS)[number];
-
-/** The axe-core rules a plan may name: a fixed list, each checked to exist in the pinned axe-core by a test. */
-export const PAGE_AXE_RULES = [
-  "aria-allowed-attr", "aria-dialog-name", "aria-hidden-focus", "aria-required-attr", "aria-roles", "aria-valid-attr-value", "button-name", "color-contrast", "document-title", "duplicate-id-aria", "frame-title", "heading-order",
-  "html-has-lang", "image-alt", "input-button-name", "label", "landmark-one-main", "link-name", "list", "listitem", "meta-viewport", "nested-interactive", "region", "scrollable-region-focusable", "select-name", "target-size",
-] as const;
-export type PageAxeRule = (typeof PAGE_AXE_RULES)[number];
-
-type MeasureBase = { id: string; route: string; viewport?: PageMeasureViewport | undefined };
-export type PageMeasureAssertion = MeasureBase & (
-  | { kind: "style"; by: MeasureLocator; property: MeasureStyleProperty; is: MeasureStyleComparator }
-  | { kind: "layout"; by: MeasureLocator; relation: MeasureLayoutRelation; of?: MeasureLocator | undefined; edge?: MeasureEdge | undefined; half?: "left" | "right" | undefined; px?: number | undefined; tolerancePx?: number | undefined }
-  | { kind: "fits"; inside?: readonly MeasureLocator[] | undefined }
-  | { kind: "state"; by?: MeasureLocator | undefined; state: MeasureState; value?: boolean | undefined; path?: string | undefined }
-  | { kind: "accessible"; by?: MeasureLocator | undefined; check: MeasureAccessibleCheck; name?: string | undefined; role?: PageCheckRole | undefined; ratio?: number | undefined; px?: number | undefined; rule?: PageAxeRule | undefined }
-);
-export const PAGE_MEASURE_KINDS = ["style", "layout", "fits", "state", "accessible"] as const;
-export type PageMeasureKind = (typeof PAGE_MEASURE_KINDS)[number];
-const MEASURE_KIND_SET: ReadonlySet<string> = new Set(PAGE_MEASURE_KINDS);
-/** Whether an assertion is one of the measured kinds (and not `visible`, `hidden` or `text`). */
-export const isPageMeasure = (assertion: { kind: string }): assertion is PageMeasureAssertion => MEASURE_KIND_SET.has(assertion.kind);
-/** The viewport an assertion runs at. */
-export function viewportOf(assertion: object): PageMeasureViewport {
-  const named = (assertion as { viewport?: unknown }).viewport;
-  return typeof named === "string" && Object.hasOwn(PAGE_MEASURE_VIEWPORTS, named) ? named as PageMeasureViewport : DEFAULT_MEASURE_VIEWPORT;
-}
-
-// ---- what is read: numbers and fixed enums only
-
-export const MEASURE_REASONS = ["unstable_read", "several_values", "not_measurable", "no_rule_engine", "colour_family_border", "not_opaque", "gradient_background", "fonts_not_ready", "canary_missed"] as const;
-export type MeasureReason = (typeof MEASURE_REASONS)[number];
-export type MeasureKeyword = (typeof MEASURE_KEYWORDS)[keyof typeof MEASURE_KEYWORDS][number] | "other";
-
-export type Rgb = readonly [number, number, number];
-/** x, y, width, height in CSS pixels, in document coordinates (the page as laid out at the viewport, unscrolled). */
-export type Box = readonly [number, number, number, number];
-
-export interface PageMeasured {
-  colour?: Rgb;
-  value?: number;
-  keyword?: MeasureKeyword;
-  box?: Box;
-  ratio?: number;
-  state?: boolean;
-  overflowPx?: number;
-  canary?: "caught" | "missed" | "not_applicable";
-  reason?: MeasureReason;
-}
-export interface PageMeasureVerdict { result: BrowserEvidenceAssertionResult; measured: PageMeasured }
-
-/** The context options every measuring context takes (and the picture context too): the fixed parts of the environment. */
+/** The fixed environment of a measure visit (not of the pictures: a picture's context is left as it was, so today's pictures do not change). */
 export const MEASURE_CONTEXT_OPTIONS = { reducedMotion: "reduce", colorScheme: "light", timezoneId: "UTC", locale: "en-US", deviceScaleFactor: 1 } as const;
-/** The time between the two reads of one measurement. */
+/** The time between two reads of one measurement. */
 export const STABLE_GAP_MS = 120;
-/** The default and largest colour tolerance, in OKLab distance (0.02 is about a just-noticeable difference). */
-export const COLOUR_TOLERANCE_DEFAULT = 0.02;
-export const COLOUR_TOLERANCE_MAX = 0.1;
-/** Two colours closer than this read as "the same colour" for `colourDiffersFrom`. */
-export const COLOUR_DIFFERS_DEFAULT = 0.05;
-export const LAYOUT_TOLERANCE_DEFAULT_PX = 1;
-export const LAYOUT_TOLERANCE_MAX_PX = 8;
-const MATCHES_MAX = 50;
 const POLL_MS = 100;
-const ROLES: ReadonlySet<string> = new Set(PAGE_CHECK_ROLES);
+/** How long a positive measurement may take to hold after the load (a page that styles itself late), never more than a third of what the visit has. Below the least, nothing is concluded. As rung 2. */
+export const MEASURE_SETTLE_MS = 3_000;
+export const MEASURE_MIN_SETTLE_MS = 1_500;
+const WORLD_NAME = "rovara-measure";
+/** How long after a canary's restore the page is checked again. */
+const RESTORE_CHECK_MS = 50;
 
-// ---- pure parts: colour, contrast, boxes, comparators
+export type CanaryResult = "caught" | "not_caught" | "not_run";
+/** One side of one assertion, as the executor gives it: BV1's side, and on the change's side the canary. */
+export interface MeasureSideAnswer { id: string; viewport: PageViewportSize; side: PageMeasureSide; canary?: CanaryResult }
+/** What a driver answers for one page's measure checks on one side. */
+export interface MeasureAnswer { measures: MeasureSideAnswer[]; canaryRestoreFailed?: string[] }
 
-const HEX = /^#[0-9a-f]{6}$/iu;
-export function rgbOfHex(hex: string): Rgb | undefined {
-  if (!HEX.test(hex)) return undefined;
-  return [Number.parseInt(hex.slice(1, 3), 16), Number.parseInt(hex.slice(3, 5), 16), Number.parseInt(hex.slice(5, 7), 16)];
-}
-const linear = (channel: number): number => { const value = channel / 255; return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4; };
-
-/** OKLab of an sRGB colour (Ottosson's matrices). */
-export function oklabOf(rgb: Rgb): [number, number, number] {
-  const [r, g, b] = rgb.map(linear) as [number, number, number];
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-}
-/** The distance of two colours in OKLab. */
-export function colourDistance(a: Rgb, b: Rgb): number {
-  const [l1, a1, b1] = oklabOf(a);
-  const [l2, a2, b2] = oklabOf(b);
-  return Math.hypot(l1 - l2, a1 - a2, b1 - b2);
-}
-/** WCAG 2 relative luminance and contrast ratio. */
-export const relativeLuminance = (rgb: Rgb): number => 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]);
-export function contrastRatio(a: Rgb, b: Rgb): number {
-  const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x) as [number, number];
-  return (hi + 0.05) / (lo + 0.05);
-}
-/** One colour with alpha (0 to 255) laid over an opaque one. */
-export function composite(top: readonly [number, number, number, number], bottom: Rgb): Rgb {
-  const alpha = top[3] / 255;
-  return [0, 1, 2].map((index) => Math.round(top[index]! * alpha + bottom[index]! * (1 - alpha))) as unknown as Rgb;
-}
-/** The colour shown under a stack of layers (top first) on a white canvas, or undefined when a layer is an image or a gradient (no single colour). */
-export function backdropOf(layers: ReadonlyArray<{ rgba: readonly [number, number, number, number]; image: boolean }>): Rgb | "gradient" {
-  const below: Array<readonly [number, number, number, number]> = [];
-  for (const layer of layers) {
-    if (layer.image) return "gradient";
-    if (layer.rgba[3] > 0) below.push(layer.rgba);
-    if (layer.rgba[3] === 255) break;
-  }
-  return below.reduceRight<Rgb>((under, layer) => composite(layer, under), [255, 255, 255]);
-}
-
-/** BV1's hue-family table as a function: a family name, the word "border" for a colour between families, or undefined when it has no answer. */
-export type FamilyOf = (rgb: Rgb) => string | undefined;
-
-type Judged = { result: "pass" | "fail" | "not_run"; reason?: MeasureReason };
-const judged = (holds: boolean): Judged => ({ result: holds ? "pass" : "fail" });
-
-/** A style reading against its comparator. `other` is the colour of `colourDiffersFrom`'s element. */
-export function judgeStyle(is: MeasureStyleComparator, reading: { colour?: Rgb; alpha?: number; value?: number; keyword?: MeasureKeyword }, other: Rgb | undefined, familyOf: FamilyOf | undefined): Judged {
-  if ("colourIs" in is || "colourDiffersFrom" in is) {
-    if (reading.colour === undefined) return { result: "not_run", reason: "not_measurable" };
-    if ((reading.alpha ?? 255) < 255) return { result: "not_run", reason: "not_opaque" };
-    if ("colourDiffersFrom" in is) return other === undefined ? { result: "fail" } : judged(colourDistance(reading.colour, other) >= Math.min(Math.max(is.minDistance ?? COLOUR_DIFFERS_DEFAULT, 0), 1));
-    if ("hex" in is.colourIs) {
-      const wanted = rgbOfHex(is.colourIs.hex);
-      if (wanted === undefined) return { result: "not_run", reason: "not_measurable" };
-      return judged(colourDistance(reading.colour, wanted) <= Math.min(Math.max(is.colourIs.tolerance ?? COLOUR_TOLERANCE_DEFAULT, 0), COLOUR_TOLERANCE_MAX));
-    }
-    const family = familyOf?.(reading.colour);
-    if (family === undefined) return { result: "not_run", reason: "not_measurable" };
-    if (family === "border") return { result: "not_run", reason: "colour_family_border" };
-    return judged(family === is.colourIs.family);
-  }
-  if ("equalsKeyword" in is) return reading.keyword === undefined ? { result: "not_run", reason: "not_measurable" } : judged(reading.keyword !== "other" && reading.keyword === is.equalsKeyword);
-  if (reading.value === undefined || !Number.isFinite(reading.value)) return { result: "not_run", reason: "not_measurable" };
-  return "atLeast" in is ? judged(reading.value >= is.atLeast) : judged(reading.value <= is.atMost);
-}
-
-const edgeOf = (box: Box, edge: MeasureEdge): number => {
-  const [x, y, w, h] = box;
-  return { left: x, right: x + w, top: y, bottom: y + h, centerX: x + w / 2, centerY: y + h / 2 }[edge];
-};
-/** A layout relation of box `a` to box `b` (or to the viewport), with a tolerance in px. */
-export function judgeLayout(relation: Exclude<MeasureLayoutRelation, "notCovered">, a: Box, b: Box | undefined, options: { tolerancePx?: number | undefined; edge?: MeasureEdge | undefined; half?: "left" | "right" | undefined; px?: number | undefined; viewportWidth: number }): Judged {
-  const tol = Math.min(Math.max(options.tolerancePx ?? LAYOUT_TOLERANCE_DEFAULT_PX, 0), LAYOUT_TOLERANCE_MAX_PX);
-  const [ax, ay, aw, ah] = a;
-  if (relation === "widthAtMost") return options.px === undefined ? { result: "not_run", reason: "not_measurable" } : judged(aw <= options.px + tol);
-  if (relation === "inViewportHalf") {
-    const middle = options.viewportWidth / 2;
-    return options.half === "left" ? judged(ax + aw <= middle + tol) : options.half === "right" ? judged(ax >= middle - tol) : { result: "not_run", reason: "not_measurable" };
-  }
-  if (b === undefined) return { result: "fail" };
-  const [bx, by, bw, bh] = b;
-  switch (relation) {
-    case "rightOf": return judged(ax >= bx + bw - tol);
-    case "leftOf": return judged(ax + aw <= bx + tol);
-    case "above": return judged(ay + ah <= by + tol);
-    case "below": return judged(ay >= by + bh - tol);
-    case "inside": return judged(ax >= bx - tol && ay >= by - tol && ax + aw <= bx + bw + tol && ay + ah <= by + bh + tol);
-    case "noOverlap": return judged(Math.min(ax + aw, bx + bw) - Math.max(ax, bx) <= tol || Math.min(ay + ah, by + bh) - Math.max(ay, by) <= tol);
-    case "alignedWith": return options.edge === undefined ? { result: "not_run", reason: "not_measurable" } : judged(Math.abs(edgeOf(a, options.edge) - edgeOf(b, options.edge)) <= tol);
-  }
-}
-
-/** A keyword property's value as a fixed keyword, or `other`. */
-export function keywordOf(property: MeasureStyleProperty, raw: string): MeasureKeyword | undefined {
-  const list = (MEASURE_KEYWORDS as Partial<Record<string, readonly string[]>>)[property];
-  if (list === undefined) return undefined;
-  const value = raw.trim().replace(/\s+/gu, " ").toLowerCase();
-  return (list.includes(value) ? value : "other") as MeasureKeyword;
-}
-
-/** Several matches give one verdict only when they agree; matches that disagree are "could not check". */
-export function agreed(verdicts: readonly Judged[]): Judged {
-  if (verdicts.length === 0) return { result: "fail" };
-  const unrun = verdicts.find((verdict) => verdict.result === "not_run");
-  if (unrun !== undefined) return unrun;
-  return verdicts.every((verdict) => verdict.result === verdicts[0]!.result) ? verdicts[0]! : { result: "not_run", reason: "several_values" };
-}
-
-const round = (value: number, step: number): number => Math.round(value / step) * step;
-/** The part of a reading the stable-read rule compares: the verdict and the numbers, rounded to what a person could see. */
-export function stableKey(verdict: PageMeasureVerdict): string {
-  const measured: PageMeasured = { ...verdict.measured };
-  delete measured.canary;
-  return JSON.stringify({ result: verdict.result, ...measured, ...(measured.box === undefined ? {} : { box: measured.box.map((value) => round(value, 0.5)) }),
-    ...(measured.value === undefined ? {} : { value: round(measured.value, 0.01) }), ...(measured.ratio === undefined ? {} : { ratio: round(measured.ratio, 0.01) }) });
-}
-/** Two reads of one measurement: the same reading is the reading; two different ones are "could not check". */
-export function stableOf(first: PageMeasureVerdict, second: PageMeasureVerdict): PageMeasureVerdict {
-  return stableKey(first) === stableKey(second) ? second : { result: "not_run", measured: { reason: "unstable_read" } };
-}
-
-// ---- locators
-
-const folded = (text: string) => text.replace(/\s+/gu, " ").trim();
-const escapeForPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-
-/** A plan locator as Playwright's own locator, and, for a text locator with a case rule, the rendered-text test each match must also meet. Undefined for a role off the fixed list. */
-export function measureLocatorOf(page: Page, by: MeasureLocator): { locator: Locator; rendered?: (innerText: string) => boolean } | undefined {
-  const exact = by.exact === true;
-  const caseSensitive = exact || by.caseSensitive === true;
-  if ("role" in by) {
-    if (!ROLES.has(by.role)) return undefined;
-    // A role's name is the accessible name. Playwright's `exact` is whole and case-sensitive; a pattern with no flags is a case-sensitive part.
-    const name = exact ? by.name : caseSensitive ? new RegExp(escapeForPattern(folded(by.name)), "u") : by.name;
-    return { locator: page.getByRole(by.role, { name, ...(exact ? { exact: true } : {}) }) };
-  }
-  if (!caseSensitive) return { locator: page.getByText(by.text) };
-  // The any-case match is a superset of the case-sensitive one (letter case is all `text-transform` changes); each match is then held to its RENDERED text.
-  const wanted = folded(by.text);
-  return { locator: page.getByText(by.text), rendered: (innerText) => (exact ? folded(innerText) === wanted : folded(innerText).includes(wanted)) };
-}
-
-// ---- reading the page
-
-// The few DOM shapes the in-page functions use (this package compiles without the DOM library). Each in-page function takes the page's globals from `globalThis` itself, since it runs in the page, not here.
-type Rgba = [number, number, number, number];
-interface DomRect { left: number; top: number; width: number; height: number }
-interface DomStyle { getPropertyValue(name: string): string; getPropertyPriority(name: string): string; setProperty(name: string, value: string, priority?: string): void; opacity: string; color: string; backgroundColor: string; backgroundImage: string; cssText: string }
-interface DomElement {
-  getBoundingClientRect(): DomRect; parentElement: DomElement | null; contains(other: DomElement | null): boolean; getAttribute(name: string): string | null; setAttribute(name: string, value: string): void;
-  closest(selector: string): DomElement | null; matches(selector: string): boolean; tagName: string; style: DomStyle; appendChild(node: DomElement): void; remove(): void; disabled?: boolean; checked?: boolean; type?: string; open?: boolean;
-}
-interface DomCanvasContext { clearRect(x: number, y: number, w: number, h: number): void; fillRect(x: number, y: number, w: number, h: number): void; fillStyle: string; getImageData(x: number, y: number, w: number, h: number): { data: ArrayLike<number> } }
-interface DomCanvas extends DomElement { width: number; height: number; getContext(kind: "2d", options: object): DomCanvasContext | null }
-interface DomAnimation { effect: { getComputedTiming(): { endTime?: number | string } } | null; finish(): void; cancel(): void }
-interface DomDocument {
-  createElement(tag: string): DomCanvas; activeElement: DomElement | null; elementFromPoint(x: number, y: number): DomElement | null; elementsFromPoint(x: number, y: number): DomElement[];
-  documentElement: DomElement & { scrollWidth: number; clientWidth: number }; body: (DomElement & { scrollWidth: number }) | null; fonts: { ready: Promise<unknown>; status: string }; getAnimations(): DomAnimation[]; querySelectorAll(selector: string): Iterable<DomElement>;
-}
-type AxeRun = (context: unknown, options: unknown) => Promise<{ violations: unknown[]; incomplete: unknown[]; passes: unknown[] }>;
-interface DomWindow { document: DomDocument; getComputedStyle(element: DomElement): DomStyle; innerWidth: number; innerHeight: number; scrollX: number; scrollY: number; scrollTo(x: number, y: number): void; axe?: { run: AxeRun } }
-
-/** What one element reads as, in the page. Self-contained: it runs in the page and returns numbers and the raw computed value (which never leaves this module). */
-type ElementReading = { box: Box; opacity: number; covered: boolean | undefined; raw: string; rgba: Rgba | undefined; state: Record<string, boolean>; stack?: Array<{ rgba: Rgba; image: boolean }>; text?: Rgba | undefined };
-type ReadArg = { property: string | undefined; colour: boolean; stack: boolean };
-
-function readElementInPage(node: unknown, arg: ReadArg): ElementReading {
-  const element = node as DomElement;
-  const view = globalThis as unknown as DomWindow;
-  const { document } = view;
-  const getComputedStyle = (target: DomElement) => view.getComputedStyle(target);
-  const canvas = document.createElement("canvas");
-  canvas.width = 1; canvas.height = 1;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  const rgbaOf = (value: string): Rgba | undefined => {
-    if (context === null) return undefined;
-    context.clearRect(0, 0, 1, 1);
-    context.fillStyle = "rgba(0, 0, 0, 0)";
-    context.fillStyle = value;
-    context.fillRect(0, 0, 1, 1);
-    const data = context.getImageData(0, 0, 1, 1).data;
-    return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0, data[3] ?? 0];
-  };
-  // The box is read first, in document coordinates, before anything moves: a read never scrolls a container (scrolling an `overflow: hidden` box would bring a clipped element into view and change what is measured).
-  // Only the window may scroll, and only vertically, so the hit test and the colour stack can look at the element's centre; document coordinates do not move with it.
-  const first = element.getBoundingClientRect();
-  const box: Box = [first.left + view.scrollX, first.top + view.scrollY, first.width, first.height];
-  let rect = first;
-  const centre = () => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
-  const inView = () => { const { x, y } = centre(); return x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight; };
-  // The window's scroll is put back before the read returns: the desktop picture is taken after the reads, and must show the page where the app left it.
-  const scrolledFrom = [view.scrollX, view.scrollY] as const;
-  if (!inView() && rect.width > 0 && rect.height > 0) { view.scrollTo(view.scrollX, Math.max(0, box[1] + rect.height / 2 - view.innerHeight / 2)); rect = element.getBoundingClientRect(); }
-  let opacity = 1;
-  for (let item: DomElement | null = element; item !== null; item = item.parentElement) opacity *= Number.parseFloat(getComputedStyle(item).opacity) || 0;
-  const { x, y } = centre();
-  const hit = inView() ? document.elementFromPoint(x, y) : null;
-  const covered = inView() ? !(hit !== null && (hit === element || element.contains(hit))) : undefined;
-  const style = getComputedStyle(element);
-  const raw = arg.property === undefined ? "" : style.getPropertyValue(arg.property);
-  const disabled = element.disabled === true || element.getAttribute("aria-disabled") === "true" || element.closest("fieldset[disabled]") !== null;
-  const checked = (element.type === "checkbox" || element.type === "radio") ? element.checked === true : element.getAttribute("aria-checked") === "true";
-  const state = {
-    focused: document.activeElement === element, focusWithin: element.matches(":focus-within"), disabled, checked, pressed: element.getAttribute("aria-pressed") === "true",
-    expanded: element.getAttribute("aria-expanded") === "true" || (element.tagName === "DETAILS" && element.open === true),
-  };
-  const reading: ElementReading = { box, opacity, covered, raw, rgba: arg.colour ? rgbaOf(raw) : undefined, state };
-  if (arg.stack && inView()) {
-    // The layers under the element's centre, from the element down: what its text is drawn on, whatever the positioning (a sibling's background counts, as axe-core reads it).
-    const below = document.elementsFromPoint(x, y);
-    const from = below.findIndex((item) => item === element || element.contains(item));
-    reading.stack = (from < 0 ? [] : below.slice(from)).filter((item) => item === element || item.contains(element) || !element.contains(item)).map((item) => {
-      const layer = getComputedStyle(item);
-      return { rgba: rgbaOf(layer.backgroundColor) ?? [0, 0, 0, 0], image: layer.backgroundImage !== "none" && layer.backgroundImage !== "" };
-    });
-    reading.text = rgbaOf(style.color);
-  }
-  if (view.scrollX !== scrolledFrom[0] || view.scrollY !== scrolledFrom[1]) view.scrollTo(scrolledFrom[0], scrolledFrom[1]);
-  return reading;
-}
-
-type Shown = { element: Locator; reading: ElementReading };
-/** The shown matches of a locator (Playwright visible, effective opacity above zero, the rendered-text rule when there is one), each with its reading; covered ones left out when `uncovered`. */
-async function shownOf(page: Page, by: MeasureLocator, arg: ReadArg, uncovered: boolean, stepMs: number): Promise<Shown[] | undefined> {
-  const found = measureLocatorOf(page, by);
-  if (found === undefined) return undefined;
-  const count = Math.min(await found.locator.count(), MATCHES_MAX);
-  const shown: Shown[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const element = found.locator.nth(index);
-    if (!(await element.isVisible())) continue;
-    if (found.rendered !== undefined && !found.rendered(await element.innerText({ timeout: stepMs }))) continue;
-    const reading = await element.evaluate(readElementInPage, arg, { timeout: stepMs });
-    if (reading.opacity <= 0) continue;
-    if (uncovered && reading.covered === true) continue;
-    shown.push({ element, reading });
-  }
-  return shown;
-}
-
-const numberOf = (property: string, raw: string): number | undefined => {
-  if (!NUMBER_PROPERTIES.has(property)) return undefined;
-  const value = Number.parseFloat(raw);
-  return Number.isFinite(value) ? value : undefined;
-};
-const rgbOf = (rgba: readonly number[] | undefined): Rgb | undefined => (rgba === undefined ? undefined : [rgba[0]!, rgba[1]!, rgba[2]!]);
-
-export interface MeasureOptions {
-  stepMs: number;
-  /** BV1's hue-family table; absent, a family comparator is "could not check". */
-  familyOf?: FamilyOf | undefined;
-  /** axe-core's source (the pinned package's `axe.min.js`); absent, `axeRulePasses` is "could not check" (`no_rule_engine`). */
-  axeSource?: string | undefined;
-}
-
-/** One read of one measurement (the stable-read rule reads it twice). */
-export async function measureOnce(page: Page, assertion: PageMeasureAssertion, options: MeasureOptions): Promise<PageMeasureVerdict> {
-  const { stepMs } = options;
-  const out = (judgement: Judged, measured: PageMeasured = {}): PageMeasureVerdict => ({ result: judgement.result, measured: { ...measured, ...(judgement.reason === undefined ? {} : { reason: judgement.reason }) } });
-  switch (assertion.kind) {
-    case "style": {
-      const colour = COLOUR_PROPERTIES.has(assertion.property);
-      const shown = await shownOf(page, assertion.by, { property: assertion.property, colour, stack: false }, true, stepMs);
-      if (shown === undefined) return out({ result: "not_run", reason: "not_measurable" });
-      let other: Rgb | undefined;
-      if ("colourDiffersFrom" in assertion.is) {
-        const others = await shownOf(page, assertion.is.colourDiffersFrom, { property: assertion.property, colour: true, stack: false }, true, stepMs);
-        if (others === undefined) return out({ result: "not_run", reason: "not_measurable" });
-        const colours = new Set(others.map((item) => JSON.stringify(rgbOf(item.reading.rgba))));
-        if (colours.size > 1) return out({ result: "not_run", reason: "several_values" });
-        other = others.length === 0 ? undefined : rgbOf(others[0]!.reading.rgba);
-      }
-      const measuredOf = (reading: ElementReading): PageMeasured & { alpha?: number } => ({
-        ...(reading.rgba === undefined ? {} : { colour: rgbOf(reading.rgba)!, alpha: reading.rgba[3] }),
-        ...(numberOf(assertion.property, reading.raw) === undefined ? {} : { value: numberOf(assertion.property, reading.raw)! }),
-        ...(keywordOf(assertion.property, reading.raw) === undefined ? {} : { keyword: keywordOf(assertion.property, reading.raw)! }),
-      });
-      const verdicts = shown.map((item) => judgeStyle(assertion.is, measuredOf(item.reading), other, options.familyOf));
-      const first: PageMeasured & { alpha?: number } = shown.length === 0 ? {} : measuredOf(shown[0]!.reading);
-      delete first.alpha;
-      return out(agreed(verdicts), first);
-    }
-    case "layout": {
-      const viewportWidth = page.viewportSize()?.width ?? PAGE_MEASURE_VIEWPORTS.desktop.width;
-      const notCovered = assertion.relation === "notCovered";
-      const shown = await shownOf(page, assertion.by, { property: undefined, colour: false, stack: false }, !notCovered, stepMs);
-      if (shown === undefined) return out({ result: "not_run", reason: "not_measurable" });
-      if (notCovered) return out(agreed(shown.map((item) => (item.reading.covered === undefined ? { result: "not_run", reason: "not_measurable" } : judged(!item.reading.covered)))), shown.length === 0 ? {} : { box: shown[0]!.reading.box });
-      let reference: Box | undefined;
-      if (assertion.of !== undefined) {
-        const others = await shownOf(page, assertion.of, { property: undefined, colour: false, stack: false }, true, stepMs);
-        if (others === undefined) return out({ result: "not_run", reason: "not_measurable" });
-        if (others.length > 1) return out({ result: "not_run", reason: "several_values" });
-        reference = others[0]?.reading.box;
-        if (reference === undefined) return out({ result: "fail" });
-      } else if (!["inViewportHalf", "widthAtMost"].includes(assertion.relation)) return out({ result: "not_run", reason: "not_measurable" });
-      const relation = assertion.relation as Exclude<MeasureLayoutRelation, "notCovered">;
-      return out(agreed(shown.map((item) => judgeLayout(relation, item.reading.box, reference, { ...assertion, viewportWidth }))), shown.length === 0 ? {} : { box: shown[0]!.reading.box });
-    }
-    case "fits": {
-      const widths = await page.evaluate(() => {
-        const { document } = globalThis as unknown as DomWindow;
-        return { scroll: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0), client: document.documentElement.clientWidth };
-      });
-      const overflowPx = Math.max(0, widths.scroll - widths.client);
-      let inside = true;
-      for (const by of assertion.inside ?? []) {
-        const shown = await shownOf(page, by, { property: undefined, colour: false, stack: false }, false, stepMs);
-        if (shown === undefined) return out({ result: "not_run", reason: "not_measurable" }, { overflowPx });
-        if (shown.length === 0 || shown.some((item) => item.reading.box[0] < -0.5 || item.reading.box[0] + item.reading.box[2] > widths.client + 0.5)) inside = false;
-      }
-      return out(judged(overflowPx === 0 && inside), { overflowPx });
-    }
-    case "state": return out(...await stateOf(page, assertion, stepMs));
-    case "accessible": return accessibleOf(page, assertion, options, out);
-  }
-}
-
-async function stateOf(page: Page, assertion: Extract<PageMeasureAssertion, { kind: "state" }>, stepMs: number): Promise<[Judged, PageMeasured?]> {
-  const wanted = assertion.value ?? true;
-  if (assertion.state === "urlIs") {
-    if (assertion.path === undefined) return [{ result: "not_run", reason: "not_measurable" }];
-    const pathOf = (value: string) => { const path = new URL(value, "http://page.invalid").pathname; return path.length > 1 ? path.replace(/\/+$/u, "") : path; };
-    const holds = pathOf(page.url()) === pathOf(assertion.path);
-    return [judged(holds === wanted), { state: holds }];
-  }
-  if (assertion.state === "dialogOpen") {
-    const dialogs = assertion.by === undefined ? page.getByRole("dialog").or(page.getByRole("alertdialog")) : measureLocatorOf(page, assertion.by)?.locator;
-    if (dialogs === undefined) return [{ result: "not_run", reason: "not_measurable" }];
-    let open = false;
-    const count = Math.min(await dialogs.count(), MATCHES_MAX);
-    for (let index = 0; index < count && !open; index += 1) open = await dialogs.nth(index).isVisible();
-    return [judged(open === wanted), { state: open }];
-  }
-  if (assertion.by === undefined) return [{ result: "not_run", reason: "not_measurable" }];
-  const shown = await shownOf(page, assertion.by, { property: undefined, colour: false, stack: false }, false, stepMs);
-  if (shown === undefined) return [{ result: "not_run", reason: "not_measurable" }];
-  const key = assertion.state;
-  return [agreed(shown.map((item) => judged((item.reading.state[key] === true) === wanted))), shown.length === 0 ? {} : { state: shown[0]!.reading.state[key] === true }];
-}
-
-/** Whether two locators hold the same element (identity, in the page). */
-async function sameElementIn(candidates: Locator, element: Locator, stepMs: number): Promise<boolean> {
-  const handle = await element.elementHandle({ timeout: stepMs });
-  if (handle === null) return false;
-  try {
-    const count = Math.min(await candidates.count(), MATCHES_MAX);
-    for (let index = 0; index < count; index += 1) if (await candidates.nth(index).evaluate((node, other) => node === other, handle, { timeout: stepMs })) return true;
-    return false;
-  } finally { await handle.dispose(); }
-}
-
-async function accessibleOf(page: Page, assertion: Extract<PageMeasureAssertion, { kind: "accessible" }>, options: MeasureOptions, out: (judgement: Judged, measured?: PageMeasured) => PageMeasureVerdict): Promise<PageMeasureVerdict> {
-  const { stepMs } = options;
-  if (assertion.check === "axeRulePasses") return out(...await axeRuleOf(page, assertion, options));
-  if (assertion.by === undefined) return out({ result: "not_run", reason: "not_measurable" });
-  const stack = assertion.check === "contrastAtLeast";
-  const shown = await shownOf(page, assertion.by, { property: undefined, colour: false, stack }, stack, stepMs);
-  if (shown === undefined) return out({ result: "not_run", reason: "not_measurable" });
-  if (shown.length === 0) return out({ result: "fail" });
-  switch (assertion.check) {
-    case "hasName": case "hasRole": {
-      const role = assertion.check === "hasRole" ? assertion.role : ("role" in assertion.by ? assertion.by.role : undefined);
-      if (role === undefined || !ROLES.has(role) || (assertion.check === "hasName" && assertion.name === undefined)) return out({ result: "not_run", reason: "not_measurable" });
-      const candidates = assertion.check === "hasName" ? page.getByRole(role, { name: assertion.name!, exact: true }) : page.getByRole(role);
-      const verdicts: Judged[] = [];
-      for (const item of shown) verdicts.push(judged(await sameElementIn(candidates, item.element, stepMs)));
-      return out(agreed(verdicts));
-    }
-    case "targetAtLeast": {
-      if (assertion.px === undefined) return out({ result: "not_run", reason: "not_measurable" });
-      return out(agreed(shown.map((item) => judged(item.reading.box[2] >= assertion.px! && item.reading.box[3] >= assertion.px!))), { box: shown[0]!.reading.box });
-    }
-    case "contrastAtLeast": {
-      if (assertion.ratio === undefined) return out({ result: "not_run", reason: "not_measurable" });
-      const verdicts: Judged[] = [];
-      let ratio: number | undefined;
-      for (const item of shown) {
-        const { stack: layers, text } = item.reading;
-        if (layers === undefined || layers.length === 0 || text === undefined) { verdicts.push({ result: "not_run", reason: "not_measurable" }); continue; }
-        if (item.reading.opacity < 1) { verdicts.push({ result: "not_run", reason: "not_opaque" }); continue; }
-        const backdrop = backdropOf(layers);
-        if (backdrop === "gradient") { verdicts.push({ result: "not_run", reason: "gradient_background" }); continue; }
-        const measured = contrastRatio(composite(text, backdrop), backdrop);
-        ratio ??= measured;
-        verdicts.push(judged(measured >= assertion.ratio));
-      }
-      return out(agreed(verdicts), ratio === undefined ? {} : { ratio: round(ratio, 0.01) });
-    }
-  }
-}
-
-async function axeRuleOf(page: Page, assertion: Extract<PageMeasureAssertion, { kind: "accessible" }>, options: MeasureOptions): Promise<[Judged]> {
-  if (options.axeSource === undefined) return [{ result: "not_run", reason: "no_rule_engine" }];
-  if (assertion.rule === undefined || !(PAGE_AXE_RULES as readonly string[]).includes(assertion.rule)) return [{ result: "not_run", reason: "not_measurable" }];
-  // The engine is loaded through the browser's own evaluation (not a script tag), so a page's content policy cannot refuse it, and nothing of the page's is read but the rule's counts.
-  const loaded = await page.evaluate(() => typeof (globalThis as unknown as DomWindow).axe === "object");
-  if (!loaded) await page.evaluate(options.axeSource);
-  type Counts = { violations: number; incomplete: number; passes: number } | undefined;
-  // Runs in the page: the one rule, on the element (or the document), and only the three counts come back.
-  const runRule = async (root: unknown, rule: string): Promise<Counts> => {
-    const { axe } = globalThis as unknown as DomWindow;
-    if (axe === undefined) return undefined;
-    const result = await axe.run(root, { runOnly: { type: "rule", values: [rule] }, iframes: false, resultTypes: ["violations", "incomplete", "passes"] });
-    return { violations: result.violations.length, incomplete: result.incomplete.length, passes: result.passes.length };
-  };
-  let counts: Counts;
-  if (assertion.by === undefined) counts = await page.evaluate(async ([rule]) => {
-    const { axe, document } = globalThis as unknown as DomWindow;
-    if (axe === undefined) return undefined;
-    const result = await axe.run(document, { runOnly: { type: "rule", values: [rule] }, iframes: false, resultTypes: ["violations", "incomplete", "passes"] });
-    return { violations: result.violations.length, incomplete: result.incomplete.length, passes: result.passes.length };
-  }, [assertion.rule] as const);
-  else {
-    const shown = await shownOf(page, assertion.by, { property: undefined, colour: false, stack: false }, false, options.stepMs);
-    if (shown === undefined) return [{ result: "not_run", reason: "not_measurable" }];
-    if (shown.length !== 1) return [shown.length === 0 ? { result: "fail" } : { result: "not_run", reason: "several_values" }];
-    counts = await shown[0]!.element.evaluate(runRule, assertion.rule, { timeout: options.stepMs });
-  }
-  if (counts === undefined) return [{ result: "not_run", reason: "no_rule_engine" }];
-  // axe-core's own three answers: a violation fails, "incomplete" needs a person (could not check), a pass passes; a rule with nothing to apply to proves nothing either way.
-  if (counts.violations > 0) return [{ result: "fail" }];
-  if (counts.incomplete > 0) return [{ result: "not_run", reason: "not_measurable" }];
-  return [counts.passes > 0 ? { result: "pass" } : { result: "not_run", reason: "not_measurable" }];
-}
-
-// ---- determinism and the run of a page's measures
-
-/** Loads the page's fonts and puts its animations at their end (finite) or cancels them (infinite), as Playwright's pictures do. False when the fonts did not load in time. */
-export async function settleForMeasure(page: Page, ms: number): Promise<boolean> {
-  return page.evaluate(async (wait) => {
-    const { document } = globalThis as unknown as DomWindow;
-    const fonts = await Promise.race([document.fonts.ready.then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), wait); })]);
-    for (const animation of document.getAnimations()) {
-      try {
-        const timing = animation.effect?.getComputedTiming();
-        if (timing !== undefined && Number.isFinite(timing.endTime)) animation.finish(); else animation.cancel();
-      } catch { animation.cancel(); }
-    }
-    return fonts && document.fonts.status === "loaded";
-  }, Math.max(1, ms));
-}
-
-/** The stable read: the measurement twice, `STABLE_GAP_MS` apart. */
-export async function measureStable(page: Page, assertion: PageMeasureAssertion, options: MeasureOptions): Promise<PageMeasureVerdict> {
-  const first = await measureOnce(page, assertion, options);
-  await new Promise<void>((resolve) => { setTimeout(resolve, STABLE_GAP_MS); });
-  return stableOf(first, await measureOnce(page, assertion, options));
-}
-
+type Read = { value: PageMeasuredValue } | { couldNot: PageMeasureCouldNotCheck };
+const value = (measured: PageMeasuredValue): Read => ({ value: measured });
+const couldNot = (reason: PageMeasureCouldNotCheck): Read => ({ couldNot: reason });
+const ABSENT_ELEMENT: Read = value({ type: "absent", what: "element" });
+const flag = (on: boolean): Read => value({ type: "flag", value: on });
 const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 
-export interface EvaluateMeasuresInput extends MeasureOptions {
-  /** When the shared wait ends: an assertion that has not passed by then keeps its last reading. */
-  deadline: number;
-  /** Run the live canary after a pass (the change's side). */
-  canary?: boolean | undefined;
-  /** The base side's readings of the same assertions, for the canary's planted value. */
-  baseMeasured?: ReadonlyMap<string, PageMeasured> | undefined;
+// ---- the isolated world
+
+/** The kit's methods, called in the isolated world. A navigation (a step that follows a link) makes a new world on the next call. */
+export interface MeasureWorld { call<K extends keyof MeasureKit>(method: K, ...args: Parameters<MeasureKit[K]>): Promise<Awaited<ReturnType<MeasureKit[K]>>> }
+
+const GONE = /Cannot find context|Execution context was destroyed|context with specified id|Inspected target navigated/iu;
+
+/** Opens the isolated world of a page's main frame with our pinned axe-core (when given) and the kit in it. Nothing is evaluated in the page's own world. */
+export function openMeasureWorld(page: Page, axeSource: string | undefined): MeasureWorld {
+  let session: CDPSession | undefined;
+  let contextId: number | undefined;
+  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) contextId = undefined; });
+  const evaluate = async (expression: string, id: number): Promise<unknown> => {
+    const answer = await session!.send("Runtime.evaluate", { expression, contextId: id, returnByValue: true, awaitPromise: true });
+    if (answer.exceptionDetails !== undefined) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);
+    return answer.result.value;
+  };
+  const ensure = async (): Promise<number> => {
+    if (contextId !== undefined) return contextId;
+    session ??= await page.context().newCDPSession(page);
+    const { frameTree } = await session.send("Page.getFrameTree");
+    const { executionContextId } = await session.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD_NAME, grantUniveralAccess: false });
+    if (axeSource !== undefined) await evaluate(`${axeSource}\n;void 0`, executionContextId);
+    await evaluate(`(${installMeasureKit.toString()})()`, executionContextId);
+    contextId = executionContextId;
+    return executionContextId;
+  };
+  return {
+    async call(method, ...args) {
+      const expression = `globalThis.__rovaraMeasureKit.${method}(${args.map((arg) => JSON.stringify(arg ?? null)).join(", ")})`;
+      for (let attempt = 0; ; attempt += 1) {
+        try { return await evaluate(expression, await ensure()) as never; } catch (error) {
+          if (attempt > 0 || !GONE.test(String(error))) throw error;
+          contextId = undefined;
+        }
+      }
+    },
+  };
 }
 
-/** The verdicts and readings of a page's measures. Each is retried until it passes or the shared wait ends (a page that styles itself after the load is not failed early); each attempt is a stable read. */
-export async function evaluateMeasures(page: Page, measures: readonly PageMeasureAssertion[], input: EvaluateMeasuresInput): Promise<Map<string, PageMeasureVerdict>> {
-  const verdicts = new Map<string, PageMeasureVerdict>();
-  if (measures.length === 0) return verdicts;
-  const fontsReady = await settleForMeasure(page, Math.max(250, Math.min(2_000, input.deadline - Date.now())));
-  if (!fontsReady) { for (const measure of measures) verdicts.set(measure.id, { result: "not_run", measured: { reason: "fonts_not_ready" } }); return verdicts; }
-  let waiting = [...measures];
-  for (;;) {
-    const next: PageMeasureAssertion[] = [];
-    for (const measure of waiting) {
-      let verdict: PageMeasureVerdict;
-      try { verdict = await measureStable(page, measure, input); } catch { verdict = { result: "not_run", measured: { reason: "not_measurable" } }; }
-      verdicts.set(measure.id, verdict);
-      if (verdict.result === "fail") next.push(measure);
+// ---- reading one measurement
+
+const asKit = (by: PageMeasureLocator): KitLocator => by;
+const boxOf = (box: readonly [number, number, number, number]) => ({ x: box[0], y: box[1], width: box[2], height: box[3] });
+const sameJson = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
+const verdictKey = (expectation: PageMeasureExpectation, read: Read, policy: PageMeasurePolicy): string => {
+  if ("couldNot" in read) return `cnc:${read.couldNot}`;
+  const judged = judgePageMeasure(expectation, read.value, policy);
+  return judged.verdict === "could_not_check" ? `cnc:${judged.reason}` : judged.verdict;
+};
+
+/** Several matches give one read when their judgements agree (the first's); otherwise "couldn't check". None is `absent`. */
+function agreed(expectation: PageMeasureExpectation, reads: readonly Read[], policy: PageMeasurePolicy): Read {
+  const [first] = reads;
+  if (first === undefined) return ABSENT_ELEMENT;
+  const key = verdictKey(expectation, first, policy);
+  return reads.every((read) => verdictKey(expectation, read, policy) === key) ? first : couldNot("matches_differ");
+}
+
+/** The one element a reference names (the other side of a relation, an element `fits` names): its reading, none, or several that differ. */
+async function oneElement(world: MeasureWorld, by: PageMeasureLocator, request: { property?: string; uncovered: boolean }): Promise<KitElementReading | "none" | "differ" | "unresolved"> {
+  const read = await world.call("read", { by: asKit(by), uncovered: request.uncovered, opacity: true, ...(request.property === undefined ? {} : { property: request.property, colour: true }) });
+  if (!read.found) return "unresolved";
+  const [first, ...rest] = read.elements;
+  if (first === undefined) return "none";
+  return rest.every((other) => sameJson(other.box, first.box) && other.raw === first.raw) || (request.property !== undefined && rest.every((other) => other.raw === first.raw)) ? first : "differ";
+}
+
+/** A resolved colour: the executor's parser on the computed value, else on the browser's own sRGB of it (a value just outside sRGB, as the screen shows it). Undefined when neither parses: never a guess. */
+export const colourOfRaw = (raw: string, srgb: string | undefined): PageColour | undefined => parsePageColour(raw.trim().toLowerCase()) ?? (srgb === undefined || srgb === "" ? undefined : parsePageColour(srgb));
+
+const NUMBER = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px)?$/iu;
+const KEYWORD = /^[a-z-]{1,32}$/u;
+
+/** A raw computed value as the typed read of its property's value type. A value the parser does not know is "couldn't check", never a guess. */
+export function styleReadOf(spec: PageStyleValueType, raw: string, srgb?: string): Read {
+  const text = raw.trim().toLowerCase();
+  if (spec.type === "colour") { const colour = colourOfRaw(raw, srgb); return colour === undefined ? couldNot("unparsed_value") : value({ type: "colour", colour }); }
+  if (spec.type === "number") { const match = NUMBER.exec(text); return match === null ? couldNot("unparsed_value") : value({ type: "number", value: Number(match[1]) }); }
+  const keyword = text.replace(/\s+/gu, " ");
+  return value({ type: "keyword", value: spec.keywords.includes(keyword) && KEYWORD.test(keyword) ? keyword : "other" });
+}
+
+async function readStyle(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "style" }>, policy: PageMeasurePolicy): Promise<Read> {
+  const spec: PageStyleValueType = PAGE_STYLE_PROPERTIES[expectation.property];
+  const read = await world.call("read", { by: asKit(expectation.by), property: expectation.property, colour: spec.type === "colour", uncovered: true, opacity: true });
+  if (!read.found) return couldNot("not_run");
+  const subjects = read.elements.map((element) => styleReadOf(spec, element.raw, element.srgb));
+  if (expectation.test.op !== "colourDiffersFrom") return agreed(expectation, subjects, policy);
+  const other = await oneElement(world, expectation.test.from, { property: expectation.property, uncovered: true });
+  if (other === "unresolved") return couldNot("not_run");
+  if (other === "differ") return couldNot("matches_differ");
+  if (other === "none") return ABSENT_ELEMENT;
+  const otherColour = colourOfRaw(other.raw, other.srgb);
+  if (otherColour === undefined) return couldNot("unparsed_value");
+  return agreed(expectation, subjects.map((subject) => ("value" in subject && subject.value.type === "colour" ? value({ type: "colourPair", subject: subject.value.colour, other: otherColour }) : subject)), policy);
+}
+
+async function readLayout(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "layout" }>, viewport: PageViewportSize, policy: PageMeasurePolicy): Promise<Read> {
+  const { test } = expectation;
+  const notCovered = test.op === "notCovered";
+  const read = await world.call("read", { by: asKit(expectation.by), uncovered: !notCovered, opacity: true });
+  if (!read.found) return couldNot("not_run");
+  if (notCovered) return agreed(expectation, read.elements.map((element) => (element.covered === undefined ? couldNot("page_not_painted") : flag(!element.covered))), policy);
+  let other: ReturnType<typeof boxOf> | undefined;
+  if ("of" in test) {
+    const found = await oneElement(world, test.of, { uncovered: true });
+    if (found === "unresolved") return couldNot("not_run");
+    if (found === "differ") return couldNot("matches_differ");
+    if (found === "none") return ABSENT_ELEMENT;
+    other = boxOf(found.box);
+  }
+  return agreed(expectation, read.elements.map((element) => value({ type: "boxes", subject: boxOf(element.box), ...(other === undefined ? {} : { other }), viewport: { ...viewport } })), policy);
+}
+
+async function readFits(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "fits" }>): Promise<Read> {
+  const widths = await world.call("widths");
+  const inside: Array<ReturnType<typeof boxOf> | null> = [];
+  for (const by of expectation.inside ?? []) {
+    const found = await oneElement(world, by, { uncovered: false });
+    if (found === "unresolved") return couldNot("not_run");
+    if (found === "differ") return couldNot("matches_differ");
+    inside.push(found === "none" ? null : boxOf(found.box));
+  }
+  return value({ type: "overflow", scrollWidth: widths.scroll, clientWidth: widths.client, inside });
+}
+
+const pathOf = (url: string): string => { const path = new URL(url, "http://page.invalid").pathname; return path.length > 1 ? path.replace(/\/+$/u, "") : path; };
+
+async function readState(world: MeasureWorld, page: Page, expectation: Extract<PageMeasureExpectation, { kind: "state" }>, policy: PageMeasurePolicy): Promise<Read> {
+  const { test } = expectation;
+  if (test.op === "urlIs") return flag(pathOf(page.url()) === pathOf(test.path));
+  const read = await world.call("read", { by: asKit(test.by), uncovered: false, opacity: false });
+  if (!read.found) return couldNot("not_run");
+  return agreed(expectation, read.elements.map((element) => flag(element.state[test.op])), policy);
+}
+
+/** One layer laid over an opaque colour. */
+export function composite(top: PageColour, under: PageColour): PageColour {
+  const mix = (front: number, back: number) => front * top.alpha + back * (1 - top.alpha);
+  return { r: mix(top.r, under.r), g: mix(top.g, under.g), b: mix(top.b, under.b), alpha: 1 };
+}
+const WHITE: PageColour = { r: 255, g: 255, b: 255, alpha: 1 };
+
+/** The colour under a stack of layers (the element first) on the white canvas, or why there is no single one: an image or gradient above the first opaque layer, or a value the parser does not know. */
+export function backdropOf(layers: ReadonlyArray<{ background: string; srgb?: string; image: boolean }>): PageColour | "no_single_colour" | "unparsed_value" {
+  const above: PageColour[] = [];
+  for (const layer of layers) {
+    if (layer.image) return "no_single_colour";
+    const colour = colourOfRaw(layer.background, layer.srgb);
+    if (colour === undefined) return "unparsed_value";
+    if (colour.alpha > 0) above.push(colour);
+    if (colour.alpha >= 1) break;
+  }
+  return above.reduceRight((under, layer) => composite(layer, under), WHITE);
+}
+
+/** WCAG contrast of the shown text: its colour laid over the backdrop it is drawn on (as axe-core does), against that backdrop. A faded element, a gradient or an image under it is "couldn't check". */
+export function contrastReadOf(element: KitElementReading): Read {
+  if (element.opacity < 1) return couldNot("not_opaque");
+  if (element.layers === undefined || element.layers.length === 0 || element.textColour === undefined) return couldNot("page_not_painted");
+  const backdrop = backdropOf(element.layers);
+  if (typeof backdrop === "string") return couldNot(backdrop);
+  const text = colourOfRaw(element.textColour, element.textSrgb);
+  return text === undefined ? couldNot("unparsed_value") : value({ type: "contrast", foreground: composite(text, backdrop), background: backdrop });
+}
+
+async function readAxe(world: MeasureWorld, rule: string, within: PageMeasureLocator | undefined): Promise<Read> {
+  const counts = await world.call("axe", rule, within === undefined ? null : asKit(within));
+  if (!counts.found || "noEngine" in counts) return couldNot("not_run");
+  if (counts.shown === 0) return ABSENT_ELEMENT;
+  if (counts.shown > 1) return couldNot("matches_differ");
+  // A rule with nothing to apply to proves nothing either way.
+  if (counts.violations + counts.incomplete + counts.passes === 0) return couldNot("not_run");
+  return value({ type: "axe", violations: counts.violations, incomplete: counts.incomplete });
+}
+
+async function readAccessible(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "accessible" }>, viewport: PageViewportSize, policy: PageMeasurePolicy): Promise<Read> {
+  const { test } = expectation;
+  if (test.op === "axeRulePasses") return readAxe(world, test.rule, test.within);
+  if (test.op === "hasName" || test.op === "hasRole") {
+    const found = await world.call("accessible", asKit(test.by), test.op === "hasRole" ? { role: test.role } : { name: test.name });
+    return found.found ? agreed(expectation, found.flags.map(flag), policy) : couldNot("not_run");
+  }
+  const contrast = test.op === "contrastAtLeast";
+  const read = await world.call("read", { by: asKit(test.by), uncovered: contrast, opacity: true, stack: contrast });
+  if (!read.found) return couldNot("not_run");
+  return agreed(expectation, read.elements.map((element) => (contrast ? contrastReadOf(element) : value({ type: "boxes", subject: boxOf(element.box), viewport: { ...viewport } }))), policy);
+}
+
+export interface ReadContext { world: MeasureWorld; page: Page; viewport: PageViewportSize; policy: PageMeasurePolicy }
+
+/** One read of one expectation that does not change the page (every kind but `focusTrap`). */
+export async function readOnce(expectation: PageMeasureExpectation, context: ReadContext): Promise<Read> {
+  const { world, viewport, policy } = context;
+  switch (expectation.kind) {
+    case "visible": case "hidden": {
+      const read = await world.call("read", { by: asKit(expectation.by), uncovered: false, opacity: true });
+      return !read.found ? couldNot("not_run") : read.elements.length > 0 ? flag(true) : ABSENT_ELEMENT;
     }
-    waiting = next;
-    if (waiting.length === 0 || Date.now() >= input.deadline) break;
+    case "text": {
+      const found = await world.call("textEquals", asKit(expectation.by), expectation.equals);
+      return !found.found ? couldNot("not_run") : found.shown === 0 ? ABSENT_ELEMENT : flag(found.equal);
+    }
+    case "style": return readStyle(world, expectation, policy);
+    case "layout": return readLayout(world, expectation, viewport, policy);
+    case "fits": return readFits(world, expectation);
+    case "state": return readState(world, context.page, expectation, policy);
+    case "accessible": return readAccessible(world, expectation, viewport, policy);
+    case "focusTrap": return couldNot("not_run");
+  }
+}
+
+// ---- from reads to a side
+
+/** The executor's "couldn't check" for a judge's: the side carries no reads when it has no verdict, so a judge's reason becomes the nearest fixed reason of the executor (never a pass, never a failure). */
+const EXECUTOR_REASON_OF: Readonly<Record<PageJudgeCouldNotCheck, PageMeasureCouldNotCheck>> = {
+  not_opaque: "not_opaque", family_border: "no_single_colour", between_neutral_and_colour: "no_single_colour", no_family: "no_single_colour", unknown_family: "no_single_colour", empty_box: "page_not_painted",
+  too_few_reads: "unstable_read", unstable_read: "unstable_read", result_disagrees: "unstable_read",
+  wrong_measure_type: "unparsed_value", invalid_measure: "unparsed_value", unknown_value: "unparsed_value", inside_count_mismatch: "unparsed_value", within_band: "unparsed_value", axe_incomplete: "unparsed_value",
+};
+
+/** A side from its reads: all equal (the stable-read rule), then BV1's judgement of them. The reads go as they are, so the proof rule recomputes the verdict itself. */
+export function sideOf(expectation: PageMeasureExpectation, reads: readonly Read[], policy: PageMeasurePolicy): PageMeasureSide {
+  const failed = reads.find((read): read is { couldNot: PageMeasureCouldNotCheck } => "couldNot" in read);
+  if (failed !== undefined) return { result: "could_not_check", reason: failed.couldNot };
+  const values = reads.map((read) => (read as { value: PageMeasuredValue }).value);
+  const [first] = values;
+  if (first === undefined || values.length < policy.stableReads) return { result: "could_not_check", reason: "not_run" };
+  if (values.some((other) => !sameJson(other, first))) return { result: "could_not_check", reason: "unstable_read" };
+  const judged = judgePageMeasure(expectation, first, policy);
+  return judged.verdict === "could_not_check" ? { result: "could_not_check", reason: EXECUTOR_REASON_OF[judged.reason] } : { result: judged.verdict, reads: values.slice(0, 5) };
+}
+
+/** The stable read: `policy.stableReads` reads, `STABLE_GAP_MS` apart, of an expectation that does not change the page. */
+export async function readStable(expectation: PageMeasureExpectation, context: ReadContext): Promise<PageMeasureSide> {
+  const reads: Read[] = [];
+  for (let index = 0; index < context.policy.stableReads; index += 1) {
+    if (index > 0) await pause(STABLE_GAP_MS);
+    const read = await readOnce(expectation, context);
+    reads.push(read);
+    if ("couldNot" in read) break;
+  }
+  return sideOf(expectation, reads, context.policy);
+}
+
+// ---- typed steps (the browser's own input, at points measured in the isolated world)
+
+type StepOutcome = "done" | "absent" | "not_actionable";
+
+async function targetOf(world: MeasureWorld, by: PageMeasureLocator, action: "point" | "focus" | "select"): Promise<StepOutcome | { x: number; y: number }> {
+  const target = await world.call("target", asKit(by), action);
+  if (!target.found) return "not_actionable";
+  if (target.shown === 0) return "absent";
+  if (target.shown > 1 || (action === "point" && target.covered)) return "not_actionable";
+  return { x: target.x, y: target.y };
+}
+
+async function pressStep(page: Page, world: MeasureWorld, step: Extract<PageMeasureStep, { do: "press" }>): Promise<StepOutcome> {
+  if (step.target !== undefined) { const found = await targetOf(world, step.target, "focus"); if (typeof found === "string") return found; }
+  for (let time = 0; time < (step.times ?? 1); time += 1) await page.keyboard.press(step.key);
+  return "done";
+}
+
+const STEP_ACTION: Readonly<Record<Exclude<PageMeasureStep["do"], "press">, "point" | "focus" | "select">> = { click: "point", hover: "point", fill: "select", focus: "focus" };
+
+async function runStep(page: Page, world: MeasureWorld, step: PageMeasureStep): Promise<StepOutcome> {
+  if (step.do === "press") return pressStep(page, world, step);
+  const found = await targetOf(world, step.target, STEP_ACTION[step.do]);
+  if (typeof found === "string") return found;
+  if (step.do === "click") await page.mouse.click(found.x, found.y);
+  else if (step.do === "hover") await page.mouse.move(found.x, found.y);
+  else if (step.do === "fill") { await page.keyboard.press("ControlOrMeta+A"); await page.keyboard.insertText(step.value); }
+  return "done";
+}
+
+/** Runs a check's steps in order; the first that cannot be taken says why (its target is not there, or not one shown, uncovered element). */
+export async function runSteps(page: Page, world: MeasureWorld, steps: readonly PageMeasureStep[], deadline: number): Promise<StepOutcome> {
+  for (const step of steps) {
+    const outcome = await runStep(page, world, step);
+    if (outcome !== "done") return outcome;
+    await page.waitForLoadState("load", { timeout: Math.max(1, deadline - Date.now()) }).catch(() => undefined);
     await pause(POLL_MS);
-    await settleForMeasure(page, 250).catch(() => false);
   }
-  if (input.canary === true) for (const measure of measures) {
-    const verdict = verdicts.get(measure.id);
-    if (verdict?.result !== "pass") continue;
-    verdicts.set(measure.id, await withCanary(page, measure, verdict, input));
+  return "done";
+}
+
+// ---- the focus trap (it changes the page: each read starts from a fresh load and the steps)
+
+async function readFocusTrapOnce(page: Page, world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "focusTrap" }>): Promise<Read> {
+  const begun = await world.call("trapBegin", asKit(expectation.dialog), asKit(expectation.opener));
+  if (!begun.found) return couldNot("not_run");
+  if (begun.dialogs === 0 || begun.openers === 0) return ABSENT_ELEMENT;
+  if (begun.dialogs > 1 || begun.openers > 1) return couldNot("matches_differ");
+  let stayedInside = true;
+  let wrapped = false;
+  for (let press = 0; press < expectation.tabs; press += 1) {
+    await page.keyboard.press("Tab");
+    const step = await world.call("trapStep");
+    stayedInside &&= step.inside;
+    wrapped ||= step.revisit;
   }
-  return verdicts;
+  await page.keyboard.press("Escape");
+  let end = await world.call("trapEnd", asKit(expectation.dialog));
+  for (let wait = 0; wait < 10 && (end.dialogShown || !end.onOpener); wait += 1) { await pause(POLL_MS); end = await world.call("trapEnd", asKit(expectation.dialog)); }
+  return value({ type: "focusTrap", stayedInside, wrapped, escapeClosed: !end.dialogShown, focusReturned: end.onOpener });
 }
 
 // ---- the live canary
 
-/** The value planted in place of the measured one: the base side's reading when it differs, else an inverted colour; undefined when no planted value means anything for this comparator. */
-export function plantedValueOf(measure: Extract<PageMeasureAssertion, { kind: "style" }>, now: PageMeasured, base: PageMeasured | undefined): string | undefined {
-  const css = (rgb: Rgb) => `rgb(${String(rgb[0])}, ${String(rgb[1])}, ${String(rgb[2])})`;
-  if (COLOUR_PROPERTIES.has(measure.property)) {
-    if (base?.colour !== undefined && now.colour !== undefined && colourDistance(base.colour, now.colour) > COLOUR_TOLERANCE_MAX) return css(base.colour);
-    if ("colourDiffersFrom" in measure.is) return undefined;
-    return now.colour === undefined ? undefined : css(now.colour.map((channel) => 255 - channel) as unknown as Rgb);
+const css = (colour: PageColour): string => `rgb(${String(Math.round(colour.r))} ${String(Math.round(colour.g))} ${String(Math.round(colour.b))})`;
+const inverted = (colour: PageColour): PageColour => ({ r: 255 - colour.r, g: 255 - colour.g, b: 255 - colour.b, alpha: 1 });
+const BLACK: PageColour = { r: 0, g: 0, b: 0, alpha: 1 };
+
+/** The candidates for a planted value, as a read and as CSS: the base side's read first, then values that contrast with the change's. */
+function plantCandidates(spec: PageStyleValueType, now: PageMeasuredValue, base: PageMeasuredValue | undefined): Array<{ read: PageMeasuredValue; css: string }> {
+  if (now.type === "colourPair") return [{ read: { type: "colourPair", subject: now.other, other: now.other }, css: css(now.other) }];
+  if (now.type === "colour") {
+    const from = base?.type === "colour" && base.colour.alpha >= 1 ? [base.colour] : [];
+    return [...from, inverted(now.colour), BLACK, WHITE].map((colour) => ({ read: { type: "colour", colour }, css: css(colour) }));
   }
-  if (base?.keyword !== undefined && base.keyword !== "other" && base.keyword !== now.keyword) return base.keyword;
-  if (base?.value !== undefined && base.value !== now.value) return measure.property === "font-size" ? `${String(base.value)}px` : String(base.value);
+  if (spec.type === "number") {
+    const from = base?.type === "number" ? [base.value] : [];
+    return [...from, spec.min, spec.max].map((number) => ({ read: { type: "number", value: number }, css: `${String(number)}${spec.unit}` }));
+  }
+  if (spec.type === "keyword") {
+    const from = base?.type === "keyword" && base.value !== "other" ? [base.value] : [];
+    return [...from, ...spec.keywords].map((keyword) => ({ read: { type: "keyword", value: keyword }, css: keyword }));
+  }
+  return [];
+}
+
+/** The value to plant: the first candidate BV1's judge says would FAIL the check, or undefined when none would. */
+export function plantedValueOf(expectation: Extract<PageMeasureExpectation, { kind: "style" }>, now: PageMeasuredValue, base: PageMeasuredValue | undefined, policy: PageMeasurePolicy): string | undefined {
+  return plantCandidates(PAGE_STYLE_PROPERTIES[expectation.property], now, base).find((candidate) => judgePageMeasure(expectation, candidate.read, policy).verdict === "fail")?.css;
+}
+
+/** The canary's answer from the re-read of the broken page: only a failure is caught. A re-read that is itself "couldn't check" says nothing about the check. */
+export function canaryOfReread(expectation: PageMeasureExpectation, read: Read, policy: PageMeasurePolicy): CanaryResult {
+  if ("couldNot" in read) return "not_run";
+  const judged = judgePageMeasure(expectation, read.value, policy).verdict;
+  return judged === "fail" ? "caught" : judged === "pass" ? "not_caught" : "not_run";
+}
+
+/** Plants the break of one check: true when it is planted, false when nothing was there to plant on, undefined when no value would make the check fail (or the kind has no canary). */
+async function plantFor(expectation: PageMeasureExpectation, now: PageMeasuredValue, base: PageMeasuredValue | undefined, context: ReadContext): Promise<boolean | undefined> {
+  if (expectation.kind === "fits") return (await context.world.call("plantWide")).ok;
+  if (expectation.kind !== "style") return undefined;
+  const planted = plantedValueOf(expectation, now, base, context.policy);
+  if (planted === undefined) return undefined;
+  return (await context.world.call("plant", asKit(expectation.by), expectation.property, planted)).planted > 0;
+}
+
+/** One canary: plant, read again, put back. `restored` is false when the page could not be put back exactly. */
+async function runCanary(assertion: PageMeasureAssertion, side: PageMeasureSide, context: ReadContext, base: PageMeasuredValue | undefined): Promise<{ canary: CanaryResult; restored: boolean }> {
+  const { expectation } = assertion;
+  const [now] = side.result === "could_not_check" ? [] : side.reads;
+  if (now === undefined) return { canary: "not_run", restored: true };
+  const plantedOk = await plantFor(expectation, now, base, context);
+  if (plantedOk === undefined) return { canary: "not_run", restored: true };
+  let canary: CanaryResult = "not_run";
+  // A re-read that throws is no answer; the page is put back whatever happened.
+  if (plantedOk) canary = await readOnce(expectation, context).then((read) => canaryOfReread(expectation, read, context.policy), () => "not_run" as const);
+  const restored = expectation.kind === "fits" ? await context.world.call("removeWide") : await context.world.call("restore");
+  // Checked again a moment later: a page script that reacts to the plant or to the restore shows up here, not in a later read.
+  await pause(RESTORE_CHECK_MS);
+  if (!restored.ok || !(await context.world.call("checkRestored")).ok) return { canary: "not_run", restored: false };
+  return { canary, restored: true };
+}
+
+// ---- one visit
+
+export interface MeasureVisitInput {
+  page: Page;
+  world: MeasureWorld;
+  /** The assertions of one visit: one page, one screen size, one list of steps (`measureVisitsOf`). */
+  assertions: readonly PageMeasureAssertion[];
+  viewport: PageViewportSize;
+  policy: PageMeasurePolicy;
+  /** The change's side runs the canary after a pass; the base side's first reads are what it plants first. */
+  canary: boolean;
+  base?: ReadonlyMap<string, PageMeasuredValue> | undefined;
+  deadline: number;
+  /** Where the sides go as they are settled: a visit cut off by its time keeps what it had. */
+  results: Map<string, { side: PageMeasureSide; canary?: CanaryResult }>;
+  restoreFailed: string[];
+  /** Reloads the page (a focus trap's next read starts from a fresh load). */
+  reload: () => Promise<void>;
+}
+
+const NOT_RUN: PageMeasureSide = { result: "could_not_check", reason: "not_run" };
+/** The mark of a side no read has settled yet (its visit ran out of time before it): the driver reads it as `out_of_time`. */
+const PENDING: PageMeasureSide = { result: "could_not_check", reason: "not_run" };
+export const isPendingMeasure = (side: PageMeasureSide): boolean => side === PENDING;
+const setAll = (input: MeasureVisitInput, side: PageMeasureSide) => { for (const assertion of input.assertions) input.results.set(assertion.id, { side }); };
+const stepSide = (outcome: StepOutcome): PageMeasureSide | Read => (outcome === "absent" ? value({ type: "absent", what: "step_target" }) : { result: "could_not_check", reason: "step_not_actionable" });
+
+/** Fonts and animations, then the steps. Undefined when the page is ready to read; otherwise what every assertion of the visit reads. */
+async function prepare(input: MeasureVisitInput): Promise<PageMeasureSide | Read | undefined> {
+  const settled = await input.world.call("settle", Math.max(250, Math.min(2_000, input.deadline - Date.now())));
+  if (!settled.fonts) return { result: "could_not_check", reason: "fonts_not_loaded" };
+  const steps = input.assertions[0]?.steps ?? [];
+  const outcome = steps.length === 0 ? "done" : await runSteps(input.page, input.world, steps, input.deadline);
+  if (outcome !== "done") return stepSide(outcome);
+  await input.world.call("settle", 250);
   return undefined;
 }
 
-/** A passing verdict after its canary: a canary still passing ("missed") withholds it (could not check, `canary_missed`); a caught or inapplicable canary keeps it, tagged. A canary never makes anything pass. */
-export function canaryVerdict(verdict: PageMeasureVerdict, canary: NonNullable<PageMeasured["canary"]>): PageMeasureVerdict {
-  if (verdict.result !== "pass") return verdict;
-  return canary === "missed" ? { result: "not_run", measured: { ...verdict.measured, canary, reason: "canary_missed" } } : { ...verdict, measured: { ...verdict.measured, canary } };
+/** One round of stable reads; gives back the ones to read again (a failure, or reads that differed: a page still settling). */
+async function readRound(input: MeasureVisitInput, context: ReadContext, waiting: readonly PageMeasureAssertion[]): Promise<PageMeasureAssertion[]> {
+  const next: PageMeasureAssertion[] = [];
+  for (const assertion of waiting) {
+    const side = await readStable(assertion.expectation, context);
+    input.results.set(assertion.id, { side });
+    if (side.result === "fail" || (side.result === "could_not_check" && side.reason === "unstable_read")) next.push(assertion);
+  }
+  return next;
 }
+
+/** The positive reads, retried together until each has held or the settle time is over; then the negative ones (`hidden`), once. */
+async function readSettled(input: MeasureVisitInput, context: ReadContext, assertions: readonly PageMeasureAssertion[]): Promise<void> {
+  // A measure visit takes no picture after its reads, so half of what it has left may go to the wait (rung 2 takes a third). Too little for a meaningful wait: nothing is concluded.
+  const window = Math.min(MEASURE_SETTLE_MS, Math.floor((input.deadline - Date.now()) / 2));
+  if (window < MEASURE_MIN_SETTLE_MS) { for (const assertion of assertions) input.results.set(assertion.id, { side: { result: "could_not_check", reason: "out_of_time" } }); return; }
+  const settleUntil = Date.now() + window;
+  let waiting = assertions.filter((assertion) => assertion.expectation.kind !== "hidden");
+  for (;;) {
+    waiting = await readRound(input, context, waiting);
+    if (waiting.length === 0 || Date.now() >= settleUntil) break;
+    await pause(POLL_MS);
+    await input.world.call("settle", 250);
+  }
+  for (const assertion of assertions) if (assertion.expectation.kind === "hidden") input.results.set(assertion.id, { side: await readStable(assertion.expectation, context) });
+}
+
+async function canaries(input: MeasureVisitInput, context: ReadContext): Promise<void> {
+  let dirty = false;
+  for (const assertion of input.assertions) {
+    const entry = input.results.get(assertion.id);
+    if (entry?.side.result !== "pass" || !(input.policy.canaryRequiredFor as readonly string[]).includes(assertion.expectation.kind)) continue;
+    // A page a canary could not put back is never read again: every later canary on it is "not run".
+    if (dirty) { input.results.set(assertion.id, { ...entry, canary: "not_run" }); continue; }
+    let outcome: { canary: CanaryResult; restored: boolean };
+    try { outcome = await runCanary(assertion, entry.side, context, input.base?.get(assertion.id)); } catch { outcome = { canary: "not_run", restored: false }; }
+    input.results.set(assertion.id, { ...entry, canary: outcome.canary });
+    if (!outcome.restored) { dirty = true; input.restoreFailed.push(assertion.id); }
+  }
+}
+
+/** A focus trap's stable read: each read from a fresh load and the steps (the trap closes the dialog). */
+async function readFocusTrapStable(input: MeasureVisitInput, expectation: Extract<PageMeasureExpectation, { kind: "focusTrap" }>): Promise<PageMeasureSide> {
+  const reads: Read[] = [];
+  for (let index = 0; index < input.policy.stableReads; index += 1) {
+    await input.reload();
+    const ready = await prepare(input);
+    const read = ready === undefined ? await readFocusTrapOnce(input.page, input.world, expectation) : "result" in ready ? couldNot(ready.result === "could_not_check" ? ready.reason : "not_run") : ready;
+    reads.push(read);
+    if ("couldNot" in read) break;
+  }
+  return sideOf(expectation, reads, input.policy);
+}
+
+async function focusTraps(input: MeasureVisitInput): Promise<void> {
+  for (const assertion of input.assertions) {
+    const { expectation } = assertion;
+    if (expectation.kind === "focusTrap") input.results.set(assertion.id, { side: await readFocusTrapStable(input, expectation) });
+  }
+}
+
+/** Reads every assertion of one visit into `input.results`: fonts and animations, the steps, the settled reads, the canaries (change's side), then the focus traps. Anything not read is `not_run` until it is. */
+export async function measureVisit(input: MeasureVisitInput): Promise<void> {
+  setAll(input, PENDING);
+  const context: ReadContext = { world: input.world, page: input.page, viewport: input.viewport, policy: input.policy };
+  const ready = await prepare(input);
+  if (ready !== undefined) {
+    if ("result" in ready) setAll(input, ready);
+    else for (const assertion of input.assertions) input.results.set(assertion.id, { side: sideOf(assertion.expectation, Array.from({ length: input.policy.stableReads }, () => ready), input.policy) });
+    return;
+  }
+  await readSettled(input, context, input.assertions.filter((assertion) => assertion.expectation.kind !== "focusTrap"));
+  if (input.canary) await canaries(input, context);
+  await focusTraps(input);
+}
+
+/** A failure (or a `hidden` pass) on a page that could not show anything (crashed, blank, a sign-in wall in its place) is "couldn't check": what the page did not show says nothing about the change. A pass stays a pass. */
+export function withholdMeasures(results: Map<string, { side: PageMeasureSide; canary?: CanaryResult }>, assertions: readonly PageMeasureAssertion[], reason: "page_not_painted" | "needs_sign_in"): void {
+  for (const assertion of assertions) {
+    const entry = results.get(assertion.id);
+    if (entry === undefined) continue;
+    const falseAbsence = entry.side.result === "fail" || (assertion.expectation.kind === "hidden" && entry.side.result === "pass");
+    if (falseAbsence) results.set(assertion.id, { side: { result: "could_not_check", reason } });
+  }
+}
+
+/** What a page that answered nothing reads for every assertion: a page that is not there (404, 410) is `absent` (BV1: a failure for a positive, a pass for `hidden`). */
+export function absentPageSide(expectation: PageMeasureExpectation, policy: PageMeasurePolicy): PageMeasureSide {
+  return sideOf(expectation, Array.from({ length: policy.stableReads }, () => value({ type: "absent", what: "page" })), policy);
+}
+
+// ---- visits and the run
+
+export interface MeasureVisitPlan { route: string; viewport: PageViewportSize | undefined; assertions: PageMeasureAssertion[] }
+
+/** The visits a page's assertions need: one per screen size and list of steps, in the plan's order. A screen size the policy does not have is `viewport: undefined` (read as `not_run`). */
+export function measureVisitsOf(assertions: readonly PageMeasureAssertion[], route: string, policy: PageMeasurePolicy): MeasureVisitPlan[] {
+  const visits = new Map<string, MeasureVisitPlan>();
+  for (const assertion of assertions.filter((item) => item.route === route)) {
+    const key = `${pageViewportKeyOf(assertion.viewport)}|${JSON.stringify(assertion.steps)}`;
+    const visit = visits.get(key) ?? { route, viewport: pageViewportSizeOf(assertion.viewport, policy), assertions: [] };
+    visit.assertions.push(assertion);
+    visits.set(key, visit);
+  }
+  return [...visits.values()];
+}
+
+/** The base side's first read of each assertion (what the change's canary plants first). */
+export function firstReadsOf(answer: Partial<MeasureAnswer> | undefined): Map<string, PageMeasuredValue> {
+  const reads = new Map<string, PageMeasuredValue>();
+  for (const row of answer?.measures ?? []) if (row.side.result !== "could_not_check" && row.side.reads[0] !== undefined) reads.set(row.id, row.side.reads[0]);
+  return reads;
+}
+
+const answersById = (answers: ReadonlyArray<Partial<MeasureAnswer> | undefined>): Map<string, MeasureSideAnswer> => new Map(answers.flatMap((answer) => answer?.measures ?? []).map((row) => [row.id, row]));
 
 /**
- * The canary's answer from the re-read of the broken page: only a FAIL is caught. A re-read that is itself "could not check" (the planted value made the reading unmeasurable, unstable or a family border) says nothing about
- * whether the check can tell the difference, so the pass is withheld, as for a canary that could not be run.
+ * The run of a plan's measure checks from the two sides' answers (the base and the change, same run, same image), for BV1's proof rule. An assertion nobody answered is `not_run` on that side. The canary is the change's,
+ * kept only for a kind the policy asks it for.
  */
-export function canaryOfReread(again: PageMeasureVerdict): "caught" | "missed" | "unknown" {
-  return again.result === "fail" ? "caught" : again.result === "pass" ? "missed" : "unknown";
-}
-
-async function withCanary(page: Page, measure: PageMeasureAssertion, verdict: PageMeasureVerdict, input: EvaluateMeasuresInput): Promise<PageMeasureVerdict> {
-  const withheld: PageMeasureVerdict = { result: "not_run", measured: { ...verdict.measured, reason: "not_measurable" } };
-  const tag = (canary: NonNullable<PageMeasured["canary"]> | "unknown"): PageMeasureVerdict => (canary === "unknown" ? withheld : canaryVerdict(verdict, canary));
-  try {
-    if (measure.kind === "fits") {
-      // An element wider than the viewport, on the page's body, in the browser only.
-      const planted = await page.evaluate(() => {
-        const { document } = globalThis as unknown as DomWindow;
-        const node = document.createElement("div");
-        node.setAttribute("data-rovara-canary", "");
-        node.style.cssText = "display:block !important; position:static !important; flex:none !important; width:calc(100vw + 200px) !important; min-width:calc(100vw + 200px) !important; max-width:none !important; height:1px !important; visibility:hidden !important;";
-        (document.body ?? document.documentElement).appendChild(node);
-        return true;
-      });
-      if (!planted) return tag("not_applicable");
-      try {
-        const again = await measureOnce(page, measure, input);
-        return tag(canaryOfReread(again));
-      } finally { await page.evaluate(() => { for (const node of (globalThis as unknown as DomWindow).document.querySelectorAll("[data-rovara-canary]")) node.remove(); }); }
-    }
-    if (measure.kind !== "style") return tag("not_applicable");
-    const value = plantedValueOf(measure, verdict.measured, input.baseMeasured?.get(measure.id));
-    if (value === undefined) return tag("not_applicable");
-    const found = measureLocatorOf(page, measure.by);
-    if (found === undefined) return tag("not_applicable");
-    const count = Math.min(await found.locator.count(), MATCHES_MAX);
-    const saved: Array<{ index: number; previous: [string, string, string, string] }> = [];
-    try {
-      for (let index = 0; index < count; index += 1) {
-        const previous = await found.locator.nth(index).evaluate((element, { property, planted }) => {
-          const style = (element as DomElement).style;
-          const before: [string, string, string, string] = [style.getPropertyValue(property), style.getPropertyPriority(property), style.getPropertyValue("transition"), style.getPropertyPriority("transition")];
-          style.setProperty("transition", "none", "important");
-          style.setProperty(property, planted, "important");
-          return before;
-        }, { property: measure.property, planted: value }, { timeout: input.stepMs });
-        saved.push({ index, previous });
-      }
-      const again = await measureOnce(page, measure, input);
-      return tag(canaryOfReread(again));
-    } finally {
-      for (const { index, previous } of saved) {
-        await found.locator.nth(index).evaluate((element, { property, before }) => {
-          const style = (element as DomElement).style;
-          style.setProperty(property, before[0], before[1]);
-          style.setProperty("transition", before[2], before[3]);
-        }, { property: measure.property, before: previous }, { timeout: input.stepMs }).catch(() => undefined);
-      }
-    }
-  } catch {
-    // A canary that could not be run says nothing about the check: never a pass by default, so the reading is withheld.
-    return withheld;
-  }
+export function pageMeasureRunOf(input: { assertions: readonly PageMeasureAssertion[]; policy: PageMeasurePolicy; before: ReadonlyArray<Partial<MeasureAnswer> | undefined>; after: ReadonlyArray<Partial<MeasureAnswer> | undefined> }): PageMeasureRun {
+  const before = answersById(input.before);
+  const after = answersById(input.after);
+  const fallback = pageViewportSizeOf(undefined, input.policy)!;
+  const outcomes: PageMeasureOutcome[] = input.assertions.map((assertion) => {
+    const [base, change] = [before.get(assertion.id), after.get(assertion.id)];
+    const canary = (input.policy.canaryRequiredFor as readonly string[]).includes(assertion.expectation.kind) ? change?.canary : undefined;
+    return { id: assertion.id, viewport: pageViewportSizeOf(assertion.viewport, input.policy) ?? fallback, before: base?.side ?? NOT_RUN, after: change?.side ?? NOT_RUN, ...(canary === undefined ? {} : { canary }) };
+  });
+  return { schemaVersion: "page-measure-run/v1", policyId: input.policy.id, outcomes };
 }
