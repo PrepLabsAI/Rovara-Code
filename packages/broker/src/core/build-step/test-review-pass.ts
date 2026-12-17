@@ -114,9 +114,10 @@ export async function runTestReviewPass(ports: TestReviewPassPorts): Promise<Tes
 /** One task's look: read it (this company's, open), ask its owed reviews in its own allowance, then move its row and wake its merge row when an answer was kept. */
 async function lookAt(ports: TestReviewPassPorts, due: DueTask): Promise<{ outcome?: TaskReviewsOutcome; pauseUntil?: number }> {
   const { taskId } = due;
-  const record = await readTask(ports.flow, taskId).catch(() => undefined);
-  const task = record?.companyId === ports.companyId && record.closedAt === undefined ? record : undefined;
-  let outcome: TaskReviewsOutcome | undefined = task === undefined ? "not_verified" : undefined;
+  // A read that fails (the pass's store allowance used up, a store that did not answer) says nothing about the task: the row stays (`failed`, after the others), never let go as if the task were not this company's.
+  const record = await readTask(ports.flow, taskId).then((read) => ({ read }), () => undefined);
+  const task = record?.read?.companyId === ports.companyId && record.read.closedAt === undefined ? record.read : undefined;
+  let outcome: TaskReviewsOutcome | undefined = record === undefined ? "failed" : task === undefined ? "not_verified" : undefined;
   let waitedWithPriority = false;
   let pauseUntil: number | undefined;
   if (task !== undefined) {
@@ -132,8 +133,21 @@ async function lookAt(ports: TestReviewPassPorts, due: DueTask): Promise<{ outco
     }
   }
   await settleRow(ports, due, rowMoveOf(outcome, waitedWithPriority));
-  if (outcome === "reviewed" || outcome === "ended") await ports.wake(taskId).catch(() => undefined);
+  if (wakesRow(due, outcome) && await ports.wake(taskId).then(() => true, () => false) && outcome !== "settled") {
+    await ports.paidStore.update({ key: testReviewDueKey(ports.companyId, taskId), ops: [change.set("wokeAt", ports.now())], condition: when.present() }).catch(() => undefined);
+  }
   return { ...(outcome === undefined ? {} : { outcome }), ...(pauseUntil === undefined ? {} : { pauseUntil }) };
+}
+
+/**
+ * Whether a look wakes the task's merge row: an answer kept or the owed reviews ended; or the reviews found settled when the merge job read them unsettled after this pass last woke it (`markedAt` after `wokeAt`): another
+ * asker kept them (the publication's own verify), or a pass kept them and was cut, or its wake failed, before it woke the row. Without it the card would wait for the row's next poll (up to its safety net).
+ */
+function wakesRow(due: DueTask, outcome: TaskReviewsOutcome | undefined): boolean {
+  if (outcome === "reviewed" || outcome === "ended") return true;
+  if (outcome !== "settled") return false;
+  const { markedAt, wokeAt } = due.row;
+  return !(typeof markedAt === "number" && typeof wokeAt === "number" && wokeAt >= markedAt);
 }
 
 /** Writes a look's move on the task's row: gone, kept in place, or after every other task. Best effort: a row left as it was is looked at again by the next pass. */

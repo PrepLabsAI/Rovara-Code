@@ -321,3 +321,68 @@ describe("Lane R: the due list", () => {
     expect(await dueRow(w)).toBeUndefined();
   });
 });
+
+describe("Lane R review: the wake and the row are never lost", () => {
+  // Kills: a card left on "Checking" until the merge row's next poll (up to its safety net) when the answers were kept by another asker (the publication's own verify) after the merge job put the task on the list.
+  it("reviews another asker kept after the mark: the look finds them settled, wakes the merge row once, and lets the row go", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    // The publication's own verify keeps every answer (no pass end: it always starts its reviews).
+    const task = w.task() as unknown as { workflow: WorkflowSnapshot };
+    expect(await runTestReviews(w.deps, task as never, { workflow: task.workflow, proof, read: files, files: patched })).toBe("reviewed");
+    expect(await runTestReviewPass(w.ports())).toMatchObject({ due: 1, looked: 1, reviewed: 0 });
+    expect(w.wakes).toEqual([w.ids[0]]);
+    expect(await dueRow(w)).toBeUndefined();
+    expect(w.prompts).toHaveLength(1);
+  });
+
+  // Kills: a pass that kept the answers but never woke the row (its wake failed, or it was cut before it) leaving the next look to let the row go without a wake.
+  it("a wake that failed after the answers were kept is made by the next look", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    await runTestReviewPass(w.ports(undefined, { wake: async () => { throw new Error("store refused"); } }));
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+    expect(w.wakes).toEqual([]);
+    w.advance(60_000);
+    await runTestReviewPass(w.ports());
+    expect(w.wakes).toEqual([w.ids[0]]);
+    expect(await dueRow(w)).toBeUndefined();
+    // Woken once for the kept answers: a later mark-free look wakes nothing more.
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock() - 1);
+    await w.store.update({ key: testReviewDueKey(ORG, w.ids[0]!), ops: [change.set("wokeAt", w.clock())] });
+    await runTestReviewPass(w.ports());
+    expect(w.wakes).toEqual([w.ids[0]]);
+  });
+
+  // Kills: a task taken off the list because its record could not be read this pass (the pass's store allowance used up), so its reviews waited for the merge row's next visit to put it back.
+  it("a task whose record cannot be read this pass stays on the list, and is asked by the next pass", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const store = (w.deps as unknown as { store: MemoryDocumentStore }).store;
+    const get = store.get.bind(store);
+    (store as unknown as { get: typeof get }).get = async (key) => { if (key.sk === "META") throw new Error("PassBudgetExhausted"); return await get(key); };
+    await runTestReviewPass(w.ports());
+    (store as unknown as { get: typeof get }).get = get;
+    expect(await dueRow(w)).toBeDefined();
+    expect(w.prompts).toHaveLength(0);
+    await runTestReviewPass(w.ports());
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+  });
+
+  // Kills: a look that asks (and bills, and wakes) for a task of another company that its list names.
+  it("a task of another company on the list is never asked or woken; the row goes", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    const task = await w.store.get(taskKey(w.ids[0]!));
+    await w.store.put({ item: { ...task!, companyId: `org_${"z".repeat(20)}` } });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    await runTestReviewPass(w.ports());
+    expect(w.prompts).toHaveLength(0);
+    expect(w.metered).toHaveLength(0);
+    expect(w.wakes).toEqual([]);
+    expect(await dueRow(w)).toBeUndefined();
+  });
+});
