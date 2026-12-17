@@ -622,6 +622,37 @@ export async function placeDependencies(root: string, plan: DependencyPlan, roun
   }
 }
 
+/**
+ * PC (Composer package cache): the stacks whose stored entry a TASK'S PREPARATION also places in its workspace before the project's own setup runs (dependency-warm.ts), not only a proof round. Composer only: its install is from git source (`--prefer-source`,
+ * the closed download host forbids the zip route), a cold install clones every package's whole history and has outrun the setup's time budget, while the other stacks download small archives in seconds.
+ */
+export const TASK_RESTORED_ECOSYSTEMS: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["composer"]);
+
+/**
+ * PC: copies the entry's data into the workspace's own `.agentx-cache` (the paths homeCacheEnvironment names), MERGING into what is there (a second repository's entry, or the half-finished cache of an earlier try): the files are the entry's, copied
+ * (never linked), so nothing the workspace writes afterwards reaches the entry, and the entry is checked as it is NOW (`treeBytes`: no link but the package manager's own) before a byte of it is read. A cache folder that is a link is refused.
+ * Returns the bytes restored. Throws when the entry is not in the store or no longer passes the check; the caller goes on without a cache, as before.
+ */
+export async function restoreDependencies(root: string, plan: DependencyPlan, workspaceRoot: string): Promise<number> {
+  const entry = await storedDependencies(root, plan);
+  if (entry === undefined) throw new Error("the dependency data is not in the store");
+  const cache = join(workspaceRoot, SANDBOX_CACHE_DIRECTORY);
+  const isLink = async (path: string): Promise<boolean> => (await lstat(path).catch(() => undefined))?.isSymbolicLink() === true;
+  if (await isLink(cache)) throw new Error("the workspace's cache folder is a link");
+  let bytes = 0;
+  for (const relative of plan.data) {
+    const from = join(entry, "data", relative);
+    if (!(await lstat(from).then((info) => info.isDirectory() && !info.isSymbolicLink(), () => false))) continue;
+    bytes += await treeBytes(from);
+    const to = join(cache, relative);
+    if (await isLink(to)) throw new Error("the workspace's cache folder is a link");
+    await mkdir(to, { recursive: true });
+    await run("cp", ["-RP", `${from}/.`, to], { maxBuffer: 1 << 20 });
+    await run("chmod", ["-R", "u+w", to], { maxBuffer: 1 << 20 });
+  }
+  return bytes;
+}
+
 /** Removes the entries least recently used (marker time) until the store is under `capBytes`; `keep` is never removed. */
 export async function pruneDependencyStore(root: string, capBytes: number, keep?: string): Promise<string[]> {
   const base = join(root, DEPENDENCY_STORE_DIRECTORY);

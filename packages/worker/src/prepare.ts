@@ -63,6 +63,7 @@ import type {
 import { openRegistrySession, removeLeftoverRegistryConfigs, type RegistrySession } from "./registry-config.js";
 import { RegistryTokenLeakError, wipeWorkspaceForTaint } from "./registry-guard.js";
 import { pruneHomeCache } from "./home-cache-prune.js";
+import { warmTaskDependenciesIn } from "./dependency-warm.js";
 import { clearInstallBaseline, loadOrCaptureBefore, leftOutOutcomeOf, lockfileRuleApplies, recordInstallBaseline } from "./install-baseline-record.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
 import { savedEnvMaterializer, type SavedEnvUseOptions } from "./saved-env/use.js";
@@ -229,6 +230,11 @@ export interface PrepareWorkspaceOptions {
    * package install and a note (`registryCheck`); a token file or container that cannot be removed, a sandbox that cannot be removed and a link out of the workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
    */
   bestEffort?: BestEffortOptions;
+  /**
+   * PC (Composer package cache): fills and restores the machine's dependency store for the repositories whose stack needs it (dependency-warm.ts) just before the setup steps, outside the setup's clock. Default: the worker's own, which runs
+   * only in a task sandbox and only when the project has setup steps; a failure is one diagnostic and the setup runs as before. A test gives its own.
+   */
+  warmDependencies?: typeof warmTaskDependenciesIn;
   /**
    * START: split the preparation in two. `clone` clones (and the meta repository) and stops, leaving the manifest complete with `installPending` so the reading steps can start at once; `install` finishes it
    * (private install step, setup steps, readiness commands) on that manifest. Absent = one pass, which also finishes a manifest left `installPending`. Best effort only, and never with a dev container (it must exist
@@ -611,6 +617,15 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     }
 
     services = await startPrepareTestServices({ options: options.testServices, sandbox, devcontainer: target !== undefined, operationId: options.creationIdentity ?? "agentx-worker", rootPath: canonicalRoot, repositoryPaths: project.repositories.map((repository) => resolve(canonicalRoot, repository.path)) });
+    // PC: before the setup's clock starts, a repository whose packages are slow to install cold (Composer, from git source) gets them from the machine's dependency store (made by the trusted prefetch on a miss) into its workspace cache; then the
+    // project's own setup line runs as it always did and resumes from it. Only on a first try of the setup (a resumed one keeps its own cache), never with a dev container, and never able to fail the preparation.
+    if ((sandbox !== undefined || options.warmDependencies !== undefined) && target === undefined && project.setup.length > 0 && manifest.completedSetupSteps.length === 0) {
+      const say = options.onDiagnostic ?? logPreparationDiagnostic;
+      await (options.warmDependencies ?? warmTaskDependenciesIn)({
+        shell: options.taskShell ?? taskShellSelection(), rootPath: canonicalRoot, taskId: options.creationIdentity ?? "agentx-worker", log: say,
+        repositories: manifest.repositories.map((entry) => ({ path: entry.path, commit: entry.resolvedCommit })),
+      }).catch((error: unknown) => { say(`the package cache could not be prepared (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}); setup runs as it always did`); });
+    }
     // SETUP-L9-SHELL: the setup commands are one GROUP, and their shell lines share one shell session (shell-session.ts). A resumed preparation cannot skip the steps it had finished when a line is a shell line: what they
     // left in the shell (an activated virtual environment, a directory) is gone with the container, so the group starts again from its first line.
     // What already differs from the checkout when the setup begins (a reading step ran before it) is not the install's (install-baseline.ts).
