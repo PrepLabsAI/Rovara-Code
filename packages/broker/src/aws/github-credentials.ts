@@ -87,6 +87,9 @@ export function createGitHubAppCredentials(secretsManager: Pick<SecretsManagerCl
     credentialRef: clientOptions.credentialRef,
     appId: clientOptions.appId,
     getPrivateKey: clientOptions.getPrivateKey,
+    // E2E-C r2: the clone and push tokens a worker uses are minted here, and GitHub can refuse one for a moment after issuing it. Each is checked against the git endpoint first (bounded, about 4.7 s at most),
+    // and every probe is one log line: the repository, clone or push, the attempt, GitHub's status and the time since the token was issued (never the token).
+    tokenReadiness: { onProbe: (probe) => log?.({ component: "github", event: "github.token_probe", ...probe }) },
   });
   const webhookSecret = webhookSecretReader({ secretsManager, dedicatedSecretId: (process.env[GITHUB_WEBHOOK_SECRET_VARIABLE] ?? "").trim(),
     appSecret: { load: loadSecret, reread }, ...(log === undefined ? {} : { log }) });

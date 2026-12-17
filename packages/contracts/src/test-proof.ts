@@ -37,6 +37,8 @@ export const TestProofReasonSchema = z.enum([
   "failed_on_old",
   "needs_change_to_load",
   "old_code_does_not_build",
+  // Hotfix H2 (security review of PR #2261): the comparison ran in the work tree (no clean proof round could be made) while the candidate left out environment folders the coder made (worker `work-tree-proof-guard.ts`).
+  "hidden_environment_in_work_tree",
 ]);
 export type TestProofReason = z.infer<typeof TestProofReasonSchema>;
 
@@ -120,7 +122,7 @@ const proofShape = {
   candidateDigest: z.string().regex(/^[a-f0-9]{64}$/),
   /** no_changed_tests: nothing was run. checked: the checks ran on the original code with the new tests. not_checked: the run could not be made. */
   status: z.enum(["no_changed_tests", "checked", "not_checked"]),
-  note: z.enum(["no_changed_tests", "no_project_checks", "no_passing_checks", "no_test_checks", "budget", "completed", "timed_out", "stopped", "original_code_unavailable"]),
+  note: z.enum(["no_changed_tests", "no_project_checks", "no_passing_checks", "no_test_checks", "budget", "completed", "timed_out", "stopped", "original_code_unavailable", "hidden_environment_in_work_tree"]),
   changedTests: z.object({ added: z.number().int().nonnegative(), changed: z.number().int().nonnegative(), deleted: z.number().int().nonnegative() }).strict(),
   items: z.array(TestProofItemSchema).max(200),
   durationMs: z.number().int().nonnegative(),

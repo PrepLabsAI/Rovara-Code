@@ -20,6 +20,7 @@ import {
 } from "@agentx/contracts";
 import { AGENTX_GIT_EMAIL, AGENTX_GIT_NAME } from "./git.js";
 import { assertCredentialFreeRemote, pushCommitFromIsolatedRepository, type CredentialedGitRunner } from "./git-auth.js";
+import { pushWithFreshCredentialRetry, type PushRetryEvent } from "./push-retry.js";
 import { CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, candidateLayout, snapshotTree, withIsolatedGit } from "./isolated-git.js";
 import { installOnlyPathsOf, statusWithoutInstallOnly } from "./install-baseline-record.js";
 import { assertNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
@@ -78,6 +79,8 @@ export interface PublishWorkspaceOptions {
   otherOperationWait?: OtherOperationWait;
   /** Host-only Git transport seam for an isolated local integration fixture. */
   run?: CredentialedGitRunner;
+  /** The push's retries (push-retry.ts): each failed try is reported (`onFailure`, for the worker log); `sleep` is a seam for tests. */
+  pushRetry?: { onFailure?: (event: PushRetryEvent) => void; sleep?: (ms: number) => Promise<void> };
 }
 
 const CONTAINMENT_ROUNDS = 4;
@@ -308,26 +311,34 @@ export async function publishWorkspace(
   // The object store the push borrows, read before anything is stopped; the push reads nothing else from the workspace.
   const objectsDirectory = (await candidateLayout(repositoryPath)).objects;
 
-  // Again after the readiness checks, which ran project code.
-  const credential = await fetchCredential();
+  const transport = options.run === undefined ? {} : { run: options.run };
   try {
-    // The commit built above, by its ID (project code may have moved HEAD since), to the registered URL (never the
-    // remote's name), from a repository AgentX made for the push: the command that holds the token never reads the
-    // workspace's config, hooks or attributes.
-    await pushCommitFromIsolatedRepository({
-      objectsDirectory,
-      url: repository.url,
-      commit,
-      branch: invocation.payload.headBranch,
-      credential,
-      timeout: 300_000,
-      maxBuffer: MAX_GIT_OUTPUT,
-      ...(options.run === undefined ? {} : { run: options.run }),
+    // The credential is fetched again after the readiness checks, which ran project code, and afresh for each try: a push GitHub refused for a reason a moment and a new token can change (a token it had only
+    // just issued, its own fault, the connection) is tried again at most twice; a real refusal is not (push-retry.ts).
+    await pushWithFreshCredentialRetry({
+      ...options.pushRetry,
+      credential: fetchCredential,
+      // The commit built above, by its ID (project code may have moved HEAD since), to the registered URL (never the
+      // remote's name), from a repository AgentX made for the push: the command that holds the token never reads the
+      // workspace's config, hooks or attributes.
+      push: async (credential) => {
+        await pushCommitFromIsolatedRepository({
+          objectsDirectory,
+          url: repository.url,
+          commit,
+          branch: invocation.payload.headBranch,
+          credential,
+          timeout: 300_000,
+          maxBuffer: MAX_GIT_OUTPUT,
+          ...transport,
+        });
+      },
     });
   } catch (error) {
     if (error instanceof AgentXError) throw error;
     const message = error instanceof Error ? error.message : "Git push failed";
-    throw agentXError("RUNTIME_UNAVAILABLE", sanitizeGitError(message));
+    // Git's own failure stays the cause, so the worker log names it (`gitCause`, `gitExitCode`: labels, never its text); the message is redacted.
+    throw Object.assign(agentXError("RUNTIME_UNAVAILABLE", sanitizeGitError(message)), { cause: error });
   }
   // A push to a URL updates no remote-tracking branch; record it as a push to origin would have.
   await repositoryGit(repositoryPath)(["update-ref", `refs/remotes/origin/${invocation.payload.headBranch}`, commit]);

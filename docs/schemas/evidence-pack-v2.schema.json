@@ -1667,7 +1667,8 @@
                   "not_a_test_check",
                   "failed_on_old",
                   "needs_change_to_load",
-                  "old_code_does_not_build"
+                  "old_code_does_not_build",
+                  "hidden_environment_in_work_tree"
                 ]
               }
             },

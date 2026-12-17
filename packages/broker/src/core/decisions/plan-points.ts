@@ -32,7 +32,7 @@ export function planCheckPointsOf(critique: WorkflowCritique | undefined, plan: 
   return ordered.slice(0, PLAN_CARD_POINTS_MAX).flatMap((point) => {
     // Words about a command's syntax never reach the card: they stay behind `details` (G1205-218).
     const doubt = point.checkId !== undefined ? doubts.get(point.checkId) : undefined;
-    const { text, details } = doubt === undefined ? plainPointOf(point.text, 300) : doubtedPointOf(doubt, trusted.has(doubt.checkId));
+    const { text, details } = doubt === undefined ? plainPointOf(point.text, 300, { aboutCheck: point.checkId !== undefined }) : doubtedPointOf(doubt, trusted.has(doubt.checkId));
     if (text === "") return [];
     const claimWords = point.claimId === undefined ? undefined : claims.get(point.claimId);
     const claim = claimWords === undefined ? "" : plainLine(claimWords, 150);

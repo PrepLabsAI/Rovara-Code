@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { PreparationManifest } from "./prepare.js";
 import { redactCredentials } from "./events.js";
 import { runIsolatedGit } from "./isolated-repository.js";
-import { installOnlyPathsOf, statusWithoutInstallOnly } from "./install-baseline-record.js";
+import { environmentRootsIn, installOnlyPathsOf, statusPathsOf, statusWithoutInstallOnly } from "./install-baseline-record.js";
 
 const MAX_GIT_OUTPUT_BYTES = 67_108_864;
 // The control plane accepts artifacts up to 5 MB. Leave room for the
@@ -42,9 +42,14 @@ export async function publishWorkspaceDiff(rootPath: string, sink: ArtifactSink)
     const base = await startingCommit(directory, repository.resolvedCommit);
     // What the preparation's install left in the files (a lockfile it created or rewrote) and the task has not touched since is not the task's change: it is in neither the diff nor the status (install-baseline.ts).
     const installOnly = await installOnlyPathsOf(directory, rootPath);
-    const left = installOnly.length === 0 ? [] : [".", ...installOnly.map((path) => `:(top,exclude,literal)${path}`)];
+    const rawStatus = await runIsolatedGit(directory, ["status", "--short", "--untracked-files=all", "--ignore-submodules=dirty"], { timeout: 30_000, maxBuffer: MAX_GIT_OUTPUT_BYTES });
+    // HO-12: an environment folder the base does not track (a `.venv` the coder installed more into) is in neither the diff nor the status, exactly as the candidate and the publication leave it out (environment-folders.ts).
+    const added = (await runIsolatedGit(directory, ["diff", ...SAFE_DIFF_OPTIONS, "--name-only", "-z", "--diff-filter=A", "--no-renames", base ?? "HEAD"], { timeout: 60_000, maxBuffer: MAX_GIT_OUTPUT_BYTES })).split("\0").filter((path) => path !== "");
+    const environment = await environmentRootsIn(directory, base ?? "HEAD", [...statusPathsOf(rawStatus), ...added]);
+    const excluded = [...installOnly, ...environment].map((path) => `:(top,exclude,literal)${path}`);
+    const left = excluded.length === 0 ? [] : [".", ...excluded];
     const stdout = await runIsolatedGit(directory, ["diff", ...SAFE_DIFF_OPTIONS, "--binary", base ?? "HEAD", "--", ...left], { timeout: 60_000, maxBuffer: MAX_GIT_OUTPUT_BYTES });
-    const status = await statusWithoutInstallOnly(directory, rootPath, await runIsolatedGit(directory, ["status", "--short", "--untracked-files=all", "--ignore-submodules=dirty"], { timeout: 30_000, maxBuffer: MAX_GIT_OUTPUT_BYTES }));
+    const status = await statusWithoutInstallOnly(directory, rootPath, rawStatus, environment);
     // The same rule as publication: a HEAD that is not the recorded commit is a change.
     if (status.trim() !== "" || head !== repository.resolvedCommit) changed = true;
     // Never silent: a diff that cannot show committed changes says so, before the sections diffStat reads.

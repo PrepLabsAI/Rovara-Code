@@ -60,6 +60,7 @@ const NOT_CHECKED_WORDS = {
   timed_out: "the run on the original code timed out",
   stopped: "the run was stopped",
   original_code_unavailable: "the original code could not be shown",
+  hidden_environment_in_work_tree: "the result was withheld: the checks ran in the task's own workspace, and folders the agent created there were not part of the change",
 } as const;
 
 /**

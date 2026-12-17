@@ -1,7 +1,7 @@
 // Rovara Code (Plan 6 Task 13): the files a task's workspace diff names, read the way the risk rules and the pull request description need them. The shared `diffStat` (the task view's list) drops a file whose
 // header Git printed in quotes, records only the new name of a rename, and counts a file it cannot count as 0 lines. A risk judged on that list could miss a sensitive file or call a big change small, so this
 // reader keeps the real names (unquoted, both names of a rename) and leaves a count out when the diff has none to give (a new unstaged file, a binary patch, a change of mode or name only): unknown is not 0.
-import { blockCommentAfter, findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, rustLineOpensTest, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
+import { blockCommentAfter, findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, rustLineOpensTest, unquoteGitPath, type ChangeRequestFile, type LoginBypassFinding, type LoginBypassKind } from "@agentx/contracts";
 import { documentedCommandsOfPatch, isCommandDocument } from "./documented-command-text.js";
 import type { ChangedFileEntry } from "./verification-report.js";
 import { isFixturePath, isSnapshotPath, isTestConfigPath } from "./weakening-paths.js";
@@ -306,7 +306,13 @@ function rustCommentAfter(path: string, line: string, open: boolean): boolean {
   return path.endsWith(".rs") && !line.startsWith("-") ? blockCommentAfter(line.slice(1), open) : open;
 }
 
-export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; complete: boolean } {
+/**
+ * What a `workspace.diff` reads as. `complete`: the list names every file and the text is whole (the risk rules and the description need both). `textComplete`: the diff text itself was not cut and its base was there, so a scan of
+ * the text saw every change it shows, however many files it names (HO-12: 505 new files in a folder a coder installed into capped the LIST, not the text). `loginBypass`: the scan's findings over every path.
+ */
+export interface ParsedChangedFiles { files: ChangedFileEntry[]; complete: boolean; textComplete: boolean; loginBypass: LoginBypassFinding[] }
+
+export function parseChangedFiles(text: string): ParsedChangedFiles {
   const tracked: ChangedFileEntry[] = [];
   const untracked: ChangedFileEntry[] = [];
   let repository = "";
@@ -414,7 +420,16 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     ...file, repository: redactText(file.repository), path: redactText(file.path), ...loginBypassOf(bypasses, file.path), ...(examples.has(file.path) ? { localAuthExample: true as const } : {}),
     ...(file.renamedFrom === undefined ? {} : { renamedFrom: redactText(file.renamedFrom) }),
   }));
-  return { files, complete: all.length < CHANGED_FILES_MAX && !INCOMPLETE_NOTES.some((note) => note.test(text)) };
+  const textComplete = !INCOMPLETE_NOTES.some((note) => note.test(text));
+  return { files, complete: all.length < CHANGED_FILES_MAX && textComplete, textComplete, loginBypass: loginBypassFindingsOfText(bypasses) };
+}
+
+/**
+ * HO-12 (alarm 2): every way to skip sign-in the diff TEXT adds, over every path it shows, not only the files the list keeps (`CHANGED_FILES_MAX`). The list is cut for the description and the risk rules; the scan is not: a bypass
+ * in the 201st file is found here. Paths are redacted the way the listed files' are, so a person's release of a finding matches it.
+ */
+function loginBypassFindingsOfText(marks: ReadonlyMap<string, LoginBypassKind[]>): LoginBypassFinding[] {
+  return [...marks].flatMap(([path, kinds]) => kinds.map((kind) => ({ path: redactText(path), kind })));
 }
 
 /** A path from the host that a one-line diff header could not carry honestly (a line break or a control character) is not listed, and the list is then not complete. */

@@ -12,10 +12,12 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // committed head and re-read current authority at admission and callback. The spec gate, attribution trailers, build gates, and replace/revert are separate paths.
 import {
   workingBranchName, repositoriesNeedingPullRequest,
-  PullRequestResultSchema, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, agentXError, blockWorkflow, change, when, registerWorkflowPullRequest, unblockWorkflowPublication, workflowPublicationRetryable, workflowRequestId,
+  AgentXError, PullRequestResultSchema, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, agentXError, blockWorkflow, change, when, registerWorkflowPullRequest, unblockWorkflowPublication, workflowPublicationRetryable, workflowRequestId,
   type ChangeRequestRef, type CodeHost, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
+import { pushedBranchHead } from "./branch-visible.js";
+import { stopRefOf } from "../task-view/stop-ref.js";
 import { lessonsUsedOf, recordPublishedDiff, riskFromFiles, ticketIssueKeyOf, verifyPublishedChanges } from "./changed-files.js";
 import { openBranchWriters } from "../branch-sync/branch-writers.js";
 import { linkedChangeRequestStep } from "../proof/revert/linked-change-requests.js";
@@ -203,7 +205,7 @@ async function blockUncheckedPublication(deps: TaskFlowDeps, operation: Operatio
     const task = await taskOfOperation(deps, operation);
     const workflow = task?.workflow;
     if (task === undefined || workflow === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "READY" || workflow.candidate?.digest !== operation.publication?.candidateDigest) return;
-    await commitWorkflow(deps, task, blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, iso(deps)));
+    await blockPublication(deps, task, workflow, operation, iso(deps), { failure: "unchecked_code", code: "CALLBACK_FORBIDDEN" });
   } catch (error) {
     log(deps, { event: "build_step.unchecked_publication_block_failed", operationId: operation.id, error: error instanceof Error ? error.name : "unknown" });
   }
@@ -247,6 +249,20 @@ async function currentPublicationTask(deps: TaskFlowDeps, operation: OperationRe
  * request is opened as a draft; its own head is read again. Throws CALLBACK_FORBIDDEN (and blocks the task) for code that is not the checked code.
  */
 export async function openPullRequest(deps: TaskFlowDeps, operation: OperationRecord, value: unknown): Promise<{ number: number; url: string; reconciled: boolean; draft: boolean }> {
+  const at: CallbackStep = { step: "scope" };
+  try {
+    return await openCheckedPullRequest(deps, operation, value, at);
+  } catch (error) {
+    // E2E-C r2: a callback that failed (X2's 503) wrote no line at all. Every refusal or failure is one line: the step it stopped at, the error's code (never its text) and the operation.
+    log(deps, { event: "build_step.pull_request_callback_failed", operationId: operation.id, workspaceId: operation.workspaceId, step: at.step, code: error instanceof AgentXError ? error.code : "unknown", error: error instanceof Error ? error.name : "unknown" });
+    throw error;
+  }
+}
+
+/** Where the pull request callback is, for its failure line: each step it passes sets it. */
+type CallbackStep = { step: "scope" | "task" | "access" | "gates" | "branch_head" | "verify" | "open" | "head_read" | "record" };
+
+async function openCheckedPullRequest(deps: TaskFlowDeps, operation: OperationRecord, value: unknown, at: CallbackStep): Promise<{ number: number; url: string; reconciled: boolean; draft: boolean }> {
   const expected = operation.publication;
   if (operation.kind !== "publish" || expected === undefined) throw agentXError("CALLBACK_FORBIDDEN", "operation cannot create a pull request");
   if (deps.codeHosts === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "no code host is set up");
@@ -259,34 +275,44 @@ export async function openPullRequest(deps: TaskFlowDeps, operation: OperationRe
   if (typeof input["commit"] !== "string" || !/^[a-f0-9]{40,64}$/u.test(input["commit"])) throw agentXError("CONFIG_INVALID", "published commit is invalid");
   const commit = input["commit"];
   // Still the publication of the current candidate: a task that moved on (a send back, a close) gets no pull request from a late callback.
+  at.step = "task";
   const task = await currentPublicationTask(deps, operation, expected, commit);
   const project = await deps.projects.revision(task.project, task.startingRevision);
   const definition = project?.definition.repositories.find((entry) => entry.name === expected.repository);
   if (definition === undefined || definition.url !== expected.repositoryUrl) throw agentXError("CONFIG_INVALID", "published pull request repository is not part of the task's registered project revision");
+  at.step = "access";
   const access = await deps.access.checkStep(task);
   if (!access.allowed) throw agentXError("CALLBACK_FORBIDDEN", access.message);
+  at.step = "gates";
   await assertPublicationGates(deps, operation, commit);
   const host = codeHostForRecord(deps.codeHosts, definition);
   const scope = scopeOf(deps);
   const repositoryRef = { url: expected.repositoryUrl };
-  // GitHub, not the worker, says what the branch holds.
-  const head = await host.branchHead(repositoryRef, expected.headBranch, scope);
+  // GitHub, not the worker, says what the branch holds. Read again for a few seconds while the read FAILS as "not available": GitHub can answer 404 for a branch a moment after the push that made it (branch-visible.ts).
+  at.step = "branch_head";
+  const head = await pushedBranchHead(host, repositoryRef, expected.headBranch, scope, {
+    onRetry: (retry) => log(deps, { event: "build_step.pushed_branch_not_visible", operationId: operation.id, attempt: retry.attempt, error: retry.error }),
+  });
+  at.step = "verify";
   if (head !== commit || (expected.expectedTreeSha !== undefined && await host.tree(repositoryRef, commit, scope) !== expected.expectedTreeSha) || !await onPinnedBase(host, expected.repositoryUrl, commit, expected.expectedBaseCommit, deps)) {
     await blockUncheckedPublication(deps, operation);
     throw agentXError("CALLBACK_FORBIDDEN", "the pushed commit is not the checked code");
   }
   await checkPublicationEffect(deps, task, expected, commit);
   // A workflow publication is always a draft: humans merge.
+  at.step = "open";
   const reconciled = await host.reconcileChangeRequest({ repository: repositoryRef, sourceBranch: expected.headBranch, targetBranch: expected.baseBranch, title: expected.title, body: expected.body, draft: expected.draft }, scope);
   const number = Number(reconciled.ref.id);
   const ref: ChangeRequestRef = { repository: repositoryRef, id: reconciled.ref.id, url: reconciled.ref.url };
   // The branch could move between the check and the open (a force-push): the opened change request's own head must still be the checked commit, or it is closed again and nothing is recorded.
+  at.step = "head_read";
   const sound = await readPublicationHead(deps, operation, host, ref, commit, expected);
   if (!sound) {
     await host.updateChangeRequest(ref, { state: "closed" }, scope).catch((error: unknown) => log(deps, { event: "build_step.unchecked_pull_request_close_failed", operationId: operation.id, number, error: error instanceof Error ? error.name : "unknown" }));
     await blockUncheckedPublication(deps, operation);
     throw agentXError("CALLBACK_FORBIDDEN", "the opened pull request is not the checked code");
   }
+  at.step = "record";
   const record: PullRequestRecord = {
     ...pullRequestRecordKey((await workspaceKeys(deps, operation.workspaceId)).workspaceKey, expected.repository, number), entityType: "PULL_REQUEST", workspaceId: operation.workspaceId, repository: expected.repository,
     repositoryUrl: expected.repositoryUrl, number, url: reconciled.ref.url, state: "open", headBranch: expected.headBranch, baseBranch: expected.baseBranch, expectedHeadCommit: commit,
@@ -353,7 +379,7 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
   if (workflow === undefined || workflow.candidate === undefined || expected === undefined || workflow.stage !== "PULL_REQUEST" || workflow.state !== "READY" || workflow.candidate?.digest !== expected.candidateDigest) return;
   const now = iso(deps);
   if (ended.status !== "SUCCEEDED") {
-    if (ended.status !== "CANCELLED") await commitWorkflow(deps, task, blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now));
+    if (ended.status !== "CANCELLED") await blockPublication(deps, task, workflow, operation, now, endedFailureOf(ended));
     return;
   }
   try {
@@ -411,8 +437,28 @@ export async function recordPublished(deps: TaskFlowDeps, task: TaskRecord, oper
   } catch (error) {
     // The result could not be believed: the task stops with Retry; the pull request, if one was opened, was closed by the callback when it was not the checked code.
     log(deps, { event: "build_step.publication_not_recorded", taskId: task.taskId, operationId: operation.id, error: error instanceof Error ? error.name : "unknown" });
-    await commitWorkflow(deps, task, blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now));
+    await blockPublication(deps, task, workflow, operation, now, { failure: "result_not_recorded", code: errorCodeOf(error) });
   }
+}
+
+/** Why a publication stopped the task, from a fixed list: the worker's run failed or was lost, its result could not be believed (the record, the host or the authority disagreed), or the pushed code was not the checked code. */
+export type PublicationFailure = "worker_failed" | "worker_interrupted" | "result_not_recorded" | "unchecked_code";
+
+interface PublicationEnd { failure: PublicationFailure; code?: string | undefined }
+/** A worker run that did not succeed: lost or failed, with the error code its text starts with (`RUNTIME_UNAVAILABLE: ...`): the code only, never the text after it. */
+const endedFailureOf = (ended: Ended): PublicationEnd => ({ failure: ended.status === "INTERRUPTED" ? "worker_interrupted" : "worker_failed", code: /^([A-Z][A-Z_]{2,63}):/u.exec(ended.error ?? "")?.[1] });
+const errorCodeOf = (error: unknown): string | undefined => (error instanceof AgentXError ? error.code : undefined);
+
+/**
+ * E2E-C r2 (F4): the publication's stop says why in a typed reason (`PublicationFailure`, and the error's code) and the incident ref the task page shows for it (the page's own `stopRefOf(taskId:revision)` of the blocked
+ * revision), logged beside the task and the operation: a person who quotes INC-... to support leads to this line. The stored block stays as it was (its sentence; the page types it PLATFORM_ERROR with that ref): a typed
+ * stop stored here would change the page's words ("Something failed on Rovara's side") and its button ("Retry now" for "Retry opening the pull request").
+ */
+async function blockPublication(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, now: string, end: PublicationEnd): Promise<void> {
+  const blocked = blockWorkflow(workflow, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, now);
+  const incidentRef = stopRefOf(`${task.taskId}:${String(blocked.revision)}`);
+  log(deps, { event: "build_step.publication_failed", taskId: task.taskId, operationId: operation.id, workspaceId: operation.workspaceId, failure: end.failure, ...(end.code === undefined ? {} : { code: end.code }), incidentRef, workflowRevision: blocked.revision });
+  await commitWorkflow(deps, task, blocked);
 }
 
 /** The task's tracking row (merge tracking reads it back: kind `tracking`) and its entry of the company's due index (`core/merge/merge-due.ts`), as one commit's items. */

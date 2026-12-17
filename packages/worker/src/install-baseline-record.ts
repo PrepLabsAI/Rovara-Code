@@ -12,6 +12,7 @@ import {
   type FileFingerprint, type InstallBaselineFile, type LeftOutSummary, type RepositoryRecord,
 } from "./install-baseline.js";
 import { snapshotTree, withIsolatedGit, type IsolatedGit } from "./isolated-git.js";
+import { baseTracksWith, environmentRootsOf, isUnderAnyRoot } from "./environment-folders.js";
 
 const GIT_OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
 const PLAIN = /^[A-Za-z0-9._/-]{1,200}$/u;
@@ -287,14 +288,48 @@ export async function installOnlyPathsOf(directory: string, rootPath: string): P
  * A `git status --porcelain=v1` text without the lines of files the install left and the task has not touched (and of a lockfile the repository does not have, which is left out too): what it says is the task's own
  * change. A path Git quotes is read back first (`withoutInstallOnlyLines`).
  */
-export async function statusWithoutInstallOnly(directory: string, rootPath: string, status: string): Promise<string> {
+export async function statusWithoutInstallOnly(directory: string, rootPath: string, status: string, environmentRoots?: readonly string[]): Promise<string> {
   if (status.trim() === "") return status;
+  let record: RepositoryRecord | undefined;
   try {
-    const record = await readRepositoryRecord(await realpath(rootPath), await realpath(directory));
-    if (record === undefined) return status;
-    return withoutInstallOnlyLines(status, await installOnlyPathsOf(directory, rootPath), new Set(record.claimed));
+    record = await readRepositoryRecord(await realpath(rootPath), await realpath(directory));
   } catch {
-    return status;
+    record = undefined;
+  }
+  // HO-12: what sits under an environment folder the base does not track is never the task's change, with or without a record (environment-folders.ts).
+  const roots = environmentRoots ?? await environmentRootsIn(directory, record?.base, statusPathsOf(status));
+  const left = withoutEnvironmentLines(status, roots);
+  if (record === undefined) return left;
+  try {
+    return withoutInstallOnlyLines(left, await installOnlyPathsOf(directory, rootPath), new Set(record.claimed));
+  } catch {
+    return left;
+  }
+}
+
+/** The paths a `git status --porcelain=v1` (or `--short`) text names, read back from Git's quoting; a rename line (`old -> new`) is left out, so it is never hidden. */
+export function statusPathsOf(status: string): string[] {
+  return status.split("\n").filter((line) => line.length > 3 && !line.slice(3).includes(" -> ")).map((line) => unquoteGitPath(line.slice(3))).filter((path) => path !== "");
+}
+
+/** The status text without the lines of files under `roots` (a rename line is kept: it is never hidden). */
+export function withoutEnvironmentLines(status: string, roots: readonly string[]): string {
+  if (roots.length === 0) return status;
+  return status.split("\n").filter((line) => line.length <= 3 || line.slice(3).includes(" -> ") || !isUnderAnyRoot(unquoteGitPath(line.slice(3)), roots)).join("\n");
+}
+
+/**
+ * The environment folders of the repository in `directory` that hold any of `paths` and that `base` (the task's base commit; else HEAD) tracks nothing at (environment-folders.ts). Never throws: a repository Git cannot read
+ * has none, so nothing is hidden.
+ */
+export async function environmentRootsIn(directory: string, base: string | undefined, paths: readonly string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  try {
+    // Most statuses hold no environment folder at all: that is decided from the disk alone, and Git is asked what the base tracks only when one is there.
+    if ((await environmentRootsOf(directory, paths, async () => false)).length === 0) return [];
+    return await withIsolatedGit(directory, "read", async (git) => environmentRootsOf(git.layout.workTree, paths, baseTracksWith(git, base ?? await git.headCommit())));
+  } catch {
+    return [];
   }
 }
 

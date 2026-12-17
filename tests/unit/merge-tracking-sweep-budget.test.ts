@@ -1,7 +1,7 @@
 // W1: the merge-tracking sweep's budgets, fairness, settle and rate-limit rules. The three reads of a row (verify, feedback, reconcile) are replaced by hooks so a test can make any of them stall, fail or answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeDue } from "../support/merge-due.js";
-import { mergeDuePk } from "../../packages/broker/src/core/merge/merge-due.js";
+import { mergeDuePk, mergeDueSk } from "../../packages/broker/src/core/merge/merge-due.js";
 import { HostRateLimitError, change, companyScoped, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
@@ -9,7 +9,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS, REVIEW_COMMIT_RESERVE_MS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -388,9 +388,12 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     await w.tracking.sweep({ budgetMs: 1_000 });
     expect(passes).toHaveLength(1);
     expect(passes[0]?.paidStore).toBe(w.h.store);
-    expect(passes[0]?.endsAt).toBe(at + 1_000);
+    // E2E-C r2 alarm 1: the verify is given the pass's end less the review's commit reserve, so a review starts only with its own time and the commit after it left.
+    expect(passes[0]?.endsAt).toBe(at + 1_000 - REVIEW_COMMIT_RESERVE_MS);
     const waiting = await w.row(TASK_ID);
-    expect(waiting).toMatchObject({ attempts: 0, nextAttemptAt: at + 60_000, recheckAt: at + 60_000 });
+    // Due in the woken band at the pass's END (never inside it), so the company's next pass reads it whenever it starts, never the one after.
+    expect(waiting).toMatchObject({ attempts: 0, nextAttemptAt: at + 60_000, recheckAt: at + 1_000 });
+    expect(waiting["dueSk"]).toBe(mergeDueSk("W", at + 1_000, TASK_ID));
     // Positive control: with no review waiting, a row read once names no recheck of its own.
     hooks.current.verify = async () => "already";
     w.clock.ms += 61_000;
@@ -487,6 +490,30 @@ describe("150 open pull requests, two rows read a pass", () => {
       hooks.current.reconcile = async (taskId) => { await writeItem(w, taskId, 1); return { kind: "OBSERVED", nextAt: settleEnds }; };
       await tracking.sweep({ budgetMs: 20_000 });
       expect(await w.row(id)).toMatchObject({ quiet: 0, nextAttemptAt: w.clock.ms + 60_000, recheckAt: settleEnds });
+    });
+
+    // E2E-C r2 (2026-12-17, S1): a read 57 s before the end of the no-CI wait used to put the row one poll on (at + 60 s), just past the next pass, and the result came two minutes after the wait ended.
+    it("a wait that ends sooner than the row's own poll is due EXACTLY at its end, and the first pass at or after it reads the row", async () => {
+      const w = await world();
+      const tracking = prodLike(w);
+      const [id] = await w.addTasks(1, 500) as [string];
+      await set(w, id, { nextAttemptAt: w.clock.ms });
+      const start = w.clock.ms;
+      const settleEnds = start + 57_000;
+      const reads: number[] = [];
+      hooks.current.reconcile = async (taskId) => { if (taskId === id) reads.push(w.clock.ms); return { kind: "OBSERVED", ...(w.clock.ms < settleEnds ? { nextAt: settleEnds } : {}) }; };
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(reads).toEqual([start]);
+      const row = await w.row(id);
+      expect(row).toMatchObject({ recheckAt: settleEnds });
+      expect(row["dueSk"]).toBe(mergeDueSk("W", settleEnds, id));
+      // A pass a second before the end does not read it (its answer cannot have changed); the pass at the end does.
+      w.clock.ms = settleEnds - 1_000;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(reads).toEqual([start]);
+      w.clock.ms = settleEnds;
+      await tracking.sweep({ budgetMs: 20_000 });
+      expect(reads).toEqual([start, settleEnds]);
     });
 
   });

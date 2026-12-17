@@ -1,0 +1,887 @@
+{
+  "scannerVersion": "2",
+  "outputs": {
+    "dotnet": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "dotnet",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "dotnet restore",
+          "source": {
+            "kind": "scan",
+            "detector": "dotnet",
+            "file": "App.sln"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests (dotnet)",
+          "text": "dotnet test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "dotnet",
+            "file": "App.Tests/App.Tests.csproj",
+            "quote": "<Project />"
+          }
+        }
+      ],
+      "versions": [
+        {
+          "tool": "dotnet",
+          "spec": "8.0.100",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "global.json",
+            "quote": "\"version\": \"8.0.100\""
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": []
+    },
+    "go": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "go",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "go mod download",
+          "source": {
+            "kind": "scan",
+            "detector": "go",
+            "file": "go.mod",
+            "quote": "module x"
+          }
+        },
+        {
+          "text": "go build ./...",
+          "source": {
+            "kind": "scan",
+            "detector": "go",
+            "file": "go.mod",
+            "quote": "module x"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (go test)",
+          "text": "go test -coverprofile=coverage.out ./...",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "go",
+            "file": "go.mod",
+            "quote": "module x"
+          },
+          "coveragePath": "coverage.out"
+        }
+      ],
+      "versions": [
+        {
+          "tool": "go",
+          "spec": "1.22",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "go.mod",
+            "quote": "go 1.22"
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "The module asks for Go 1.22 or newer (go.mod line 3); the test environment must provide it.",
+        "go test writes no report file, so test counts come from the exit code. Add gotestsum to go.mod, or set a report path, to show test names and counts.",
+        "Coverage is written to coverage.out by the proposed -coverprofile flag, so changed-line coverage can be read from the Go cover profile. The maintainer approves the command.",
+        "Rovara proposes no per-test selection for Go (go test takes packages, and the selection template is filled with test files), so every run is the whole suite."
+      ]
+    },
+    "java gradle wrapper": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "java",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "gradle --console=plain testClasses",
+          "source": {
+            "kind": "scan",
+            "detector": "java",
+            "file": "build.gradle.kts",
+            "quote": "plugins { java }"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (Gradle)",
+          "text": "gradle --console=plain test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "java",
+            "file": "build.gradle.kts",
+            "quote": "plugins { java }"
+          },
+          "reportPath": "build/test-results/test"
+        }
+      ],
+      "versions": [
+        {
+          "tool": "gradle",
+          "spec": "8.14",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "gradle/wrapper/gradle-wrapper.properties",
+            "quote": "gradle-8.14-bin.zip"
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "A Gradle wrapper script (gradlew) was found without gradle/wrapper/gradle-wrapper.properties and gradle/wrapper/gradle-wrapper.jar, so it cannot run; the commands use gradle.",
+        "JUnit XML reports are expected in build/test-results/test (Gradle's default location); the Prove run checks that they are written.",
+        "Rovara proposes no per-test selection for Maven or Gradle (their test filters take one pattern per flag, which the selection template cannot express safely), so every run is the whole suite."
+      ]
+    },
+    "java maven": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "java",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "mvn -B test-compile",
+          "source": {
+            "kind": "scan",
+            "detector": "java",
+            "file": "pom.xml",
+            "quote": "<project><properties><java.version>21</java.version></properties></project>"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (Maven)",
+          "text": "mvn -B test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "java",
+            "file": "pom.xml",
+            "quote": "<project><properties><java.version>21</java.version></properties></project>"
+          },
+          "reportPath": "target/surefire-reports"
+        }
+      ],
+      "versions": [
+        {
+          "tool": "java",
+          "spec": ">=21",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "pom.xml",
+            "quote": "<java.version>21<"
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "The build asks for Java 21 (pom.xml line 1); the test environment must provide it.",
+        "JUnit XML reports are expected in target/surefire-reports (Maven Surefire's default location); the Prove run checks that they are written.",
+        "Rovara proposes no per-test selection for Maven or Gradle (their test filters take one pattern per flag, which the selection template cannot express safely), so every run is the whole suite."
+      ]
+    },
+    "make": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [],
+      "install": [],
+      "checks": [
+        {
+          "id": "make-test",
+          "label": "Tests (make)",
+          "text": "make test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "make",
+            "file": "Makefile",
+            "quote": "test:"
+          }
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": []
+    },
+    "node npm with CI and playwright": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "node",
+          "folder": ".",
+          "manager": "npm"
+        }
+      ],
+      "install": [
+        {
+          "text": "npm ci",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package-lock.json"
+          }
+        },
+        {
+          "text": "npx playwright install chromium",
+          "source": {
+            "kind": "scan",
+            "detector": "browsers",
+            "file": ".github/workflows/ci.yml",
+            "quote": "npx playwright install --with-deps chromium"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests",
+          "text": "npm run test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package.json",
+            "quote": "{\"scripts\":{\"test\":\"jest\",\"lint\":\"eslint .\",\"typecheck\":\"tsc --noEmit\"},\"devDependencies\":{\"@playwright/test\":\"1.48.0\"}}"
+          }
+        },
+        {
+          "id": "lint",
+          "label": "Lint",
+          "text": "npm run lint",
+          "kind": "lint",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package.json",
+            "quote": "{\"scripts\":{\"test\":\"jest\",\"lint\":\"eslint .\",\"typecheck\":\"tsc --noEmit\"},\"devDependencies\":{\"@playwright/test\":\"1.48.0\"}}"
+          }
+        },
+        {
+          "id": "typecheck",
+          "label": "Type check",
+          "text": "npm run typecheck",
+          "kind": "typecheck",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package.json",
+            "quote": "{\"scripts\":{\"test\":\"jest\",\"lint\":\"eslint .\",\"typecheck\":\"tsc --noEmit\"},\"devDependencies\":{\"@playwright/test\":\"1.48.0\"}}"
+          }
+        },
+        {
+          "id": "ci-1",
+          "label": "CI: npm test",
+          "text": "npm test",
+          "kind": "test",
+          "source": {
+            "kind": "ci",
+            "file": ".github/workflows/ci.yml",
+            "quote": "npm test"
+          }
+        }
+      ],
+      "versions": [
+        {
+          "tool": "node",
+          "spec": "20",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": ".nvmrc",
+            "quote": "20"
+          }
+        }
+      ],
+      "browserDownloads": [
+        {
+          "tool": "playwright",
+          "how": "separate_step",
+          "file": "package.json",
+          "quote": "\"@playwright/test\"",
+          "hosts": [
+            "cdn.playwright.dev",
+            "playwright.download.prss.microsoft.com"
+          ]
+        }
+      ],
+      "registries": [
+        {
+          "kind": "npm",
+          "name": "@acme npm.pkg.github.com",
+          "file": ".npmrc"
+        }
+      ],
+      "state": "read",
+      "notes": [
+        "The test script writes no report file Rovara knows of; counts come from the exit code unless the maintainer sets a report path."
+      ]
+    },
+    "node pnpm monorepo": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "node",
+          "folder": ".",
+          "manager": "pnpm"
+        },
+        {
+          "id": "node",
+          "folder": "apps/web",
+          "manager": "npm"
+        }
+      ],
+      "install": [
+        {
+          "text": "pnpm install --frozen-lockfile",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "pnpm-lock.yaml"
+          }
+        },
+        {
+          "text": "cd apps/web && npm ci",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "apps/web/package-lock.json"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests",
+          "text": "pnpm test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package.json",
+            "quote": "{\"scripts\":{\"test\":\"vitest run\",\"build\":\"tsc\"}}"
+          }
+        },
+        {
+          "id": "build",
+          "label": "Build",
+          "text": "pnpm build",
+          "kind": "build",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package.json",
+            "quote": "{\"scripts\":{\"test\":\"vitest run\",\"build\":\"tsc\"}}"
+          }
+        },
+        {
+          "id": "unit-apps-web",
+          "label": "Tests",
+          "text": "cd apps/web && npm run test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "apps/web/package.json",
+            "quote": "{\"scripts\":{\"test\":\"jest\"}}"
+          }
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "The test script writes no report file Rovara knows of; counts come from the exit code unless the maintainer sets a report path."
+      ]
+    },
+    "node yarn": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "node",
+          "folder": ".",
+          "manager": "yarn"
+        }
+      ],
+      "install": [
+        {
+          "text": "yarn install --frozen-lockfile",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "yarn.lock"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests",
+          "text": "yarn test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "node",
+            "file": "package.json",
+            "quote": "{\"scripts\":{\"test\":\"jest\"}}"
+          }
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "The test script writes no report file Rovara knows of; counts come from the exit code unless the maintainer sets a report path."
+      ]
+    },
+    "php composer": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "php",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "composer install --prefer-source --no-interaction",
+          "source": {
+            "kind": "scan",
+            "detector": "php",
+            "file": "composer.json",
+            "quote": "{\"require\":{\"php\":\">=8.2\"},\"scripts\":{\"test\":\"phpunit\"}}"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests (composer)",
+          "text": "composer test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "php",
+            "file": "composer.json",
+            "quote": "{\"require\":{\"php\":\">=8.2\"},\"scripts\":{\"test\":\"phpunit\"}}"
+          }
+        }
+      ],
+      "versions": [
+        {
+          "tool": "php",
+          "spec": ">=8.2",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "composer.json",
+            "quote": "\"php\": \">=8.2\""
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": []
+    },
+    "python poetry": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "python",
+          "folder": ".",
+          "manager": "poetry"
+        }
+      ],
+      "install": [
+        {
+          "text": "poetry install",
+          "source": {
+            "kind": "scan",
+            "detector": "python",
+            "file": "poetry.lock"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (pytest)",
+          "text": "poetry run pytest -q --junitxml=reports/junit.xml",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "python"
+          },
+          "reportPath": "reports/junit.xml",
+          "selectArgs": [
+            "{tests}"
+          ]
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "The test files are named like pytest tests, but pytest is not listed in the project's dependencies, so the proposed pytest command may fail where it is not installed. Add pytest to the project's dependencies, or give the project's own test command.",
+        "pytest does not write a JUnit report yet: the proposed command adds --junitxml so test names and counts can be shown.",
+        "No XML coverage report is configured, so changed-line coverage will show as not measured."
+      ]
+    },
+    "python requirements": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "python",
+          "folder": ".",
+          "manager": "pip"
+        }
+      ],
+      "install": [
+        {
+          "text": "python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt",
+          "source": {
+            "kind": "scan",
+            "detector": "python",
+            "file": "requirements.txt",
+            "quote": "pytest"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (pytest)",
+          "text": ".venv/bin/pytest -q --junitxml=reports/junit.xml",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "python",
+            "file": "requirements.txt",
+            "quote": "pytest"
+          },
+          "reportPath": "reports/junit.xml",
+          "selectArgs": [
+            "{tests}"
+          ]
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "pytest does not write a JUnit report yet: the proposed command adds --junitxml so test names and counts can be shown.",
+        "No XML coverage report is configured, so changed-line coverage will show as not measured."
+      ]
+    },
+    "python setup.py": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "python",
+          "folder": ".",
+          "manager": "pip"
+        }
+      ],
+      "install": [],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (pytest)",
+          "text": ".venv/bin/pytest -q --junitxml=reports/junit.xml",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "python"
+          },
+          "reportPath": "reports/junit.xml",
+          "selectArgs": [
+            "{tests}"
+          ]
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "The test files are named like pytest tests, but pytest is not listed in the project's dependencies, so the proposed pytest command may fail where it is not installed. Add pytest to the project's dependencies, or give the project's own test command.",
+        "pytest does not write a JUnit report yet: the proposed command adds --junitxml so test names and counts can be shown.",
+        "No XML coverage report is configured, so changed-line coverage will show as not measured."
+      ]
+    },
+    "python uv": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "python",
+          "folder": ".",
+          "manager": "uv"
+        }
+      ],
+      "install": [
+        {
+          "text": "uv sync",
+          "source": {
+            "kind": "scan",
+            "detector": "python",
+            "file": "uv.lock"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Unit tests (pytest)",
+          "text": "uv run pytest -q --junitxml=reports/junit.xml",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "python",
+            "file": "pyproject.toml",
+            "quote": "[tool.pytest.ini_options]"
+          },
+          "reportPath": "reports/junit.xml",
+          "selectArgs": [
+            "{tests}"
+          ]
+        },
+        {
+          "id": "lint",
+          "label": "Lint (ruff)",
+          "text": "uv run ruff check .",
+          "kind": "lint",
+          "source": {
+            "kind": "scan",
+            "detector": "python",
+            "file": "pyproject.toml",
+            "quote": "[tool.ruff]"
+          }
+        }
+      ],
+      "versions": [
+        {
+          "tool": "python",
+          "spec": ">=3.11",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "pyproject.toml",
+            "quote": "requires-python='>=3.11'"
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": [
+        "pytest does not write a JUnit report yet: the proposed command adds --junitxml so test names and counts can be shown.",
+        "No XML coverage report is configured, so changed-line coverage will show as not measured."
+      ]
+    },
+    "ruby minitest": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "ruby",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "bundle config set --local path vendor/bundle && bundle install",
+          "source": {
+            "kind": "scan",
+            "detector": "ruby",
+            "file": "Gemfile",
+            "quote": "source 'https://rubygems.org'"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests (minitest)",
+          "text": "bundle exec rake test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "ruby",
+            "file": "Rakefile",
+            "quote": "Rake::TestTask.new(:test)"
+          }
+        }
+      ],
+      "versions": [],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": []
+    },
+    "ruby rspec": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "ruby",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "bundle config set --local path vendor/bundle && bundle install",
+          "source": {
+            "kind": "scan",
+            "detector": "ruby",
+            "file": "Gemfile",
+            "quote": "source 'https://rubygems.org'"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests (rspec)",
+          "text": "bundle exec rspec",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "ruby",
+            "file": "Gemfile",
+            "quote": "gem 'rspec'"
+          }
+        }
+      ],
+      "versions": [
+        {
+          "tool": "ruby",
+          "spec": "3.3.0",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": ".ruby-version",
+            "quote": "3.3.0"
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": []
+    },
+    "rust": {
+      "repo": "svc",
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "ecosystems": [
+        {
+          "id": "rust",
+          "folder": "."
+        }
+      ],
+      "install": [
+        {
+          "text": "cargo fetch",
+          "source": {
+            "kind": "scan",
+            "detector": "rust",
+            "file": "Cargo.toml",
+            "quote": "[package]"
+          }
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "label": "Tests (cargo)",
+          "text": "cargo test",
+          "kind": "test",
+          "source": {
+            "kind": "scan",
+            "detector": "rust",
+            "file": "Cargo.toml",
+            "quote": "[package]"
+          }
+        }
+      ],
+      "versions": [
+        {
+          "tool": "rust",
+          "spec": "1.80",
+          "folder": ".",
+          "source": {
+            "kind": "scan",
+            "file": "rust-toolchain.toml",
+            "quote": "channel = \"1.80\""
+          }
+        }
+      ],
+      "browserDownloads": [],
+      "registries": [],
+      "state": "read",
+      "notes": []
+    }
+  }
+}

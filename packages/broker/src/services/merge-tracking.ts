@@ -148,6 +148,19 @@ export const VERIFY_SHARE = 0.45;
 export const VERIFY_OWED_REQUESTS = 64;
 export const VERIFY_OWED_SHARE = 0.7;
 export const FEEDBACK_SHARE = 0.4;
+/**
+ * E2E-C r2 alarm 1 (HO-09, 2026-12-17): a review of Rovara's own test is a model call of several seconds inside a job. One started with just over its own least time (`TEST_REVIEW_START_MIN_MS`) left used the commit's
+ * reserve, and the job was cut before its commit (`commit_reserve`), twice, so the card stayed on "Checking". A job starts a review only while the review's own time AND this are left: the commit's reserve plus the reads
+ * the job makes after the review and before its commit (`RECONCILE_READ_MS`: the share of a row's least time (`ROW_MIN_MS`) that is not the verify's, about 3.3 s: the feedback, mostly kept, and the reconcile's reads). Otherwise the review waits, and the row is read again
+ * at the front of the woken band by the next pass (`requeueAt`), where a first job has the whole window.
+ */
+export const RECONCILE_READ_MS = Math.ceil(ROW_MIN_MS * (1 - VERIFY_SHARE));
+export const REVIEW_COMMIT_RESERVE_MS = COMMIT_RESERVE_MS + RECONCILE_READ_MS;
+/**
+ * How many jobs in a row a row cut before its commit is put back for the very next pass. Past that it waits as a failed job does (one poll times its attempts, in the timed band), so a row that is cut every time cannot take
+ * a woken slot each minute from the other rows.
+ */
+export const CUT_REQUEUE_MAX = 3;
 /** The sweep owns the GitHub requests of a background pass only: it stops while less than this share of the rate limit (and never fewer than the minimum) is left, so a person's own action has requests to use. */
 export const RATE_RESERVE_SHARE = 0.05;
 export const RATE_RESERVE_MIN = 200;
@@ -179,7 +192,7 @@ type ReadState = "github_read_incomplete" | "feedback_incomplete";
 /** A tracking row as one job reads it (fields of the row only; its task's company is checked before anything is read for it). */
 interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** A webhook has woken the row (`lastHintKind`): its install delivers events, so polling is only the safety net. */ hookWoken: boolean; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean; /** Since when nothing happened to the row: the later of its last change, its last wake and its creation (0: unknown). Old rows wait longer (`TRACKING_IDLE_TIERS`). */ idleSince: number; /** The entry of the company's due index the row names (`merge-due.ts`). */ dueSk?: string }
 /** `recheckAt`: the time the reconcile named for the answer to change by itself (the end of the "is there CI here" wait), kept apart from the result's `nextAt`, which an unfinished feedback read shortens to one poll. */
-interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; recheckAt?: number }
+interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; recheckAt?: number; /** The job asked a review of Rovara's own test (a model call spent its time). */ reviewAsked?: boolean }
 /** The time a reconcile named for its answer to change by itself, as a row outcome's field. */
 const namedRecheck = (reconciled: MergeRecoveryResult): { recheckAt?: number } => (reconciled.kind === "OBSERVED" && reconciled.nextAt !== undefined ? { recheckAt: reconciled.nextAt } : {});
 /**
@@ -192,8 +205,12 @@ function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boole
   const soon = Math.min(soonest, reconciled.nextAt ?? Number.MAX_SAFE_INTEGER);
   return { result: { kind: "OBSERVED", nextAt: soon }, ...(read.reviewWaiting ? { recheckAt: soon } : namedRecheck(reconciled)), ...readState };
 }
-/** The end of a wait the reconcile named (`named`), kept on the row: never before the row's own next poll. Undefined when none was named or it has passed. */
-const recheckOf = (named: number | undefined, at: number, pollMs: number): number | undefined => (named !== undefined && named > at ? Math.max(at + pollMs, named) : undefined);
+/**
+ * The end of a wait the reconcile named (`named`), kept on the row EXACTLY: the row is due in the woken band at that time, so the first pass at or after it reads the row. E2E-C r2 (2026-12-17): it used to be held to no sooner
+ * than the row's own next poll (`at + pollMs`), so a read 57 s before the end of the "is there CI here" wait put the row one poll on, just past the next pass, and a no-CI pull request said "checking" two minutes after the
+ * wait ended. A pass reads the due index once, so a time named just ahead is read in the next pass, never in a loop. Undefined when none was named or it has passed.
+ */
+const recheckOf = (named: number | undefined, at: number): number | undefined => (named !== undefined && named > at ? named : undefined);
 
 // ---- the session timeline and the milestone hook
 
@@ -823,8 +840,14 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
   let cooldownRead = false;
   let sweeping: Promise<{ attempted: number; complete: boolean }> | undefined;
-  /** When the running pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS`). */
+  /** When the running pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS` plus `REVIEW_COMMIT_RESERVE_MS`). */
   let passEndsAt: number | undefined;
+  /**
+   * When a row put back for the next pass (a job that asked a review, or was cut before its commit) is due: at this pass's end, or just after `at` when the job ran past it. A pass reads its due entries once at its start, so a
+   * time at its end is never read inside this pass and is always read by the next one, however soon that starts (a company's passes rotate behind other companies', so the next can begin well under one poll later). One poll
+   * after the job would miss the next pass and wait for the one after (E2E-C r2: 7 to 9 minutes at 60 open pull requests).
+   */
+  const requeueAt = (at: number): number => Math.max(at + 1, passEndsAt ?? at);
   /** A tracking row as a job reads it (fields of the row only; its task's company is checked before anything is read for it). */
   const dueRowOf = (row: Record<string, unknown>): DueRow | undefined => {
     if (row["kind"] !== "tracking" || typeof row["taskId"] !== "string") return undefined;
@@ -859,7 +882,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const hinted = result.nextAt === undefined ? at + wait : Math.min(at + wait, Math.max(at + pollMs, result.nextAt));
       // The read named when the answer changes by itself, and that time is kept, so the row is due in the woken band then. Kept too when it is later than the row's own next poll (web 2026-12-14: a new pull request's
       // "is there CI here" wait was dropped by its first read's change, and the row was not read at the end of the wait for 22 minutes).
-      const recheckAt = recheckOf(named, at, pollMs) ?? (result.nextAt !== undefined && hinted < at + wait ? hinted : undefined);
+      const recheckAt = recheckOf(named, at) ?? (result.nextAt !== undefined && hinted < at + wait ? hinted : undefined);
       return { nextAttemptAt: hinted, attempts: 0, quiet, updatedAt: new Date(at).toISOString(), lastObservedAt: at, lastAttemptAt: at, ...(changed ? { changedAt: at } : {}), ...(recheckAt === undefined ? {} : { recheckAt }) };
     }
     const attempts = row.attempts + 1;
@@ -893,7 +916,25 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     }
   };
 
-  const settle = async (row: DueRow, claimSk: string, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number): Promise<void> => {
+  /**
+   * E2E-C r2 alarm 1: a job cut before its commit (no reserve left after a review, its time, its caps) is put back for the next pass, in the woken band (`requeueAt`), keeping its claim's attempt and reason. Only for its first
+   * `CUT_REQUEUE_MAX` cuts in a row: past that the claim's wait stands (timed band, one poll times its attempts). Only while the row still names the claim's entry and no wake came since (a wake already made it due).
+   * Answers when it is due, or undefined when it was left to its claim's wait.
+   */
+  const putBack = async (row: DueRow, claimSk: string): Promise<number | undefined> => {
+    if (row.attempts + 1 > CUT_REQUEUE_MAX) return undefined;
+    const at = requeueAt(now());
+    const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to: { band: "W", atMs: at }, ops: [change.set("nextAttemptAt", at)], condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) });
+    return await writeRow(row.taskId, move.items) === true ? at : undefined;
+  };
+
+  /** A settled row's fields and its next due entry; a job put back for the next pass (`requeue`, E2E-C r2 alarm 1) is due in the woken band at that time, whatever its result. */
+  const settledDue = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number, recheckAt?: number, requeue?: number): { fields: Record<string, number | string>; to: { band: MergeDueBand; atMs: number } } => {
+    if (requeue === undefined) { const fields = settleFields(row, result, changed, at, recheckAt); return { fields, to: nextDueOf(fields) }; }
+    return { fields: { ...settleFields(row, result, changed, at), nextAttemptAt: requeue }, to: { band: "W", atMs: requeue } };
+  };
+
+  const settle = async (row: DueRow, claimSk: string, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number, requeue?: number): Promise<void> => {
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more jobs. The row and its entry go; the task's history stays on the task.
       // A refused condition is a row already gone: only its entry is left to go. A write that threw changed nothing: the row keeps its claim and its entry, and the job ends it next time.
@@ -904,10 +945,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // A failed job says so, in fixed words: its class (never the error's own text), how many jobs in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
     if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
-    const fields = settleFields(row, result, changed, at, recheckAt);
+    const { fields, to } = settledDue(row, result, changed, at, recheckAt, requeue);
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...("recheckAt" in values ? [] : [change.remove("recheckAt")]), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
     // A hint (a wake) that came after the job claimed this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the job saw and it still names the claim's entry.
-    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to: nextDueOf(fields), ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
+    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to, ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
     if (applied === false) await settleHinted(row.taskId, { observed: result.kind === "OBSERVED", fields, ops, at });
   };
 
@@ -1063,7 +1104,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const verifyBudget = rowBudget(taskBudget, verifyOwed ? Math.max(VERIFY_OWED_REQUESTS, Math.floor(requests / 2)) : Math.floor(requests / 2));
     // A review of Rovara's own test writes to the store the pass is built on (a paid answer is kept) and is not started too close to the pass's end; one that waits for a later pass has the row read again in one poll, first.
     let reviewWaiting = false;
-    const pass = { paidStore: options.paidStore, endsAt: passEndsAt, onReviewWaiting: () => { reviewWaiting = true; } };
+    let reviewAsked = false;
+    // A review starts only while its own time and the commit after it are left (`REVIEW_COMMIT_RESERVE_MS`): a started review never cuts its own job's commit.
+    const pass = { paidStore: options.paidStore, endsAt: passEndsAt === undefined ? undefined : passEndsAt - REVIEW_COMMIT_RESERVE_MS, onReviewWaiting: () => { reviewWaiting = true; }, onReviewAsked: () => { reviewAsked = true; } };
     jobPhase("verify");
     const verified = task === undefined ? undefined : await inPhase(verifyBudget, rowEnd, verifyOwed ? VERIFY_OWED_SHARE : VERIFY_SHARE, (budget) => verifyPublishedChanges(flow, task, budget.beforeRequest, pass), rowReads);
     const unverified = verified === "unavailable";
@@ -1077,7 +1120,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // The reconcile computes, then commits (the head's standing, then its Check: `commitGate` begins the commit phase).
     jobPhase("reconcile");
     const reconciled = verificationResult(unverified, await inPhase(taskBudget, rowEnd, 1, (budget) => reconcileTrackingTask(deps, taskId, budget), rowReads));
-    return rowOutcomeOf(reconciled, { unverified, unfinished, reviewWaiting }, now() + pollMs);
+    const outcome = rowOutcomeOf(reconciled, { unverified, unfinished, reviewWaiting }, now() + pollMs);
+    // E2E-C r2 alarm 1: a row whose review waits, or that asked one, is read again by the next pass, at the front of the woken band (never one poll after this job, which is the pass after next).
+    if (!reviewWaiting && !reviewAsked) return outcome;
+    return { ...outcome, reviewAsked, recheckAt: Math.min(outcome.recheckAt ?? Number.MAX_SAFE_INTEGER, requeueAt(now())) };
   };
 
   const attemptRow = async (row: DueRow, taskBudget: ReadBudget, requests: number, rowEnd: number, verifyOwed = false): Promise<RowOutcome> => {
@@ -1224,6 +1270,15 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       if (cut) return "partly_committed";
       return job.committedAny ? "committed" : "no_commit";
     };
+    /**
+     * E2E-C r2 alarm 1: where a settled job is put back for the next pass instead of its failure wait: one cut after some of its commits, or one that asked or waited for a review and failed for its own task's reason (a
+     * review's row is due in the woken band whatever the read said; a code host's "slow down" keeps its wait). Only for its first `CUT_REQUEUE_MAX` failures in a row. A job that observed keeps its recheck (`settleFields`).
+     */
+    const requeueOf = (row: DueRow, cut: boolean, result: MergeRecoveryResult, outcome: RowOutcome): number | undefined => {
+      if (row.attempts + 1 > CUT_REQUEUE_MAX) return undefined;
+      if (cut) return requeueAt(now());
+      return result.kind === "RETRY" && result.scope === "task" && outcome.recheckAt !== undefined ? Math.max(outcome.recheckAt, now() + 1) : undefined;
+    };
     /** The job's end after its reads: settle the row (unless cut before its commit, or its commit failed), tell the notifier, and say whether the pass must stop. */
     const finish = async (job: RunningJob, read: { row: DueRow; claimSk: string; outcome: RowOutcome; versionBefore: string }): Promise<"ran" | "halt"> => {
       const { control } = job;
@@ -1231,8 +1286,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const cut = wasCut(job, outcome);
       control.phase("settle");
       if (cut && !job.committedAny) {
-        // Cut off before its commit: nothing a person sees was written. The claim stays (one more attempt, due after its wait, in the timed band), so the row is read again.
-        costLine(control, "cut_before_commit", { reason: cutReason(job) });
+        // Cut off before its commit: nothing a person sees was written. The claim's attempt stays, and the row is put back for the next pass at the front of the woken band (`putBack`; past `CUT_REQUEUE_MAX` cuts in a row,
+        // the claim's wait in the timed band stands), so what the job computed (a kept review's answers) is committed a minute later, not after the queue of every due row.
+        const requeuedAt = await putBack(row, claimSk);
+        costLine(control, "cut_before_commit", { reason: cutReason(job), ...(requeuedAt === undefined ? {} : { requeuedAt }) });
         return "ran";
       }
       if (job.commitFailed) {
@@ -1243,7 +1300,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const changed = await trackingVersions(row.taskId) !== versionBefore;
       // Cut after some of its pull requests committed (each whole: standing, then Check): those stand, the rest wrote nothing; the row is read again in one poll for the rest.
       const result: MergeRecoveryResult = cut ? { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: "pass_allowance" } : outcome.result;
-      await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt);
+      await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt, requeueOf(row, cut, result, outcome));
       control.phase("notify");
       if (!job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);
       costLine(control, doneWord(job, cut), { changed, ...(cut ? { reason: cutReason(job) } : {}) });

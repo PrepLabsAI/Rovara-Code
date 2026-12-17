@@ -44,12 +44,13 @@ export function decideLoginBypass(kept: WorkflowLoginBypass | undefined, candida
  */
 export async function builtLoginBypass(
   deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string,
-  read: () => Promise<{ files: readonly ChangedFileEntry[]; complete: boolean } | undefined> = () => reportedDiffRead(deps, task.workspaceId),
+  read: () => Promise<LoginBypassRead | undefined> = () => reportedDiffRead(deps, task.workspaceId),
 ): Promise<BuiltLoginBypass | undefined> {
   try {
-    const diff = await read();
-    if (diff === undefined) { log(deps, { event: "build_step.login_bypass_unjudged", taskId: task.taskId, why: "no_diff_reader" }); return undefined; }
-    const found = loginBypassFindingsOf(diff.files);
+    const raw = await read();
+    if (raw === undefined) { log(deps, { event: "build_step.login_bypass_unjudged", taskId: task.taskId, why: "no_diff_reader" }); return undefined; }
+    const diff = judgedRead(raw);
+    const found = diff.findings;
     // Owner decision 2026-12-11: a person who may approve the plan released the hold for THIS code, with a reason and their name (`hold-release.ts`). The release passes exactly the findings that person saw (the same file and kind) on this very
     // code, and a change that could not be read only when the release was for a change that could not be read; anything else the diff holds is judged as it always was.
     const released = found.length === 0 && diff.complete ? undefined : await releasedHoldOf(deps.store, task.taskId, candidateDigest).catch(() => undefined); // an unreadable release is no release: the hold stands
@@ -64,6 +65,22 @@ export async function builtLoginBypass(
   } catch (error) {
     return await unchecked(deps, task, candidateDigest, error instanceof Error ? error.name : "unknown");
   }
+}
+
+/** What the gate reads of a diff: its listed files and whether the read is whole; a reader that scanned the whole text also says whether the TEXT is whole and what the scan found over every path. */
+export interface LoginBypassRead { files: readonly ChangedFileEntry[]; complete: boolean; textComplete?: boolean | undefined; loginBypass?: readonly LoginBypassFinding[] | undefined }
+
+/**
+ * HO-12 (alarm 2): the findings and the completeness the gate judges by. With the text scanned whole (`textComplete`), a list capped at its most files is no reason to hold: the findings come from every path the text shows (a
+ * bypass in the 201st file included), and only a cut text (a truncation note, a missing base) is "could not read". A reader that gives only the listed files is judged as before: its findings, and held when its list is not whole.
+ */
+function judgedRead(read: LoginBypassRead): { findings: LoginBypassFinding[]; complete: boolean } {
+  if (read.textComplete === undefined || read.loginBypass === undefined) return { findings: loginBypassFindingsOf(read.files), complete: read.complete };
+  const listed = loginBypassFindingsOf(read.files);
+  const seen = new Set(read.loginBypass.map((finding) => `${finding.kind}\u0000${finding.path}`));
+  // The whole-text scan is the judge; a finding the listed files carry that it lacks (never expected: both come from one scan) is kept, so the union never finds less than either.
+  const findings = [...read.loginBypass, ...listed.filter((finding) => !seen.has(`${finding.kind}\u0000${finding.path}`))].slice(0, LOGIN_BYPASS_FINDINGS_MAX);
+  return { findings, complete: read.textComplete };
 }
 
 /**

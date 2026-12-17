@@ -7,6 +7,7 @@ import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
 import { bindTestServicesToProof, cleanRoundMakerOf, proofRoundFor, stageProof, taskImageOf } from "./proof-round-wiring.js";
 import type { CleanRoundMaker } from "./verification/clean-build-proof.js";
+import { guardedWorkTreeProof, hasCoderEnvironment } from "./work-tree-proof-guard.js";
 import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
@@ -1910,6 +1911,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     closeProofRound = () => proof.close();
     // CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds; they mount the clean checkout the proof round makes, or, when this stage cannot make one, their results say they were not on a clean copy.
     bindTestServicesToProof(testServices, proof);
+    // Hotfix H2: with no proof round, the work tree's untracked regenerable caches go before the checks run in it (work-tree-proof-guard.ts).
+    await proof.beforeChecks();
     const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, proof.runners))));
     const roundBudgetMs = dependencies.checkBudgetMs?.() ?? testEnv?.budgetMs ?? CHECK_ROUND_BUDGET_MS;
     const roundStarted = Date.now();
@@ -2010,8 +2013,10 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     // It runs after the browser and API checks, so their evidence never sees the build output of a run on the original code. Known limitation: files the
     // original code's run left that git ignores (build output, caches) are not removed and can remain for the stages after this one.
     if (status === "verified" && plan.source === "project" && !stop.signal.aborted) {
-      const testProof = await runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
-        budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports() });
+      // Hotfix H2: checks that ran in the work tree (no clean proof round) never prove a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
+      const testProof = await guardedWorkTreeProof({ clean: proof.clean, rootPath: canonicalRoot, repositories, say: (message) => events.append("progress", { message }),
+        measure: (withheld) => runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
+          budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports(), withheld }) });
       // Read only when the proof ran, and deliberately fail-closed: a read failure here fails the task rather than reporting a candidate nobody confirmed.
       // The after-snapshot is read after the proof run too: whatever it left behind in the candidate is then seen by the broker as drift.
       const afterProof = await readCandidateRepositories(repositories);
@@ -2822,6 +2827,8 @@ function newTestsOption(
         ...headReportsOf(workspaceReports),
         ...(stage.cleanRound === undefined ? {} : { clean: { makeRound: stage.cleanRound, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
         ...(stage.cleanNotMade === undefined ? {} : { cleanNotMade: { note: stage.cleanNotMade, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
+        // Hotfix H2: a comparison in the agent's sandbox never proves a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
+        hiddenEnvironment: () => hasCoderEnvironment(root, candidateInputs(manifest, root, base, candidateSweep)),
       }),
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,
@@ -2838,6 +2845,8 @@ async function runTestProofStep(input: {
   originalCode?: Parameters<typeof runTestProof>[0]["originalCode"] | undefined;
   /** P3: the clean round's structured reports on the candidate (`proof-round.ts` `reports()`). */
   headReports?: Parameters<typeof runTestProof>[0]["headReports"];
+  /** Hotfix H2: the proof will be withheld (work-tree-proof-guard.ts), so its counts are not posted; the guard says why instead. */
+  withheld?: boolean;
 }): Promise<Awaited<ReturnType<typeof runTestProof>> | undefined> {
   try {
     // Every repository is passed on: one without a start commit makes the proof "not checked" rather than showing the original code in only some of them.
@@ -2851,7 +2860,7 @@ async function runTestProofStep(input: {
       ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }), ...(input.headReports === undefined ? {} : { headReports: input.headReports }) });
     if (proof.status === "no_changed_tests") {
       await input.events.append("progress", { message: "Rovara found no new or changed tests, so nothing was checked against the original code." });
-    } else if (proof.status === "checked") {
+    } else if (proof.status === "checked" && input.withheld !== true) {
       const count = (verdict: string) => proof.items.filter((item) => item.verdict === verdict).length;
       await input.events.append("progress", { message: `Rovara ran the new or changed tests on the original code: ${count("proves_change")} fail there and pass now, ${count("does_not_prove")} pass there too, ${count("could_not_run_on_old")} could not run there.` });
     }

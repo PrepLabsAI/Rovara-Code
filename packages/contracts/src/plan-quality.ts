@@ -223,10 +223,17 @@ const SIGN_UP_PROBLEM_PLANNER: Readonly<Record<SignUpSetupProblem, string>> = {
   mail_unused: "`signUpSetup.mail` is given but no sign-up has confirmByEmail true. Remove it, or set confirmByEmail on the sign-up that sends a mail.",
 };
 
+/**
+ * HO-08 (owner rule, both sides): when the request names the test file the tests go in, the proof is that file's OWN run failing on the base code, never a file check on a code or test file. The plan check (rovara-code/critic.ts) asks
+ * for exactly this and the plan self-check (`reads-code-text`, `claim-static-only` below) tells the planner the same, so "Ask for changes" can satisfy both: before, the plan check asked for "the file tests/run.sh contains ..." and the
+ * self-check sent that very check back as a code-text read, three times over.
+ */
+export const REQUESTED_TEST_FILE_RULE = "When the request names the test file for the tests, put the new cases in that file and prove the new behaviour with a check that runs that file by its path, expectOnBase \"fail\"; never a file check on a code or test file, nor a requirement that names the file.";
+
 const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }> = {
   "reads-code-text": {
     owner: "only reads the text of a code file, which does not show what the code does",
-    planner: "only reads the text of a code file (a file check, grep, sed or awk), which does not show what the code does. Prove the claim by running it: a test run with the project's test runner on the test file (expectOnBase \"fail\"), or a call to the thing. A text check proves only a document, a comment, a constant or a Not changing line",
+    planner: `only reads the text of a code file (a file check, grep, sed or awk), which does not show what the code does. Prove the claim by running it: a test run with the project's test runner on the test file (expectOnBase "fail"), or a call to the thing. A text check proves only a document, a comment, a constant or a Not changing line. ${REQUESTED_TEST_FILE_RULE}`,
   },
   "text-by-script": {
     owner: "proves a requirement about the text of a file with a script, which Rovara cannot show only reads it, so it cannot prove the text is there",
@@ -400,7 +407,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "claim-static-only":
       return {
         owner: `${claimWords(input.claimIds)} is checked only by reading files, not by running the app or its code.`,
-        planner: `claim-static-only: ${idList(input.claimIds)} is proved only by checks that read files. Add a scenario (list it in scenarioProves) or a proposed check that runs code.`,
+        planner: `claim-static-only: ${idList(input.claimIds)} is proved only by checks that read files. Add a scenario (list it in scenarioProves) or a proposed check that runs code. ${REQUESTED_TEST_FILE_RULE}`,
       };
     case "claim-one-off-only":
       return {
