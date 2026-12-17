@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { PageLocatorSchema, PageExpectationSchema } from "../../packages/contracts/src/page-checks.js";
 import {
-  PAGE_AXE_RULES, PAGE_MEASURE_VIEWPORTS, agreed, canaryVerdict, backdropOf, colourDistance, composite, contrastRatio, isPageMeasure, judgeLayout, judgeStyle, keywordOf, plantedValueOf, rgbOfHex, stableOf, viewportOf, type PageMeasureAssertion,
+  PAGE_AXE_RULES, PAGE_MEASURE_VIEWPORTS, agreed, canaryOfReread, canaryVerdict, backdropOf, colourDistance, composite, contrastRatio, isPageMeasure, judgeLayout, judgeStyle, keywordOf, plantedValueOf, rgbOfHex, stableOf, viewportOf, type PageMeasureAssertion,
 } from "../../packages/verifier/src/executor/page-measure.js";
 
 const green = rgbOfHex("#16a34a")!;
@@ -151,6 +151,12 @@ describe("the live canary's verdict", () => {
     expect(canaryVerdict(passed, "caught")).toEqual({ result: "pass", measured: { colour: green, canary: "caught" } });
     expect(canaryVerdict(passed, "not_applicable")).toEqual({ result: "pass", measured: { colour: green, canary: "not_applicable" } });
     expect(canaryVerdict({ result: "fail", measured: {} }, "missed")).toEqual({ result: "fail", measured: {} });
+  });
+  it("only a FAIL on the broken page is a caught canary; a re-read that could not check is no answer", () => {
+    expect(canaryOfReread({ result: "fail", measured: {} })).toBe("caught");
+    expect(canaryOfReread({ result: "pass", measured: {} })).toBe("missed");
+    expect(canaryOfReread({ result: "not_run", measured: { reason: "colour_family_border" } })).toBe("unknown");
+    expect(canaryOfReread({ result: "not_run", measured: { reason: "unstable_read" } })).toBe("unknown");
   });
 });
 

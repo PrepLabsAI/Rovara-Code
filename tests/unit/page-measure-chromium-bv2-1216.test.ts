@@ -199,6 +199,20 @@ async function runCorpus(axeSource: string | undefined): Promise<Array<{ verdict
   return out;
 }
 
+describe.skipIf(skipWithoutChromium)("measured reads leave the window where the app left it (the desktop picture is taken after them)", () => {
+  it("a read of an element below the fold scrolls the window to look at its centre, then puts the scroll back", async () => {
+    const context = await browser!.newContext({ viewport: { ...PAGE_MEASURE_VIEWPORTS.desktop }, ...MEASURE_CONTEXT_OPTIONS });
+    try {
+      const tab = await context.newPage();
+      await tab.setContent(page(`<div style="height:3000px"></div><span style="background-color:${GREEN}">shipped</span>`), { waitUntil: "load" });
+      const row = m({ kind: "style", by: badge, property: "background-color", is: { colourIs: { hex: GREEN } } });
+      const verdicts = await evaluatePageAssertions(tab, [row], { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS, measure: { canary: true } });
+      expect(verdicts.get(row.id)).toBe("pass");
+      expect(await tab.evaluate(() => { const view = globalThis as unknown as { scrollX: number; scrollY: number }; return [view.scrollX, view.scrollY]; })).toEqual([0, 0]);
+    } finally { await context.close(); }
+  });
+});
+
 describe.skipIf(skipWithoutChromium)("measured page checks in a real Chromium: the truth corpus", () => {
   it("every verdict equals the known answer, five runs at once give the same verdicts (zero flips), and no reading carries page text", async () => {
     const axeSource = await axeCoreSource();
