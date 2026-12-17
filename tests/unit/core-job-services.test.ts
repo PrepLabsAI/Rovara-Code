@@ -1,6 +1,6 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { beforeEach, expect, it, vi } from "vitest";
-import { forgetFeedbackCollections } from "../../packages/broker/src/services/merge-tracking.js";
+import { MERGE_JOBS_AT_ONCE, forgetFeedbackCollections } from "../../packages/broker/src/services/merge-tracking.js";
 import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
 import { drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -429,7 +429,7 @@ it("C2: 150 open pull requests with task records of beta's size (about 40 KB): t
   // The real task's row was read first and settled.
   expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
   expect(logs.find((entry) => entry["event"] === "merge job cost" && entry["taskId"] === TASK_ID)).toBeDefined();
-  expect(logs.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: 4, attempted });
+  expect(logs.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: MERGE_JOBS_AT_ONCE, attempted });
   // Only the rows run had their task records read.
   expect(new Set(recordReads).size).toBe(attempted);
 });

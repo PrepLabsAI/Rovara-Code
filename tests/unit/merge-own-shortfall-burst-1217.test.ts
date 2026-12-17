@@ -367,7 +367,7 @@ async function burstWorld(open: number, tracked = false) {
   await w.h.store.put({ item: { pk: companyScoped(ORG, "MERGE_DUE_ENROL"), sk: "STATE", done: true, at: w.clock.ms } });
   for (const method of ["get", "getMany", "query", "put", "update", "delete", "transact"] as const) {
     const original = (w.h.store[method] as (...args: unknown[]) => Promise<unknown>).bind(w.h.store);
-    // A store call is a sleep of simulated time: the jobs that run at once overlap their calls, as on the deployed function (four jobs at once; a shared clock that adds every call would make them run one after another).
+    // A store call is a sleep of simulated time: the jobs that run at once overlap their calls, as on the deployed function (several jobs at once; a shared clock that adds every call would make them run one after another).
     (w.h.store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { if (sim.on) await sleep(STORE_OP_MS); else w.clock.ms += STORE_OP_MS; return await original(...args); };
   }
   // Every line is stamped with the simulated time it was logged at (a job's "merge job cost" line is logged at its end).
@@ -419,9 +419,10 @@ describe("Batch MR: 40 pull requests opened within 3 minutes in one company", ()
     const start = w.clock.ms;
     const openedAt = new Map<string, number>();
     for (const [index, taskId] of w.ids.entries()) {
-      // Mixed: 0 to 6 verify visits that do not finish (the job's own shortfall, `verify_unfinished`); verifies of 0.4 to 4 s; every 8th a first verify slow enough to cut the job before its commit (put back, hotfix H);
+      // Mixed: 0 to 6 verify visits that do not finish (the job's own shortfall, `verify_unfinished`); verifies of 3 to 7 s, so a job takes 5 to 9 s as on the deployed function (E2E-C r3 measured 3.5 to 17 s a job; with
+      // verifies of 0.4 to 4 s the pass looked twice as fast as it is); every 8th a first verify slow enough to cut the job before its commit (put back, hotfix H);
       // every 3rd owes 2 to 4 reviews of Rovara's own tests of 6 to 9 s each.
-      sim.tasks.set(taskId, { failVisits: index % 7, verifyMs: 400 + (index % 5) * 900, slowFirstMs: index % 8 === 5 ? 20_000 - COMMIT_RESERVE_MS - 1_000 : 0, visits: 0, owed: index % 3 === 0 ? 2 + ((index / 3) % 3) : 0, reviewMs: 6_000 + (index % 4) * 1_000, asked: 0 });
+      sim.tasks.set(taskId, { failVisits: index % 7, verifyMs: 3_000 + (index % 5) * 1_000, slowFirstMs: index % 8 === 5 ? 20_000 - COMMIT_RESERVE_MS - 1_000 : 0, visits: 0, owed: index % 3 === 0 ? 2 + ((index / 3) % 3) : 0, reviewMs: 6_000 + (index % 4) * 1_000, asked: 0 });
       // Opened within 3 minutes: one every 4.5 s.
       openedAt.set(taskId, start + index * 4_500);
     }
@@ -466,7 +467,7 @@ describe("Batch MR: 40 pull requests opened within 3 minutes in one company", ()
     // The burst exercised what it claims: verifies that did not finish, cuts before the commit, owed reviews.
     expect(failures["verify_unfinished"] ?? 0).toBeGreaterThan(40);
     expect(cuts).toBeGreaterThan(0);
-    // Quick jobs: the pass ran more than the 8 it planned (four at once, a whole job's least time each), reading more of what was due when it began.
+    // A minute ran more jobs than four slots could (8: four at once, a whole job's least time each): `MERGE_JOBS_AT_ONCE` slots, and more batches while rows were still due.
     expect(mostJobs).toBeGreaterThan(8);
     expect([...sim.tasks.values()].filter((entry) => entry.asked > 0).length).toBeGreaterThan(10);
     for (const [index, value] of minutes.entries()) expect(value, `${w.ids[index]!}: ${String(value)} min`).toBeLessThan(20);

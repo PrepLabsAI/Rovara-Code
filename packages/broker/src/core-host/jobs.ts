@@ -48,7 +48,7 @@ export const CORE_JOBS: readonly CoreJob[] = [
   // time from the machine queue of any company. Its exit margin (10 s of the 30 s function) leaves the pass 20 s, two rounds of the starts (each takes about ten seconds); each company is given what is left of the run's budget in turn.
   { name: "get-ready-starts", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("get-ready-starts") },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
-  // Batch MR (E2E-C r6): a pass plans its jobs at a whole job's least time each (8 at four at once), so quick jobs left most of the 20 s unused while 40 rows of one company waited (10 of 40 cards over 20 minutes). A company whose
+  // Batch MR (E2E-C r6): a pass plans its jobs at a whole job's least time each (8 at four at once; 16 at the eight of `MERGE_JOBS_AT_ONCE` since its review), so quick jobs left most of the 20 s unused while 40 rows of one company waited (10 of 40 cards over 20 minutes). A company whose
   // pass ran jobs and still had rows due (`moreDue`) gets more batches from the time left once every company had its turn and none was deferred: never time another company's due rows needed.
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking"), moreDue: (report) => report["moreDue"] === true },
   // The lighter flow's checks and the grown change's code and security reviews (model calls that take most of a pass): a pass of their own, so a busy sweep never starves them and they never take the sweep's time. Its exit margin (10 s of

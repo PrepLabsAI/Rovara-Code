@@ -1,7 +1,7 @@
 // E2E-C r2 alarm 1 (HO-09, 2026-12-17): the card stayed on "Checking" for 24 minutes at about 60 open pull requests. A merge job whose time ran out before its commit (`commit_reserve`) was claimed into the TIMED band one poll
 // on, where it sorted behind every overdue quiet row and ran 7 and 9 minutes later.
 //
-// What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once, the real reconcile, standing and Check) with 60 open pull requests and store calls that take time: a job cut before its
+// What these show, on the deployed composition (`createBrokerCoreServices`: per-PR jobs, four at once here (`mergeJobsAtOnce`, below), the real reconcile, standing and Check) with 60 open pull requests and store calls that take time: a job cut before its
 // commit is put back at the front of the WOKEN band, due at its pass's end, so the company's NEXT pass runs it and commits, however soon that starts (the companies' passes rotate): never after the queue. Past
 // `CUT_REQUEUE_MAX` cuts in a row it waits in the timed band as a failed job does, and the other rows keep their share of every pass (the bands are taken in turn).
 // Lane R (E2E-C r3): the job's time is used up here by a slow verify (a slow code host read); the reviews of Rovara's own tests are no longer the job's at all (they run in the `test-reviews` pass: test-review-pass-1217 and
@@ -79,7 +79,9 @@ async function world(open: number, woken: readonly string[] = [], othersDueAt = 
     (w.h.store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { w.clock.ms += STORE_OP_MS; return await original(...args); };
   }
   const lines: Array<Record<string, unknown>> = [];
-  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
+  // Batch MR review: this clock moves for every store call of every job, so jobs that run together share its time; more slots here would only slow each job (the deployed function's store calls overlap). The pass keeps the four
+  // slots these numbers were measured at; the deployed slot count is proven on overlapping time in merge-own-shortfall-burst-1217.
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, mergeJobsAtOnce: 4, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
   review.clock = w.clock;
   return { ...w, ids, lines, services };
 }

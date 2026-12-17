@@ -113,8 +113,11 @@ export const SWEEP_MAX_MS = 20_000;
 /**
  * How many jobs a pass runs at the same time. A row takes 6 to 9 s of GitHub round trips (waiting on the network, not the CPU), so a pass that read one row at a time read two or three a minute. Jobs have nothing to share but
  * the code host's limits (`RATE_THROTTLE_SHARE`, `RATE_RESERVE_SHARE`), so one that hits its own cap stops alone.
+ * Batch MR review (E2E-C r6, 40 tasks in one company): eight, not four. A pass starts jobs only in its first 11 s (`ROW_MIN_MS` before its jobs end), so with jobs of 5 to 9 s (E2E-C r3 measured 3.5 to 17 s) four slots ran about
+ * eight jobs a minute, and 40 new pull requests needing several visits each queued for 20 minutes and more. Eight slots run the same jobs (the same GitHub requests in all) in about half the minutes; the rate guards above still
+ * drop a pass to one job long before people's own quota is touched, and each job keeps its own request and store caps.
  */
-export const MERGE_JOBS_AT_ONCE = 4;
+export const MERGE_JOBS_AT_ONCE = 8;
 /**
  * While less than this share of GitHub's rate limit is left (and the window has not reset), a pass runs one job at a time again, long before the reserve (`RATE_RESERVE_SHARE`) stops it altogether: more jobs at once never
  * spend the quota people's own actions need. The mark is kept in the process, by company, so the next pass of a warm host starts with one job too.

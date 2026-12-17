@@ -98,6 +98,11 @@ export interface BrokerCoreServicesOptions {
   now?: () => Date;
   /** C2: each merge job's store safety cap (`MERGE_JOB_MAX`); a test passes a smaller one to cut a job at every step. */
   mergeJobLimits?: Readonly<MergeJobLimits>;
+  /**
+   * How many merge jobs a pass runs at once (`MERGE_JOBS_AT_ONCE`). Only a test passes one: a load test whose clock moves for every store call of every job (so jobs running together share its time, which the deployed
+   * function's concurrent calls do not) keeps the slot count its numbers were measured at.
+   */
+  mergeJobsAtOnce?: number;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -274,7 +279,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     const trackingDeps = depsFor(store);
     propagatePrFeedbackDecisions(flow.deps, trackingDeps);
     const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, paidStore: jobs?.paidStore ?? flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
-      ...(jobs === undefined ? {} : { jobScope: jobs.scope, jobsAtOnce: MERGE_JOBS_AT_ONCE }),
+      ...(jobs === undefined ? {} : { jobScope: jobs.scope, jobsAtOnce: options.mergeJobsAtOnce ?? MERGE_JOBS_AT_ONCE }),
       ciMode: ci.ciMode,
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
       ciEvidence: evalCheckEvidencePort({ store, companyId }),

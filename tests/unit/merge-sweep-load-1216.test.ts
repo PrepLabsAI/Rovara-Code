@@ -1,4 +1,4 @@
-// Batch A+B L1 (DEEP-CHECK-1215 cluster B), Batch C lane C2: the merge sweep under load. The deployed pass (`createBrokerCoreServices`: per-PR jobs, each on its own store cap, four at once) runs once a simulated minute over 10, 50 and 100
+// Batch A+B L1 (DEEP-CHECK-1215 cluster B), Batch C lane C2: the merge sweep under load. The deployed pass (`createBrokerCoreServices`: per-PR jobs, each on its own store cap, four at once here: see `mergeJobsAtOnce` below) runs once a simulated minute over 10, 50 and 100
 // open pull requests whose task records are beta's size (45 KB), on the real verify, reconcile, feedback and Check. Store operations take simulated time (`STORE_OP_MS`), so a pass's 20-second window is spent as on beta.
 //
 // What the design promises, and these measure:
@@ -55,7 +55,9 @@ async function world(tasks: number) {
     (w.h.store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { w.clock.ms += STORE_OP_MS; return await original(...args); };
   }
   const lines: Array<Record<string, unknown>> = [];
-  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
+  // Batch MR review: this clock moves for every store call of every job, so jobs that run together share its time; more slots here would only slow each job (the deployed function's store calls overlap). The pass keeps the four
+  // slots these numbers were measured at; the deployed slot count is proven on overlapping time in merge-own-shortfall-burst-1217.
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, mergeJobsAtOnce: 4, now: () => new Date(w.clock.ms), log: (entry) => { lines.push(entry); } });
   return { ...w, ids, lines, services };
 }
 

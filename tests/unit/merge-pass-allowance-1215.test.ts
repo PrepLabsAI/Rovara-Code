@@ -13,7 +13,7 @@ import { readTask, readTaskFresh } from "../../packages/broker/src/core/task-flo
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { inRowRead, rowTaskReads } from "../../packages/broker/src/core/merge/row-task-read.js";
-import { forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
+import { MERGE_JOBS_AT_ONCE, forgetFeedbackCollections, forgetRateThrottle } from "../../packages/broker/src/services/merge-tracking.js";
 
 beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); });
 
@@ -55,9 +55,9 @@ it("a pass over nine due rows with task records of beta's size runs every job it
   expect(jobs.every((line) => line["capHit"] === false)).toBe(true);
   const pass = w.lines.find((line) => line["event"] === "sweep.pass")!;
   // Measured before C2: the nine rows' reads of their records alone were 3.98 MB of the 4.03 MB the shared pass allowance had. Each job now has a cap of its own, and the largest job used a small part of it.
-  // Four job slots, two jobs of at least ROW_MIN_MS each in the 17 s window: eight planned; the ninth is the next pass's first.
-  expect(pass).toMatchObject({ slots: 4, candidates: 8, attempted: 8, deferred: 0 });
-  expect(report).toMatchObject({ attempted: 8 });
+  // MERGE_JOBS_AT_ONCE job slots, two jobs of at least ROW_MIN_MS each in the 17 s window: sixteen planned (Batch MR review: eight slots, was four and eight planned, the ninth the next pass's first), so all nine run.
+  expect(pass).toMatchObject({ slots: MERGE_JOBS_AT_ONCE, candidates: 9, attempted: 9, deferred: 0 });
+  expect(report).toMatchObject({ attempted: 9 });
   w.clock.ms += 60_000;
   await w.services["merge-tracking"].pass({ budgetMs: 20_000 });
   for (const id of w.ids) expect((await w.h.store.get(recoveryRowKey(id)))!["lastAttemptAt"]).toBeGreaterThan(0);
