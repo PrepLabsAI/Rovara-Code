@@ -10,8 +10,21 @@ import type { TaskSandbox } from "./task-sandbox.js";
 
 const run = promisify(execFile);
 
-/** The last lines of a prefetch's output, for the reason a side was not made: redacted before it is cut (a build that prints a repository URL with a user and password, or a token, never puts it in the words). */
-export const prefetchTail = (text: string, root: string): string => redactText(text.split(root).join("<workspace>").trim().split("\n").slice(-3).join(" ")).slice(-240);
+/** A line a tool prints for the real failure (git's `fatal:` and `error:`, with or without indent). */
+const FAILURE_LINE = /^\s*(?:fatal|error):/iu;
+
+/**
+ * The lines of a prefetch's output that say why it failed, for the reason a side was not made: every `fatal:` / `error:` line with the line before it (what the tool was doing), else the last three lines. A failing Composer install ends
+ * with its own usage text, so the plain tail held only that and hid git's error (beta 2026-12-17: "cannot repack to clean up"). Redacted before it is cut (a build that prints a repository URL with a user and password, or a token, never
+ * puts it in the words); the end is kept, where the last error is.
+ */
+export const prefetchTail = (text: string, root: string): string => {
+  const lines = text.split(root).join("<workspace>").trim().split("\n");
+  const wanted = new Set<number>();
+  lines.forEach((line, index) => { if (FAILURE_LINE.test(line)) { wanted.add(index); if (index > 0) wanted.add(index - 1); } });
+  const kept = wanted.size === 0 ? lines.slice(-3) : lines.filter((_line, index) => wanted.has(index));
+  return redactText(kept.map((line) => line.trim()).filter((line) => line !== "").join(" ")).slice(-240);
+};
 
 /**
  * The trusted prefetch of the dependency store: a copy of the side's CLEAN checkout (source only: nothing is installed in it yet, so a workspace-style monorepo installs as it would for a person; its `.git` is not needed to install) in a

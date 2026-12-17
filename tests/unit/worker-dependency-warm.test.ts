@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { homeCacheEnvironment } from "../../packages/worker/src/home-cache.js";
 import { TASK_RESTORED_ECOSYSTEMS, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
-import { TASK_RESTORED_MANIFESTS, dependencyRootOf, warmSandboxFactory, warmTaskDependencies, warmTaskDependenciesIn, type WarmOptions } from "../../packages/worker/src/dependency-warm.js";
+import { TASK_RESTORED_MANIFESTS, WARM_PREFETCH_SECONDS, dependencyRootOf, warmSandboxFactory, warmTaskDependencies, warmTaskDependenciesIn, type WarmOptions } from "../../packages/worker/src/dependency-warm.js";
 import { roundSandboxFactory } from "../../packages/worker/src/proof-round-wiring.js";
 import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
 import { preparationProgressReporter } from "../../packages/worker/src/task-model.js";
@@ -224,6 +224,32 @@ describe("a miss that cannot be filled falls back to exactly what happened befor
     expect(await exists(join(store, "deps", ".tmp")) ? await readdir(join(store, "deps", ".tmp")) : []).toEqual([]);
   });
 
+  it("a failed download tells the customer in plain words, once, with no promise of reuse and no tool output; a repeat attempt is not called a first install", async () => {
+    const w = await workspace("failsay", COMPOSER_FILES);
+    const said: string[] = [];
+    const failing = (): PrefetchRun => ({ run: async () => ({ ok: false, reason: "installing the PHP packages in a clean container failed (exit 1): fatal: cannot repack to clean up" }) });
+    for (let attempt = 0; attempt < 2; attempt += 1) await warmTaskDependencies(options(w, { prefetchFor: failing, progress: (message) => said.push(message) }));
+    // Each attempt: the "installing now" line, then the plain failure line. Neither promises reuse nor says "first".
+    expect(said).toHaveLength(4);
+    expect(said[1]).toBe("Rovara couldn't download the PHP packages for repo/app ahead of time; setup will try the normal install.");
+    expect(said[3]).toBe(said[1]);
+    expect(said.join(" ")).not.toMatch(/reuse|first|cannot repack/iu);
+  });
+
+  it("the warm-up's prefetch has its own, shorter cap than the proof round's fifteen minutes, so a failing download costs a few minutes at most", async () => {
+    const w = await workspace("cap", COMPOSER_FILES);
+    const caps: number[] = [];
+    const watching = (): PrefetchRun => ({ run: async (plan) => { caps.push(...plan.prefetch.map((command) => command.timeoutSeconds)); return { ok: false, reason: "x" }; } });
+    await warmTaskDependencies(options(w, { prefetchFor: watching }));
+    expect(WARM_PREFETCH_SECONDS).toBe(300);
+    expect(caps).toEqual([WARM_PREFETCH_SECONDS]);
+    // The key does not depend on the cap: the proof round (fifteen minutes) and the warm-up share one entry.
+    const planned = async (prefetchSeconds?: number) => (await planDependencies({ checkoutRoot: w.root, repoPath: w.path, image: IMAGE, ...(prefetchSeconds === undefined ? {} : { prefetchSeconds }) })).plans[0]!;
+    const [short, full] = [await planned(WARM_PREFETCH_SECONDS), await planned()];
+    expect(short.key).toBe(full.key);
+    expect(full.prefetch[0]!.timeoutSeconds).toBe(15 * 60);
+  });
+
   it("a repository that is not a Composer project is not looked at: no folder, no download, no line", async () => {
     const run = spy();
     const npm = await workspace("npm", { "package.json": "{}\n", "package-lock.json": "{}\n" });
@@ -372,9 +398,12 @@ describe("review 2264 F6: the customer is told, in plain words, while a first do
     const source = await workspace("srcf6a", COMPOSER_FILES);
     await prep(source, warmWith(run), (message) => said.push(message));
     expect(run.runs).toBe(1);
-    expect(said).toHaveLength(1);
+    expect(said).toHaveLength(2);
     expect(said[0]).toMatch(/PHP packages/);
     expect(said[0]).toMatch(/several minutes/);
+    // "Later rounds reuse it" only after the entry was kept, and never "first".
+    expect(said[0]).not.toMatch(/reuse|first/iu);
+    expect(said[1]).toMatch(/kept the PHP packages for repo\/app, so later rounds reuse them/);
     // The same project again is a store hit: nothing to wait for, nothing said.
     const again: string[] = [];
     await prep(source, warmWith(run), (message) => again.push(message));
