@@ -913,8 +913,22 @@ export const WorkflowDoubtedCheckSchema = z.object({
   label: z.string().min(1).max(80),
   text: z.string().min(1).max(500),
   claimId: z.string().min(1).max(64).optional(),
+  /**
+   * Batch P (P3, owner D1): what the doubt is about, as the plan check typed it. `cannot_prove`: the check cannot show the claims in `claimIds`; `broken`: it will not run. A `convention` point (where a test lives, a style) is never
+   * stored here: it stays a plan note and never touches proof (`own-check-points.ts`). Absent (an older row, or a point the plan check did not type): read as `cannot_prove` for every claim of the check, the safe default.
+   */
+  type: z.enum(["cannot_prove", "broken"]).optional(),
+  /** With `cannot_prove`: the only claims the doubt is about. Absent or empty: every claim the check carries. */
+  claimIds: z.array(z.string().min(1).max(64)).max(32).optional(),
 }).strict();
 export type WorkflowDoubtedCheck = z.infer<typeof WorkflowDoubtedCheckSchema>;
+
+/** The plan-check doubt types a point may carry (P3, owner D1). `convention` is a note only; the other two are stored doubts (`WorkflowDoubtedCheck.type`). */
+export const PLAN_CHECK_DOUBT_TYPES = ["cannot_prove", "convention", "broken"] as const;
+export type PlanCheckDoubtType = (typeof PLAN_CHECK_DOUBT_TYPES)[number];
+
+/** One untrusted doubt as the proof reads it: the check, and the claims it is about (undefined: every claim the check carries). */
+export interface UntrustedDoubt { checkId: string; claimIds?: readonly string[] | undefined; text: string }
 
 /** Every id appears once and is one of the allowed ids. */
 const uniqueWithin = (ids: readonly string[], allowed: readonly string[]): boolean => new Set(ids).size === ids.length && ids.every((id) => allowed.includes(id));
@@ -983,6 +997,18 @@ export function withoutCheckMarks<T extends Pick<WorkflowCheckPolicy, "doubted" 
 }
 
 /** The ids of the doubted checks no person trusted: these run and are shown with the doubt, but are not counted as proof. */
+/**
+ * The doubts no person trusted, each with its scope (P3, owner D1): a typed `cannot_prove` doubt that names claims applies to those claims only; any other doubt (untyped, `broken`, or naming no claim) applies to every claim the
+ * check carries. The trust tick still lifts a doubt whole.
+ */
+export function untrustedDoubtsOf(policy: Pick<WorkflowCheckPolicy, "doubted" | "trustedDoubtedIds"> | undefined): UntrustedDoubt[] {
+  const trusted = new Set(policy?.trustedDoubtedIds ?? []);
+  return (policy?.doubted ?? []).filter((entry) => !trusted.has(entry.checkId)).map((entry) => {
+    const named = entry.type === "cannot_prove" ? [...new Set(entry.claimIds ?? [])] : [];
+    return { checkId: entry.checkId, text: entry.text, ...(named.length === 0 ? {} : { claimIds: named }) };
+  });
+}
+
 export function untrustedDoubtedCheckIds(policy: Pick<WorkflowCheckPolicy, "doubted" | "trustedDoubtedIds"> | undefined): string[] {
   const trusted = new Set(policy?.trustedDoubtedIds ?? []);
   return (policy?.doubted ?? []).map((entry) => entry.checkId).filter((id) => !trusted.has(id));

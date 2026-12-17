@@ -68,6 +68,28 @@ export const POETRY_INSTALL_LINE = [
   `uv venv --python "$i" .venv && uv pip install --offline --python .venv/bin/python -r "$d/requirements.txt"`,
   `&& { uv pip install --offline --python .venv/bin/python --no-deps -e . || true; }`,
 ].join(" ");
+// Composer and Bundler (P4; dependency-store.ts RECIPES). A test asserts the lines below equal `COMPOSER_PREFETCH_SCRIPT`, `COMPOSER_INSTALL_SCRIPT`, `BUNDLER_PREFETCH_SCRIPT` and `BUNDLER_INSTALL_SCRIPT`. Composer installs from the package's git repository
+// (`--prefer-source`: the `dist` addresses of Packagist are `api.github.com` zipballs, a host the default list keeps closed) and keeps its cache folder; Bundler downloads the .gem files with `bundle cache --no-install` and installs from them with `--local`.
+export const COMPOSER_PREFETCH_LINE = [
+  `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1;`,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+].join(" ");
+export const COMPOSER_INSTALL_LINE = [
+  `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1 COMPOSER_DISABLE_NETWORK=1;`,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+].join(" ");
+export const BUNDLER_PREFETCH_LINE = [
+  `c="\${UV_CACHE_DIR%/*}"; export BUNDLE_USER_HOME="$c/bundle-home" BUNDLE_CACHE_PATH="$c/bundler-gems" BUNDLE_VERSION=system;`,
+  `bundle cache --no-install`,
+].join(" ");
+export const BUNDLER_INSTALL_LINE = [
+  `c="\${UV_CACHE_DIR%/*}"; export BUNDLE_USER_HOME="$c/bundle-home" BUNDLE_CACHE_PATH="$c/bundler-gems" BUNDLE_VERSION=system;`,
+  `bundle config set --local path vendor/bundle && bundle install --local`,
+].join(" ");
+export const composerPrefetch = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, COMPOSER_PREFETCH_LINE)];
+export const composerOffline = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, COMPOSER_INSTALL_LINE)];
+export const bundlerPrefetch = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, BUNDLER_PREFETCH_LINE)];
+export const bundlerOffline = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, BUNDLER_INSTALL_LINE)];
 export const uvPrefetch = (): readonly Step[] => [step("uv", "sync", "--frozen")];
 export const uvOffline = (): readonly Step[] => [step("uv", "sync", "--frozen", "--offline")];
 export const poetryPrefetch = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, ...SHELL_OPTIONS, POETRY_PREFETCH_LINE)];
@@ -82,7 +104,7 @@ export const gradlePrefetch = (): readonly Step[] => [step(SHELL_PROGRAM_NAME, .
 export const readsDataDirectly = (): readonly Step[] => [];
 
 /** Files that name a tool version for a repository, hashed into the key (`dependency-store.ts` `PIN_FILES`). A test asserts the union of the rows' `pinKeyFiles` is this list. */
-export const PIN_KEY_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt"];
+export const PIN_KEY_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt", ".ruby-version", ".php-version"];
 
 /** Lockfiles of stacks the clean round has no recipe for, in the order it looks (`dependency-store.ts` `UNSUPPORTED_LOCKS`). */
-export const REFUSED_LOCKFILES: readonly string[] = ["Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
+export const REFUSED_LOCKFILES: readonly string[] = ["Pipfile.lock", "bun.lockb", "bun.lock"];

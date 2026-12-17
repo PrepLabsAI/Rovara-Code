@@ -1,9 +1,12 @@
 # The default versions of the languages the worker image preinstalls under /opt/mise/installs (X86 design section 3.1, layer 4). This file is the ONE place these versions are
-# written: the Dockerfile's NODE20_VERSION, NODE24_VERSION, PYTHON_VERSION and GO_VERSION must equal them (tests/contract/worker-image.test.ts) and each archive it unpacks is
+# written: the Dockerfile's NODE20_VERSION, NODE24_VERSION, PYTHON_VERSION, GO_VERSION, RUBY_VERSION and PHP_VERSION must equal them (tests/contract/worker-image.test.ts) and each archive it unpacks is
 # pinned by SHA-256 there, until PR-5's resolver installs through mise with a lock file; scripts/worker-toolchain-smoke.ts proves each one runs. Exact versions only, so a rebuild never moves.
-# Java, Maven, Gradle, .NET and Rust are not here: the Dockerfile installs them from vendor archives pinned by
-# SHA-256. Ruby and PHP come from Debian packages. Node 22 is the image's own base (the worker's Node, a security pin) and mise never replaces it.
+# Java, Maven, Gradle, .NET and Rust are not here: the Dockerfile installs them from vendor archives pinned by SHA-256. Ruby is the precompiled build mise installs (jdx/ruby) and PHP is built from the
+# php.net source release into the folder mise would use (P4, owner decision 2026-12-16); other Ruby and .NET versions a repository asks for come from the worker's tool store (packages/worker/src/tool-manifest.ts).
+# Node 22 is the image's own base (the worker's Node, a security pin) and mise never replaces it.
 [tools]
 node = ["20.20.2", "24.24.0"]
 python = "3.12.16"
 go = "1.26.12"
+ruby = "3.4.13"
+php = "8.3.37"

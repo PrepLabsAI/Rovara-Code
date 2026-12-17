@@ -5,7 +5,7 @@
 import type { ScanVersion } from "@preplabsai/rovara-code-api";
 import type { RepositoryReader } from "../reader.js";
 
-const SPEC = /^[A-Za-z0-9.^~<>=*+_, -]{1,60}$/u;
+const SPEC = /^[A-Za-z0-9.^~<>=!*+_,| -]{1,60}$/u;
 const TOOL_NAMES: Readonly<Record<string, string>> = { nodejs: "node", node: "node", python: "python", java: "java", golang: "go", go: "go", rust: "rust", ruby: "ruby", php: "php", "dotnet-core": "dotnet", dotnet: "dotnet" };
 const SINGLE: ReadonlyArray<[string, string]> = [[".nvmrc", "node"], [".node-version", "node"], [".python-version", "python"], [".java-version", "java"], [".ruby-version", "ruby"], [".php-version", "php"]];
 
@@ -110,6 +110,70 @@ async function fromJava(text: Text, at: (name: string) => string, add: Add): Pro
   if (wrapper !== null) add("gradle", wrapper[1]!, at("gradle/wrapper/gradle-wrapper.properties"), wrapper[0]);
 }
 
+/**
+ * PHP, Ruby and .NET (P4): the files these ecosystems keep their version in beside their other content. composer.json's `config.platform.php` is the PHP Composer resolves for (a pin) and `require.php` the constraint the code states (`>=8.3`, `^8.1 || ^8.2`);
+ * the Gemfile's `ruby` line is a pin (`3.3.5`) or a constraint (`>= 3.2`, `~> 3.3.0`), and Gemfile.lock's `RUBY VERSION` and `BUNDLED WITH` are what the lock was made with; a .NET project's `TargetFramework(s)` give the runtime its test host starts on.
+ * Every value is the file's own words (as everywhere here): the worker's choosers read them (runtime-php.ts, runtime-ruby.ts, runtime-dotnet.ts).
+ */
+async function fromPhpRubyDotnet(text: Text, at: (name: string) => string, paths: readonly string[], folder: string, add: Add): Promise<void> {
+  await fromComposer(text, at, add);
+  await fromGemfiles(text, at, add);
+  await fromDotnetProjects(text, paths, folder, add);
+}
+
+/** composer.json: `config.platform.php` (a pin) and `require.php` (the constraint the code states). */
+async function fromComposer(text: Text, at: (name: string) => string, add: Add): Promise<void> {
+  const composer = await text("composer.json");
+  if (composer === undefined) return;
+  try {
+    const parsed = JSON.parse(composer) as { require?: { php?: unknown }; config?: { platform?: { php?: unknown } } };
+    const platform = parsed.config?.platform?.php;
+    if (typeof platform === "string") add("php", platform, at("composer.json"), `"platform": { "php": "${platform}" }`);
+    const required = parsed.require?.php;
+    if (typeof required === "string") add("php", required, at("composer.json"), `"php": "${required}"`);
+  } catch { /* a composer.json that is not JSON names no version */ }
+}
+
+/** The Gemfile's `ruby` line, and Gemfile.lock's `RUBY VERSION` and `BUNDLED WITH`. */
+async function fromGemfiles(text: Text, at: (name: string) => string, add: Add): Promise<void> {
+  const gemfile = await text("Gemfile");
+  const rubyLine = gemfile === undefined ? null : /^[ \t]*ruby[ \t]+([^\n#]{1,200})/mu.exec(gemfile);
+  if (rubyLine !== null && !/\b(?:file|engine|engine_version)\s*:/u.test(rubyLine[1]!)) {
+    const words = [...rubyLine[1]!.matchAll(/["']([^"']{1,30})["']/gu)].map((match) => match[1]!.trim());
+    if (words.length > 0) add("ruby", words.join(","), at("Gemfile"), rubyLine[0]);
+  }
+  const lock = await text("Gemfile.lock");
+  const locked = lock === undefined ? null : /^RUBY VERSION\s*\n\s+ruby (\d+\.\d+\.\d+)/mu.exec(lock);
+  if (locked !== null) add("ruby", locked[1]!, at("Gemfile.lock"), locked[0].replace(/\s+/gu, " "));
+  const bundled = lock === undefined ? null : /^BUNDLED WITH\s*\n\s+(\d+\.\d+\.\d+)/mu.exec(lock);
+  if (bundled !== null) add("bundler", bundled[1]!, at("Gemfile.lock"), bundled[0].replace(/\s+/gu, " "));
+}
+
+type FrameworkPick = { major: number; minor: number; file: string; line: string };
+const higherFramework = (a: FrameworkPick | undefined, b: FrameworkPick | undefined): FrameworkPick | undefined =>
+  a === undefined ? b : b === undefined || a.major > b.major || (a.major === b.major && a.minor >= b.minor) ? a : b;
+
+/** The highest `net8.0` / `net10.0` of the project files at this folder's top (a `netstandard` or `net48` library names no runtime the test host starts on). */
+async function fromDotnetProjects(text: Text, paths: readonly string[], folder: string, add: Add): Promise<void> {
+  let highest: FrameworkPick | undefined;
+  for (const name of paths.filter((path) => (folder === "." ? !path.includes("/") : path.startsWith(`${folder}/`) && !path.slice(folder.length + 1).includes("/")) && /\.(?:cs|fs|vb)proj$/u.test(path)).slice(0, 8)) {
+    highest = higherFramework(highest, highestFrameworkOf(await text(name.slice(folder === "." ? 0 : folder.length + 1)), name));
+  }
+  if (highest !== undefined) add("dotnet", `>=${String(highest.major)}.${String(highest.minor)}`, highest.file, highest.line);
+}
+
+/** The highest `netX.Y` one project file's `TargetFramework(s)` name (the first of equals kept). */
+function highestFrameworkOf(project: string | undefined, file: string): FrameworkPick | undefined {
+  let highest: FrameworkPick | undefined;
+  for (const frameworks of project?.matchAll(/<TargetFrameworks?>\s*([^<]{1,200}?)\s*</gu) ?? []) {
+    for (const framework of frameworks[1]!.split(";")) {
+      const found = /^net(\d{1,2})\.(\d{1,2})(?:-[a-z0-9.]+)?$/u.exec(framework.trim());
+      if (found !== null) highest = higherFramework(highest, { major: Number(found[1]), minor: Number(found[2]), file, line: frameworks[0] });
+    }
+  }
+  return highest;
+}
+
 /** `package.json` engines and volta, `go.mod`, `pyproject.toml` and `global.json`: the manifests that carry a version beside their other content. */
 async function fromManifests(text: Text, at: (name: string) => string, add: Add): Promise<void> {
   const goMod = await text("go.mod");
@@ -146,5 +210,6 @@ export async function readVersions(reader: RepositoryReader, folder: string): Pr
   await fromRust(text, at, reader.paths, add);
   await fromJava(text, at, add);
   await fromManifests(text, at, add);
+  await fromPhpRubyDotnet(text, at, reader.paths, folder, add);
   return found;
 }

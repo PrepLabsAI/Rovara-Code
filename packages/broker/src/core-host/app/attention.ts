@@ -64,6 +64,7 @@ function activeMergeStep(workflow: WorkflowSnapshot, items: readonly MergeTracki
     const checks = (workflow.fixProblems ?? []).slice(0, 3).map((name) => line(name, 60)).join(", ") || "a check";
     return `Fixing failing checks, round ${String(workflowFixRounds(workflow).ci)} of ${String(CI_FIX_ROUNDS_MAX)}: ${checks}`;
   }
+  if (workflow.fixSource === "tests") return "Strengthening a test the review said does not check its requirement";
   return workflow.fixSource === "conflict" ? "Resolving a conflict" : undefined;
 }
 
@@ -92,6 +93,14 @@ export function mergeBoxProofLine(summary: ProofSummary): string {
 }
 
 /** What the owner sees and answers, and the words the sessions use, for one task. */
+/** The line that says which fix Rovara is making, while it is not blocked. */
+function fixingLineOf(workflow: WorkflowSnapshot, ciRound: number): string | undefined {
+  if (workflow.state === "BLOCKED") return undefined;
+  if (workflow.fixSource === "ci") return `Rovara is fixing failing checks (round ${String(ciRound)} of ${String(CI_FIX_ROUNDS_MAX)}).`;
+  if (workflow.fixSource === "conflict") return `Rovara is resolving a conflict with the base branch.`;
+  return workflow.fixSource === "tests" ? `Rovara is strengthening a test the review said does not check its requirement (round 1 of 1).` : undefined;
+}
+
 export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">> & { proofSummary?: ((task: TaskRecord) => Promise<ProofSummary | undefined>) | undefined }, task: TaskRecord): Promise<TaskAttention> {
   const workflow = task.workflow;
   if (workflow === undefined) return { view: {} };
@@ -122,8 +131,8 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const items = await readMergeTracking(deps.store, task.taskId, deps.companyId).catch(() => []);
     const lines: string[] = [];
     const rounds = workflowFixRounds(workflow);
-    if (workflow.fixSource === "ci" && workflow.state !== "BLOCKED") lines.push(`Rovara is fixing failing checks (round ${String(rounds.ci)} of ${String(CI_FIX_ROUNDS_MAX)}).`);
-    else if (workflow.fixSource === "conflict" && workflow.state !== "BLOCKED") lines.push(`Rovara is resolving a conflict with the base branch.`);
+    const fixing = fixingLineOf(workflow, rounds.ci);
+    if (fixing !== undefined) lines.push(fixing);
     for (const pullRequest of workflow.pullRequests ?? []) {
       const item = items.find((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number);
       const record = await pullRequestRecordOf(deps, task.workspaceId, pullRequest.repositoryId, pullRequest.number);

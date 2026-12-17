@@ -16,16 +16,22 @@ export const detectRustBuild: BuildDetector = async ({ repo, cwd }) => {
 export const detectRubyBuild: BuildDetector = async ({ repo, cwd }) => {
   if (!repo.paths.includes("Gemfile")) return NO;
   const text = await repo.read("Gemfile") ?? "";
-  const found: Found = { setupCommands: [{ value: parseCommandLine("bundle install", cwd, 900), source: { path: "Gemfile", line: 1 } }], checks: [] };
+  const found: Found = { setupCommands: [{ value: parseCommandLine("bundle config set --local path vendor/bundle && bundle install", cwd, 900), source: { path: "Gemfile", line: 1 } }], checks: [] };
   const rspec = findLine(text, /^[ \t]*gem[ \t]+["']rspec(?:-rails)?["']/mu);
   if (rspec !== undefined) found.checks!.push({ value: { id: "unit", label: "Tests (rspec)", kind: "test", command: parseCommandLine("bundle exec rspec", cwd, 1_800) }, source: { path: "Gemfile", line: rspec } });
+  // Minitest (P4): a Rakefile that defines the `test` task (Rake's or Minitest's TestTask, or a Rails app's own) and a test folder. Not proposed beside rspec: a repository with both names its own check.
+  if (rspec === undefined && repo.paths.includes("Rakefile") && repo.paths.some((path) => /^test\/.+\.rb$/u.test(path))) {
+    const rakefile = await repo.read("Rakefile") ?? "";
+    const task = findLine(rakefile, /\b(?:Rake::TestTask|Minitest::TestTask|Rails\.application\.load_tasks)\b|^[ \t]*task[ \t]*\(?[ \t]*:?["']?test\b/mu);
+    if (task !== undefined) found.checks!.push({ value: { id: "unit", label: "Tests (minitest)", kind: "test", command: parseCommandLine("bundle exec rake test", cwd, 1_800) }, source: { path: "Rakefile", line: task } });
+  }
   return found;
 };
 
 export const detectPhpBuild: BuildDetector = async ({ repo, cwd }) => {
   if (!repo.paths.includes("composer.json")) return NO;
   const text = await repo.read("composer.json") ?? "";
-  const found: Found = { setupCommands: [{ value: parseCommandLine("composer install", cwd, 900), source: { path: "composer.json", line: 1 } }], checks: [] };
+  const found: Found = { setupCommands: [{ value: parseCommandLine("composer install --prefer-source --no-interaction", cwd, 900), source: { path: "composer.json", line: 1 } }], checks: [] };
   let scripts: unknown;
   try { scripts = (JSON.parse(text) as { scripts?: unknown }).scripts; } catch { scripts = undefined; }
   if (scripts !== null && typeof scripts === "object" && !Array.isArray(scripts) && Object.hasOwn(scripts, "test")) {

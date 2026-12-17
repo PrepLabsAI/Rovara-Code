@@ -11,10 +11,10 @@ import { detectNodeBuild } from "../../packages/environment/src/scan/node.js";
 import { detectDotnetBuild, detectPhpBuild, detectRubyBuild, detectRustBuild } from "../../packages/environment/src/scan/other.js";
 import { detectPythonBuild } from "../../packages/environment/src/scan/python.js";
 import type { RepositoryReader } from "../../packages/environment/src/reader.js";
-import { GRADLE_PREFETCH_SCRIPT, PNPM_INSTALL_SCRIPT, PNPM_PREFETCH_SCRIPT, POETRY_INSTALL_SCRIPT, POETRY_PREFETCH_SCRIPT, planDependencies } from "../../packages/worker/src/dependency-store.js";
+import { BUNDLER_INSTALL_SCRIPT, BUNDLER_PREFETCH_SCRIPT, COMPOSER_INSTALL_SCRIPT, COMPOSER_PREFETCH_SCRIPT, GRADLE_PREFETCH_SCRIPT, PNPM_INSTALL_SCRIPT, PNPM_PREFETCH_SCRIPT, POETRY_INSTALL_SCRIPT, POETRY_PREFETCH_SCRIPT, planDependencies } from "../../packages/worker/src/dependency-store.js";
 import { SANDBOX_CACHE_DIRECTORY } from "../../packages/worker/src/home-cache.js";
 import {
-  GRADLE_PREFETCH_LINE, PIN_KEY_FILES, PNPM_INSTALL_LINE, PNPM_PREFETCH_LINE, POETRY_INSTALL_LINE, POETRY_PREFETCH_LINE, REFUSED_LOCKFILES, SHELL_OPTIONS, SHELL_PROGRAM_NAME, SANDBOX_CACHE_FOLDER, STACK_ROWS, cleanRoundChoice, cleanRoundRefusalWords, dotnetProjectOf, javaRowForGetReady, limitsOf,
+  BUNDLER_INSTALL_LINE, BUNDLER_PREFETCH_LINE, COMPOSER_INSTALL_LINE, COMPOSER_PREFETCH_LINE, GRADLE_PREFETCH_LINE, PIN_KEY_FILES, PNPM_INSTALL_LINE, PNPM_PREFETCH_LINE, POETRY_INSTALL_LINE, POETRY_PREFETCH_LINE, REFUSED_LOCKFILES, SHELL_OPTIONS, SHELL_PROGRAM_NAME, SANDBOX_CACHE_FOLDER, STACK_ROWS, cleanRoundChoice, cleanRoundRefusalWords, dotnetProjectOf, javaRowForGetReady, limitsOf,
   nodeRowForGetReady, pythonRowForGetReady, stackRowOf, type OnlineInput, type StackId,
 } from "../../packages/stacks/src/index.js";
 
@@ -45,6 +45,7 @@ describe("the table's constants equal the code they were copied from", () => {
     expect(POETRY_PREFETCH_LINE).toBe(POETRY_PREFETCH_SCRIPT);
     expect(POETRY_INSTALL_LINE).toBe(POETRY_INSTALL_SCRIPT);
     expect(PNPM_PREFETCH_LINE).toBe(PNPM_PREFETCH_SCRIPT);
+    expect([COMPOSER_PREFETCH_LINE, COMPOSER_INSTALL_LINE, BUNDLER_PREFETCH_LINE, BUNDLER_INSTALL_LINE]).toEqual([COMPOSER_PREFETCH_SCRIPT, COMPOSER_INSTALL_SCRIPT, BUNDLER_PREFETCH_SCRIPT, BUNDLER_INSTALL_SCRIPT]);
     expect(PNPM_INSTALL_LINE).toBe(PNPM_INSTALL_SCRIPT);
   });
   it("the rows have 17 distinct ids", () => {

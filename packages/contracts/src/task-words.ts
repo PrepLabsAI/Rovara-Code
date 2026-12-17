@@ -87,6 +87,7 @@ export const REASON_WORDS = {
   fixConflict: "Rovara is resolving a conflict with the base branch",
   fixFeedback: "Rovara is fixing the review comments",
   fixReview: "Rovara is fixing what the review found",
+  fixTests: "Rovara is strengthening a test the review said does not check its requirement",
   waitMachine: "No machine is free; Rovara will try again",
   waitRateLimit: "The AI provider is limiting requests; Rovara will try again",
   waitAllowance: "The daily allowance is used up; the work goes on when it resets",

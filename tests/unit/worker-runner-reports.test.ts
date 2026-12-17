@@ -286,13 +286,17 @@ describe("dotnet, PHPUnit and RSpec", () => {
     expect(beside.seen[0]!.args.slice(0, 3)).toEqual(["test", "--logger", "console;verbosity=detailed"]);
     expect(beside.seen[0]!.args).toContain("trx");
   });
-  it("PHPUnit: adds --log-junit; `php artisan test` is left alone", async () => {
+  it("PHPUnit: adds --log-junit; `php artisan test` gets it too and is run again as it was when it refuses it; `--parallel` is left alone", async () => {
     const out = await go(cmd("vendor/bin/phpunit", ["--testsuite", "Unit"]), { exitCode: 1, write: writes("r.xml", () => sample("phpunit-junit.xml")) });
     expect(out.seen[0]!.args).toEqual(["--testsuite", "Unit", "--log-junit", expect.stringMatching(/\/r\.xml$/u) as string]);
     expect(read(out.report)).toMatchObject({ kind: "junit", totals: { passed: 1, failed: 1, skipped: 1, error: 0 } });
+    // P4: `php artisan test` forwards `--log-junit` to PHPUnit; a run that refuses it (exits at once with no report) is run again as it was, and has no report.
     const artisan = await go(cmd("php", ["artisan", "test"]), { exitCode: 1 });
-    expect(artisan.seen).toEqual([cmd("php", ["artisan", "test"])]);
-    expect(artisan.report).toEqual({ state: "none", reason: "flag_not_added" });
+    expect(artisan.seen).toEqual([cmd("php", ["artisan", "test", "--log-junit", expect.stringMatching(/\/r\.xml$/u) as unknown as string]), cmd("php", ["artisan", "test"])]);
+    expect(artisan.report?.state).toBe("none");
+    // `--parallel` (another runner) is left alone.
+    const parallel = await go(cmd("php", ["artisan", "test", "--parallel"]), { exitCode: 1 });
+    expect(parallel.seen).toEqual([cmd("php", ["artisan", "test", "--parallel"])]);
   });
   it("RSpec: keeps a console formatter and adds the JSON one; a load error outside the examples is an errored test", async () => {
     const out = await go(cmd("rspec", ["spec"]), { exitCode: 1, write: writes("r.json", () => sample("rspec-mixed.json")) });

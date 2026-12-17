@@ -25,7 +25,11 @@ const fix = (row: { id: string; label: string }): TaskViewAction => ({ ...row, a
 
 /** One step of a run, with the evidence the run left. `ok` is "exit 0" (or the step's own pass). */
 export type StepProof = { ok: boolean; evidence: CapabilityEvidence; /** Fixed words about why it did not pass. Never program output, with one exception: an app start or declared seed failure may end with one line of the step's own output, redacted and bounded (`seedFailureOf`, at most 300 characters in all). */ why?: string | undefined };
-export type TestProof = StepProof & { tests: number; minutes: number; /** The object-store key of the baseline of failing and flaky tests, by commit. Never the baseline itself. */ baselineRef: string };
+export type TestProof = StepProof & {
+  tests: number; minutes: number; /** The object-store key of the baseline of failing and flaky tests, by commit. Never the baseline itself. */ baselineRef: string;
+  /** The test command that ran: the Get ready row's own test check text (it can differ from the scan's when the run changed it). The profile's Test step names this one. */
+  command?: string | undefined;
+};
 /** The app probe: the start command was run, answered 2xx on the health path, and a picture of at least one page was taken. */
 export type AppProof = StepProof & { start: string; port: number; health: string; pages: string[]; /** The started app's sign-in surface answered as the files say (a sign-in or sign-up page, or a redirect to one). Only a run sets it. */ authConfirmed?: boolean | undefined };
 export type ServiceFact = { name: string; family: string; healthy: boolean };
@@ -113,17 +117,22 @@ export function buildCapability(reading: UnitReading, run: UnitRun): Capability<
 
 // ---- Test
 
-/** Where the unit's test command comes from: the scan's own test check, else a plain command the repository's rules name. */
-function testCommandOf(reading: UnitReading): { command: string; source: CapabilitySource } | undefined {
+/**
+ * Where the unit's test command comes from: the scan's own test check, else a plain command the repository's rules name. P5 review: the command the profile names is the one that RAN (the Get ready row's own test check, `run.test.command`)
+ * when the run says it, so a verified Test step never names a command other than the one its proof is for; the source stays where the scan or the rules found a test command (a command only the run names reads as the scan's).
+ */
+function testCommandOf(reading: UnitReading, run: UnitRun): { command: string; source: CapabilitySource } | undefined {
+  const ran = run.test?.command?.trim() === "" ? undefined : run.test?.command;
   const scanned = reading.scan.checks.find((check) => check.kind === "test");
-  if (scanned !== undefined) return { command: scanned.text, source: scanned.source.kind === "ci" ? "ci" : "scan" };
+  if (scanned !== undefined) return { command: ran ?? scanned.text, source: scanned.source.kind === "ci" ? "ci" : "scan" };
   const named = ruleCommand(reading, "test");
-  return named === undefined ? undefined : { command: named.command, source: "repo_rules" };
+  if (named !== undefined) return { command: ran ?? named.command, source: "repo_rules" };
+  return ran === undefined ? undefined : { command: ran, source: "scan" };
 }
 
 /** Test: the command ran, and the baseline of failing and flaky tests is stored (by reference). A docs site needs no tests. */
 export function testCapability(reading: UnitReading, run: UnitRun): Capability<TestCapability> {
-  const found = testCommandOf(reading);
+  const found = testCommandOf(reading, run);
   if (found === undefined) return reading.kind === "docs_site" ? notNeeded("scan") : missing("scan", "No test command was found.", fix(PROFILE_FIX.addTest));
   if (run.test === undefined) return missing(found.source, "The tests have not been run yet.", fix(PROFILE_FIX.runSetup));
   if (!run.test.ok) return missing(found.source, `The tests could not run${run.test.why === undefined ? "" : `: ${run.test.why}`}`, fix(PROFILE_FIX.fixSetup));

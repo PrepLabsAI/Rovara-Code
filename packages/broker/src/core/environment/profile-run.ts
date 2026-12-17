@@ -51,7 +51,8 @@ function testProofOf(test: ProfileRow["checks"][number] | undefined, evidence: C
   if (test?.result === undefined) return undefined;
   const stored = baseline?.stored === true && test.result.status !== "slow" ? baseline : undefined;
   const step = stored === undefined ? stepOf(test, evidence) : { ok: true, evidence };
-  return step === undefined ? undefined : { ...step, tests: stored?.tests ?? 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: stored?.baselineRef ?? "" };
+  // P5 review: the profile's Test step names the command that ran here (the row's own test check), not the scan's.
+  return step === undefined ? undefined : { ...step, tests: stored?.tests ?? 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: stored?.baselineRef ?? "", ...(test.text.trim() === "" ? {} : { command: test.text }) };
 }
 
 /**

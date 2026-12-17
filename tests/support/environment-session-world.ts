@@ -95,6 +95,6 @@ export async function world(options: WorldOptions = {}) {
 export type World = Awaited<ReturnType<typeof world>>;
 
 export const report = (repo: string, commit: string, extra: Record<string, unknown> = {}) => ({
-  kind: "repo_result", repo, commit, startedFrom: "scan", outcome: "ok", install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }],
+  kind: "repo_result", repo, commit, startedFrom: "scan", outcome: "ok", install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", result: { status: "passed", seconds: 1 } }],
   verified: true, asks: [], aiCents: 0, notes: [], ...extra,
 });

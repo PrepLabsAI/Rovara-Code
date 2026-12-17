@@ -13,7 +13,7 @@
 // CI source with its file and (redacted) quote, anything else is `agent`. A line that fails the Environment's own rules for a non-person line is dropped with a note and the row is not `verified`.
 import { z } from "zod";
 import { SetupTestSummarySchema, TestServicesUsageRecordSchema, agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument, type TestServicesUsageRecord } from "@agentx/contracts";
-import { lineProblem } from "@agentx/environment";
+import { leftOutWords, lineProblem } from "@agentx/environment";
 import { ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf, type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
@@ -501,15 +501,17 @@ async function scanOfRow(deps: Pick<RepoResultDeps, "scan">, run: RunScope, body
 function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath: string) {
   const notes = [...body.notes.map((note) => redactText(note))];
   let refused = false;
-  const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
+  const keep = <T extends { text: string }>(line: T, where: "install" | "checks"): Array<T & { source: LineSource }> => {
     const source = sourceOf(basis, where, line.text, (line as { id?: string }).id);
     const { why: _why, tests: _tests, ...plain } = line as T & { why?: unknown; tests?: unknown };
     void _why; void _tests;
-    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...plain, source } as unknown as T & { source: LineSource }];
-    refused = true; notes.push(left); return [];
+    const problem = source.kind !== "agent" ? undefined : lineProblem(line.text, repositoryPath, false);
+    if (problem === undefined || !("problem" in problem)) return [{ ...plain, source } as unknown as T & { source: LineSource }];
+    // Each rule has its own words (line-rules.ts): a line that holds a secret is not reported as "not a plain command".
+    refused = true; notes.push(leftOutWords(where === "install" ? "install" : "check", problem.problem, line.text)); return [];
   };
-  const install = body.install.flatMap((line) => keep(line, "install", "An install line was left out because it is not a plain command."));
-  const checks = body.checks.flatMap((check) => keep(check, "checks", "A check was left out because it is not a plain command."));
+  const install = body.install.flatMap((line) => keep(line, "install"));
+  const checks = body.checks.flatMap((check) => keep(check, "checks"));
   return { install, checks, notes, refused };
 }
 
@@ -574,6 +576,27 @@ function pinnedFor(task: (StoredDocument & Partial<TaskRecord>) | undefined, bod
   return pinned;
 }
 
+const TEST_COMMAND_SHOWN_CHARS = 120;
+/**
+ * C10, the test-command step: a test command Get ready recorded is saved as VERIFIED only when it ran to the end. The worker runs each check once and reports `result`; here a `test` check counts as run when it passed, or when it
+ * failed AND its own report counted tests (some tests failed: the command ran, and that is what the baseline is for). No result (never run) or a timeout is not verified. A failure with no test count (the runner is missing, the path
+ * does not exist, the command stopped before any test) is not verified either, but ONLY for a command whose runner writes a report the run counts (the scan names a `reportPath` for this check's id and text: pytest, Maven, Gradle,
+ * gotestsum). A command with no such report (npm test, cargo, make...) has no count to expect, so a failure there cannot be told from failing tests and stays a recorded result, as before. The row says so in plain words, and
+ * everything that reads `verified` (auto-save, the baseline, the profile's Test step, so the planner's verified test commands) follows.
+ */
+export function testCommandProblems(checks: RepoResultBody["checks"], scanChecks?: ReadonlyArray<{ id: string; text: string; reportPath?: string | undefined }>): string[] {
+  return checks.flatMap((check) => {
+    if (check.kind !== "test") return [];
+    const counted = SetupTestSummarySchema.safeParse(check.tests);
+    const countExpected = scanChecks?.some((found) => found.id === check.id && found.text === check.text && found.reportPath !== undefined) === true;
+    const ran = check.result?.status === "passed" || (check.result?.status === "failed" && (!countExpected || (counted.success && counted.data.total > 0 && counted.data.failed > 0)));
+    if (ran) return [];
+    const why = check.result === undefined ? "was not run" : check.result.status === "slow" ? "ran out of time" : "failed without running any tests (the test runner may not be installed)";
+    const shown = redactText(check.text).replace(/\s+/gu, " ").slice(0, TEST_COMMAND_SHOWN_CHARS);
+    return [`The test command \`${shown}\` ${why}, so it is not saved as verified. Make it run (install what it needs), then run Get ready again.`];
+  });
+}
+
 /** The row to keep: the reported lines with the broker's sources, how they compare with the saved record the run was pinned to, and what the row was made against. */
 async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined, plannedServices: readonly string[] | undefined): Promise<Record<string, unknown>> {
   // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
@@ -581,6 +604,9 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
   const base = await baseRecordOf(deps.store, run, body.repo, pinned.base);
   const earlier = pinned.draftFrom === undefined ? undefined : await earlierLinesOf(deps.store, { ...run, taskId: pinned.draftFrom }, body.repo);
   const { install, checks, notes, refused } = assignSources({ scan, base, earlier }, body, `repo/${body.repo}`);
+  // A test command that did not run is not verified (the notes say which): only a row the worker called verified is turned down, so a failed install keeps its own words.
+  const testProblems = body.verified ? testCommandProblems(body.checks, scan?.checks) : [];
+  notes.push(...testProblems);
   const change = changeOf(base, install, checks);
   const review = reviewOf({ scan, base, install, checks, noAutomatedTests: body.noAutomatedTests !== undefined, why: whyOf(body) });
   const at = new Date(deps.now()).toISOString();
@@ -589,7 +615,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
-    verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
+    verified: body.verified && !refused && testProblems.length === 0, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
     ...reportedFacts(body, refused, plannedServices),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };

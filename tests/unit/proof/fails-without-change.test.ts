@@ -175,7 +175,7 @@ describe("ids, sides and versions", () => {
     expect(idInChanged("adds", ["src/adds.js"])).toBe(false);
   });
   it("the rules version is bumped, the pack names the build-file guard's side, and a proof of the earlier rules still needs the review", () => {
-    expect(PROOF_RULES_VERSION).toBe(3);
+    expect(PROOF_RULES_VERSION).toBe(4);
     expect(REVIEW_RULES_SINCE).toBe(2);
     expect(COMMAND_RUN_SIDES).toContain("base_with_head_build");
   });

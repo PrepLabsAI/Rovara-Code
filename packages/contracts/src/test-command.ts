@@ -10,7 +10,39 @@ const DURATION = /^\d+(?:\.\d+)?[smhd]?$/u;
 const WINDOWS_SUFFIX = /\.(?:cmd|bat|exe)$/u;
 
 /** Runners that are a test run by themselves, whatever follows. */
-const RUNNERS: ReadonlySet<string> = new Set(["pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "ctest"]);
+const RUNNERS: ReadonlySet<string> = new Set(["pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "pest", "ctest"]);
+/** A Ruby file that is a test by its name (`test/lru_cache_test.rb`, `test/test_cache.rb`): what `ruby -Ilib -Itest <file>` runs as Minitest. */
+const RUBY_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.rb$/u;
+/** Interpreter flags that take the NEXT word as their value when written alone (`-W` does not: its level is attached, `-W2`). */
+const RUBY_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-r", "-C", "-E", "-F", "-K"]);
+/** Short flags whose value (or optional value) is the rest of the word. */
+const RUBY_ATTACHED_VALUE = "IrCEFKWTxi0";
+/**
+ * `ruby [interpreter flags] <file> [args]`: the SCRIPT ruby runs (its first word that is not a flag) is a test file by its name. Inline code (`-e`, alone or in a cluster like `-we`) is never a test run, and a test file named only as an
+ * argument of another script (`ruby script.rb test/x_test.rb`) is not either. Flags that take the next word as their value (`-I lib`, `-r helper`, `-C dir`, `-E enc`) skip it; an attached value (`-Ilib`, `-W2`) is part of the flag.
+ */
+function rubyRunsTestFile(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word === "--") return RUBY_TEST_FILE.test(args[index + 1] ?? "");
+    if (!word.startsWith("-") || word === "-") return RUBY_TEST_FILE.test(word);
+    const kind = rubyFlagKind(word);
+    if (kind === "inline") return false;
+    if (kind === "takes_next") index += 1;
+  }
+  return false;
+}
+/** What one flag word of `ruby` is: inline code (`--eval`, `-e` alone or in a cluster: never a test run), a flag whose value is the NEXT word, or a flag that stands alone (its value, if any, attached). */
+function rubyFlagKind(word: string): "inline" | "takes_next" | "alone" {
+  if (word.startsWith("--")) return word === "--eval" || word.startsWith("--eval=") ? "inline" : "alone";
+  if (RUBY_VALUE_FLAGS.has(word)) return "takes_next";
+  // A short-flag cluster: a flag whose value is attached ends it (`-Itest` holds an `e` that is not `-e`).
+  for (const flag of word.slice(1)) {
+    if (flag === "e") return "inline";
+    if (RUBY_ATTACHED_VALUE.includes(flag)) break;
+  }
+  return "alone";
+}
 /** `python -m <module>` that runs tests. */
 const PYTHON_MODULES: ReadonlySet<string> = new Set(["pytest", "unittest", "py.test"]);
 /** Package managers whose `test` script (or `run test`) is the test run. */
@@ -111,7 +143,8 @@ function buildToolRunsTests(name: string, args: readonly string[], options: Test
     const testsExcluded = args.some((word, index) => ((word === "-x" || word === "--exclude-task") && /^(?:[\w.-]*:)*test$/u.test(args[index + 1] ?? "")) || /^--exclude-task=(?:[\w.-]*:)*test$/u.test(word));
     return tasks.some((word) => /^(?:[\w.-]*:)*test$/u.test(word)) || (options.planLinked === true && !testsExcluded && linkedTaskAmong(tasks, true));
   }
-  if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
+  // `rake test`, `rake spec`, and Rails' and RSpec's namespaced tasks (`test:units`, `test:system`, `spec:models`).
+  if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec" || /^(?:test|spec):[\w:.-]+$/u.test(word));
   return undefined;
 }
 
@@ -124,6 +157,9 @@ function programRunsTests(name: string, words: readonly string[], from: number, 
   if (PACKAGE_MANAGERS.has(name)) return packageManagerRunsTests(words, from, options);
   if (name === "go") return positionals(args, 0, GO_VALUE_FLAGS)[0] === "test";
   if (name === "dotnet") return positionals(args, 0, NONE)[0] === "test";
+  // Ruby (P4): a test file run by the interpreter, and a Rails app's `rails test` / `bin/rails test`. `rake test` and `bundle exec ...` are read below and by the wrapper rule.
+  if (name === "ruby") return rubyRunsTestFile(args);
+  if (name === "rails") return positionals(args, 0, NONE)[0] === "test";
   if (name === "php") { const [script, next] = positionals(args, 0, NONE); return script !== undefined && (script.slice(script.lastIndexOf("/") + 1) === "phpunit" || (script === "artisan" && next === "test")); }
   return buildToolRunsTests(name, args, options) ?? false;
 }

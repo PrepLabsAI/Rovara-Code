@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { REQUIREMENT_KINDS, requirementKindOf } from "./requirement-kind.js";
 
 /**
  * The independent review of a test Rovara wrote in its own change (owner decision, 2026-12-10). The test counts as proof of a requirement ONLY after a reviewer that is a separate model call, not the
@@ -45,9 +46,17 @@ export const TestReviewVerdictSchema = z.object({
   checks: ChecksAnswerSchema,
   failsForRightReason: AnswerSchema,
   real: AnswerSchema,
+  /**
+   * Batch P (P3, owner D3): the reviewer's own reading of the requirement's kind. The proof table uses the planner's tag only where the independent reviewer reads the same kind (`row-kind.ts` `confirmedKindOf`); on any other answer, or
+   * none (a review kept before this member), the stricter rule applies. It never makes a review pass: `testReviewPasses` reads the three questions only.
+   */
+  kind: z.enum(REQUIREMENT_KINDS).optional(),
+  /** Batch P (P3, owner D1): present only when the requirement carried a plan-check `cannot_prove` doubt: the reviewer's answer to it (pass: the test does show this requirement despite the doubt). */
+  doubt: AnswerSchema.optional(),
 }).strict().superRefine((verdict, context) => {
-  for (const question of TEST_REVIEW_QUESTIONS) {
-    if (!verdict[question].pass && verdict[question].reason === "") context.addIssue({ code: "custom", path: [question, "reason"], message: "a question that fails needs a reason" });
+  for (const question of [...TEST_REVIEW_QUESTIONS, ...(verdict.doubt === undefined ? [] : ["doubt" as const])]) {
+    const answer = verdict[question];
+    if (answer !== undefined && !answer.pass && answer.reason === "") context.addIssue({ code: "custom", path: [question, "reason"], message: "a question that fails needs a reason" });
   }
 });
 export type TestReviewVerdict = z.infer<typeof TestReviewVerdictSchema>;
@@ -66,15 +75,26 @@ export type TestReviewOutcome = { ran: true; verdict: TestReviewVerdict } | { ra
 /** Reads a reviewer's reply. The reply is untrusted: anything that is not exactly the three answers is `undefined` (the review did not run). A reason longer than the limit is cut, not refused. */
 export function readTestReviewVerdict(reply: unknown): TestReviewVerdict | undefined {
   if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return undefined;
-  if (Object.keys(reply).some((key) => !(TEST_REVIEW_QUESTIONS as readonly string[]).includes(key))) return undefined;
-  const cut = Object.fromEntries(TEST_REVIEW_QUESTIONS.map((question) => {
-    const answer = (reply as Record<string, unknown>)[question];
-    const reason = answer !== null && typeof answer === "object" ? (answer as { reason?: unknown }).reason : undefined;
-    return [question, answer !== null && typeof answer === "object" && typeof reason === "string" ? { ...answer, reason: oneLineReason(reason) } : answer];
-  }));
-  const parsed = TestReviewVerdictSchema.safeParse(cut);
+  if (Object.keys(reply).some((key) => !(VERDICT_KEYS as readonly string[]).includes(key))) return undefined;
+  const record = reply as Record<string, unknown>;
+  const cut = Object.fromEntries(TEST_REVIEW_QUESTIONS.map((question) => [question, cutAnswer(record[question])]));
+  // P3: the kind and the answer to a doubt are extra: one that does not read is left out (no kind: the stricter rule; no answer: the doubt holds), never a reason to refuse the three answers.
+  const kind = requirementKindOf(record["kind"]);
+  const doubt = AnswerSchema.safeParse(cutAnswer(record["doubt"]));
+  const doubtField = doubt.success && (doubt.data.pass || doubt.data.reason !== "") ? { doubt: doubt.data } : {};
+  const parsed = TestReviewVerdictSchema.safeParse({ ...cut, ...(kind === undefined ? {} : { kind }), ...doubtField });
   return parsed.success ? parsed.data : undefined;
 }
+
+/** One answer with its reason made one line and cut (anything else is returned as it is, for the schema to refuse). */
+function cutAnswer(answer: unknown): unknown {
+  const reason = answer !== null && typeof answer === "object" ? (answer as { reason?: unknown }).reason : undefined;
+  return answer !== null && typeof answer === "object" && typeof reason === "string" ? { ...answer, reason: oneLineReason(reason) } : answer;
+}
+
+/** The members a verdict may hold: the three questions, the reviewer's kind and its answer to a doubt. */
+const VERDICT_KEYS = [...TEST_REVIEW_QUESTIONS, "kind", "doubt"] as const;
+
 
 /** All three questions passed. */
 export const testReviewPasses = (verdict: TestReviewVerdict): boolean => TEST_REVIEW_QUESTIONS.every((question) => verdict[question].pass);

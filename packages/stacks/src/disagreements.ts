@@ -26,7 +26,7 @@ export const DISAGREEMENTS: readonly Disagreement[] = [
   },
   {
     id: "get-ready-installs-what-clean-round-refuses", between: "table 2 vs table 1",
-    what: "Get ready proposes install lines for bun, Yarn Berry, Composer and Bundler; the clean round refuses all of them (and does not look at .NET at all), so their checks read couldn't-run on a clean copy.",
+    what: "Get ready proposes install lines for bun and Yarn Berry; the clean round refuses both (and does not look at .NET at all), so their checks read couldn't-run on a clean copy. (Composer and Bundler had the same gap until 16 Dec, P4: both have clean-round recipes now.)",
     tableChose: "Each of those rows has an `online` line and no `prefetch`/`offline`; `cleanRoundToday` says \"refused\" (\"ignored\" for .NET); `limitsOf` reports \"checks run, but not on a clean copy\". T5 makes them complete.", proof: "ran the real code",
   },
   {
@@ -41,13 +41,13 @@ export const DISAGREEMENTS: readonly Disagreement[] = [
   },
   {
     id: "manifest-only-unsupported", between: "table 1 (UNSUPPORTED_LOCKS)",
-    what: "The refusal list names lockfiles only. composer.json, a Gemfile, a pyproject.toml with no `[project]` table (one with it is installed with uv), a Pipfile or a .NET project with no lockfile are not refused: the clean round installs nothing and the checks run without their dependencies.",
+    what: "The refusal list names lockfiles only. A pyproject.toml with no `[project]` table (one with it is installed with uv), a Pipfile or a .NET project with no lockfile are not refused: the clean round installs nothing and the checks run without their dependencies. (composer.json and a Gemfile are planned since 16 Dec, P4.)",
     tableChose: "Recorded in `cleanRoundToday` (\"ignored\" for .NET) and in `limitsOf`; not changed.", proof: "ran the real code",
   },
   {
     id: "no-host-for-composer-dotnet", between: "table 2 vs table 5 (allowed hosts)",
-    what: "Get ready proposes `composer install` and `dotnet restore`, but no Packagist or NuGet host is on the install's allow list, so those installs cannot reach their registry in an install's sandbox.",
-    tableChose: "The composer and dotnet rows have empty `hosts`; the host-coverage test passes because no row names a host the list lacks. T5 adds them to both.", proof: "ran the real code",
+    what: "Get ready proposed `composer install` and `dotnet restore` with no Packagist or NuGet host on the install's allow list. CLOSED 16 Dec (P4, owner decision): repo.packagist.org and api.nuget.org (and Microsoft's SDK download host for the tool store) are on the list and named by their rows. Composer's own `dist` addresses are api.github.com zipballs, which stay closed, so the line is `composer install --prefer-source --no-interaction`.",
+    tableChose: "The composer and dotnet rows name the hosts; the host-coverage tests hold both directions.", proof: "ran the real code",
   },
   {
     id: "seventh-hosts-copy", between: "table 5 (proof-wrappers.ts OFFICIAL_HOSTS)",

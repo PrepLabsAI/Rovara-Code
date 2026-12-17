@@ -50,6 +50,7 @@ import { isReapprovalStop, settleLiveSteerReapproval } from "../sessions/live-st
 import { clearLiveDeliveredSince } from "../sessions/steer.js";
 import { markNotesSeen, notesFedUpdate, stepNotes, type NotesForStep } from "../sessions/notes.js";
 import { textReaderOf } from "../build-step/plan-input.js";
+import { testsRoundEndedItems, testsRoundEndedWorkflow } from "../build-step/test-strengthening-end.js";
 import { buildOperation, assertPromptFits, applicationAdmissionFields } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem, dueDispatchRows, rescheduleRowItem, resolveRowItem } from "./dispatch-rows.js"; import { questionEntriesOf } from "../task-log/entries.js"; import { taskLogItems } from "../task-log/store.js";
@@ -433,11 +434,27 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   return applied;
 }
 
+/** P6 follow-up: ends a test-strengthening round whose coding run was refused before it ran (READY) or stopped (RUNNING) where it began, with its milestone. False when the workflow is no such round or it cannot be rewound. */
+async function endRefusedTestsRound(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<boolean> {
+  if (workflow.fixSource !== "tests" || workflow.stage !== "IMPLEMENT" || (workflow.state !== "READY" && workflow.state !== "RUNNING")) return false;
+  const rewound = await testsRoundEndedWorkflow(deps, task, workflow);
+  if (rewound === undefined) return false;
+  const why = workflow.state === "READY" ? "notStarted" : "run";
+  if (await commitWorkflow(deps, task, rewound, testsRoundEndedItems(deps, task, workflow, rewound, why))) {
+    log(deps, { event: "build_step.test_strengthening_ended", taskId: task.taskId, why });
+    await Promise.resolve(deps.milestones?.deliver(task.taskId)).catch(() => undefined);
+  }
+  return true;
+}
+
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */
 export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop, typedStop?: TypedStop): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closeOperationId !== undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== expectedRevision || workflow.state === "COMPLETE") return;
+  // P6 follow-up (combine): the coding run of a test-strengthening round refused before it ran (an admission or spending limit, the install's pause, the person no longer allowed) or stopped by one is never a block: the round
+  // ends where it began (the merge wait, the round still counted), with the timeline line that says so. A round that cannot be rewound blocks as before.
+  if (await endRefusedTestsRound(deps, task, workflow)) return;
   try {
     await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop, typedStop }));
   } catch (error) {

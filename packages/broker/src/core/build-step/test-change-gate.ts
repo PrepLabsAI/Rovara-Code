@@ -70,7 +70,7 @@ export async function judgeBuiltTestChanges(
 
 /**
  * The build step's judgement of a finished build: undefined when this code was already judged (a rerun of its checks keeps the answer) or for a fix after the pull request opened (its plan was judged when the pull request
- * was made). `turn` is true when the plan did not name a change and the coder has not had its one extra turn: the caller blocks the build as a code fault, and the send-back that follows is that turn.
+ * was made), except the test-strengthening round (P6), which is judged and may only add to tests. `turn` is true when the plan did not name a change and the coder has not had its one extra turn: the caller blocks the build as a code fault, and the send-back that follows is that turn.
  * A record whose extra turn is still pending is never "already judged": a coder that answers its turn only with a stated reason leaves the code (and so its digest) as it was, and that code must still go to the reviewer.
  */
 export async function builtTestChanges(
@@ -78,8 +78,13 @@ export async function builtTestChanges(
 ): Promise<{ record: WorkflowTestChanges | undefined; turn: boolean } | undefined> {
   const kept = workflow.testChanges;
   const alreadyJudged = kept?.candidateDigest === candidateDigest && (kept.turn ?? []).length === 0;
-  if (workflow.fixSource !== undefined || alreadyJudged) return undefined;
+  const strengthening = workflow.fixSource === "tests";
+  if ((workflow.fixSource !== undefined && !strengthening) || alreadyJudged) return undefined;
   const judged = await judgeBuiltTestChanges(deps, task, workflow, candidateDigest, reported, ...(facts === undefined ? [] : [facts]));
+  // P6 (C9) hard guard: the test-strengthening round may only ADD to tests (its own new tests, or a planned test file it only adds to). Any change to an existing test the plan did not name and no reviewer already
+  // accepted (an edit, a removal, a skip, or a diff that could not be read in full), and a judgement that could not be made at all, gets no extra turn and no question: it is `turn`, which blocks the build, and the
+  // round then ENDS where it began (`endTestsRound`). The pull request never takes such a change through this round, whatever the prompt, the code review or the fresh independent review would say.
+  if (strengthening) return { record: judged?.record, turn: judged === undefined || judged.step.step !== "clear" };
   return judged === undefined ? undefined : { record: judged.record, turn: judged.step.step === "builder_turn" };
 }
 

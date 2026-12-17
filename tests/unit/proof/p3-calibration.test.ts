@@ -5,7 +5,7 @@
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { replyForEach } from "../../support/test-review-replies.js";
-import { TEST_PROOF_ARTIFACT, type PlanDocument, type ProjectCommand, type TestProof } from "../../../packages/contracts/src/index.js";
+import { PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, type PlanDocument, type ProjectCommand, type TestProof } from "../../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../../packages/broker/src/core/proof/proof-section.js";
 import { requirementSummaryOf } from "../../../packages/broker/src/core/build-step/requirement-proof.js";
@@ -166,16 +166,16 @@ describe("P3 calibration: the '0 proven on correct work' cells, re-read", () => 
     // The reviewer is told what the new reasons mean.
     expect(world.prompts[0]).toContain("needs_change_to_load");
     expect(world.prompts[0]).toContain("failed_on_old");
-    // The row as an older broker kept it: stamped with the earlier rules.
+    // The row as an older broker kept it: stamped with the rules just before these (every bump, e.g. Batch P's 3 -> 4).
     const key = { ...world.location.workspaceKey, sk: `TEST_REVIEWS#${CODE.digest}` };
-    await world.store.update({ key, ops: [{ op: "set", path: ["proofRules"], value: 2 }], condition: { op: "exists", path: ["pk"] } });
+    await world.store.update({ key, ops: [{ op: "set", path: ["proofRules"], value: PROOF_RULES_VERSION - 1 }], condition: { op: "exists", path: ["pk"] } });
     const stale = await world.summary();
     expect(stale.proven).toBe(0);
     expect(stale.results.every((result) => result.reason === "Rovara's test is being reviewed")).toBe(true);
     await world.review();
     expect(world.prompts).toHaveLength(2);
     expect((await world.summary()).proven).toBe(3);
-    expect((await world.store.get(key))?.["proofRules"]).toBe(3);
+    expect((await world.store.get(key))?.["proofRules"]).toBe(PROOF_RULES_VERSION);
     // A proof measured under the earlier rules (stamp 2) keeps the review kept under them, and still needs one: never the pre-rules reading.
     const older = await worldOf({ ...proof, proofRules: 2 }, 3);
     expect((await older.summary()).proven).toBe(0);
