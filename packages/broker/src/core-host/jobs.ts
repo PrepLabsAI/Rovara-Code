@@ -23,6 +23,8 @@ export interface CoreJob {
   trigger: JobTrigger;
   /** What a scheduled run leaves of its function's time for its own end, when this job needs less than `JOB_EXIT_MARGIN_MS`. */
   exitMarginMs?: number;
+  /** Batch MR: whether a company's report says it still had work due when its turn ended, so the run gives it another batch from the time every company left unused (`runPerCompany`'s `again`). */
+  moreDue?: (report: Record<string, unknown>) => boolean;
   run(runtime: CoreRuntime, budgetMs: number): Promise<Record<string, unknown>>;
 }
 
@@ -46,7 +48,9 @@ export const CORE_JOBS: readonly CoreJob[] = [
   // time from the machine queue of any company. Its exit margin (10 s of the 30 s function) leaves the pass 20 s, two rounds of the starts (each takes about ten seconds); each company is given what is left of the run's budget in turn.
   { name: "get-ready-starts", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("get-ready-starts") },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
-  { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
+  // Batch MR (E2E-C r6): a pass plans its jobs at a whole job's least time each (8 at four at once), so quick jobs left most of the 20 s unused while 40 rows of one company waited (10 of 40 cards over 20 minutes). A company whose
+  // pass ran jobs and still had rows due (`moreDue`) gets more batches from the time left once every company had its turn and none was deferred: never time another company's due rows needed.
+  { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking"), moreDue: (report) => report["moreDue"] === true },
   // The lighter flow's checks and the grown change's code and security reviews (model calls that take most of a pass): a pass of their own, so a busy sweep never starves them and they never take the sweep's time. Its exit margin (10 s of
   // the 30 s function) gives the reviews a 20 s pass of their own; a review that outlasts the pass is kept when it returns (`tier-review-budget.ts`) and its record is written by the next pass.
   { name: "tier-checks", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("tier-checks") },
@@ -147,7 +151,7 @@ export interface CompanyRunReport {
  * `rotation` (the caller passes `rotationAt`'s turn number, never a counter it keeps), and a company not reached before the budget runs out is `deferred`, not failed. Each company's work is told the
  * time that is LEFT of the budget, not the whole of it: its fair share of what is left (that time split over the companies not yet run; what a company leaves unused goes to the ones after it).
  */
-export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number; minShareMs?: number; minStartMs?: number }): Promise<CompanyRunReport[]> {
+export async function runPerCompany(companies: readonly string[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { rotation: number; budgetMs: number; nowMs: () => number; minShareMs?: number; minStartMs?: number; again?: (report: Record<string, unknown>) => boolean }): Promise<CompanyRunReport[]> {
   const count = companies.length;
   if (count === 0) return [];
   const fixed = [...companies].sort();
@@ -172,5 +176,38 @@ export async function runPerCompany(companies: readonly string[], work: (company
       reports.push({ companyId, outcome: "failed", error: error instanceof Error ? error.name : "unknown" });
     }
   }
+  if (options.again !== undefined) await moreBatches(reports, work, { again: options.again, deadline, nowMs: options.nowMs, floor, startMin });
   return reports;
+}
+
+/** A company's report after another batch: the latest batch's, with how many batches ran and the jobs of all of them (`attempted`, when both say). */
+const batchReport = (before: Record<string, unknown>, latest: Record<string, unknown>, batches: number): Record<string, unknown> => ({
+  ...latest, batches, ...(typeof before["attempted"] === "number" && typeof latest["attempted"] === "number" ? { attempted: before["attempted"] + latest["attempted"] } : {}),
+});
+
+/** At most this many more batches a company is given in one run (each already bounded by the time left and its floor). */
+export const MORE_BATCHES_MAX = 4;
+
+/**
+ * Batch MR: after every company had its turn, the time left goes to the companies whose report says they still had work due (`again`), a fair share each of what is left (never less than the job's floor while that much is left),
+ * in the same rotated order, round after round while one still has work and at least `startMin` is left. A company deferred in the first round was deferred for want of `startMin`, so no batch follows it. A company's report
+ * becomes its last batch's, with `batches`: how many it ran (and `attempted` over all of them). A batch that throws ends that company's extra batches (its report before it stands).
+ */
+async function moreBatches(reports: CompanyRunReport[], work: (companyId: string, leftMs: number) => Promise<Record<string, unknown>>, options: { again: (report: Record<string, unknown>) => boolean; deadline: number; nowMs: () => number; floor: number; startMin: number }): Promise<void> {
+  const failed = new Set<string>();
+  const wants = (entry: CompanyRunReport): boolean => entry.outcome === "ran" && entry.report !== undefined && !failed.has(entry.companyId) && options.again(entry.report);
+  for (let round = 1; round <= MORE_BATCHES_MAX; round += 1) {
+    const due = reports.filter(wants);
+    if (due.length === 0) return;
+    for (const [index, entry] of due.entries()) {
+      const left = options.deadline - options.nowMs();
+      if (left < Math.max(1, options.startMin)) return;
+      const share = Math.min(left, Math.max(options.floor, Math.floor(left / (due.length - index))));
+      try {
+        entry.report = batchReport(entry.report!, await work(entry.companyId, share), round + 1);
+      } catch {
+        failed.add(entry.companyId);
+      }
+    }
+  }
 }

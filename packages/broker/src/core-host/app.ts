@@ -149,7 +149,7 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
         const asked = nowMs();
         const runtime = await runtimeFor(companyId);
         return await job.run(runtime, Math.max(0, leftMs - (nowMs() - asked)));
-      }, { rotation: rotationAt(job.trigger, nowMs()), budgetMs, nowMs, minShareMs: companyShareMinMs(job), minStartMs: companyStartMinMs(job) });
+      }, { rotation: rotationAt(job.trigger, nowMs()), budgetMs, nowMs, minShareMs: companyShareMinMs(job), minStartMs: companyStartMinMs(job), ...(job.moreDue === undefined ? {} : { again: job.moreDue }) });
       return { job: job.name, companies };
     },
     async relayOutbox(companies) {

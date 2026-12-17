@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { COMMIT_RESERVE_REQUESTS, SWEEP_MAX_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
+import { COMMIT_RESERVE_REQUESTS, OWN_SHORTFALL_FAST_MAX, SWEEP_MAX_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import { HostRateLimitError, change, mergeTrackingKey, type CodeHost, type WorkflowSnapshot } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
@@ -26,7 +26,7 @@ async function markLikeWorldTask(w: Awaited<ReturnType<typeof world>>, copyId: s
   await w.h.store.put({ item: { ...mark, ...coreTaskMarkKey(copyId), taskId: copyId } });
 }
 
-it("backs off allowance-exhausted verification to fifteen minutes without resetting quiet, while reconcile still reads", async () => {
+it("retries allowance-exhausted verification one poll apart for its first OWN_SHORTFALL_FAST_MAX failures (the job's own shortfall), then backs off to fifteen minutes without resetting quiet, while reconcile still reads", async () => {
   const w = await world();
   // A host with enough pages to spend every verification allowance, even on a frozen clock.
   let pages = 0;
@@ -38,13 +38,18 @@ it("backs off allowance-exhausted verification to fifteen minutes without resett
   };
   await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("quiet", 4)] });
   const status = vi.spyOn(w.codeHost, "changeRequestStatus");
-  for (const wait of [60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660, 720, 780, 840, 900, 900]) {
+  // Batch MR: a verify that did not finish is the job's own shortfall: one poll each, OWN_SHORTFALL_FAST_MAX times in a row; then one more poll each failure, up to the heartbeat (a pull request that can never be read
+  // within a job does not spend its requests every minute for ever).
+  const waits = [...Array.from({ length: OWN_SHORTFALL_FAST_MAX }, () => 60), ...Array.from({ length: 14 }, (_, n) => 120 + n * 60), 900, 900];
+  expect(waits.slice(-3)).toEqual([900, 900, 900]);
+  for (const wait of waits) {
     const at = w.clock.ms;
     await w.tracking.sweep();
     const row = (await w.h.store.get(recoveryRowKey(TASK_ID)))!;
     expect(row["nextAttemptAt"]).toBe(at + wait * 1000);
     expect(row["quiet"]).toBe(4);
     expect(row["attempts"]).toBeGreaterThan(0);
+    expect(row["lastFailure"]).toBe("verify_unfinished");
     w.clock.ms = row["nextAttemptAt"] as number;
   }
   expect(pages).toBeGreaterThan(0);

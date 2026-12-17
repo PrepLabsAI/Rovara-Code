@@ -259,7 +259,8 @@ it("a hint that arrives while a pass reads the row is merged: the pass's write k
     await w.tracking.sweep({ budgetMs: 1_000 });
     const row = await w.row(TASK_ID);
     expect(row["lastHintAt"], String(failing)).toBe(at + 5_000);
-    if (failing) expect(row, "failing keeps its wait").toMatchObject({ attempts: 1, nextAttemptAt: at + 5_000 + 60_000, lastAttemptAt: at + 5_000 });
+    // Batch MR: a verify that did not finish is the job's own shortfall: due one poll after the pass began (`ownRetryAt`), so the next pass reads it.
+    if (failing) expect(row, "failing keeps its wait").toMatchObject({ attempts: 1, nextAttemptAt: at + 60_000, lastAttemptAt: at + 5_000, lastFailure: "verify_unfinished" });
     else expect(row, "clean: due again at once").toMatchObject({ attempts: 0, nextAttemptAt: at + 5_000, quiet: 0 });
   }
   // Control: no hint, the normal wait.

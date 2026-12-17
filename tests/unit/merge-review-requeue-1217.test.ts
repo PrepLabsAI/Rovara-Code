@@ -153,7 +153,7 @@ describe("a job cut before its commit is committed by the next pass, under load"
 
   // A job cut before its commit every time (its verify takes the commit's reserve).
   for (const [kind, reviewMs, outcome] of [["cut before its commit", 20_000 - COMMIT_RESERVE_MS + 500, "cut_before_commit"]] as const) {
-    it(`past CUT_REQUEUE_MAX failures in a row (${kind}), the row waits in the timed band as a failed job does: a row that fails every time cannot take a woken slot each minute`, async () => {
+    it(`past CUT_REQUEUE_MAX failures in a row (${kind}), the row waits one poll in the timed band (Batch MR: a cut is the job's own shortfall): a row that fails every time cannot take a woken slot each minute`, async () => {
       const target = TASK_ID;
       // The other 59 are open and quiet (due an hour on): the row under test is the one job of each pass.
       const w = await world(60, [target], 60 * MINUTE);
@@ -161,8 +161,10 @@ describe("a job cut before its commit is committed by the next pass, under load"
       const start = w.clock.ms;
       const bands: Array<string | undefined> = [];
       const outcomes: unknown[] = [];
+      let passBegan = start;
       for (let minute = 0; minute <= CUT_REQUEUE_MAX; minute += 1) {
         w.clock.ms = Math.max(w.clock.ms, start + minute * MINUTE);
+        passBegan = w.clock.ms;
         const from = w.lines.length;
         // Every visit is slow again.
         Object.assign(review, { kept: false, ms: reviewMs });
@@ -171,11 +173,13 @@ describe("a job cut before its commit is committed by the next pass, under load"
         bands.push((await dueOf(w, target))?.band);
       }
       expect(outcomes).toEqual(Array.from({ length: CUT_REQUEUE_MAX + 1 }, () => outcome));
-      // The first CUT_REQUEUE_MAX are put back for the next pass, in the woken band; the next is left to its failure wait in the timed band (one poll times its attempts).
+      // The first CUT_REQUEUE_MAX are put back for the next pass, in the woken band; the next waits in the timed band, behind the woken rows: one poll after its pass began, for the next pass (Batch MR: a cut is the job's own
+      // shortfall, so the wait does not grow by a poll each cut until OWN_SHORTFALL_FAST_MAX of them).
       expect(bands).toEqual([...Array.from({ length: CUT_REQUEUE_MAX }, () => "W"), "T"]);
       const row = (await w.h.store.get(recoveryRowKey(target)))!;
       expect(row["attempts"]).toBe(CUT_REQUEUE_MAX + 1);
-      expect(row["nextAttemptAt"]).toBeGreaterThanOrEqual((row["lastAttemptAt"] as number) + CUT_REQUEUE_MAX * MINUTE);
+      expect(row["nextAttemptAt"]).toBe(passBegan + MINUTE);
+      expect(row["nextAttemptAt"]).toBeGreaterThan(row["lastAttemptAt"] as number);
     }, 600_000);
   }
 });
