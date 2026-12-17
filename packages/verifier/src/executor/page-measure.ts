@@ -327,6 +327,8 @@ function readElementInPage(node: unknown, arg: ReadArg): ElementReading {
   let rect = first;
   const centre = () => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
   const inView = () => { const { x, y } = centre(); return x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight; };
+  // The window's scroll is put back before the read returns: the desktop picture is taken after the reads, and must show the page where the app left it.
+  const scrolledFrom = [view.scrollX, view.scrollY] as const;
   if (!inView() && rect.width > 0 && rect.height > 0) { view.scrollTo(view.scrollX, Math.max(0, box[1] + rect.height / 2 - view.innerHeight / 2)); rect = element.getBoundingClientRect(); }
   let opacity = 1;
   for (let item: DomElement | null = element; item !== null; item = item.parentElement) opacity *= Number.parseFloat(getComputedStyle(item).opacity) || 0;
@@ -352,6 +354,7 @@ function readElementInPage(node: unknown, arg: ReadArg): ElementReading {
     });
     reading.text = rgbaOf(style.color);
   }
+  if (view.scrollX !== scrolledFrom[0] || view.scrollY !== scrolledFrom[1]) view.scrollTo(scrolledFrom[0], scrolledFrom[1]);
   return reading;
 }
 
@@ -644,8 +647,17 @@ export function canaryVerdict(verdict: PageMeasureVerdict, canary: NonNullable<P
   return canary === "missed" ? { result: "not_run", measured: { ...verdict.measured, canary, reason: "canary_missed" } } : { ...verdict, measured: { ...verdict.measured, canary } };
 }
 
+/**
+ * The canary's answer from the re-read of the broken page: only a FAIL is caught. A re-read that is itself "could not check" (the planted value made the reading unmeasurable, unstable or a family border) says nothing about
+ * whether the check can tell the difference, so the pass is withheld, as for a canary that could not be run.
+ */
+export function canaryOfReread(again: PageMeasureVerdict): "caught" | "missed" | "unknown" {
+  return again.result === "fail" ? "caught" : again.result === "pass" ? "missed" : "unknown";
+}
+
 async function withCanary(page: Page, measure: PageMeasureAssertion, verdict: PageMeasureVerdict, input: EvaluateMeasuresInput): Promise<PageMeasureVerdict> {
-  const tag = (canary: NonNullable<PageMeasured["canary"]>): PageMeasureVerdict => canaryVerdict(verdict, canary);
+  const withheld: PageMeasureVerdict = { result: "not_run", measured: { ...verdict.measured, reason: "not_measurable" } };
+  const tag = (canary: NonNullable<PageMeasured["canary"]> | "unknown"): PageMeasureVerdict => (canary === "unknown" ? withheld : canaryVerdict(verdict, canary));
   try {
     if (measure.kind === "fits") {
       // An element wider than the viewport, on the page's body, in the browser only.
@@ -660,7 +672,7 @@ async function withCanary(page: Page, measure: PageMeasureAssertion, verdict: Pa
       if (!planted) return tag("not_applicable");
       try {
         const again = await measureOnce(page, measure, input);
-        return tag(again.result === "pass" ? "missed" : "caught");
+        return tag(canaryOfReread(again));
       } finally { await page.evaluate(() => { for (const node of (globalThis as unknown as DomWindow).document.querySelectorAll("[data-rovara-canary]")) node.remove(); }); }
     }
     if (measure.kind !== "style") return tag("not_applicable");
@@ -682,7 +694,7 @@ async function withCanary(page: Page, measure: PageMeasureAssertion, verdict: Pa
         saved.push({ index, previous });
       }
       const again = await measureOnce(page, measure, input);
-      return tag(again.result === "pass" ? "missed" : "caught");
+      return tag(canaryOfReread(again));
     } finally {
       for (const { index, previous } of saved) {
         await found.locator.nth(index).evaluate((element, { property, before }) => {
@@ -694,6 +706,6 @@ async function withCanary(page: Page, measure: PageMeasureAssertion, verdict: Pa
     }
   } catch {
     // A canary that could not be run says nothing about the check: never a pass by default, so the reading is withheld.
-    return { result: "not_run", measured: { ...verdict.measured, reason: "not_measurable" } };
+    return withheld;
   }
 }
