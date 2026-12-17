@@ -101,9 +101,20 @@ describe("rule 3: the live canary", () => {
     const boxes = (x: number): PageMeasuredValue => ({ type: "boxes", subject: { x, y: 0, width: 50, height: 20 }, viewport: PHONE });
     expect(proof({ checks: [right], run: run([outcome("pm1.1", side("fail", boxes(10)), side("pass", boxes(300)))]), reviews: [agrees()] })?.result).toBe("proven");
   });
-  it("the canary rule is data: a policy that asks none for style proves without one", () => {
-    const noCanary = PageMeasurePolicySchema.parse({ ...policy, id: "page-measure-policy/no-canary", canaryRequiredFor: [] });
-    expect(proof({ policy: noCanary, run: run([outcome("pm1.1", side("fail", NONE), side("pass", GREEN))], noCanary.id), reviews: [{ ...agrees(), policyId: noCanary.id }] })?.result).toBe("proven");
+  it("the canary is a floor: no policy can leave it out for style or fits", () => {
+    expect(PageMeasurePolicySchema.safeParse({ ...policy, id: "page-measure-policy/no-canary", canaryRequiredFor: [] }).success).toBe(false);
+    expect(PageMeasurePolicySchema.safeParse({ ...policy, id: "page-measure-policy/style-only", canaryRequiredFor: ["style"] }).success).toBe(false);
+  });
+  it("a missed canary on ANY linked style or fits assertion blocks Proven, even when another assertion is the witness", () => {
+    const shown = check({ id: "pm2", viewport: { preset: "phone" }, expect: [{ kind: "visible", by: badge }] });
+    const both = (canary: "not_caught" | "not_run" | undefined) => run([
+      outcome("pm1.1", side("pass", GREEN), side("pass", GREEN), canary === undefined ? {} : { canary }),
+      outcome("pm2.1", side("fail", { type: "flag", value: false }), side("pass", { type: "flag", value: true })),
+    ]);
+    const reviewed = [agrees(["pm1", "pm2"])];
+    expect(proof({ checks: [greenBadge, shown], run: both("not_caught"), reviews: reviewed })).toMatchObject({ result: "checked_not_proven", reason: "canary_not_caught" });
+    expect(proof({ checks: [greenBadge, shown], run: both("not_run"), reviews: reviewed })).toMatchObject({ result: "could_not_check", reason: "canary_not_run" });
+    expect(proof({ checks: [greenBadge, shown], run: both(undefined), reviews: reviewed })).toMatchObject({ result: "could_not_check", reason: "canary_not_run" });
   });
 });
 
@@ -209,9 +220,10 @@ describe("no false Proven (seeded sweep against an independent oracle)", () => {
       return { assertion, before: verdictOf(found?.before), after: verdictOf(found?.after), canary: found?.canary };
     });
     if (!judged.every((entry) => entry.after === "pass")) return false;
-    const witness = judged.some((entry) => entry.assertion.expectation.kind !== "hidden" && entry.before === "fail" && (entry.assertion.expectation.kind !== "style" || entry.canary === "caught"));
+    const witness = judged.some((entry) => entry.assertion.expectation.kind !== "hidden" && entry.before === "fail");
+    const canariesCaught = judged.every((entry) => !["style", "fits"].includes(entry.assertion.expectation.kind) || entry.canary === "caught");
     const counted = reviews.filter((review) => review.status === "reviewed" && review.policyId === policy.id && !["builder-call", "planner-call"].includes(review.reviewerId) && [...review.checkIds].sort().join() === "pm1,pm2");
-    return witness && counted.length > 0 && counted.every((review) => review.status === "reviewed" && review.verdict === "agrees");
+    return witness && canariesCaught && counted.length > 0 && counted.every((review) => review.status === "reviewed" && review.verdict === "agrees");
   };
 
   it("over 20,000 random runs, Proven appears exactly when the oracle says so, and appears at all", () => {

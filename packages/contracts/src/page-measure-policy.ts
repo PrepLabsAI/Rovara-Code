@@ -2,7 +2,7 @@
 // screen sizes, the tolerances at each comparator's edge, the stable-read count, which kinds need the live canary and how many independent reviews a Proven needs all come from one `PageMeasurePolicy` value that every caller passes in.
 //
 // Two rules keep a knob from opening a false-Proven path:
-//   1. Floors the schema enforces. A policy that asks for no review, a single read, or a negative band is refused at parse, not tolerated at run time. A knob can make a proof stricter or wider at its edges ("couldn't check"
+//   1. Floors the schema enforces. A policy that asks for no review, a single read, no live canary for a kind that has one, or a negative band is refused at parse, not tolerated at run time. A knob can make a proof stricter or wider at its edges ("couldn't check"
 //      more often); it can never switch a guard off.
 //   2. A band is never a pass. Each comparator returns pass, fail, or "couldn't check"; a band widens only the "couldn't check" region between pass and fail. A larger band can turn a pass or a fail into "couldn't check", never a
 //      fail into a pass.
@@ -108,6 +108,8 @@ export const PageMeasurePolicySchema = z.object({
   if (names.length === 0 || names.length > 6) context.addIssue({ code: "custom", path: ["viewports"], message: "one to six screen sizes" });
   if (!(policy.defaultViewport in policy.viewports)) context.addIssue({ code: "custom", path: ["defaultViewport"], message: "the default is one of the screen sizes" });
   if (new Set(policy.canaryRequiredFor).size !== policy.canaryRequiredFor.length) context.addIssue({ code: "custom", path: ["canaryRequiredFor"], message: "each kind once" });
+  // A floor, like the review and the stable read: the live canary is a guard (section 7), so a policy cannot leave out a kind that has one.
+  if (PAGE_MEASURE_CANARY_KINDS.some((kind) => !policy.canaryRequiredFor.includes(kind))) context.addIssue({ code: "custom", path: ["canaryRequiredFor"], message: "every kind with a live canary needs it" });
 });
 export type PageMeasurePolicy = z.infer<typeof PageMeasurePolicySchema>;
 
