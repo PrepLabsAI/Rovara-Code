@@ -97,7 +97,18 @@ function wordsAfter(runner: RunnerId, args: readonly string[], added: readonly s
 export function controlCommandOf(command: ProjectCommand, runner: RunnerId | undefined, added: readonly string[]): ProjectCommand | undefined {
   if (runner === undefined || added.length === 0) return undefined;
   const { args, dropped } = wordsAfter(runner, command.args, added);
-  return dropped ? { ...command, args } : undefined;
+  if (!dropped || scriptRunnerLeftEmpty(runner, command.executable, command.args, args)) return undefined;
+  return { ...command, args };
+}
+
+/**
+ * Combine review (P4 Minitest x B1): `ruby [flags] test/new_test.rb` runs the script it names and has no default suite. With the only script dropped, `ruby -Itest -Ilib` runs no test (it reads a script from stdin and, with none,
+ * exits 0): a C that "passed" while running nothing. So when the interpreter is left with no `.rb` script, C runs the check's command exactly, as before the row existed (`rake test` and `rails test` keep their default suite).
+ */
+function scriptRunnerLeftEmpty(runner: RunnerId, executable: string, before: readonly string[], after: readonly string[]): boolean {
+  if (runner !== "minitest") return false;
+  const ruby = /(?:^|\/)ruby(?:\d[\d.]*)?$/u.test(executable) || before.some((word) => /(?:^|\/)ruby(?:\d[\d.]*)?$/u.test(word));
+  return ruby && !after.some((word) => !word.startsWith("-") && word.endsWith(".rb"));
 }
 
 // ---- Batch P, P1 (DEEP-DIVE-PROVEN-RATE C3b, C5, D5): C read per test beside head's own report, for the broker's keep reading (one-plan-1210/BATCH-P-FIELDS.md).
