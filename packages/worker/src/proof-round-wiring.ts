@@ -115,6 +115,8 @@ export function proofRoundFor(input: ProofRoundWiring): ProofRound | undefined {
 /** What the CHECKS stage uses: the runners (clean rounds, or the `fallback` the stage always had), how it says the round's notes in its progress, and how it ends the round. */
 export interface StageProof {
   runners: CheckRunners;
+  /** Whether the stage made a proof round (its checks run on clean checkouts); false: they run on the `fallback` runners, in the work tree. */
+  clean: boolean;
   /**
    * For a task with test services: the clean roots its sealed rounds mount (`TestServicesRun.useCleanRoots`), or, when this stage cannot make a clean round, the reason (`markNotClean`: the results say they were not on a clean copy).
    * Absent for a task without test services.
@@ -131,6 +133,7 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
   const round = "round" in made ? made.round : undefined;
   let said = 0;
   return {
+    clean: round !== undefined,
     runners: round === undefined ? fallbackRunners(input, "reason" in made ? made.reason : undefined) : round.runners,
     services: !input.testServices ? undefined
       : round === undefined ? { notClean: "reason" in made ? made.reason : "this worker could not make a clean copy" }

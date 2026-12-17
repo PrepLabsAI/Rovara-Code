@@ -16,10 +16,12 @@
 // What it does NOT guard (security review, PR #2261): the folder rule is a convenience, not a wall. A coder can mark any NEW folder (a planted `pyvenv.cfg`, a signed `CACHEDIR.TAG`, a folder named `node_modules`), and could already
 // leave one out through the work tree's own `.git/info/exclude`, which the snapshot honours (isolated-git.ts). What holds whatever the coder does:
 //   - a hidden file is never pushed, and the push guard (login-bypass-guard.ts) scans the commit that IS pushed, so nothing hidden here can carry a sign-in bypass into a pull request;
-//   - a proof round runs over a clean checkout of the candidate commit, which does not hold the hidden files, with dependencies rebuilt by Rovara (dependency-store.ts); a check that fails there gives no comparison, never the
-//     agent's sandbox (clean-build-proof.ts). Shipped code that imports a hidden file therefore fails its proof round.
-//   - The one place the work tree still decides is the stage's FALLBACK when no proof round can be made (no sandbox image, a dev container, an unsupported stack): the checks then run in the work tree, hidden files included, as
-//     they always did for ignored folders.
+//   - a proof round runs over a clean checkout of the candidate commit, which does not hold the hidden files. Its dependencies are installed by Rovara's own offline install line from the dependency store (dependency-store.ts)
+//     only for an ecosystem the store prefetches; for any other, nothing is installed and the round's notes say so. Proof rounds do NOT rebuild every dependency: what holds is that the clean checkout never holds a hidden file, so
+//     shipped code that imports one fails its proof round, and a check that fails there gives no comparison, never the agent's sandbox (clean-build-proof.ts).
+//   - Where the work tree still decides, the stage's FALLBACK when no proof round can be made (no sandbox image, a dev container, an unsupported stack, a clean re-run that fell back), the checks run in the work tree, hidden files
+//     included, as they always did for ignored folders. A comparison made there never proves a change that leaves out an environment folder the CODER made (one with no file of setup's install record under it): it is read as not
+//     proven, with the typed reason `hidden_environment_in_work_tree` (work-tree-proof-guard.ts).
 import { lstat, open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";

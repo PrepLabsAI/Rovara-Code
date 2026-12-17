@@ -1,6 +1,7 @@
 // FAIL BEFORE, PASS AFTER in Build (see build-test-proof.ts): the run itself. It decides whether a change is exempt, and otherwise hands the project's own checks to
 // `runTestProof` (the same comparison the Check stage keeps, the same detectors: nothing here is language-specific). It never throws except for an agent's files
 // that could not be put back, which must stop the task.
+import { HIDDEN_ENVIRONMENT_SENTENCE, withheldForHiddenEnvironment } from "../work-tree-proof-guard.js";
 import type { CheckRunners } from "./checks.js";
 import type { NewTestsComparison, NewTestsComparisonInput } from "./build-test-proof.js";
 import { git, isWorkspaceUnsafe, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
@@ -46,6 +47,11 @@ export interface NewTestsComparisonDependencies {
    * is made without it. Nothing reads it for a verdict.
    */
   cleanNotMade?: { note: string; onNote?: (message: string) => void; onFallback?: (note: string | undefined) => void };
+  /**
+   * Hotfix H2 (work-tree-proof-guard.ts): whether the work tree holds an environment folder the coder made that the candidate leaves out. When it does, a comparison made in the agent's sandbox (no clean round gave one) is read as not
+   * proven. Absent: not asked (a comparison on the sandbox reads as before).
+   */
+  hiddenEnvironment?: () => Promise<boolean>;
   /** Tests supply a fake. */
   runProof?: typeof runTestProof;
 }
@@ -109,13 +115,15 @@ export function newTestsComparison(dependencies: NewTestsComparisonDependencies)
       const clean = candidate === undefined ? undefined : await cleanComparison(dependencies, input, { repositories, candidateDigest, candidate });
       if (clean === "none") return undefined;
       if (clean !== undefined) return clean;
+      const hidden = await dependencies.hiddenEnvironment?.() === true;
       const proof = await run({
         plan: input.plan, newEntries: input.entries, runners: dependencies.runners, repositories, candidateDigest, rootPath: dependencies.rootPath,
         // The clean attempt's time (up to its cap) comes out of the same budget: the fallback gets only what is left.
         signal: input.signal, budgetMs: Math.max(0, input.budgetMs - (Date.now() - started)), ...(dependencies.originalCode === undefined ? {} : { originalCode: dependencies.originalCode }),
         ...((): Pick<Parameters<typeof runTestProof>[0], "headReports" | "untrustedReports"> => { const reports = dependencies.headReports?.(); return reports === undefined || reports.length === 0 ? {} : { headReports: reports, untrustedReports: true }; })(),
       });
-      return { kind: "compared", proof };
+      if (hidden) (dependencies.clean?.onNote ?? dependencies.cleanNotMade?.onNote)?.(HIDDEN_ENVIRONMENT_SENTENCE);
+      return { kind: "compared", proof: hidden ? withheldForHiddenEnvironment(proof) : proof };
     } catch (error) {
       if (isWorkspaceUnsafe(error)) throw error;
       return undefined;

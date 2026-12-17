@@ -7,6 +7,7 @@ import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
 import { bindTestServicesToProof, cleanRoundMakerOf, proofRoundFor, stageProof, taskImageOf } from "./proof-round-wiring.js";
 import type { CleanRoundMaker } from "./verification/clean-build-proof.js";
+import { guardedWorkTreeProof, hasCoderEnvironment } from "./work-tree-proof-guard.js";
 import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
@@ -2010,8 +2011,10 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     // It runs after the browser and API checks, so their evidence never sees the build output of a run on the original code. Known limitation: files the
     // original code's run left that git ignores (build output, caches) are not removed and can remain for the stages after this one.
     if (status === "verified" && plan.source === "project" && !stop.signal.aborted) {
-      const testProof = await runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
-        budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports() });
+      // Hotfix H2: checks that ran in the work tree (no clean proof round) never prove a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
+      const testProof = await guardedWorkTreeProof({ clean: proof.clean, rootPath: canonicalRoot, repositories, say: (message) => events.append("progress", { message }),
+        measure: () => runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
+          budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports() }) });
       // Read only when the proof ran, and deliberately fail-closed: a read failure here fails the task rather than reporting a candidate nobody confirmed.
       // The after-snapshot is read after the proof run too: whatever it left behind in the candidate is then seen by the broker as drift.
       const afterProof = await readCandidateRepositories(repositories);
@@ -2822,6 +2825,8 @@ function newTestsOption(
         ...headReportsOf(workspaceReports),
         ...(stage.cleanRound === undefined ? {} : { clean: { makeRound: stage.cleanRound, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
         ...(stage.cleanNotMade === undefined ? {} : { cleanNotMade: { note: stage.cleanNotMade, onNote: stage.onNote, ...(stage.onCleanFallback === undefined ? {} : { onFallback: stage.onCleanFallback }) } }),
+        // Hotfix H2: a comparison in the agent's sandbox never proves a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
+        hiddenEnvironment: () => hasCoderEnvironment(root, candidateInputs(manifest, root, base, candidateSweep)),
       }),
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,

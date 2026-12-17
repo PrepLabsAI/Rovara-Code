@@ -157,11 +157,6 @@ export const FEEDBACK_SHARE = 0.4;
 export const RECONCILE_READ_MS = Math.ceil(ROW_MIN_MS * (1 - VERIFY_SHARE));
 export const REVIEW_COMMIT_RESERVE_MS = COMMIT_RESERVE_MS + RECONCILE_READ_MS;
 /**
- * A row put back for the next pass (a job that asked a review, or was cut before its commit) is due one poll after its pass BEGAN, less this: the minute schedule may start the next pass a little sooner than one poll after
- * this one (its own jitter, the company fan-out). One poll after the JOB would always miss the next pass by the job's own length and wait for the one after (E2E-C r2: 7 to 9 minutes at 60 open pull requests).
- */
-export const PASS_START_SLACK_MS = 5_000;
-/**
  * How many jobs in a row a row cut before its commit is put back for the very next pass. Past that it waits as a failed job does (one poll times its attempts, in the timed band), so a row that is cut every time cannot take
  * a woken slot each minute from the other rows.
  */
@@ -847,10 +842,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   let sweeping: Promise<{ attempted: number; complete: boolean }> | undefined;
   /** When the running pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS` plus `REVIEW_COMMIT_RESERVE_MS`). */
   let passEndsAt: number | undefined;
-  /** When the running pass began (ms since the epoch): a row put back for the next pass is due one poll after it (`requeueAt`). */
-  let passStartedAt: number | undefined;
-  /** When a row put back for the next pass is due: one poll after this pass began, less the schedule's slack, and never inside this pass. The next pass reads it among the first of the woken band. */
-  const requeueAt = (at: number): number => Math.max(at + 1, passEndsAt ?? at, (passStartedAt ?? at) + pollMs - PASS_START_SLACK_MS);
+  /**
+   * When a row put back for the next pass (a job that asked a review, or was cut before its commit) is due: at this pass's end, or just after `at` when the job ran past it. A pass reads its due entries once at its start, so a
+   * time at its end is never read inside this pass and is always read by the next one, however soon that starts (a company's passes rotate behind other companies', so the next can begin well under one poll later). One poll
+   * after the job would miss the next pass and wait for the one after (E2E-C r2: 7 to 9 minutes at 60 open pull requests).
+   */
+  const requeueAt = (at: number): number => Math.max(at + 1, passEndsAt ?? at);
   /** A tracking row as a job reads it (fields of the row only; its task's company is checked before anything is read for it). */
   const dueRowOf = (row: Record<string, unknown>): DueRow | undefined => {
     if (row["kind"] !== "tracking" || typeof row["taskId"] !== "string") return undefined;
@@ -931,6 +928,12 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     return await writeRow(row.taskId, move.items) === true ? at : undefined;
   };
 
+  /** A settled row's fields and its next due entry; a job put back for the next pass (`requeue`, E2E-C r2 alarm 1) is due in the woken band at that time, whatever its result. */
+  const settledDue = (row: DueRow, result: Exclude<MergeRecoveryResult, { kind: "TERMINAL" | "MISSING" }>, changed: boolean, at: number, recheckAt?: number, requeue?: number): { fields: Record<string, number | string>; to: { band: MergeDueBand; atMs: number } } => {
+    if (requeue === undefined) { const fields = settleFields(row, result, changed, at, recheckAt); return { fields, to: nextDueOf(fields) }; }
+    return { fields: { ...settleFields(row, result, changed, at), nextAttemptAt: requeue }, to: { band: "W", atMs: requeue } };
+  };
+
   const settle = async (row: DueRow, claimSk: string, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }, recheckAt?: number, requeue?: number): Promise<void> => {
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
       // The task is over (merged, closed, gone): no more jobs. The row and its entry go; the task's history stays on the task.
@@ -942,11 +945,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // A failed job says so, in fixed words: its class (never the error's own text), how many jobs in a row have failed, and what time it had against what it used. `attempts` on the row says how many; this says why.
     if (result.kind === "RETRY") log({ component: "merge_tracking", event: "sweep.pass_failed", taskId: row.taskId, reason: result.reason ?? "unknown", scope: result.scope, attempts: row.attempts + 1, ...(readState === undefined ? {} : { readState }), ...(timing === undefined ? {} : timing) });
     if (result.kind === "RETRY" && result.scope === "github-global") { cooldownUntil = Math.max(cooldownUntil ?? 0, result.retryAt); await remember(cooldownUntil); }
-    // A job cut after some of its pull requests committed is put back for the next pass (`requeue`): the woken band, at that time.
-    const fields = requeue === undefined ? settleFields(row, result, changed, at, recheckAt) : { ...settleFields(row, result, changed, at), nextAttemptAt: requeue };
+    const { fields, to } = settledDue(row, result, changed, at, recheckAt, requeue);
     const ops = (values: Record<string, number | string>): UpdateOp[] => [...Object.entries(values).map(([name, value]) => change.set(name, value)), ...("recheckAt" in values ? [] : [change.remove("recheckAt")]), ...(readState === undefined ? [change.remove("readState")] : [change.set("readState", readState)]), ...(result.kind === "RETRY" && result.reason !== undefined ? [change.set("lastFailure", result.reason)] : [change.remove("lastFailure")])];
     // A hint (a wake) that came after the job claimed this row is merged, never overwritten: the write applies only while the row's `lastHintAt` is the one the job saw and it still names the claim's entry.
-    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to: requeue === undefined ? nextDueOf(fields) : { band: "W", atMs: requeue }, ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
+    const applied = await writeRow(row.taskId, mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: claimSk, to, ops: ops(fields), condition: when.or(when.notExists("lastHintAt"), when.lte("lastHintAt", row.lastHintAt)) }).items);
     if (applied === false) await settleHinted(row.taskId, { observed: result.kind === "OBSERVED", fields, ops, at });
   };
 
@@ -1330,8 +1332,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const runJobs = async (budgetMs: number): Promise<{ attempted: number; complete: boolean }> => {
     if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0, complete: false };
     const total = Math.min(budgetMs, SWEEP_MAX_MS);
-    passStartedAt = now();
-    const deadline = passStartedAt + total;
+    const deadline = now() + total;
     passEndsAt = deadline;
     await readCooldown();
     if (cooldownUntil !== undefined && now() < cooldownUntil) return { attempted: 0, complete: false };
