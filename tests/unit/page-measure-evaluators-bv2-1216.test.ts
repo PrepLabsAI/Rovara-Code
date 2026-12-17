@@ -1,16 +1,25 @@
-// BV2: the measured kinds' pure parts (page-measure.ts): colour distance in OKLab, WCAG contrast, the backdrop under a stack of layers, the typed comparators, box relations, agreement of several matches, the stable-read rule,
-// keywords that never carry page text, and the live canary's planted value. Plus the W6 locator rule in the contract: letter case is explicit and typed.
+// BV2 on BV1's contract: the executor's pure parts (page-measure.ts). The raw reads it builds are BV1's `PageMeasuredValue`, the side it sends is BV1's `PageMeasureSide` (the stable-read rule, the reads as they are), the
+// canary's planted value is the one BV1's judge says would fail, and the run it assembles is BV1's `PageMeasureRun`, which BV1's proof rule reads. Plus the W6 locator rule in rung 2's contract, and the pinned axe-core.
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { PageLocatorSchema, PageExpectationSchema } from "../../packages/contracts/src/page-checks.js";
+import { judgePageMeasureSide } from "../../packages/contracts/src/page-measure-judge.js";
+import { DEFAULT_PAGE_MEASURE_POLICY } from "../../packages/contracts/src/page-measure-policy.js";
+import { pageMeasureProofOf } from "../../packages/contracts/src/page-measure-proof.js";
+import { PAGE_AXE_RULES, PAGE_STYLE_PROPERTIES, PageMeasureRunSchema, pageMeasureAssertionsOf, type PageMeasureCheck, type PageMeasureExpectation, type PageMeasureSide, type PageMeasuredValue } from "../../packages/contracts/src/page-measures.js";
+import { installMeasureKit } from "../../packages/verifier/src/executor/page-measure-kit.js";
 import {
-  PAGE_AXE_RULES, PAGE_MEASURE_VIEWPORTS, agreed, canaryOfReread, canaryVerdict, backdropOf, colourDistance, composite, contrastRatio, isPageMeasure, judgeLayout, judgeStyle, keywordOf, plantedValueOf, rgbOfHex, stableOf, viewportOf, type PageMeasureAssertion,
+  MEASURE_CONTEXT_OPTIONS, absentPageSide, backdropOf, canaryOfReread, colourOfRaw, composite, contrastReadOf, firstReadsOf, isPendingMeasure, measureVisitsOf, pageMeasureRunOf, plantedValueOf, sideOf, styleReadOf, withholdMeasures,
+  type MeasureAnswer,
 } from "../../packages/verifier/src/executor/page-measure.js";
 
-const green = rgbOfHex("#16a34a")!;
-const red = rgbOfHex("#dc2626")!;
+const policy = DEFAULT_PAGE_MEASURE_POLICY;
+const by = { text: "shipped" } as const;
+const rgb = (r: number, g: number, b: number, alpha = 1) => ({ r, g, b, alpha });
+const colour = (r: number, g: number, b: number, alpha = 1): PageMeasuredValue => ({ type: "colour", colour: rgb(r, g, b, alpha) });
+const greenIs: Extract<PageMeasureExpectation, { kind: "style" }> = { kind: "style", by, property: "background-color", test: { op: "colourIs", colour: { hex: "#16a34a" } } };
 
-describe("W6: a locator's letter case is explicit and typed", () => {
+describe("W6: a rung-2 locator's letter case is explicit and typed", () => {
   it("accepts caseSensitive and exact (true only) on both locator shapes, and nothing else", () => {
     expect(PageLocatorSchema.safeParse({ text: "SHIPPED", caseSensitive: true }).success).toBe(true);
     expect(PageLocatorSchema.safeParse({ text: "SHIPPED", exact: true }).success).toBe(true);
@@ -22,156 +31,164 @@ describe("W6: a locator's letter case is explicit and typed", () => {
   });
 });
 
-describe("colour", () => {
-  it("parses only #rrggbb", () => {
-    expect(rgbOfHex("#16A34A")).toEqual([22, 163, 74]);
-    expect(rgbOfHex("16a34a")).toBeUndefined();
-    expect(rgbOfHex("#fff")).toBeUndefined();
+describe("raw reads of a style property", () => {
+  it("a colour keeps its alpha (BV1: transparent fails, half transparent is could-not-check); an unknown value is could-not-check, never a guess", () => {
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES.color, "rgb(22, 163, 74)")).toEqual({ value: colour(22, 163, 74) });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["background-color"], "rgba(0, 0, 0, 0)")).toEqual({ value: colour(0, 0, 0, 0) });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["background-color"], "rgba(22, 163, 74, 0.5)")).toEqual({ value: colour(22, 163, 74, 0.5) });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES.color, "color(display-p3 0 1 0)")).toEqual({ couldNot: "unparsed_value" });
   });
-  it("measures distance in OKLab: zero for the same colour, small for a one-step neighbour, large across hues", () => {
-    expect(colourDistance(green, green)).toBe(0);
-    expect(colourDistance(green, [23, 163, 74])).toBeLessThan(0.005);
-    expect(colourDistance(green, red)).toBeGreaterThan(0.2);
-    expect(colourDistance([0, 0, 0], [255, 255, 255])).toBeCloseTo(1, 2);
+  it("a value the parser refuses falls back to the browser's own sRGB of it (a canvas paint), and to nothing else", () => {
+    expect(colourOfRaw("oklch(0.627 0.194 149.214)", "rgba(22, 163, 74, 1)")).toEqual(rgb(22, 163, 74));
+    expect(colourOfRaw("rgb(1, 2, 3)", "rgba(9, 9, 9, 1)")).toEqual(rgb(1, 2, 3));
+    expect(colourOfRaw("lab(50 0 0)", "")).toBeUndefined();
   });
-  it("computes WCAG contrast: 21 for black on white, 4.48 for #777 on white, symmetric", () => {
-    expect(contrastRatio([0, 0, 0], [255, 255, 255])).toBeCloseTo(21, 5);
-    expect(contrastRatio([119, 119, 119], [255, 255, 255])).toBeCloseTo(4.48, 2);
-    expect(contrastRatio([255, 255, 255], [119, 119, 119])).toBe(contrastRatio([119, 119, 119], [255, 255, 255]));
+  it("numbers read as numbers; a value with two parts (a radius `4px 8px`) is could-not-check", () => {
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["font-weight"], "700")).toEqual({ value: { type: "number", value: 700 } });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["font-size"], "16px")).toEqual({ value: { type: "number", value: 16 } });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES.opacity, "0.5")).toEqual({ value: { type: "number", value: 0.5 } });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["border-top-left-radius"], "4px 8px")).toEqual({ couldNot: "unparsed_value" });
   });
-  it("composites layers on a white canvas and refuses an image or gradient layer", () => {
-    expect(composite([0, 0, 0, 128], [255, 255, 255])).toEqual([127, 127, 127]);
-    expect(backdropOf([])).toEqual([255, 255, 255]);
-    expect(backdropOf([{ rgba: [0, 0, 0, 0], image: false }, { rgba: [0, 0, 255, 255], image: false }, { rgba: [255, 0, 0, 255], image: false }])).toEqual([0, 0, 255]);
-    expect(backdropOf([{ rgba: [0, 0, 0, 0], image: true }])).toBe("gradient");
-    // An image under an opaque layer is hidden by it.
-    expect(backdropOf([{ rgba: [10, 20, 30, 255], image: false }, { rgba: [0, 0, 0, 0], image: true }])).toEqual([10, 20, 30]);
+  it("a keyword is one of the property's list or `other`: a computed value never carries page text out", () => {
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["text-transform"], " UPPERCASE ")).toEqual({ value: { type: "keyword", value: "uppercase" } });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES.cursor, 'url("https://x.example/secret-token.png"), pointer')).toEqual({ value: { type: "keyword", value: "other" } });
+    expect(styleReadOf(PAGE_STYLE_PROPERTIES["text-decoration-line"], "underline line-through")).toEqual({ value: { type: "keyword", value: "other" } });
   });
 });
 
-describe("style comparators", () => {
-  it("colourIs a hex: within the tolerance passes, outside fails, tolerance capped at 0.1", () => {
-    expect(judgeStyle({ colourIs: { hex: "#16a34a" } }, { colour: [23, 164, 75] }, undefined, undefined)).toEqual({ result: "pass" });
-    expect(judgeStyle({ colourIs: { hex: "#16a34a" } }, { colour: red }, undefined, undefined)).toEqual({ result: "fail" });
-    expect(judgeStyle({ colourIs: { hex: "#16a34a", tolerance: 5 } }, { colour: red }, undefined, undefined)).toEqual({ result: "fail" });
+describe("contrast: the text's colour over the backdrop it is drawn on", () => {
+  const element = (layers: Array<{ background: string; image: boolean }>, text = "rgb(0, 0, 0)", opacity = 1) => ({ box: [0, 0, 10, 10] as [number, number, number, number], opacity, covered: false, raw: "", state: {} as never, layers: layers.map((layer) => ({ ...layer, srgb: "" })), textColour: text });
+  it("composites layers on the white canvas and refuses an image or gradient above the first opaque layer", () => {
+    expect(composite(rgb(0, 0, 0, 0.5), rgb(255, 255, 255))).toEqual(rgb(127.5, 127.5, 127.5));
+    expect(backdropOf([])).toEqual(rgb(255, 255, 255));
+    expect(backdropOf([{ background: "rgba(0, 0, 0, 0)", image: false }, { background: "rgb(0, 0, 255)", image: false }, { background: "rgb(255, 0, 0)", image: false }])).toEqual(rgb(0, 0, 255));
+    expect(backdropOf([{ background: "rgba(0, 0, 0, 0)", image: true }])).toBe("no_single_colour");
+    expect(backdropOf([{ background: "rgb(10, 20, 30)", image: false }, { background: "rgba(0, 0, 0, 0)", image: true }])).toEqual(rgb(10, 20, 30));
   });
-  it("a colour that is not opaque, or no colour, is could-not-check (never a guess)", () => {
-    expect(judgeStyle({ colourIs: { hex: "#16a34a" } }, { colour: green, alpha: 128 }, undefined, undefined)).toEqual({ result: "not_run", reason: "not_opaque" });
-    expect(judgeStyle({ colourIs: { hex: "#16a34a" } }, {}, undefined, undefined)).toEqual({ result: "not_run", reason: "not_measurable" });
-  });
-  it("a family: the contract's table decides; a border colour and no table are could-not-check", () => {
-    const familyOf = (rgb: readonly number[]) => (rgb[1]! > 150 && rgb[0]! < 60 ? "green" : rgb[0]! > 200 ? "red" : "border");
-    expect(judgeStyle({ colourIs: { family: "green" } }, { colour: green }, undefined, familyOf)).toEqual({ result: "pass" });
-    expect(judgeStyle({ colourIs: { family: "green" } }, { colour: red }, undefined, familyOf)).toEqual({ result: "fail" });
-    expect(judgeStyle({ colourIs: { family: "green" } }, { colour: [120, 120, 120] }, undefined, familyOf)).toEqual({ result: "not_run", reason: "colour_family_border" });
-    expect(judgeStyle({ colourIs: { family: "green" } }, { colour: green }, undefined, undefined)).toEqual({ result: "not_run", reason: "not_measurable" });
-  });
-  it("colourDiffersFrom: a distinct colour passes, the same colour fails, a missing other element fails", () => {
-    expect(judgeStyle({ colourDiffersFrom: { text: "cancelled" } }, { colour: green }, red, undefined)).toEqual({ result: "pass" });
-    expect(judgeStyle({ colourDiffersFrom: { text: "cancelled" } }, { colour: green }, [22, 164, 74], undefined)).toEqual({ result: "fail" });
-    expect(judgeStyle({ colourDiffersFrom: { text: "cancelled" } }, { colour: green }, undefined, undefined)).toEqual({ result: "fail" });
-  });
-  it("keywords and numbers", () => {
-    expect(judgeStyle({ equalsKeyword: "uppercase" }, { keyword: "uppercase" }, undefined, undefined)).toEqual({ result: "pass" });
-    expect(judgeStyle({ equalsKeyword: "other" }, { keyword: "other" }, undefined, undefined)).toEqual({ result: "fail" });
-    expect(judgeStyle({ atLeast: 600 }, { value: 700 }, undefined, undefined)).toEqual({ result: "pass" });
-    expect(judgeStyle({ atMost: 14 }, { value: 16 }, undefined, undefined)).toEqual({ result: "fail" });
-    expect(judgeStyle({ atLeast: 1 }, { value: Number.NaN }, undefined, undefined)).toEqual({ result: "not_run", reason: "not_measurable" });
-  });
-  it("a keyword property reads a fixed keyword or `other`: a computed value never carries page text out", () => {
-    expect(keywordOf("text-transform", " UPPERCASE ")).toBe("uppercase");
-    expect(keywordOf("cursor", 'url("https://x.example/secret-token.png"), pointer')).toBe("other");
-    expect(keywordOf("color", "rgb(0, 0, 0)")).toBeUndefined();
+  it("reads two opaque colours for BV1's judge; a faded element is could-not-check", () => {
+    expect(contrastReadOf(element([{ background: "rgb(255, 255, 255)", image: false }]))).toEqual({ value: { type: "contrast", foreground: rgb(0, 0, 0), background: rgb(255, 255, 255) } });
+    expect(contrastReadOf(element([{ background: "rgb(255, 255, 255)", image: false }], "rgba(0, 0, 0, 0.5)"))).toEqual({ value: { type: "contrast", foreground: rgb(127.5, 127.5, 127.5), background: rgb(255, 255, 255) } });
+    expect(contrastReadOf(element([{ background: "rgb(255, 255, 255)", image: false }], "rgb(0, 0, 0)", 0.5))).toEqual({ couldNot: "not_opaque" });
+    expect(contrastReadOf(element([{ background: "", image: true }]))).toEqual({ couldNot: "no_single_colour" });
   });
 });
 
-describe("layout relations", () => {
-  const panel = [900, 100, 300, 400] as const;
-  const table = [40, 100, 800, 400] as const;
-  const options = { viewportWidth: 1280 };
-  it.each([
-    ["rightOf", panel, table, "pass"], ["rightOf", table, panel, "fail"], ["leftOf", table, panel, "pass"], ["above", [0, 0, 100, 50], [0, 60, 100, 50], "pass"], ["below", [0, 0, 100, 50], [0, 60, 100, 50], "fail"],
-    ["inside", [50, 110, 100, 20], table, "pass"], ["inside", panel, table, "fail"], ["noOverlap", panel, table, "pass"], ["noOverlap", [700, 100, 300, 400], table, "fail"],
-  ] as const)("%s", (relation, a, b, expected) => {
-    expect(judgeLayout(relation, a, b, options).result).toBe(expected);
+describe("a side: the stable-read rule and BV1's judgement of the raw reads", () => {
+  it("equal reads go as they are (at least the policy's count) with BV1's verdict, which BV1's judge recomputes to the same", () => {
+    const side = sideOf(greenIs, [{ value: colour(22, 163, 74) }, { value: colour(22, 163, 74) }], policy);
+    expect(side).toEqual({ result: "pass", reads: [colour(22, 163, 74), colour(22, 163, 74)] });
+    expect(judgePageMeasureSide(greenIs, side, policy)).toEqual({ verdict: "pass" });
+    const transparent = sideOf(greenIs, [{ value: colour(0, 0, 0, 0) }, { value: colour(0, 0, 0, 0) }], policy);
+    expect(transparent.result).toBe("fail");
+    expect(judgePageMeasureSide(greenIs, transparent, policy)).toEqual({ verdict: "fail" });
   });
-  it("tolerance: 1 px by default, capped at 8", () => {
-    expect(judgeLayout("rightOf", [839, 0, 10, 10], table, options).result).toBe("pass");
-    expect(judgeLayout("rightOf", [837, 0, 10, 10], table, options).result).toBe("fail");
-    expect(judgeLayout("rightOf", [800, 0, 10, 10], table, { ...options, tolerancePx: 100 }).result).toBe("fail");
+  it("reads that differ, too few reads, or a read that could not be made are could-not-check", () => {
+    expect(sideOf(greenIs, [{ value: colour(22, 163, 74) }, { value: colour(22, 163, 75) }], policy)).toEqual({ result: "could_not_check", reason: "unstable_read" });
+    expect(sideOf(greenIs, [{ value: colour(22, 163, 74) }], policy)).toEqual({ result: "could_not_check", reason: "not_run" });
+    expect(sideOf(greenIs, [{ value: colour(22, 163, 74) }, { couldNot: "matches_differ" }], policy)).toEqual({ result: "could_not_check", reason: "matches_differ" });
   });
-  it("alignment, viewport halves, width; a missing reference fails; a missing edge or half is could-not-check", () => {
-    expect(judgeLayout("alignedWith", panel, table, { ...options, edge: "top" }).result).toBe("pass");
-    expect(judgeLayout("alignedWith", panel, table, { ...options, edge: "left" }).result).toBe("fail");
-    expect(judgeLayout("alignedWith", panel, table, options).result).toBe("not_run");
-    expect(judgeLayout("inViewportHalf", panel, undefined, { ...options, half: "right" }).result).toBe("pass");
-    expect(judgeLayout("inViewportHalf", panel, undefined, { ...options, half: "left" }).result).toBe("fail");
-    expect(judgeLayout("inViewportHalf", panel, undefined, options).result).toBe("not_run");
-    expect(judgeLayout("widthAtMost", panel, undefined, { ...options, px: 300 }).result).toBe("pass");
-    expect(judgeLayout("widthAtMost", panel, undefined, { ...options, px: 200 }).result).toBe("fail");
-    expect(judgeLayout("rightOf", panel, undefined, options).result).toBe("fail");
+  it("a judge's could-not-check (half transparent, a band) is the executor's could-not-check: never sent as a failure", () => {
+    expect(sideOf(greenIs, [{ value: colour(22, 163, 74, 0.5) }, { value: colour(22, 163, 74, 0.5) }], policy)).toEqual({ result: "could_not_check", reason: "not_opaque" });
+    const band = { kind: "style", by, property: "font-weight", test: { op: "atLeast", value: 600 } } as const;
+    expect(sideOf(band, [{ value: { type: "number", value: 590 } }, { value: { type: "number", value: 590 } }], { ...policy, bands: { ...policy.bands, numberBand: 16 } }).result).toBe("could_not_check");
   });
-});
-
-describe("several matches and the stable read", () => {
-  it("agreeing matches give their verdict; disagreeing ones are could-not-check; none is a failure", () => {
-    expect(agreed([{ result: "pass" }, { result: "pass" }])).toEqual({ result: "pass" });
-    expect(agreed([{ result: "pass" }, { result: "fail" }])).toEqual({ result: "not_run", reason: "several_values" });
-    expect(agreed([{ result: "pass" }, { result: "not_run", reason: "not_opaque" }])).toEqual({ result: "not_run", reason: "not_opaque" });
-    expect(agreed([])).toEqual({ result: "fail" });
+  it("a page that is not there is absent: a failure for a positive check, a pass for hidden", () => {
+    expect(absentPageSide({ kind: "visible", by }, policy)).toEqual({ result: "fail", reads: [{ type: "absent", what: "page" }, { type: "absent", what: "page" }] });
+    expect(absentPageSide({ kind: "hidden", by }, policy).result).toBe("pass");
   });
-  it("two equal reads are the reading; two different ones never pass or fail", () => {
-    const read = (x: number) => ({ result: "pass" as const, measured: { box: [x, 0, 10, 10] as const } });
-    expect(stableOf(read(10), read(10.1))).toEqual(read(10.1));
-    expect(stableOf(read(10), read(14))).toEqual({ result: "not_run", measured: { reason: "unstable_read" } });
-    expect(stableOf({ result: "pass", measured: {} }, { result: "fail", measured: {} }).result).toBe("not_run");
+  it("a failure (or a hidden pass) on a page that showed nothing is withheld; a pass stays", () => {
+    const assertions = pageMeasureAssertionsOf([{ id: "pm1", proves: ["c1"], route: "/", expect: [{ kind: "visible", by }, { kind: "hidden", by }, { kind: "visible", by: { text: "x" } }] }]);
+    const results = new Map<string, { side: PageMeasureSide }>([
+      ["pm1.1", { side: { result: "fail" as const, reads: [{ type: "absent" as const, what: "element" as const }] } }],
+      ["pm1.2", { side: { result: "pass" as const, reads: [{ type: "absent" as const, what: "element" as const }] } }],
+      ["pm1.3", { side: { result: "pass" as const, reads: [{ type: "flag" as const, value: true }] } }],
+    ]);
+    withholdMeasures(results, assertions, "needs_sign_in");
+    expect([...results.values()].map((entry) => entry.side.result === "could_not_check" ? entry.side.reason : entry.side.result)).toEqual(["needs_sign_in", "needs_sign_in", "pass"]);
   });
 });
 
-describe("the live canary's planted value", () => {
-  const style = (is: Extract<PageMeasureAssertion, { kind: "style" }>["is"]) => ({ id: "pc1.1", route: "/", kind: "style" as const, by: { text: "shipped" }, property: "background-color" as const, is });
-  it("plants the base side's colour when it differs, else the inverted colour", () => {
-    expect(plantedValueOf(style({ colourIs: { hex: "#16a34a" } }), { colour: green }, { colour: [229, 231, 235] })).toBe("rgb(229, 231, 235)");
-    expect(plantedValueOf(style({ colourIs: { hex: "#16a34a" } }), { colour: green }, undefined)).toBe("rgb(233, 92, 181)");
-    expect(plantedValueOf(style({ colourDiffersFrom: { text: "cancelled" } }), { colour: green }, undefined)).toBeUndefined();
+describe("the live canary", () => {
+  it("plants the base side's read when BV1's judge says it fails, else a contrasting value that fails", () => {
+    expect(plantedValueOf(greenIs, colour(22, 163, 74), colour(229, 231, 235), policy)).toBe("rgb(229 231 235)");
+    expect(plantedValueOf(greenIs, colour(22, 163, 74), undefined, policy)).toBe("rgb(233 92 181)");
+    // A base read that would still pass is not planted.
+    expect(plantedValueOf(greenIs, colour(22, 163, 74), colour(22, 163, 74), policy)).toBe("rgb(233 92 181)");
+    const differs = { kind: "style", by, property: "background-color", test: { op: "colourDiffersFrom", from: { text: "cancelled" } } } as const;
+    expect(plantedValueOf(differs, { type: "colourPair", subject: rgb(22, 163, 74), other: rgb(220, 38, 38) }, undefined, policy)).toBe("rgb(220 38 38)");
   });
-  it("plants a base keyword or number when it differs; nothing otherwise", () => {
-    const transform = { id: "pc1.1", route: "/", kind: "style" as const, by: { text: "shipped" }, property: "text-transform" as const, is: { equalsKeyword: "uppercase" } };
-    expect(plantedValueOf(transform, { keyword: "uppercase" }, { keyword: "none" })).toBe("none");
-    expect(plantedValueOf(transform, { keyword: "uppercase" }, { keyword: "other" })).toBeUndefined();
-    const size = { id: "pc1.1", route: "/", kind: "style" as const, by: { text: "x" }, property: "font-size" as const, is: { atLeast: 16 } };
-    expect(plantedValueOf(size, { value: 18 }, { value: 12 })).toBe("12px");
+  it("numbers and keywords: the base value, else the property's own edge or another keyword of its list", () => {
+    const weight = { kind: "style", by, property: "font-weight", test: { op: "atLeast", value: 600 } } as const;
+    expect(plantedValueOf(weight, { type: "number", value: 700 }, { type: "number", value: 400 }, policy)).toBe("400");
+    expect(plantedValueOf(weight, { type: "number", value: 700 }, undefined, policy)).toBe("1");
+    const size = { kind: "style", by, property: "font-size", test: { op: "atMost", value: 14 } } as const;
+    expect(plantedValueOf(size, { type: "number", value: 12 }, undefined, policy)).toBe("512px");
+    const transform = { kind: "style", by, property: "text-transform", test: { op: "equalsKeyword", keyword: "uppercase" } } as const;
+    expect(plantedValueOf(transform, { type: "keyword", value: "uppercase" }, { type: "keyword", value: "other" }, policy)).toBe("none");
   });
-});
-
-describe("the live canary's verdict", () => {
-  const passed = { result: "pass" as const, measured: { colour: green } };
-  it("a missed canary withholds the pass (could not check); a caught or inapplicable one keeps it, tagged; a non-pass is never touched", () => {
-    expect(canaryVerdict(passed, "missed")).toEqual({ result: "not_run", measured: { colour: green, canary: "missed", reason: "canary_missed" } });
-    expect(canaryVerdict(passed, "caught")).toEqual({ result: "pass", measured: { colour: green, canary: "caught" } });
-    expect(canaryVerdict(passed, "not_applicable")).toEqual({ result: "pass", measured: { colour: green, canary: "not_applicable" } });
-    expect(canaryVerdict({ result: "fail", measured: {} }, "missed")).toEqual({ result: "fail", measured: {} });
-  });
-  it("only a FAIL on the broken page is a caught canary; a re-read that could not check is no answer", () => {
-    expect(canaryOfReread({ result: "fail", measured: {} })).toBe("caught");
-    expect(canaryOfReread({ result: "pass", measured: {} })).toBe("missed");
-    expect(canaryOfReread({ result: "not_run", measured: { reason: "colour_family_border" } })).toBe("unknown");
-    expect(canaryOfReread({ result: "not_run", measured: { reason: "unstable_read" } })).toBe("unknown");
+  it("only a FAIL on the broken page is caught; a pass is not caught; a re-read that could not check is no answer", () => {
+    expect(canaryOfReread(greenIs, { value: colour(229, 231, 235) }, policy)).toBe("caught");
+    expect(canaryOfReread(greenIs, { value: colour(22, 163, 74) }, policy)).toBe("not_caught");
+    expect(canaryOfReread(greenIs, { value: colour(22, 163, 74, 0.5) }, policy)).toBe("not_run");
+    expect(canaryOfReread(greenIs, { couldNot: "unstable_read" }, policy)).toBe("not_run");
   });
 });
 
-describe("plan shapes as the executor reads them", () => {
-  it("tells measured kinds from today's three, and reads the viewport (desktop by default, never an unknown name)", () => {
-    expect(isPageMeasure({ kind: "style" })).toBe(true);
-    expect(isPageMeasure({ kind: "visible" })).toBe(false);
-    expect(viewportOf({ viewport: "phone" })).toBe("phone");
-    expect(viewportOf({})).toBe("desktop");
-    expect(viewportOf({ viewport: "toString" })).toBe("desktop");
-    expect(PAGE_MEASURE_VIEWPORTS.phone).toEqual({ width: 375, height: 812 });
+describe("visits and the run", () => {
+  const checks: PageMeasureCheck[] = [
+    { id: "pm1", proves: ["c1"], route: "/", expect: [greenIs] },
+    { id: "pm2", proves: ["c1"], route: "/", viewport: { preset: "phone" }, expect: [{ kind: "fits" }] },
+    { id: "pm3", proves: ["c1"], route: "/", viewport: { width: 414 }, steps: [{ do: "click", target: { role: "button", name: "Open" } }], expect: [{ kind: "visible", by: { role: "dialog", name: "Edit" } }] },
+    { id: "pm4", proves: ["c1"], route: "/", viewport: { preset: "watch" }, expect: [{ kind: "visible", by }] },
+    { id: "pm5", proves: ["c1"], route: "/", expect: [{ kind: "hidden", by: { text: "Error" } }] },
+  ];
+  const assertions = pageMeasureAssertionsOf(checks);
+  it("one visit per screen size and list of steps; a size the policy does not have is undefined (not run), never a guess", () => {
+    const visits = measureVisitsOf(assertions, "/", policy);
+    expect(visits.map((visit) => [visit.viewport, visit.assertions.map((assertion) => assertion.id)])).toEqual([
+      [{ width: 1280, height: 720 }, ["pm1.1", "pm5.1"]], [{ width: 375, height: 812 }, ["pm2.1"]], [{ width: 414, height: 800 }, ["pm3.1"]], [undefined, ["pm4.1"]],
+    ]);
+    expect(measureVisitsOf(assertions, "/other", policy)).toEqual([]);
   });
-  it("every axe rule a plan may name exists in the pinned axe-core", () => {
-    const axe = createRequire(import.meta.url)("axe-core") as { getRules(): Array<{ ruleId: string }> };
+  it("assembles BV1's run: sides as answered, not_run where nobody answered, the change's canary only for a canary kind; the base's first reads are kept for the canary", () => {
+    const pass = { result: "pass" as const, reads: [colour(22, 163, 74), colour(22, 163, 74)] };
+    const before: MeasureAnswer = { measures: [{ id: "pm1.1", viewport: { width: 1280, height: 720 }, side: { result: "fail", reads: [colour(229, 231, 235), colour(229, 231, 235)] } }] };
+    const after: MeasureAnswer = { measures: [{ id: "pm1.1", viewport: { width: 1280, height: 720 }, side: pass, canary: "caught" }, { id: "pm5.1", viewport: { width: 1280, height: 720 }, side: { result: "pass", reads: [{ type: "absent", what: "element" }, { type: "absent", what: "element" }] }, canary: "caught" }] };
+    const run = pageMeasureRunOf({ assertions, policy, before: [before], after: [after] });
+    expect(PageMeasureRunSchema.safeParse(run).success).toBe(true);
+    expect(run.outcomes.find((row) => row.id === "pm1.1")).toEqual({ id: "pm1.1", viewport: { width: 1280, height: 720 }, before: before.measures[0]!.side, after: pass, canary: "caught" });
+    expect(run.outcomes.find((row) => row.id === "pm5.1")).not.toHaveProperty("canary");
+    expect(run.outcomes.find((row) => row.id === "pm2.1")).toEqual({ id: "pm2.1", viewport: { width: 375, height: 812 }, before: { result: "could_not_check", reason: "not_run" }, after: { result: "could_not_check", reason: "not_run" } });
+    expect(firstReadsOf(before)).toEqual(new Map([["pm1.1", colour(229, 231, 235)]]));
+  });
+  it("BV1's proof rule reads the run: proven only with a base failure, every canary caught and a review", () => {
+    const one: PageMeasureCheck[] = [{ id: "pm1", proves: ["c1"], route: "/", expect: [greenIs] }];
+    const make = (canary: "caught" | "not_caught" | "not_run") => pageMeasureRunOf({ assertions: pageMeasureAssertionsOf(one), policy,
+      before: [{ measures: [{ id: "pm1.1", viewport: { width: 1280, height: 720 }, side: { result: "fail", reads: [colour(229, 231, 235), colour(229, 231, 235)] } }] }],
+      after: [{ measures: [{ id: "pm1.1", viewport: { width: 1280, height: 720 }, side: { result: "pass", reads: [colour(22, 163, 74), colour(22, 163, 74)] }, canary }] }] });
+    const proof = (canary: "caught" | "not_caught" | "not_run") => pageMeasureProofOf({ checks: one, claims: [{ claimId: "c1", text: "The badge is green" }], run: make(canary), notReviewers: [], policy,
+      reviews: [{ status: "reviewed", claimId: "c1", reviewerId: "r", policyId: policy.id, verdict: "agrees", checkIds: ["pm1"] }] })[0]?.reason;
+    expect(proof("caught")).toBe("failed_before_passes_now");
+    expect(proof("not_caught")).toBe("canary_not_caught");
+    expect(proof("not_run")).toBe("canary_not_run");
+  });
+  it("the pending mark is the visit's own (a side read as not_run is not pending)", () => {
+    expect(isPendingMeasure({ result: "could_not_check", reason: "not_run" })).toBe(false);
+  });
+});
+
+describe("the environment and the engine", () => {
+  it("measure contexts take the fixed environment", () => {
+    expect(MEASURE_CONTEXT_OPTIONS).toEqual({ reducedMotion: "reduce", colorScheme: "light", timezoneId: "UTC", locale: "en-US", deviceScaleFactor: 1 });
+  });
+  it("every axe rule a plan may name (BV1's one list) exists in the pinned axe-core 4.14.1", () => {
+    const axe = createRequire(import.meta.url)("axe-core") as { version: string; getRules(): Array<{ ruleId: string }> };
+    expect(axe.version).toBe("4.14.1");
     const known = new Set(axe.getRules().map((rule) => rule.ruleId));
     expect(PAGE_AXE_RULES.filter((rule) => !known.has(rule))).toEqual([]);
+  });
+  it("the in-browser kit is self-contained: its source names nothing from the module around it", () => {
+    const source = installMeasureKit.toString();
+    expect(source).not.toMatch(/\bimport\b|\brequire\(|__vite|_contracts|page_measure/u);
   });
 });
