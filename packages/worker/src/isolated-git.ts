@@ -10,6 +10,7 @@ import { unstageRovaraWorkingFiles } from "./never-commit-guard.js";
 import { candidateWriteStep, commitLock, kindIn, lockIn, openDirectory, readFileIn, releaseLock, workTreeByDescriptor, type DirectoryLock, type HeldDirectory } from "./candidate-fs.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
 import { dropInstallOnlyEntries } from "./install-baseline.js";
+import { dropEnvironmentEntries } from "./environment-folders.js";
 import { assertNoEmbeddedRepositories, assertNoLfsFiles, isolatedGitEnvironment } from "./git.js";
 
 const execFile = promisify(execFileCallback);
@@ -390,7 +391,11 @@ export async function snapshotTree(git: IsolatedGit, commit: string, base?: stri
   }
   // What the preparation's install and setup steps left in the files, and the task has not touched since, is not the task's change (install-baseline.ts): it goes back to what the base (else this commit) holds. Only for a
   // caller that names the workspace root the worker's record is read from (the candidate, the publication): every other snapshot (the setup's tracked-file guard, a check root's copy) means "physically unchanged".
-  if (options.installBaselineRoot !== undefined) await dropInstallOnlyEntries(git, base ?? commit, options.installBaselineRoot);
+  if (options.installBaselineRoot !== undefined) {
+    await dropInstallOnlyEntries(git, base ?? commit, options.installBaselineRoot);
+    // HO-12: a file the base does not have, under an environment folder (a `.venv` setup made and the coder installed more into, a `node_modules`), is not the task's change either (environment-folders.ts).
+    await dropEnvironmentEntries(git, base ?? commit);
+  }
   return (await git.text(["write-tree"])).trim();
 }
 
