@@ -8,7 +8,10 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { homeCacheEnvironment } from "../../packages/worker/src/home-cache.js";
 import { TASK_RESTORED_ECOSYSTEMS, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
-import { TASK_RESTORED_MANIFESTS, dependencyRootOf, warmTaskDependencies, warmTaskDependenciesIn, type WarmOptions } from "../../packages/worker/src/dependency-warm.js";
+import { TASK_RESTORED_MANIFESTS, dependencyRootOf, warmSandboxFactory, warmTaskDependencies, warmTaskDependenciesIn, type WarmOptions } from "../../packages/worker/src/dependency-warm.js";
+import { roundSandboxFactory } from "../../packages/worker/src/proof-round-wiring.js";
+import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
+import { preparationProgressReporter } from "../../packages/worker/src/task-model.js";
 import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 
 const git = promisify(execFile);
@@ -260,11 +263,11 @@ describe("what the warm-up is for stays wired", () => {
 });
 
 describe("in a preparation: the cache is in place before the project's own setup line runs, and a failure never fails the preparation", () => {
-  async function prepared(source: { root: string; path: string }, extra: { warm: typeof warmTaskDependenciesIn; seen: Array<{ cache: boolean }>; setup?: boolean }) {
+  async function prepared(source: { root: string; path: string }, extra: { warm: typeof warmTaskDependenciesIn; seen: Array<{ cache: boolean }>; setup?: boolean; onProgress?: (message: string) => void }) {
     const rootPath = await realpath(await mkdtemp(join(base, "prep-")));
     const materializer: RepositoryMaterializer = async (_repository, destination) => { await git("git", ["clone", "--quiet", join(source.root, source.path), destination]); };
     return prepareWorkspace({
-      rootPath, materializer, bestEffort: {}, warmDependencies: extra.warm,
+      rootPath, materializer, bestEffort: {}, warmDependencies: extra.warm, ...(extra.onProgress === undefined ? {} : { onProgress: extra.onProgress }),
       project: { name: "app", revision: 1, repositories: [{ name: "app", url: "http://127.0.0.1/app.git", path: "repo/app", defaultBranch: "main", credentialRef: "app-readwrite" }],
         setup: extra.setup === false ? [] : [{ cwd: "repo/app", executable: "composer", args: ["install", "--prefer-source", "--no-interaction"], timeoutSeconds: 600 }], readiness: [], orchestratorInstructions: "Delegate all code changes to the remote worker." },
       commandRunner: async () => { extra.seen.push({ cache: await exists(join(rootPath, ".agentx-cache", "composer", "vcs", "github.com-sebastianbergmann-phpunit.git", "HEAD")) }); return { exitCode: 0, stdout: "", stderr: "" }; },
@@ -273,6 +276,7 @@ describe("in a preparation: the cache is in place before the project's own setup
   const real = (run: Spy, log: string[] = []): typeof warmTaskDependenciesIn => (input) => warmTaskDependencies({
     rootPath: input.rootPath, repositories: input.repositories, dependencyRoot: store, image: IMAGE, scratch: (prefix) => mkdtemp(join(base, prefix)),
     newSandbox: () => { throw new Error("no container"); }, prefetchFor: run.prefetch(), signal: new AbortController().signal, log: (message) => { log.push(message); input.log(message); },
+    ...(input.progress === undefined ? {} : { progress: input.progress }),
   });
 
   it("the setup line finds the packages already in the workspace's cache; without the warm-up it finds none (the cold install that outran the budget)", async () => {
@@ -325,5 +329,69 @@ describe("in a preparation: the cache is in place before the project's own setup
     let called = 0;
     await prepared(source, { warm: async () => { called += 1; return { restored: [], failed: [] }; }, seen: [], setup: false });
     expect(called).toBe(0);
+  });
+});
+
+describe("review 2264 F4: the warm-up's prefetch container blocks the same model names a proof round's does", () => {
+  const shell = { kind: "sandbox", image: IMAGE, environment: { AGENTX_WORKER_PROCESS_SCOPE: "container" } } as const;
+  const block = { hosts: ["api.anthropic.com"], address: "203.0.113.1" } as unknown as NonNullable<ReturnType<TaskSandbox["modelHostBlock"]>>;
+  const working = { modelHostBlock: () => block } as unknown as TaskSandbox;
+
+  it("takes the working sandbox's block, and the proof round's prefetch gets the very same one", () => {
+    const warm = warmSandboxFactory({ taskId: "op-1", sandbox: working }, shell)(join(base, "warm"));
+    const round = roundSandboxFactory({ sandbox: working, operationId: "op-1" }, shell)(join(base, "round"), "prefetch");
+    expect(warm.modelHostBlock()).toBe(block);
+    expect(warm.modelHostBlock()).toBe(round.modelHostBlock());
+  });
+  it("has no block when the working sandbox has none (as a round's)", () => {
+    expect(warmSandboxFactory({ taskId: "op-1", sandbox: undefined }, shell)(join(base, "w1")).modelHostBlock()).toBeUndefined();
+    expect(warmSandboxFactory({ taskId: "op-1", sandbox: { modelHostBlock: () => undefined } }, shell)(join(base, "w2")).modelHostBlock()).toBeUndefined();
+  });
+});
+
+describe("review 2264 F6: the customer is told, in plain words, while a first download runs", () => {
+  const prep = async (source: { root: string; path: string }, warm: typeof warmTaskDependenciesIn, onProgress: (message: string) => void) => {
+    const rootPath = await realpath(await mkdtemp(join(base, "prep-")));
+    const materializer: RepositoryMaterializer = async (_repository, destination) => { await git("git", ["clone", "--quiet", join(source.root, source.path), destination]); };
+    return prepareWorkspace({
+      rootPath, materializer, bestEffort: {}, warmDependencies: warm, onProgress,
+      project: { name: "app", revision: 1, repositories: [{ name: "app", url: "http://127.0.0.1/app.git", path: "repo/app", defaultBranch: "main", credentialRef: "app-readwrite" }],
+        setup: [{ cwd: "repo/app", executable: "composer", args: ["install", "--prefer-source"], timeoutSeconds: 600 }], readiness: [], orchestratorInstructions: "Delegate all code changes to the remote worker." },
+      commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+  };
+  const warmWith = (run: Spy): typeof warmTaskDependenciesIn => (input) => warmTaskDependencies({
+    rootPath: input.rootPath, repositories: input.repositories, dependencyRoot: store, image: IMAGE, scratch: (prefix) => mkdtemp(join(base, prefix)),
+    newSandbox: () => { throw new Error("no container"); }, prefetchFor: run.prefetch(), signal: new AbortController().signal, log: input.log,
+    ...(input.progress === undefined ? {} : { progress: input.progress }),
+  });
+
+  it("a first download (a miss) says so once through the preparation's progress line; a hit says nothing", async () => {
+    const run = spy();
+    const said: string[] = [];
+    const source = await workspace("srcf6a", COMPOSER_FILES);
+    await prep(source, warmWith(run), (message) => said.push(message));
+    expect(run.runs).toBe(1);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/PHP packages/);
+    expect(said[0]).toMatch(/several minutes/);
+    // The same project again is a store hit: nothing to wait for, nothing said.
+    const again: string[] = [];
+    await prep(source, warmWith(run), (message) => again.push(message));
+    expect(run.runs).toBe(1);
+    expect(again).toEqual([]);
+  });
+  it("no progress line given (a test, a laptop): the preparation is unchanged", async () => {
+    const run = spy();
+    const manifest = await prep(await workspace("srcf6b", COMPOSER_FILES), warmWith(run), undefined as unknown as (message: string) => void);
+    expect(manifest.complete).toBe(true);
+  });
+  it("the line goes to the task page as one progress event; a sink that fails never fails the preparation", async () => {
+    const sent: Array<{ type: string; payload: unknown }> = [];
+    preparationProgressReporter(async (events) => { sent.push(...events); })("Downloading the PHP packages once for this task");
+    await new Promise((done) => { setImmediate(done); });
+    expect(sent.map((event) => [event.type, event.payload])).toEqual([["progress", { message: "Downloading the PHP packages once for this task" }]]);
+    expect(() => preparationProgressReporter(async () => { throw new Error("broker down"); })("x")).not.toThrow();
+    await new Promise((done) => { setImmediate(done); });
   });
 });

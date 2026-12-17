@@ -26,7 +26,7 @@ import { advertisedInvocationFeatures, anotherOperationActive, createWorkerServe
 import { consoleWorkerLog, logBrowserRunnerStatus, logPushTryFailed, logWorkerStarted } from "./worker-log.js";
 import { invokeAuthenticationFromEnvironment } from "./invoke-auth.js";
 import { installBuildSystemProfiles } from "./build-systems.js";
-import { modelFallbackReporter, resolveTaskSessionModel, secondReviewerRuntimes, taskMissingKeyAuthorizer } from "./task-model.js";
+import { modelFallbackReporter, preparationProgressReporter, resolveTaskSessionModel, secondReviewerRuntimes, taskMissingKeyAuthorizer } from "./task-model.js";
 import { createDefaultPiSessionAdapter } from "./pi-session.js";
 import { evalEnvironmentWithGateway, evalFinalCheckForTask, evalHostSourcesFor } from "./verification/eval-wiring.js";
 import { promptChecksHostMember } from "./verification/prompt-check-host.js";
@@ -185,6 +185,8 @@ const state = createWorkerServerState(
           ...(invocation.payload.readOnly === true ? { readOnly: true } : {}),
           // W-PREP: a task's own start (never the setup check) runs in best effort: a failed setup step or test command is recorded in `setupOutcome`, not thrown.
           ...bestEffortOf(invocation.payload),
+          // F6: the warm-up's first package download says so on the task page (a progress event; nothing new in the contract).
+          onProgress: preparationProgressReporter(createWorkerCallbackSinks({ controlPlaneUrl, invocation }).eventSink),
           // START: the clone phase, then the install phase, of a task's own best-effort start (absent = one pass).
           ...preparePhaseOf(invocation.payload),
           // Meta repo lane A3: the project's meta repository, read-only and sparse.

@@ -20,10 +20,10 @@
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureDependencies, forceRemove, planDependencies, restoreDependencies, TASK_RESTORED_ECOSYSTEMS, type PrefetchRun } from "./dependency-store.js";
+import { ensureDependencies, forceRemove, planDependencies, restoreDependencies, TASK_RESTORED_ECOSYSTEMS, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { containerPrefetch } from "./dependency-prefetch.js";
 import { cloneAtCommit, defaultCopyRoot } from "./environment-run-git.js";
-import { TASK_SANDBOX_IMAGE_ENVIRONMENT, taskSandboxFor, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
+import { TASK_SANDBOX_IMAGE_ENVIRONMENT, inheritedModelBlock, taskSandboxFor, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
 import { toolStoreRoot } from "./tool-store.js";
 
 /** The manifest a repository must hold for the warm-up to look at it (the manifests of the recipes in TASK_RESTORED_ECOSYSTEMS; a test holds the two together). */
@@ -72,32 +72,42 @@ export async function warmTaskDependencies(options: WarmOptions): Promise<WarmRe
   const result: WarmResult = { restored: [], failed: [] };
   for (const repository of options.repositories) {
     if (!(await hasManifest(options.rootPath, repository.path))) continue;
-    const where = repository.path === "." ? "this project" : repository.path;
-    let scratch: string | undefined;
-    try {
-      scratch = await options.scratch("warm-");
-      // The CLEAN checkout of the commit, from the repository's own object store (no network, no hook, no project file but the committed ones): it names the key and is what the prefetch installs from. A stale `vendor/` of an earlier try is not in it.
-      await cloneAtCommit(join(options.rootPath, repository.path, ".git"), repository.commit, scratch, repository.path);
-      const planned = await planDependencies({ checkoutRoot: scratch, repoPath: repository.path, image: options.image, commit: repository.commit });
-      for (const plan of planned.plans.filter((entry) => TASK_RESTORED_ECOSYSTEMS.has(entry.ecosystem))) {
-        const ensured = await ensureDependencies(options.dependencyRoot, plan, (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox })))(scratch), { signal: options.signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
-        if (!ensured.ok) {
-          result.failed.push(where);
-          options.log(`could not download the ${plan.words} for ${where} ahead of setup (${ensured.reason}); setup runs as it always did`);
-          continue;
-        }
-        const bytes = await restoreDependencies(options.dependencyRoot, plan, options.rootPath);
-        result.restored.push(where);
-        options.log(`restored the ${plan.words} for ${where} from ${ensured.hit ? "the store" : "a first download"} (${String(Math.round(bytes / 1_048_576))} MB) before setup`);
-      }
-    } catch (error) {
-      result.failed.push(where);
-      options.log(`could not prepare the package cache for ${where} (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}); setup runs as it always did`);
-    } finally {
-      if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
-    }
+    await warmRepository(options, repository, result);
   }
   return result;
+}
+
+/** One repository: its clean checkout, its plans, and the one line a failure is. Never throws. */
+async function warmRepository(options: WarmOptions, repository: WarmRepository, result: WarmResult): Promise<void> {
+  const where = repository.path === "." ? "this project" : repository.path;
+  let scratch: string | undefined;
+  try {
+    scratch = await options.scratch("warm-");
+    // The CLEAN checkout of the commit, from the repository's own object store (no network, no hook, no project file but the committed ones): it names the key and is what the prefetch installs from. A stale `vendor/` of an earlier try is not in it.
+    await cloneAtCommit(join(options.rootPath, repository.path, ".git"), repository.commit, scratch, repository.path);
+    const planned = await planDependencies({ checkoutRoot: scratch, repoPath: repository.path, image: options.image, commit: repository.commit });
+    for (const plan of planned.plans.filter((entry) => TASK_RESTORED_ECOSYSTEMS.has(entry.ecosystem))) {
+      (await warmPlan(options, plan, where, scratch) ? result.restored : result.failed).push(where);
+    }
+  } catch (error) {
+    result.failed.push(where);
+    options.log(`could not prepare the package cache for ${where} (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}); setup runs as it always did`);
+  } finally {
+    if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
+  }
+}
+
+/** One plan of one repository: fill the store entry on a miss, then restore it into the workspace. True when it was restored; false (and one line saying why) when the repository is left to its own setup. */
+async function warmPlan(options: WarmOptions, plan: DependencyPlan, where: string, scratch: string): Promise<boolean> {
+  const prefetch = (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox })))(scratch);
+  const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetch, { signal: options.signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
+  if (!ensured.ok) {
+    options.log(`could not download the ${plan.words} for ${where} ahead of setup (${ensured.reason}); setup runs as it always did`);
+    return false;
+  }
+  const bytes = await restoreDependencies(options.dependencyRoot, plan, options.rootPath);
+  options.log(`restored the ${plan.words} for ${where} from ${ensured.hit ? "the store" : "a first download"} (${String(Math.round(bytes / 1_048_576))} MB) before setup`);
+  return true;
 }
 
 async function hasManifest(rootPath: string, path: string): Promise<boolean> {
@@ -105,10 +115,34 @@ async function hasManifest(rootPath: string, path: string): Promise<boolean> {
   return false;
 }
 
+export interface WarmInput {
+  shell: TaskShellSelection;
+  rootPath: string;
+  repositories: readonly WarmRepository[];
+  taskId: string;
+  /** The task's sandbox the preparation runs in: the prefetch container keeps the model names it blocks, as every container of a proof round does (review 2264, F4). */
+  sandbox?: Pick<TaskSandbox, "modelHostBlock"> | undefined;
+  log: (message: string) => void;
+  progress?: (message: string) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * The warm-up's prefetch containers. Like a proof round's (proof-round-wiring.ts `roundSandboxFactory`) they block the working sandbox's model names (`inheritedModelBlock`, the one place that says how): the prefetch runs with the
+ * network, and a stack whose prefetch ran project code must never reach a model host the working sandbox could not.
+ */
+export function warmSandboxFactory(input: Pick<WarmInput, "taskId" | "sandbox">, shell: TaskShellSelection): (rootPath: string) => TaskSandbox {
+  return (rootPath) => {
+    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.taskId}-warm`, ...inheritedModelBlock(input.sandbox) });
+    if (made === undefined) throw new Error("this worker has no task sandbox to download in");
+    return made;
+  };
+}
+
 /**
  * The warm-up as the worker runs it: the task shell's image and sandboxes, the machine's store. Nothing (and nothing logged) when the shell is not a sandbox or names no image: the local shell has no clean container to prefetch in.
  */
-export async function warmTaskDependenciesIn(input: { shell: TaskShellSelection; rootPath: string; repositories: readonly WarmRepository[]; taskId: string; log: (message: string) => void; progress?: (message: string) => void; signal?: AbortSignal }): Promise<WarmResult> {
+export async function warmTaskDependenciesIn(input: WarmInput): Promise<WarmResult> {
   const { shell } = input;
   if (shell.kind !== "sandbox") return { restored: [], failed: [] };
   const environment = shell.environment ?? process.env;
@@ -120,11 +154,7 @@ export async function warmTaskDependenciesIn(input: { shell: TaskShellSelection;
     dependencyRoot: dependencyRootOf(environment),
     image,
     scratch: (prefix) => defaultCopyRoot({ ...process.env, ...environment }, undefined, undefined, prefix),
-    newSandbox: (root) => {
-      const made = taskSandboxFor(shell, { rootPath: root, taskId: `${input.taskId}-warm` });
-      if (made === undefined) throw new Error("this worker has no task sandbox to download in");
-      return made;
-    },
+    newSandbox: warmSandboxFactory(input, shell),
     signal: input.signal ?? new AbortController().signal,
     ...(input.progress === undefined ? {} : { progress: input.progress }),
     log: input.log,

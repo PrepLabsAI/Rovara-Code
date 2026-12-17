@@ -708,6 +708,15 @@ function logEvent(event: Record<string, unknown>): void {
   console.log(JSON.stringify({ component: "worker", ...event }));
 }
 
+/**
+ * The model block a task's working sandbox starts with, as the option a CONTAINER MADE FOR THE SAME TASK takes (a clean proof round's, the warm-up's prefetch): the same blocked model names, no helper network, no teardown. One place, so the
+ * two cannot drift apart. Nothing when the working sandbox has no block (or there is none).
+ */
+export function inheritedModelBlock(working: Pick<TaskSandbox, "modelHostBlock"> | undefined): { modelBlock?: { block: ModelHostBlock } } {
+  const block = working?.modelHostBlock();
+  return block === undefined ? {} : { modelBlock: { block } };
+}
+
 /** The sandbox for a selection, or undefined for the local shell (refused on the EC2 runtime). */
 export function taskSandboxFor(selection: TaskShellSelection, input: { rootPath: string; taskId: string; /** A clean proof round's container keeps the working sandbox's blocked model names (no helper network, no teardown). */ modelBlock?: { block: ModelHostBlock }; /** A clean proof round's report folder (`TaskSandboxOptions.reportsPath`). */ reportsPath?: string }): TaskSandbox | undefined {
   if (selection.kind === "local") {

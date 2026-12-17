@@ -6,7 +6,7 @@ import { joinProofNotes, notCleanNoteOf, type CheckEntry, type CommandRun } from
 import type { CandidateRepositoryIdentity, CandidateRepositoryInput } from "./verification/candidate.js";
 import { createProofRound, type ProofRound, type ProofRepository } from "./proof-round.js";
 import type { CleanRoundRoots, TestServicesRun } from "./test-services-run.js";
-import { TASK_SANDBOX_IMAGE_ENVIRONMENT, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
+import { TASK_SANDBOX_IMAGE_ENVIRONMENT, inheritedModelBlock, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
 import { dependencyRootOf } from "./dependency-warm.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
 import { defaultCopyRoot } from "./environment-run-git.js";
@@ -66,8 +66,7 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
  */
 export function roundSandboxFactory(input: Pick<ProofRoundWiring, "sandbox" | "operationId">, shell: TaskShellSelection): (rootPath: string, purpose: "round" | "prefetch" | "install", extras?: { reportsPath?: string }) => TaskSandbox {
   return (rootPath, purpose, extras) => {
-    const block = input.sandbox?.modelHostBlock();
-    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }), ...(extras?.reportsPath === undefined ? {} : { reportsPath: extras.reportsPath }) });
+    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...inheritedModelBlock(input.sandbox), ...(extras?.reportsPath === undefined ? {} : { reportsPath: extras.reportsPath }) });
     if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
     return made;
   };
