@@ -36,10 +36,11 @@ import { browserEvidencePart } from "./browser-evidence-part.js";
 import { detectedChecksPart } from "./detected-checks.js";
 import { fakesFor } from "../plan/plan-setup.js";
 import { projectTestCommands } from "../plan/context.js";
+import { setupFailureOf } from "../prepare/outcome.js";
 import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
-  sendBackPrompt, sendBackProblemsPromptSection, verifiedTestsNote,
+  sendBackPrompt, sendBackProblemsPromptSection, unfinishedSetupNote, verifiedTestsNote,
 } from "./prompts.js";
 /** The timeline line and milestone text of the setup warning (DEC 254zzz447): fixed words, never the check's failing step (repository text). */
 const SETUP_WARNING_TIMELINE = SETUP_NEEDS_REPAIR_WARNING;
@@ -261,7 +262,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // The project's verified test commands, read from its profile (the planner's own source, `projectTestCommands`): the coder runs tests the way Get ready proved they run.
   const verifiedTests = await projectTestCommands(deps, task);
   const { prompt: implementation, approvedPlan } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests);
-  const prompt = `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}`;
+  const prompt = `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}${unfinishedSetupNote(setupFailureOf(task))}`;
   const startFrom = fixStartHead(workflow);
   const readiness = selectedCheckCommands(workflow).readiness;
   // Ordered work (spec 059): a plan the owner approved with a work breakdown is coded as that breakdown, never as plain coding. A fix round (CI, a conflict, feedback) carries none (the worker protocol forbids it): it

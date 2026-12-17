@@ -25,7 +25,7 @@ export function homeCacheEnvironment(rootPath: string): Record<string, string> {
   const base = join(resolve(rootPath), SANDBOX_CACHE_DIRECTORY);
   const at = (name: string): string => join(base, name);
   return {
-    // The long tail: pip, poetry, go-build, corepack, Playwright, composer, coursier and deno follow XDG_CACHE_HOME; uv tools, the pnpm store, NuGet's http-cache and mise follow XDG_DATA_HOME.
+    // The long tail: pip, poetry, go-build, corepack, Playwright, coursier and deno follow XDG_CACHE_HOME (Composer has its own folder below); uv tools, the pnpm store, NuGet's http-cache and mise follow XDG_DATA_HOME.
     XDG_CACHE_HOME: at("xdg-cache"),
     XDG_DATA_HOME: at("xdg-data"),
     UV_CACHE_DIR: at("uv-cache"),
@@ -45,6 +45,9 @@ export function homeCacheEnvironment(rootPath: string): Record<string, string> {
     NUGET_PACKAGES: at("nuget"),
     YARN_GLOBAL_FOLDER: at("yarn-berry"),
     npm_config_cache: at("npm"),
+    // PC: Composer's package cache (the git mirrors of `--prefer-source` and the downloaded files), in the folder the dependency store's Composer entry holds (dependency-store.ts `data: ["composer"]`), so a preparation can place a
+    // stored entry here (dependency-warm.ts) and the project's own `composer install` resumes from it. Composer's HOME (its config and `auth.json`) is still never set: that stays per container.
+    COMPOSER_CACHE_DIR: at("composer"),
     WORKON_HOME: at("virtualenvs"),
     PLAYWRIGHT_BROWSERS_PATH: at("ms-playwright"),
     PUPPETEER_CACHE_DIR: at("puppeteer"),
