@@ -1599,6 +1599,7 @@
         "person-erase-resume",
         "session-refresh",
         "session-sweep",
+        "test-reviews",
         "tier-checks",
         "upkeep"
       ],
@@ -2222,6 +2223,7 @@
         "person-erase-resume",
         "session-refresh",
         "session-sweep",
+        "test-reviews",
         "tier-checks"
       ],
       "servicesUnset": [
@@ -2348,6 +2350,7 @@
         "person-erase-resume",
         "session-refresh",
         "session-sweep",
+        "test-reviews",
         "tier-checks"
       ],
       "servicesUnset": [

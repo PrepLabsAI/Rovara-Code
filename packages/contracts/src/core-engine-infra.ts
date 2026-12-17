@@ -26,6 +26,8 @@ export const CORE_JOB_SCHEDULES: readonly CoreJobSchedule[] = [
   { job: "merge-tracking", rate: "rate(1 minute)" },
   // The tier checks (the lighter flow's checks, a grown change's code and security reviews) in a pass of their own (core-host/jobs.ts `tier-checks`).
   { job: "tier-checks", rate: "rate(1 minute)" },
+  // Lane R (E2E-C r3): the reviews of Rovara's own tests in a pass of their own (core-host/jobs.ts `test-reviews`).
+  { job: "test-reviews", rate: "rate(1 minute)" },
   // Every minute (core-host/jobs.ts): a pass over sessions whose task did not change is a list read and a batch read of the task records, so a changed session waits one pass.
   { job: "session-sweep", rate: "rate(1 minute)" },
   { job: "notify-deliver", rate: "rate(5 minutes)" },

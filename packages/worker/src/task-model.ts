@@ -106,6 +106,18 @@ export async function resolveTaskSessionModel(
   return { model: resolveTaskModel(payload.chatgpt.model, environment), piAdapter: createChatGptPiSessionAdapter(chatGptToken, fallbackModel, report, proxy,payload.modelPolicy===undefined?undefined:authorizedChoice) };
 }
 
+/**
+ * F6 (review 2264): the preparation's plain-words line to the task page, as a `progress` event (the same kind and sink the model fallback notice uses; no new contract field). Best effort: a line that cannot be sent is logged, never thrown, and
+ * never fails the preparation.
+ */
+export function preparationProgressReporter(sink: EventBatchSink): (message: string) => void {
+  return (message) => {
+    void sink([{ type: "progress", payload: { message }, timestamp: new Date().toISOString() }]).catch((error: unknown) => {
+      console.info(JSON.stringify({ event: "preparation_progress_unreported", errorName: error instanceof Error ? error.name : "unknown" }));
+    });
+  };
+}
+
 /** MODEL3: the task-page note for a missing-key fallback, as one progress event; a failed post never fails the task. */
 export function modelFallbackReporter(sink: EventBatchSink): (notice: ModelFallbackNotice) => void {
   let told = false;

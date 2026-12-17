@@ -35,6 +35,7 @@ describe("homeCacheEnvironment", () => {
       NUGET_PACKAGES: `${CACHE}/nuget`,
       YARN_GLOBAL_FOLDER: `${CACHE}/yarn-berry`,
       npm_config_cache: `${CACHE}/npm`,
+      COMPOSER_CACHE_DIR: `${CACHE}/composer`,
       WORKON_HOME: `${CACHE}/virtualenvs`,
       PLAYWRIGHT_BROWSERS_PATH: `${CACHE}/ms-playwright`,
       PUPPETEER_CACHE_DIR: `${CACHE}/puppeteer`,

@@ -307,6 +307,14 @@ export interface TestReviewRunInput {
   giveUp?: true | undefined;
 }
 
+/**
+ * L4 (review of Lane R): the time a pass keeps back, at the end of a review call, to keep the answer, give the claim back, move the due row and wake the merge row. The call is cut at the pass's end less this, so a slow call is cancelled
+ * by the pass itself (it stays owed and is asked again) and never by the function's hard stop (which left its claim to go stale, and the review was paid for again about five minutes later).
+ */
+export const TEST_REVIEW_COMMIT_MARGIN_MS = 3_000;
+/** The least a review call is given: under this it cannot answer, so it is not started (the next pass asks it). */
+export const TEST_REVIEW_CALL_MIN_MS = 2_000;
+
 /** The least time a pass must have left to start a review (a model call): one started later outlasts the pass, and the host that runs it may stop before its answer is kept. */
 export const TEST_REVIEW_START_MIN_MS = 10_000;
 
@@ -493,9 +501,10 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   await noteOwed(paying, location.workspaceKey, digest, ask.testSources, [...owed.values()].flatMap((entry) => entry.requirements.map((requirement) => testReviewKeyForRequirement(entry.checkId, requirement.id))));
   for (const [key, owedReview] of owed) {
     if (input.giveUp !== true && !timeToStartReview(deps, input.endsAt)) { done.deferred += 1; continue; }
-    const result = await askOneReview(paying, task, ask, key, owedReview);
-    if (result === "lost") done.lost += 1;
-    if (result === "asked") done.asked += 1;
+    const result = await askOneReview(paying, task, ask, key, owedReview, input.giveUp === true ? undefined : input.endsAt);
+    // "late": the pass's time ran out before the call could start (nothing asked, nothing paid): put off like a review with no time to start.
+    const counted = { lost: "lost", asked: "asked", late: "deferred", settled: undefined }[result] as keyof AskedReviews | undefined;
+    if (counted !== undefined) done[counted] += 1;
   }
   return done;
 }
@@ -506,8 +515,8 @@ interface OneReviewInput { giveUp?: true | undefined; proof: ProofContext; workf
 const reviewStopOf = (deps: Pick<TaskFlowDeps, "tierReviewMeter">, input: Pick<OneReviewInput, "giveUp" | "call" | "checking">): TestReviewOutcome | undefined =>
   input.giveUp === true ? { ran: false, failure: TEST_REVIEW_GAVE_UP } : input.call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : input.checking === undefined ? { ran: false, failure: "no_model" } : undefined;
 
-/** One test's review, under its claim: "lost" when another asker holds it, "settled" when every answer was kept meanwhile, "asked" when this pass asked and kept the answers. The claim is always given back. */
-async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, key: string, owedReview: OwedReview): Promise<"lost" | "settled" | "asked"> {
+/** One test's review, under its claim: "lost" when another asker holds it, "settled" when every answer was kept meanwhile, "late" when the pass's time ran out before the call could start (nothing was asked or paid), "asked" when this pass asked and kept the answers. The claim is always given back. */
+async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, key: string, owedReview: OwedReview, endsAt: number | undefined): Promise<"lost" | "settled" | "asked" | "late"> {
   const { proof, digest, workspace } = input;
   const { checkId } = owedReview;
   // A check's review keeps its claim under the check id (as before); a requirement's own review under its own key.
@@ -519,7 +528,8 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     // Only the requirements still owed an answer are asked (another asker may have kept some meanwhile).
     const requirements = owedReview.requirements.filter((requirement) => fresh === undefined || !isSettledIn(fresh, testReviewKeyForRequirement(checkId, requirement.id)));
     if (requirements.length === 0) return "settled";
-    const answers = await answersOf(deps, task, input, owedReview, requirements);
+    const answers = await answersOf(deps, task, input, owedReview, requirements, endsAt);
+    if (answers === undefined) return "late";
     // Kept by the ids this review was given and nothing else: an answer for any other id never reaches the row.
     const kept = requirements.map((requirement) => {
       const outcomeKey = testReviewKeyForRequirement(checkId, requirement.id);
@@ -532,8 +542,11 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
   }
 }
 
-/** One review's answers: asked of the reviewer, or, when anything stops the review, the reason for every requirement asked (`askOneReview`). */
-async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, owedReview: OwedReview, requirements: readonly ReviewedRequirement[]): Promise<TestReviewAnswers> {
+/**
+ * One review's answers: asked of the reviewer, or, when anything stops the review, the reason for every requirement asked (`askOneReview`). The call is given the pass's remaining time less `TEST_REVIEW_COMMIT_MARGIN_MS` (L4):
+ * a call that cannot finish by then is cancelled and kept as `cut_short` (asked again, counted in the requirement's attempts), and one that has under `TEST_REVIEW_CALL_MIN_MS` is not made at all (undefined: nothing is kept).
+ */
+async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, owedReview: OwedReview, requirements: readonly ReviewedRequirement[], endsAt: number | undefined): Promise<TestReviewAnswers | undefined> {
   const { proof, workflow, digest, checking, call, testDiff, context } = input;
   const { checkId } = owedReview;
   // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such for every requirement asked: each says why in words, and the task never waits on it. A test review is never made unmetered.
@@ -541,8 +554,10 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   const stopped = reviewStopOf(deps, input);
   // C3a: the kept tests' own files, read only for a review that will be asked (never when it was given up on or cannot be asked).
   const keptTestFiles = owedReview.keptTests === undefined || stopped !== undefined ? [] : await keptTestFilesOf(owedReview.keptTests, input.read, input.repository);
+  const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - (deps.now?.() ?? new Date()).getTime() - TEST_REVIEW_COMMIT_MARGIN_MS);
+  if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
   return stopped !== undefined || call === undefined || checking === undefined ? Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]))
-    : await reviewRovaraTest({ call, model: checking, requirements, testDiff, context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests), meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0)) })
+    : await reviewRovaraTest({ call, model: checking, requirements, testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests), meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0)) })
       .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));
 }
 

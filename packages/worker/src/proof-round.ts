@@ -13,22 +13,18 @@
 // A round that cannot be made says why in plain words (`couldn't run`), and no check of that side runs anywhere else. The reports a round writes stay in the side's folder, which `reportRoot()` names, as in MR1's check root.
 import { mkdir, rm, lstat, copyFile, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { runGit, withBorrowedObjects, createProcessCandidateGit, type CandidateGit } from "./e2e-candidate-source.js";
 import { CheckNotRunError, createCheckRunners, type CheckRunners } from "./verification/checks.js";
 import type { OriginalCode, OriginalCodeRepository } from "./verification/original-code.js";
 import type { TaskSandbox } from "./task-sandbox.js";
-import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
+import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
-import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, redactText, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
+import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
 import { runWithReport, type ReportFolders } from "./verification/runner-reports.js";
 import { isTestPath } from "./verification/test-paths.js";
 import { withInlineTestsOf } from "./verification/rust-inline-tests.js";
-
-const run = promisify(execFile);
 
 /** One repository of the round: where it is in the workspace, the commit the broker bound the candidate to (and its tree), and the commit the task started from. */
 export interface ProofRepository {
@@ -137,8 +133,7 @@ export async function initProofGit(input: { repositoryDirectory: string; destina
   });
 }
 
-/** The last lines of a prefetch's output, for the reason a side was not made: redacted before it is cut (a build that prints a repository URL with a user and password, or a token, never puts it in the words). */
-export const prefetchTail = (text: string, root: string): string => redactText(text.split(root).join("<workspace>").trim().split("\n").slice(-3).join(" ")).slice(-240);
+export { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
 
 export function createProofRound(options: ProofRoundOptions): ProofRound {
   const closing = new AbortController();
@@ -204,30 +199,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     if (options.sealed === true && options.agentSandbox.start !== undefined) await options.agentSandbox.start();
   })());
 
-  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => ({
-    async run(plan, signal) {
-      const scratch = await (options.mountableScratch ?? options.scratch)("prefetch-");
-      const root = join(scratch, "ws");
-      const sandbox = options.newSandbox(root, "prefetch");
-      const cleanup = async (): Promise<void> => { await sandbox.dispose().catch(() => undefined); await forceRemove(scratch).catch(() => undefined); };
-      try {
-        // A copy of the side's CLEAN checkout (source only: nothing is installed in it yet), so a workspace-style monorepo installs as it would for a person; its `.git` is not needed to install.
-        await run("cp", ["-RP", sideRoot, root], { maxBuffer: 1 << 20 });
-        await rm(join(root, ".git"), { recursive: true, force: true });
-        for (const command of plan.prefetch) {
-          const result = await executionFor(SANDBOX_TARGET, { sandbox }).runCommand(command, signal);
-          if (result.exitCode !== 0 || result.timedOut === true) {
-            await cleanup();
-            return { ok: false, reason: `installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}` };
-          }
-        }
-        return { ok: true, root, cleanup };
-      } catch (error) {
-        await cleanup();
-        return { ok: false, reason: `installing the ${plan.words} in a clean container did not run (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
-      }
-    },
-  }));
+  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => containerPrefetch({ sideRoot, scratch: (prefix) => (options.mountableScratch ?? options.scratch)(prefix), newSandbox: (root) => options.newSandbox(root, "prefetch") }));
 
   /** The clean checkout of each repository: the exact commit, written from verified objects, with its own minimal `.git`. The candidate's tree must be the tree the verdict is bound to. */
   async function checkoutRepositories(label: Side["label"], commits: ReadonlyMap<string, string>, root: string, signal: AbortSignal): Promise<void> {

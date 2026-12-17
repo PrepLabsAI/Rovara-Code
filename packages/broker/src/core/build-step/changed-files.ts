@@ -210,6 +210,11 @@ export interface VerifyPassOptions {
   paidStore?: TaskFlowDeps["store"] | undefined; endsAt?: number | undefined; onReviewWaiting?: (() => void) | undefined;
   /** E2E-C r2 alarm 1: this pass asked a review and kept its answer (a model call spent the pass's time), so the caller reads the row again soon to commit what the answer changed. */
   onReviewAsked?: (() => void) | undefined;
+  /**
+   * Lane R (E2E-C r3): the reviews of Rovara's own tests are asked in a pass of their own (`test-review-pass.ts`, the `test-reviews` job), never here. Set by the merge job: a review this code may still owe is never
+   * started; the task is put on that pass's due list (this callback), and the job reads only the answers kept. Absent (the publication): the reviews are asked here, as before.
+   */
+  reviewsOwed?: (() => Promise<void>) | undefined;
 }
 
 /**
@@ -226,8 +231,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
-    // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept.
-    await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest, pass });
+    // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept; Lane R: by the review pass, when this is the merge job.
+    await owedReviewsOfVerified(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest, pass });
     // P6 (C9): a requirement the settled review said the test does not check starts the builder's one strengthening round (never more than once a task; `test-strengthening.ts`).
     await strengthenTestsAfterReview(deps, task, { workspaceKey: location.workspaceKey, candidateDigest: candidate.digest });
     // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
@@ -291,13 +296,14 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     condition: when.and(when.eq(["workflow", "revision"], workflow.revision), when.notExists("closedAt"), flowIs(workflow.flow)),
   });
   if (!written.applied) return unavailable(deps, task, "workflow_moved");
-  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt: iso(deps), files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never };
+  // Lane R: verified by the merge job, the reviews are the review pass's from the start (`testReviewsByPass`): no publication asks them, so the pass does not leave them a quiet time (`TEST_REVIEW_QUIET_MS`).
+  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt: iso(deps), files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never, ...reviewsByPassMark(pass) };
   await deps.store.put({ item: verifiedRow });
   // The description says what changed, read from the host, with the tier just recorded for it (G1204-100: the old snapshot holds only the forecast, which the proof table never reads, so a documents-only change would be judged
   // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
   let inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
   // Rung 1: before any description with a Proof table is written for this code, the independent review of each test Rovara wrote in its own change is asked for (once; kept), so a requirement a test carries is Proven only after it passed review.
-  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles, readHeadFile: headFileReader(deps, hosts, pullRequests) }, pass);
+  const reviewed = await firstTestReviews(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles, readHeadFile: headFileReader(deps, hosts, pullRequests) }, pass);
   if (reviewed === "reviewed") inputs = { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) };
   const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
@@ -315,6 +321,35 @@ async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: Te
   if (reviewed === "waiting") pass.onReviewWaiting?.();
   if (reviewed === "reviewed") pass.onReviewAsked?.();
   return reviewed;
+}
+
+/**
+ * The first verify's reviews of Rovara's own tests: asked here (the publication), or, Lane R, left to the review pass when this is the merge job: the task goes on that pass's due list and nothing is asked here (the descriptions
+ * say "being reviewed" until the pass keeps the answers and rewrites them).
+ */
+async function firstTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, pass: VerifyPassOptions): Promise<TestReviewRunOutcome> {
+  if (pass.reviewsOwed === undefined) return await testReviewsInPass(deps, task, input, pass);
+  await pass.reviewsOwed();
+  return "waiting";
+}
+
+/** Lane R: a code the merge job verified has its reviews left to the review pass from the start (`testReviewsByPass`), so the pass leaves no quiet time for a publication that will not ask them. */
+const reviewsByPassMark = (pass: VerifyPassOptions): { testReviewsByPass?: true } => (pass.reviewsOwed === undefined ? {} : { testReviewsByPass: true });
+
+/** A verified code's owed reviews: asked here (the publication's own verify, `reviewOwedTests`), or, Lane R, only noted for the review pass when this is the merge job. */
+async function owedReviewsOfVerified(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
+  if (input.pass.reviewsOwed === undefined) await reviewOwedTests(deps, task, input);
+  else await noteReviewsOwed(deps, input.kept, input.location.workspaceKey, input.candidate.digest, input.pass.reviewsOwed);
+}
+
+/**
+ * Lane R: the merge job's read of a verified code's reviews: when one may still be owed (none given up on, and the kept row not settled), the task goes on the review pass's due list; nothing is asked or counted here. A
+ * read that fails puts it on the list too (the pass reads again).
+ */
+async function noteReviewsOwed(deps: TaskFlowDeps, kept: Record<string, unknown>, workspace: Awaited<ReturnType<typeof workspaceKeys>>["workspaceKey"], digest: string, reviewsOwed: () => Promise<void>): Promise<void> {
+  if (kept["testReviewGaveUp"] === true) return;
+  const state = await testReviewsState(deps, workspace, digest).catch(() => "unread" as const);
+  if (state !== "settled") await reviewsOwed();
 }
 
 /** The pass's outcome over both reviews: "reviewed" when either kept an answer (the descriptions are rewritten), then "waiting", then the test reviews' own outcome (or the kind review's, when no test review applies). */
@@ -467,29 +502,65 @@ async function descriptionTargetsOf(deps: TaskFlowDeps, task: TaskRecord, pullRe
  * verified code with no settled review: the same `runTestReviews` (same model, same task meter and call caps, kept once), from the patches the publication kept (`PUBLISHED_DIFF`). A review it keeps rewrites the
  * descriptions with the new words. Short of a settled review it looks at most `TEST_REVIEW_SWEEPS_MAX` times without keeping one; a kept one that is settled is never asked again. Never throws but for a code host's rate limit.
  */
-async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
+async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<OwedReviewsOutcome> {
   const { candidate, kept, location } = input;
   const tries = countOf(kept["testReviewSweeps"]);
   const waits = countOf(kept["testReviewWaits"]);
-  if (!quietSinceVerified(deps, kept) || kept["testReviewGaveUp"] === true) return;
+  if (kept["testReviewGaveUp"] === true) return "settled";
+  if (!quietSinceVerified(deps, kept)) return "quiet";
   try {
     const state = await testReviewsState(deps, location.workspaceKey, candidate.digest);
-    if (state === "settled") return;
+    if (state === "settled") return "settled";
     // W9: an owed review always ends. Its looks used up, or its time past (a review that keeps waiting, a diff that cannot be read), every review still owed is kept as a final "couldn't check", once.
     // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and the end is tried for it once too.
-    if (tries >= TEST_REVIEW_SWEEPS_MAX || pastReviewTime(deps, kept)) { await endOwedTestReviews(deps, task, input, state); return; }
+    if (tries >= TEST_REVIEW_SWEEPS_MAX || pastReviewTime(deps, kept)) return await endOwedTestReviews(deps, task, input, state);
     // Past `TEST_REVIEW_PRIORITY_WAITS_MAX` waits the caller is no longer told: the row goes back to its normal place in the due order, so a row that waits on every pass cannot starve the others.
     const prioritised = waits < TEST_REVIEW_PRIORITY_WAITS_MAX;
     const outcome = await askOwedTestReviews(deps, task, prioritised ? input : { ...input, pass: { ...input.pass, onReviewWaiting: undefined } });
     log(deps, { event: "test_review.sweep", taskId: task.taskId, outcome });
     // A review that waits for a later pass (another asker holds it, the pass was short) is not a try: an owed review is never given up because a pass was short. It is counted apart, only to end its row's priority.
     // W9: no diff to show a reviewer (none kept, the host not read this pass) is not a try either: it says nothing about the review. The time bound ends it.
-    if (outcome === "reviewed" || outcome === "no_diff" || (outcome === "waiting" && !prioritised)) return;
+    if (outcome === "reviewed" || outcome === "no_diff" || (outcome === "waiting" && !prioritised)) return outcome;
     await countOnVerifiedRow(deps, input, outcome === "waiting" ? ["testReviewWaits", waits + 1] : ["testReviewSweeps", tries + 1]);
+    return outcome;
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "test_review.sweep_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return "failed";
   }
+}
+
+/**
+ * What one look at a verified code's owed reviews did: `quiet` (the publication's time to ask them, `TEST_REVIEW_QUIET_MS`), `settled` (nothing owed: every answer kept, or ended), `ended` (W9: the reviews still owed were
+ * kept as a final "couldn't check"), `failed` (a read threw), else what the run of the reviews answered (`reviewed`: an answer was kept).
+ */
+export type OwedReviewsOutcome = TestReviewRunOutcome | "no_diff" | "quiet" | "settled" | "ended" | "failed";
+
+/** What the review pass sees of one task: its verified code's owed reviews, or why it has none to look at (the task is not at a verified, open code: the merge job puts it on the list again when it is). */
+export type TaskReviewsOutcome = OwedReviewsOutcome | "not_verified";
+
+/**
+ * Lane R (E2E-C r3, owner choice (a)): the review pass's look at one task (`test-review-pass.ts`). The reviews of Rovara's own tests that the verified code still owes are asked here, with the pass's own time (`endsAt`: none
+ * is started with less than `TEST_REVIEW_START_MIN_MS` left), its own request allowance (`beforeRequest`) and the store it is built on (`paidStore`: a paid answer is kept). Exactly what the merge sweep did before (`reviewOwedTests`:
+ * the publication's quiet time, the looks, W9/D2's end at `TEST_REVIEW_GIVE_UP_MS`, the descriptions rewritten). Never throws but for a code host's rate limit.
+ */
+export async function reviewOwedTestsOfTask(deps: TaskFlowDeps, task: TaskRecord, pass: VerifyPassOptions & { beforeRequest?: (() => void) | undefined }): Promise<TaskReviewsOutcome> {
+  const workflow = task.workflow;
+  const candidate = workflow?.candidate;
+  if (workflow === undefined || candidate === undefined || !publishedAndOpen(deps, task)) return "not_verified";
+  const location = await workspaceKeys(deps, task.workspaceId);
+  const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
+  if (kept === undefined) return "not_verified";
+  // P6's strengthening round is the merge job's, as before: the pass wakes the task's merge row when an answer is kept, and that job's verify starts it from the kept answers (`strengthenTestsAfterReview`).
+  return await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest: pass.beforeRequest, pass });
+}
+
+/** The task's code is what its open pull requests hold (`verifyPublishedChanges`'s own test): only then are its reviews the ones its pull requests show. */
+function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecord): boolean {
+  const workflow = task.workflow;
+  const pullRequests = workflow?.pullRequests ?? [];
+  if (workflow?.definitionVersion !== "1.1.0" || deps.codeHosts === undefined || task.closedAt !== undefined || pullRequests.length === 0) return false;
+  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && (entry.state === "OPEN" || entry.state === "UNKNOWN"));
 }
 
 /** Whether the code was verified at least `TEST_REVIEW_GIVE_UP_MS` ago (a row with no time of its own never is: it is bounded by its looks). */
@@ -502,15 +573,19 @@ function pastReviewTime(deps: Pick<TaskFlowDeps, "now">, kept: Record<string, un
  * W9: ends every review still owed for this code: each is kept as a final "couldn't check" (`TEST_REVIEW_GAVE_UP`, no call), and the descriptions get the new words. Marked done on the verified row once it ended (or found
  * nothing owed), so it is not read again; one that waits (another asker holds a claim) or found no diff to read is tried again by a later sweep (the Check's own limit is the last word on the card).
  */
-async function endOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput, state: "unsettled" | "none"): Promise<void> {
+async function endOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput, state: "unsettled" | "none"): Promise<OwedReviewsOutcome> {
   // A kept row holds the test text of this code (`noteOwed`), so the end needs no diff; with no row, the diff is read first.
   const outcome = await askOwedTestReviews(deps, task, input, { giveUp: true, rowKept: state === "unsettled" });
   log(deps, { event: "test_review.gave_up", taskId: task.taskId, outcome });
-  if (outcome === "reviewed" || outcome === "already" || outcome === "not_applicable") await countOnVerifiedRow(deps, input, ["testReviewGaveUp", true]);
+  if (outcome !== "reviewed" && outcome !== "already" && outcome !== "not_applicable") return outcome;
+  await countOnVerifiedRow(deps, input, ["testReviewGaveUp", true]);
+  return "ended";
 }
 
 /** Whether the publication verified this code at least `TEST_REVIEW_QUIET_MS` ago (the review is its to ask until then); a row with no time of its own never is. */
 function quietSinceVerified(deps: Pick<TaskFlowDeps, "now">, kept: Record<string, unknown>): boolean {
+  // Lane R: the merge job verified this code and left its reviews to the review pass (no publication asks them): there is no quiet time to leave.
+  if (kept["testReviewsByPass"] === true) return true;
   const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
   return !Number.isNaN(verifiedAt) && (deps.now?.() ?? new Date()).getTime() - verifiedAt >= TEST_REVIEW_QUIET_MS;
 }

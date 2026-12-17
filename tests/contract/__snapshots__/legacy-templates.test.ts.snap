@@ -4716,6 +4716,39 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       },
       "Type": "AWS::Scheduler::Schedule",
     },
+    "CoreEngineJobsJobTestReviews244472F0": {
+      "Properties": {
+        "Description": "Core engine job test-reviews",
+        "FlexibleTimeWindow": {
+          "Mode": "OFF",
+        },
+        "GroupName": {
+          "Ref": "CoreEngineJobsScheduleGroupABAD63AF",
+        },
+        "ScheduleExpression": "rate(1 minute)",
+        "State": "ENABLED",
+        "Target": {
+          "Arn": {
+            "Fn::GetAtt": [
+              "BrokerE1355FD6",
+              "Arn",
+            ],
+          },
+          "Input": "{"source":"agentx.core-job","job":"test-reviews"}",
+          "RetryPolicy": {
+            "MaximumEventAgeInSeconds": 120,
+            "MaximumRetryAttempts": 1,
+          },
+          "RoleArn": {
+            "Fn::GetAtt": [
+              "CoreEngineJobsInvokeRole08FF5F47",
+              "Arn",
+            ],
+          },
+        },
+      },
+      "Type": "AWS::Scheduler::Schedule",
+    },
     "CoreEngineJobsJobTierChecksA47471C0": {
       "Properties": {
         "Description": "Core engine job tier-checks",

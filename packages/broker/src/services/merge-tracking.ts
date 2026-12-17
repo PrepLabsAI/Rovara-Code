@@ -52,6 +52,7 @@ import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { sessionEventItem } from "../core/sessions/store.js";
 import { verifyPublishedChanges } from "../core/build-step/changed-files.js";
 import { runTierChecks } from "../core/build-step/tier-checks.js";
+import { markTestReviewDue, runTestReviewPass, TEST_REVIEW_STALL_MS, testReviewWaitedMs, type TestReviewPassReport } from "../core/build-step/test-review-pass.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { skippedPlanning } from "../core/decisions/change-tier.js";
 import { growthOwedOf, owedLevelOf } from "../core/merge/grown-owed.js";
@@ -149,14 +150,6 @@ export const VERIFY_OWED_REQUESTS = 64;
 export const VERIFY_OWED_SHARE = 0.7;
 export const FEEDBACK_SHARE = 0.4;
 /**
- * E2E-C r2 alarm 1 (HO-09, 2026-12-17): a review of Rovara's own test is a model call of several seconds inside a job. One started with just over its own least time (`TEST_REVIEW_START_MIN_MS`) left used the commit's
- * reserve, and the job was cut before its commit (`commit_reserve`), twice, so the card stayed on "Checking". A job starts a review only while the review's own time AND this are left: the commit's reserve plus the reads
- * the job makes after the review and before its commit (`RECONCILE_READ_MS`: the share of a row's least time (`ROW_MIN_MS`) that is not the verify's, about 3.3 s: the feedback, mostly kept, and the reconcile's reads). Otherwise the review waits, and the row is read again
- * at the front of the woken band by the next pass (`requeueAt`), where a first job has the whole window.
- */
-export const RECONCILE_READ_MS = Math.ceil(ROW_MIN_MS * (1 - VERIFY_SHARE));
-export const REVIEW_COMMIT_RESERVE_MS = COMMIT_RESERVE_MS + RECONCILE_READ_MS;
-/**
  * How many jobs in a row a row cut before its commit is put back for the very next pass. Past that it waits as a failed job does (one poll times its attempts, in the timed band), so a row that is cut every time cannot take
  * a woken slot each minute from the other rows.
  */
@@ -192,18 +185,18 @@ type ReadState = "github_read_incomplete" | "feedback_incomplete";
 /** A tracking row as one job reads it (fields of the row only; its task's company is checked before anything is read for it). */
 interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** A webhook has woken the row (`lastHintKind`): its install delivers events, so polling is only the safety net. */ hookWoken: boolean; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean; /** Since when nothing happened to the row: the later of its last change, its last wake and its creation (0: unknown). Old rows wait longer (`TRACKING_IDLE_TIERS`). */ idleSince: number; /** The entry of the company's due index the row names (`merge-due.ts`). */ dueSk?: string }
 /** `recheckAt`: the time the reconcile named for the answer to change by itself (the end of the "is there CI here" wait), kept apart from the result's `nextAt`, which an unfinished feedback read shortens to one poll. */
-interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; recheckAt?: number; /** The job asked a review of Rovara's own test (a model call spent its time). */ reviewAsked?: boolean }
+interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState; recheckAt?: number }
 /** The time a reconcile named for its answer to change by itself, as a row outcome's field. */
 const namedRecheck = (reconciled: MergeRecoveryResult): { recheckAt?: number } => (reconciled.kind === "OBSERVED" && reconciled.nextAt !== undefined ? { recheckAt: reconciled.nextAt } : {});
 /**
- * A row's outcome from its reconcile and what its other phases left. Feedback that did not finish asks for another look in one poll (`soonest`); it is not a failure of the pull request's tracking (no growing wait). A review of
- * Rovara's own test that waits for a later job does too, and names its own recheck, so the row is due in the woken band then.
+ * A row's outcome from its reconcile and what its other phases left. Feedback that did not finish asks for another look in one poll (`soonest`); it is not a failure of the pull request's tracking (no growing wait). Lane R: a
+ * review of Rovara's own test is never this job's (the review pass asks it and wakes the row when its answer is kept), so the job never waits on one.
  */
-function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boolean; unfinished: boolean; reviewWaiting: boolean }, soonest: number): RowOutcome {
+function rowOutcomeOf(reconciled: MergeRecoveryResult, read: { unverified: boolean; unfinished: boolean }, soonest: number): RowOutcome {
   const readState = read.unverified ? { readState: "github_read_incomplete" as const } : read.unfinished ? { readState: "feedback_incomplete" as const } : {};
-  if (reconciled.kind !== "OBSERVED" || !(read.unfinished || read.reviewWaiting)) return { result: reconciled, ...namedRecheck(reconciled), ...readState };
+  if (reconciled.kind !== "OBSERVED" || !read.unfinished) return { result: reconciled, ...namedRecheck(reconciled), ...readState };
   const soon = Math.min(soonest, reconciled.nextAt ?? Number.MAX_SAFE_INTEGER);
-  return { result: { kind: "OBSERVED", nextAt: soon }, ...(read.reviewWaiting ? { recheckAt: soon } : namedRecheck(reconciled)), ...readState };
+  return { result: { kind: "OBSERVED", nextAt: soon }, ...namedRecheck(reconciled), ...readState };
 }
 /**
  * The end of a wait the reconcile named (`named`), kept on the row EXACTLY: the row is due in the woken band at that time, so the first pass at or after it reads the row. E2E-C r2 (2026-12-17): it used to be held to no sooner
@@ -502,6 +495,11 @@ export interface MergeTrackingService {
   idle(): Promise<void>;
   /** The lighter flow's checks for the tasks the sweeps found owing them, each in its own allowance (model calls take long; the sweep never waits for them). Answers how many ran. `endsAt`: when the function running the pass ends (ms since the epoch), so no review call is started that it would cut off. */
   tierChecks(options?: { endsAt?: number }): Promise<number>;
+  /**
+   * Lane R: the reviews of Rovara's own tests the merge jobs found owed, in a pass of their own (`core/build-step/test-review-pass.ts`): several tasks at once, each with its own request allowance, none started with less than its
+   * least time left before `endsAt`. A task whose answer was kept has its row woken, so the next merge pass commits its card and Check. One pass at a time.
+   */
+  testReviews(options?: { endsAt?: number }): Promise<TestReviewPassReport>;
 }
 
 /** What recording a merge needs: the flow's store, the milestones and the session's timeline of ONE company (the tracking pass and the Merge press give the same). */
@@ -840,10 +838,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
   let cooldownRead = false;
   let sweeping: Promise<{ attempted: number; complete: boolean }> | undefined;
-  /** When the running pass ends (ms since the epoch): a review of Rovara's own test is not started too close to it (`TEST_REVIEW_START_MIN_MS` plus `REVIEW_COMMIT_RESERVE_MS`). */
+  /** When the running pass ends (ms since the epoch): a row put back for the next pass is due then (`requeueAt`). */
   let passEndsAt: number | undefined;
   /**
-   * When a row put back for the next pass (a job that asked a review, or was cut before its commit) is due: at this pass's end, or just after `at` when the job ran past it. A pass reads its due entries once at its start, so a
+   * When a row put back for the next pass (a job cut before its commit) is due: at this pass's end, or just after `at` when the job ran past it. A pass reads its due entries once at its start, so a
    * time at its end is never read inside this pass and is always read by the next one, however soon that starts (a company's passes rotate behind other companies', so the next can begin well under one poll later). One poll
    * after the job would miss the next pass and wait for the one after (E2E-C r2: 7 to 9 minutes at 60 open pull requests).
    */
@@ -917,7 +915,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
 
   /**
-   * E2E-C r2 alarm 1: a job cut before its commit (no reserve left after a review, its time, its caps) is put back for the next pass, in the woken band (`requeueAt`), keeping its claim's attempt and reason. Only for its first
+   * E2E-C r2 alarm 1: a job cut before its commit (no reserve left, its time, its caps) is put back for the next pass, in the woken band (`requeueAt`), keeping its claim's attempt and reason. Only for its first
    * `CUT_REQUEUE_MAX` cuts in a row: past that the claim's wait stands (timed band, one poll times its attempts). Only while the row still names the claim's entry and no wake came since (a wake already made it due).
    * Answers when it is due, or undefined when it was left to its claim's wait.
    */
@@ -972,6 +970,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    * The tasks the sweep found owing the lighter flow's checks are kept as rows (`TIER_CHECKS_DUE`), so a host that only sweeps (or a short-lived one) still runs the tier pass later. The pass takes them oldest
    * run first (round robin), each with its own allowance and a share of the pass's time; a row goes only once its task was checked (or owes nothing), never before a code host's pause is honoured.
    */
+  /** The loud line for a pass that never runs (error level, the one console site the pass logger's allow-list does not drop): the tier pass's and the test review pass's. */
+  const stallAlarm = (event: string, taskId: string, waitingMs: number, words: string): void => { console.error(JSON.stringify({ component: "merge_tracking", event, level: "error", taskId, waitingMs, words })); };
   const tierDueKey = (taskId: string) => ({ pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: `TASK#${taskId}` });
   const markTierDue = async (taskId: string): Promise<void> => {
     await bookStore.put({ item: { ...tierDueKey(taskId), entityType: "TIER_CHECKS_DUE", companyId, taskId, lastRunAt: 0, dueAt: now() }, condition: when.absent() }).catch(() => undefined);
@@ -981,9 +981,22 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const lastRunAt = typeof row?.["lastRunAt"] === "number" ? row["lastRunAt"] : 0;
     if (now() - Math.max(dueAt, lastRunAt) > TIER_STALL_MS && (stallLogged.get(taskId) ?? 0) + 3_600_000 < now()) {
       stallLogged.set(taskId, now());
-      console.error(JSON.stringify({ component: "merge_tracking", event: "tier_checks.not_running", level: "error", taskId, waitingMs: now() - Math.max(dueAt, lastRunAt), words: "No tier pass has run for this task: its pull request stays held. Call MergeTrackingService.tierChecks() on a schedule." }));
+      stallAlarm("tier_checks.not_running", taskId, now() - Math.max(dueAt, lastRunAt), "No tier pass has run for this task: its pull request stays held. Call MergeTrackingService.tierChecks() on a schedule.");
     }
   };
+  /**
+   * Puts a task on the review pass's due list (`markTestReviewDue`), and says loudly, once per task and hour, when it has waited past `TEST_REVIEW_STALL_MS` with no progress from the pass: as for the tier pass above, a host that
+   * marks but never runs the `test-reviews` pass (a missing or disabled schedule) would leave the requirements on "being reviewed" for good, with nothing to say so.
+   */
+  const markReviewsDue = async (taskId: string): Promise<void> => {
+    await markTestReviewDue(bookStore, companyId, taskId, now());
+    const waitedMs = await testReviewWaitedMs(bookStore, companyId, taskId, now());
+    if (waitedMs !== undefined && waitedMs > TEST_REVIEW_STALL_MS && (reviewStallLogged.get(taskId) ?? 0) + 3_600_000 < now()) {
+      reviewStallLogged.set(taskId, now());
+      stallAlarm("test_reviews.not_running", taskId, waitedMs, "No test review pass has run for this task: its tests stay on \"being reviewed\". Call the test-reviews job on a schedule.");
+    }
+  };
+  const reviewStallLogged = new Map<string, number>();
   /** A task that ran its whole plan owes the tier pass only while the higher level's reviews are owed on its open pull requests' heads and can still run (not once they are on the record, nor after a verdict a new version alone changes). */
   const growthReviewsDue = async (task: NonNullable<Awaited<ReturnType<typeof readTask>>>): Promise<boolean> => {
     if (owedLevelOf(task.workflow) === undefined) return false;
@@ -1030,6 +1043,15 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     }
     return ran;
   };
+  let reviewsRunning: Promise<TestReviewPassReport> | undefined;
+  /** Lane R: one pass of the test reviews, over this service's stores, sharing the sweep's code host pause and waking the merge rows it changed. */
+  const runReviewPass = (endsAt: number): Promise<TestReviewPassReport> => runTestReviewPass({
+    flow, paidStore: bookStore, companyId, now, endsAt, log,
+    readBudget: (limits) => { const { budget, stop } = createReadBudget(now, limits); return { beforeRequest: budget.beforeRequest, stop }; },
+    wake: (taskId) => wakeMergeTracking(bookStore, taskId, now(), { pollMs }),
+    pausedUntil: async () => { await readCooldown(); return cooldownUntil; },
+    pause: async (until) => { cooldownUntil = Math.max(cooldownUntil ?? 0, until); await remember(cooldownUntil); },
+  });
   /** Where a tier task stands after its run: gone once checked (or owing nothing), else back in the round robin. */
   const afterTierRun = async (row: Record<string, unknown>, taskId: string, outcome: Awaited<ReturnType<typeof runTierChecks>> | undefined): Promise<void> => {
     if (outcome === "checked" || outcome === "not_owed") {
@@ -1102,11 +1124,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // The changed files are read from the code host once for the code the pull requests hold (review H3): until then the risk is high. A host that cannot answer now is asked again soon. A row that already failed to read them
     // has an allowance of its own for it (`VERIFY_OWED_REQUESTS`, `VERIFY_OWED_SHARE`), never the leftovers of a share the other rows' reads shrank.
     const verifyBudget = rowBudget(taskBudget, verifyOwed ? Math.max(VERIFY_OWED_REQUESTS, Math.floor(requests / 2)) : Math.floor(requests / 2));
-    // A review of Rovara's own test writes to the store the pass is built on (a paid answer is kept) and is not started too close to the pass's end; one that waits for a later pass has the row read again in one poll, first.
-    let reviewWaiting = false;
-    let reviewAsked = false;
-    // A review starts only while its own time and the commit after it are left (`REVIEW_COMMIT_RESERVE_MS`): a started review never cuts its own job's commit.
-    const pass = { paidStore: options.paidStore, endsAt: passEndsAt === undefined ? undefined : passEndsAt - REVIEW_COMMIT_RESERVE_MS, onReviewWaiting: () => { reviewWaiting = true; }, onReviewAsked: () => { reviewAsked = true; } };
+    // Lane R (E2E-C r3): the job never starts a review of Rovara's own test (one put off for want of time on almost every pass held cards on "Checking" for 20 to 40 minutes). A review the code may owe puts the task on
+    // the review pass's due list (`test-reviews`, its own time and allowance), which wakes this row when the answer is kept; the job reads only kept answers.
+    const pass = { paidStore: options.paidStore, reviewsOwed: () => markReviewsDue(taskId) };
     jobPhase("verify");
     const verified = task === undefined ? undefined : await inPhase(verifyBudget, rowEnd, verifyOwed ? VERIFY_OWED_SHARE : VERIFY_SHARE, (budget) => verifyPublishedChanges(flow, task, budget.beforeRequest, pass), rowReads);
     const unverified = verified === "unavailable";
@@ -1120,10 +1140,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // The reconcile computes, then commits (the head's standing, then its Check: `commitGate` begins the commit phase).
     jobPhase("reconcile");
     const reconciled = verificationResult(unverified, await inPhase(taskBudget, rowEnd, 1, (budget) => reconcileTrackingTask(deps, taskId, budget), rowReads));
-    const outcome = rowOutcomeOf(reconciled, { unverified, unfinished, reviewWaiting }, now() + pollMs);
-    // E2E-C r2 alarm 1: a row whose review waits, or that asked one, is read again by the next pass, at the front of the woken band (never one poll after this job, which is the pass after next).
-    if (!reviewWaiting && !reviewAsked) return outcome;
-    return { ...outcome, reviewAsked, recheckAt: Math.min(outcome.recheckAt ?? Number.MAX_SAFE_INTEGER, requeueAt(now())) };
+    return rowOutcomeOf(reconciled, { unverified, unfinished }, now() + pollMs);
   };
 
   const attemptRow = async (row: DueRow, taskBudget: ReadBudget, requests: number, rowEnd: number, verifyOwed = false): Promise<RowOutcome> => {
@@ -1271,14 +1288,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       return job.committedAny ? "committed" : "no_commit";
     };
     /**
-     * E2E-C r2 alarm 1: where a settled job is put back for the next pass instead of its failure wait: one cut after some of its commits, or one that asked or waited for a review and failed for its own task's reason (a
-     * review's row is due in the woken band whatever the read said; a code host's "slow down" keeps its wait). Only for its first `CUT_REQUEUE_MAX` failures in a row. A job that observed keeps its recheck (`settleFields`).
+     * E2E-C r2 alarm 1: where a settled job is put back for the next pass instead of its failure wait: one cut after some of its commits. Only for its first `CUT_REQUEUE_MAX` failures in a row. A job that observed keeps
+     * its recheck (`settleFields`).
      */
-    const requeueOf = (row: DueRow, cut: boolean, result: MergeRecoveryResult, outcome: RowOutcome): number | undefined => {
-      if (row.attempts + 1 > CUT_REQUEUE_MAX) return undefined;
-      if (cut) return requeueAt(now());
-      return result.kind === "RETRY" && result.scope === "task" && outcome.recheckAt !== undefined ? Math.max(outcome.recheckAt, now() + 1) : undefined;
-    };
+    const requeueOf = (row: DueRow, cut: boolean): number | undefined => (cut && row.attempts + 1 <= CUT_REQUEUE_MAX ? requeueAt(now()) : undefined);
     /** The job's end after its reads: settle the row (unless cut before its commit, or its commit failed), tell the notifier, and say whether the pass must stop. */
     const finish = async (job: RunningJob, read: { row: DueRow; claimSk: string; outcome: RowOutcome; versionBefore: string }): Promise<"ran" | "halt"> => {
       const { control } = job;
@@ -1287,7 +1300,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       control.phase("settle");
       if (cut && !job.committedAny) {
         // Cut off before its commit: nothing a person sees was written. The claim's attempt stays, and the row is put back for the next pass at the front of the woken band (`putBack`; past `CUT_REQUEUE_MAX` cuts in a row,
-        // the claim's wait in the timed band stands), so what the job computed (a kept review's answers) is committed a minute later, not after the queue of every due row.
+        // the claim's wait in the timed band stands), so what the job computed is committed a minute later, not after the queue of every due row.
         const requeuedAt = await putBack(row, claimSk);
         costLine(control, "cut_before_commit", { reason: cutReason(job), ...(requeuedAt === undefined ? {} : { requeuedAt }) });
         return "ran";
@@ -1300,7 +1313,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const changed = await trackingVersions(row.taskId) !== versionBefore;
       // Cut after some of its pull requests committed (each whole: standing, then Check): those stand, the rest wrote nothing; the row is read again in one poll for the rest.
       const result: MergeRecoveryResult = cut ? { kind: "RETRY", retryAt: now() + pollMs, scope: "task", reason: "pass_allowance" } : outcome.result;
-      await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt, requeueOf(row, cut, result, outcome));
+      await settle(row, claimSk, result, changed, outcome.readState, { ms: now() - startedAt, sliceMs: jobsEnd - startedAt }, cut ? undefined : outcome.recheckAt, requeueOf(row, cut));
       control.phase("notify");
       if (!job.standingRefused) await tellChanged(row.taskId, changed, jobsEnd);
       costLine(control, doneWord(job, cut), { changed, ...(cut ? { reason: cutReason(job) } : {}) });
@@ -1409,11 +1422,15 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     wake: (taskId) => wakeMergeTracking(store, taskId, now(), { pollMs }),
     pauseUntil(retryAt) { cooldownUntil = Math.max(cooldownUntil ?? 0, retryAt); void remember(cooldownUntil); },
     pausedUntil: () => (cooldownUntil !== undefined && now() < cooldownUntil ? cooldownUntil : undefined),
-    async idle() { await sweeping?.catch(() => undefined); await tierRunning?.catch(() => undefined); },
+    async idle() { await sweeping?.catch(() => undefined); await tierRunning?.catch(() => undefined); await reviewsRunning?.catch(() => undefined); },
     tierChecks(tierOptions) {
       // One pass at a time; a task's checks never run twice at once in this process.
       tierRunning ??= runTierPass(tierOptions?.endsAt ?? Number.POSITIVE_INFINITY).finally(() => { tierRunning = undefined; });
       return tierRunning;
+    },
+    testReviews(reviewOptions) {
+      reviewsRunning ??= runReviewPass(reviewOptions?.endsAt ?? Number.POSITIVE_INFINITY).finally(() => { reviewsRunning = undefined; });
+      return reviewsRunning;
     },
   };
 }

@@ -1,14 +1,13 @@
 // CLEAN-PROOF: where a verification retry (the CHECKS stage) gets its proof round (proof-round.ts). One decision: does this stage run its checks in the task sandbox of a worker that can make a clean round? Then the checks go to a
 // fresh container over a clean checkout of the exact commits; otherwise they run as they always did (a dev container, the local shell, a sealed round with test services, runners a test injected), and the result says nothing more.
-import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import type { CheckRunners } from "./verification/checks.js";
 import { joinProofNotes, notCleanNoteOf, type CheckEntry, type CommandRun } from "@agentx/contracts";
 import type { CandidateRepositoryIdentity, CandidateRepositoryInput } from "./verification/candidate.js";
 import { createProofRound, type ProofRound, type ProofRepository } from "./proof-round.js";
 import type { CleanRoundRoots, TestServicesRun } from "./test-services-run.js";
-import { TASK_SANDBOX_IMAGE_ENVIRONMENT, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
-import { toolStoreRoot } from "./tool-store.js";
+import { TASK_SANDBOX_IMAGE_ENVIRONMENT, inheritedModelBlock, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
+import { dependencyRootOf } from "./dependency-warm.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
 import { defaultCopyRoot } from "./environment-run-git.js";
 import { purgeRegenerableCaches, withoutBytecodeWrites } from "./work-tree-proof-guard.js";
@@ -51,7 +50,7 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
   if (typeof repositories === "string") return { reason: repositories };
   return { round: createProofRound({
     rootPath: root, repositories, agentSandbox: input.sandbox, image, progress: input.progress, ...(input.testServices ? { sealed: true } : {}),
-    dependencyRoot: toolStoreRoot(environment) ?? join(tmpdir(), "rovara-dependency-store"),
+    dependencyRoot: dependencyRootOf(environment),
     scratch: (prefix) => makeWorkerScratch(prefix),
     // The folders a round's container mounts: on a hosted worker its containers are siblings on the host's Docker, so a bind of the worker container's own /tmp would be an empty folder on the host. The setup's clean copy uses the same
     // folder (one the worker and Docker see at the same path, hidden from the agent's sandbox); where there is none, the round is not made and says so.
@@ -67,8 +66,7 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
  */
 export function roundSandboxFactory(input: Pick<ProofRoundWiring, "sandbox" | "operationId">, shell: TaskShellSelection): (rootPath: string, purpose: "round" | "prefetch" | "install", extras?: { reportsPath?: string }) => TaskSandbox {
   return (rootPath, purpose, extras) => {
-    const block = input.sandbox?.modelHostBlock();
-    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }), ...(extras?.reportsPath === undefined ? {} : { reportsPath: extras.reportsPath }) });
+    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...inheritedModelBlock(input.sandbox), ...(extras?.reportsPath === undefined ? {} : { reportsPath: extras.reportsPath }) });
     if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
     return made;
   };
