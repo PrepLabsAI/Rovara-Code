@@ -42,6 +42,20 @@ export async function markTestReviewDue(store: Pick<DocumentStore, "update">, co
   await store.update({ key: testReviewDueKey(companyId, taskId), ops }).catch(() => undefined);
 }
 
+/** How long a task may sit on the due list with no progress from the pass (no look that moved it back, no wake) before the merge job says loudly that no pass runs. The pass runs every minute; its own waits (a busy company's turn) are minutes. */
+export const TEST_REVIEW_STALL_MS = 15 * 60_000;
+
+/**
+ * How long a task on the due list has gone without the pass's progress: since the latest of when it was put on, when a look last moved it back (`lastRunAt`) and when the pass last woke its merge row (`wokeAt`); undefined when
+ * it is not on the list. The same reading the tier pass's alarm makes of its own list (`tier_checks.not_running`). Never throws.
+ */
+export async function testReviewWaitedMs(store: Pick<DocumentStore, "get">, companyId: string, taskId: string, at: number): Promise<number | undefined> {
+  const row = await store.get(testReviewDueKey(companyId, taskId)).catch(() => undefined);
+  if (row === undefined) return undefined;
+  const number = (field: string): number => (typeof row[field] === "number" ? row[field] : 0);
+  return at - Math.max(number("dueAt"), number("lastRunAt"), number("wokeAt"));
+}
+
 /** What the pass needs from its host. */
 export interface TestReviewPassPorts {
   /** The flow over the pass's own bounded store (reads). */

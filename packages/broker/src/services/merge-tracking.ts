@@ -52,7 +52,7 @@ import { sessionBindingsOf } from "../core/sessions/bindings.js";
 import { sessionEventItem } from "../core/sessions/store.js";
 import { verifyPublishedChanges } from "../core/build-step/changed-files.js";
 import { runTierChecks } from "../core/build-step/tier-checks.js";
-import { markTestReviewDue, runTestReviewPass, type TestReviewPassReport } from "../core/build-step/test-review-pass.js";
+import { markTestReviewDue, runTestReviewPass, TEST_REVIEW_STALL_MS, testReviewWaitedMs, type TestReviewPassReport } from "../core/build-step/test-review-pass.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { skippedPlanning } from "../core/decisions/change-tier.js";
 import { growthOwedOf, owedLevelOf } from "../core/merge/grown-owed.js";
@@ -970,6 +970,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    * The tasks the sweep found owing the lighter flow's checks are kept as rows (`TIER_CHECKS_DUE`), so a host that only sweeps (or a short-lived one) still runs the tier pass later. The pass takes them oldest
    * run first (round robin), each with its own allowance and a share of the pass's time; a row goes only once its task was checked (or owes nothing), never before a code host's pause is honoured.
    */
+  /** The loud line for a pass that never runs (error level, the one console site the pass logger's allow-list does not drop): the tier pass's and the test review pass's. */
+  const stallAlarm = (event: string, taskId: string, waitingMs: number, words: string): void => { console.error(JSON.stringify({ component: "merge_tracking", event, level: "error", taskId, waitingMs, words })); };
   const tierDueKey = (taskId: string) => ({ pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: `TASK#${taskId}` });
   const markTierDue = async (taskId: string): Promise<void> => {
     await bookStore.put({ item: { ...tierDueKey(taskId), entityType: "TIER_CHECKS_DUE", companyId, taskId, lastRunAt: 0, dueAt: now() }, condition: when.absent() }).catch(() => undefined);
@@ -979,9 +981,22 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const lastRunAt = typeof row?.["lastRunAt"] === "number" ? row["lastRunAt"] : 0;
     if (now() - Math.max(dueAt, lastRunAt) > TIER_STALL_MS && (stallLogged.get(taskId) ?? 0) + 3_600_000 < now()) {
       stallLogged.set(taskId, now());
-      console.error(JSON.stringify({ component: "merge_tracking", event: "tier_checks.not_running", level: "error", taskId, waitingMs: now() - Math.max(dueAt, lastRunAt), words: "No tier pass has run for this task: its pull request stays held. Call MergeTrackingService.tierChecks() on a schedule." }));
+      stallAlarm("tier_checks.not_running", taskId, now() - Math.max(dueAt, lastRunAt), "No tier pass has run for this task: its pull request stays held. Call MergeTrackingService.tierChecks() on a schedule.");
     }
   };
+  /**
+   * Puts a task on the review pass's due list (`markTestReviewDue`), and says loudly, once per task and hour, when it has waited past `TEST_REVIEW_STALL_MS` with no progress from the pass: as for the tier pass above, a host that
+   * marks but never runs the `test-reviews` pass (a missing or disabled schedule) would leave the requirements on "being reviewed" for good, with nothing to say so.
+   */
+  const markReviewsDue = async (taskId: string): Promise<void> => {
+    await markTestReviewDue(bookStore, companyId, taskId, now());
+    const waitedMs = await testReviewWaitedMs(bookStore, companyId, taskId, now());
+    if (waitedMs !== undefined && waitedMs > TEST_REVIEW_STALL_MS && (reviewStallLogged.get(taskId) ?? 0) + 3_600_000 < now()) {
+      reviewStallLogged.set(taskId, now());
+      stallAlarm("test_reviews.not_running", taskId, waitedMs, "No test review pass has run for this task: its tests stay on \"being reviewed\". Call the test-reviews job on a schedule.");
+    }
+  };
+  const reviewStallLogged = new Map<string, number>();
   /** A task that ran its whole plan owes the tier pass only while the higher level's reviews are owed on its open pull requests' heads and can still run (not once they are on the record, nor after a verdict a new version alone changes). */
   const growthReviewsDue = async (task: NonNullable<Awaited<ReturnType<typeof readTask>>>): Promise<boolean> => {
     if (owedLevelOf(task.workflow) === undefined) return false;
@@ -1111,7 +1126,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const verifyBudget = rowBudget(taskBudget, verifyOwed ? Math.max(VERIFY_OWED_REQUESTS, Math.floor(requests / 2)) : Math.floor(requests / 2));
     // Lane R (E2E-C r3): the job never starts a review of Rovara's own test (one put off for want of time on almost every pass held cards on "Checking" for 20 to 40 minutes). A review the code may owe puts the task on
     // the review pass's due list (`test-reviews`, its own time and allowance), which wakes this row when the answer is kept; the job reads only kept answers.
-    const pass = { paidStore: options.paidStore, reviewsOwed: () => markTestReviewDue(bookStore, companyId, taskId, now()) };
+    const pass = { paidStore: options.paidStore, reviewsOwed: () => markReviewsDue(taskId) };
     jobPhase("verify");
     const verified = task === undefined ? undefined : await inPhase(verifyBudget, rowEnd, verifyOwed ? VERIFY_OWED_SHARE : VERIFY_SHARE, (budget) => verifyPublishedChanges(flow, task, budget.beforeRequest, pass), rowReads);
     const unverified = verified === "unavailable";

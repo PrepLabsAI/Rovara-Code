@@ -6,8 +6,9 @@
 // `CUT_REQUEUE_MAX` cuts in a row it waits in the timed band as a failed job does, and the other rows keep their share of every pass (the bands are taken in turn).
 // Lane R (E2E-C r3): the job's time is used up here by a slow verify (a slow code host read); the reviews of Rovara's own tests are no longer the job's at all (they run in the `test-reviews` pass: test-review-pass-1217 and
 // test-review-pass-load-1217), so the job is never given a time to start one.
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { companyScoped } from "@agentx/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { change, companyScoped } from "@agentx/contracts";
+import { TEST_REVIEW_STALL_MS, testReviewDueKey } from "../../packages/broker/src/core/build-step/test-review-pass.js";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
@@ -184,5 +185,37 @@ describe("Lane R: the job is never given a time to start a review", () => {
     const w = await world(60, [TASK_ID]);
     await passes(w, TASK_ID, 3);
     expect(review.reviewTimes).toBe(0);
+  }, 600_000);
+});
+
+describe("Lane R review (L1): a task that waits for a review pass that never runs is said loudly", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // Kills: a host that marks tasks for the `test-reviews` pass but never runs it (a missing or disabled schedule): every card stays on "Checking" for good and nothing says why (the tier pass says `tier_checks.not_running`).
+  it("a task on the due list past TEST_REVIEW_STALL_MS with no pass progress logs test_reviews.not_running at error level, once an hour; a task just marked, or one the pass woke, logs nothing", async () => {
+    const target = TASK_ID;
+    const w = await world(2, [target]);
+    Object.assign(review, { taskId: target, kept: true });
+    // The alarm goes to the error output, as the tier pass's does (the pass logger's allow-list drops an event it does not know).
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const errors = () => spy.mock.calls.map((call) => JSON.parse(String(call[0])) as Record<string, unknown>).filter((entry) => entry["event"] === "test_reviews.not_running" && entry["taskId"] === TASK_ID);
+    const start = w.clock.ms;
+    // A fresh mark: the row is new (dueAt now), nothing to say.
+    await passes(w, target, 1, start);
+    expect(await w.h.store.get(testReviewDueKey(ORG, target))).toMatchObject({ taskId: target, lastRunAt: 0 });
+    expect(errors()).toEqual([]);
+    // The pass has not run for longer than the stall time: said, once, with the task and how long it has waited.
+    await passes(w, target, 1, start + TEST_REVIEW_STALL_MS + MINUTE);
+    expect(errors()).toEqual([expect.objectContaining({ component: "merge_tracking", level: "error", taskId: target })]);
+    expect(errors()[0]!["waitingMs"] as number).toBeGreaterThan(TEST_REVIEW_STALL_MS);
+    // Not again within the hour, but again after it.
+    await passes(w, target, 1, start + TEST_REVIEW_STALL_MS + 2 * MINUTE);
+    expect(errors()).toHaveLength(1);
+    await passes(w, target, 1, start + TEST_REVIEW_STALL_MS + 62 * MINUTE);
+    expect(errors()).toHaveLength(2);
+    // A pass that woke the row (or looked and moved it back) since is progress: nothing is said while it keeps going.
+    await w.h.store.update({ key: testReviewDueKey(ORG, target), ops: [change.set("wokeAt", w.clock.ms + 61 * MINUTE)] });
+    await passes(w, target, 1, w.clock.ms + 62 * MINUTE);
+    expect(errors()).toHaveLength(2);
   }, 600_000);
 });

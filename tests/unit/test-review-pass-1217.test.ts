@@ -4,12 +4,12 @@
 //     the row go once nothing is owed.
 //   - A task is taken only with TEST_REVIEW_TASK_MIN_MS left; a code host's "slow down" stops the pass; one asker per review across two passes; each task has its own request allowance.
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { change, HostRateLimitError, PROOF_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { change, HostRateLimitError, PROOF_RULES_VERSION, queryAll, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
-import { readKeptTestRules, runTestReviews, TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { readKeptTestRules, runTestReviews, TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { publishedDiffKey, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { markTestReviewDue, runTestReviewPass, testReviewDueKey, TEST_REVIEW_TASK_MAX_REQUESTS, TEST_REVIEW_TASK_MIN_MS, type TestReviewPassPorts } from "../../packages/broker/src/core/build-step/test-review-pass.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -384,5 +384,117 @@ describe("Lane R review: the wake and the row are never lost", () => {
     expect(w.metered).toHaveLength(0);
     expect(w.wakes).toEqual([]);
     expect(await dueRow(w)).toBeUndefined();
+  });
+});
+
+describe("Lane R review (L4): a review call the pass's time cannot hold is cancelled by the pass, never cut by the function", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  /** A reviewer that is slower than any pass: it answers only when told to, and rejects when cancelled (what a model call does when its signal fires). */
+  const slowReviewer = (w: World) => {
+    const calls: Array<{ signal: AbortSignal; answer: (text: string) => void }> = [];
+    (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = ({ signal }: { signal: AbortSignal }) => new Promise<string>((resolve, reject) => {
+      calls.push({ signal, answer: resolve });
+      signal.addEventListener("abort", () => { reject(new Error("aborted")); });
+    });
+    return calls;
+  };
+  const advanceBoth = async (w: World, ms: number): Promise<void> => { w.advance(ms); await vi.advanceTimersByTimeAsync(ms); };
+  /** One pass over a reviewer that never answers: it starts its call, the pass's time runs out, and the pass ends (the old code's uncancelled call is let finish too, so a failure is an assertion and not a hang). */
+  const slowPass = async (w: World): Promise<void> => {
+    const pass = runTestReviewPass(w.ports());
+    await vi.advanceTimersByTimeAsync(1_000);
+    await advanceBoth(w, 20_000);
+    await vi.advanceTimersByTimeAsync(130_000);
+    await pass;
+  };
+  const claimsOf = async (w: World): Promise<unknown[]> => await queryAll(w.store, { pk: (await w.workspace()).pk, sk: { op: "beginsWith", prefix: "TEST_REVIEW_CLAIM#" } });
+
+  // Kills: a review call allowed its own 120 s inside a 20 s pass: the function's hard stop killed it before its answer was kept, the claim stayed until stale, and the review was paid for again five minutes later.
+  it("a call slower than the pass is cancelled at the pass's remaining time less the commit margin, its claim is given back, and the review stays owed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const calls = slowReviewer(w);
+    const pass = runTestReviewPass(w.ports());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toHaveLength(1);
+    // Not yet: the call may take until the pass's end less the commit margin.
+    await advanceBoth(w, 20_000 - TEST_REVIEW_COMMIT_MARGIN_MS - 1_000 - 100);
+    expect(calls[0]!.signal.aborted).toBe(false);
+    await advanceBoth(w, 200);
+    expect(calls[0]!.signal.aborted).toBe(true);
+    // Let the old code (which never cancels) finish too, so a failure here is an assertion and not a hang.
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(await pass).toMatchObject({ due: 1, looked: 1 });
+    // Cancelled cleanly inside the pass: its claim is given back, one call was metered, and the answer kept says why it is not an answer.
+    expect(await claimsOf(w)).toHaveLength(0);
+    expect(w.metered).toEqual([w.ids[0]]);
+    const kept = await readKeptTestRules(w.deps, await w.workspace(), CODE.digest);
+    for (const id of IDS) expect(kept!.reviews[testReviewKeyForRequirement("proposed-1", id)]).toEqual({ ran: false, failure: "cut_short" });
+    // Still owed, on the list, and never a Proven.
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("unsettled");
+    expect(await dueRow(w)).toBeDefined();
+    expect(await provenRows(w)).not.toContainEqual(expect.arrayContaining(["proven"]));
+  });
+
+  // Kills: a cancelled call that is asked again at once from a claim left behind (lost), or never asked again (final): the next pass, a minute later, asks it and keeps the answer; no more than one call per pass.
+  it("the next pass asks it again at once (no claim left to go stale) and keeps the answer; the cancelled call and the retry are each metered once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const calls = slowReviewer(w);
+    await slowPass(w);
+    expect(calls).toHaveLength(1);
+    // A minute later: a reviewer that answers.
+    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+    (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); return reply(prompt); };
+    w.advance(60_000);
+    expect(await runTestReviewPass(w.ports())).toMatchObject({ looked: 1, reviewed: 1 });
+    expect(w.prompts).toHaveLength(1);
+    expect(w.metered).toEqual([w.ids[0], w.ids[0]]);
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+    expect(w.wakes.length).toBeGreaterThan(0);
+  });
+
+  // Kills: a reviewer that is always too slow being asked and paid for every pass for ever (what the hard stop did, every five minutes): it is asked TEST_REVIEW_ATTEMPTS_MAX times, then it is a final "couldn't check".
+  it("a reviewer that is always too slow is asked at most TEST_REVIEW_ATTEMPTS_MAX times, then the requirement is a final 'couldn't check' and the row goes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const calls = slowReviewer(w);
+    for (let index = 0; index < TEST_REVIEW_ATTEMPTS_MAX + 2; index += 1) {
+      await slowPass(w);
+      w.advance(60_000);
+    }
+    expect(calls).toHaveLength(TEST_REVIEW_ATTEMPTS_MAX);
+    expect(w.metered).toHaveLength(TEST_REVIEW_ATTEMPTS_MAX);
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");
+    expect(await claimsOf(w)).toHaveLength(0);
+    expect(await dueRow(w)).toBeUndefined();
+    expect(rowsOf(w.ids[0]!, { ...proof, testRules: await readKeptTestRules(w.deps, await w.workspace(), CODE.digest) }).map((row) => row.ruleVerdict?.reason)).toEqual(IDS.map(() => "review_not_checked"));
+  });
+
+  // Kills: a review started with no time left to ask it (read after the claim took the pass's time): it would be cancelled at once, billed, and counted as one of its attempts.
+  it("a review whose time ran out before its call could start is not asked, not metered and not counted: the claim is given back and a later pass asks it", async () => {
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const put = w.store.put.bind(w.store);
+    // Taking the claim takes the pass's time (a slow store): the call's own time is then under TEST_REVIEW_CALL_MIN_MS.
+    (w.store as unknown as { put: typeof put }).put = async (input) => { const written = await put(input); if (String(input.item.sk).startsWith("TEST_REVIEW_CLAIM#")) w.advance(20_000 - TEST_REVIEW_COMMIT_MARGIN_MS - TEST_REVIEW_CALL_MIN_MS + 1); return written; };
+    const report = await runTestReviewPass(w.ports(w.clock() + 20_000));
+    (w.store as unknown as { put: typeof put }).put = put;
+    expect(report).toMatchObject({ looked: 1, waiting: 1 });
+    expect(w.prompts).toHaveLength(0);
+    expect(w.metered).toHaveLength(0);
+    expect(await claimsOf(w)).toHaveLength(0);
+    expect(await readKeptTestRules(w.deps, await w.workspace(), CODE.digest)).toMatchObject({ reviews: {} });
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("unsettled");
+    w.advance(60_000);
+    await runTestReviewPass(w.ports());
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
   });
 });
