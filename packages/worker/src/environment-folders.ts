@@ -11,8 +11,15 @@
 // ...AND the task's base commit tracks nothing at that folder. A folder the repository itself commits (a project that vendors its `node_modules`) is the repository's code: changes there are judged and shipped as always.
 //
 // What it hides: only files the base does not have, under such a folder. It can only take files OUT of a change, never put one in, and the same rule is used by the diff the task page and the checks read (artifacts.ts), the
-// status a publication and a workspace close read (install-baseline-record.ts), and the tree a candidate and a publication commit (isolated-git.ts), so what is shown and what is pushed agree. Proof rounds never run from these
-// folders (dependency-store.ts makes their dependencies again), so a file hidden here cannot make a proof pass.
+// status a publication and a workspace close read (install-baseline-record.ts), and the tree a candidate and a publication commit (isolated-git.ts), so what is shown and what is pushed agree.
+//
+// What it does NOT guard (security review, PR #2261): the folder rule is a convenience, not a wall. A coder can mark any NEW folder (a planted `pyvenv.cfg`, a signed `CACHEDIR.TAG`, a folder named `node_modules`), and could already
+// leave one out through the work tree's own `.git/info/exclude`, which the snapshot honours (isolated-git.ts). What holds whatever the coder does:
+//   - a hidden file is never pushed, and the push guard (login-bypass-guard.ts) scans the commit that IS pushed, so nothing hidden here can carry a sign-in bypass into a pull request;
+//   - a proof round runs over a clean checkout of the candidate commit, which does not hold the hidden files, with dependencies rebuilt by Rovara (dependency-store.ts); a check that fails there gives no comparison, never the
+//     agent's sandbox (clean-build-proof.ts). Shipped code that imports a hidden file therefore fails its proof round.
+//   - The one place the work tree still decides is the stage's FALLBACK when no proof round can be made (no sandbox image, a dev container, an unsupported stack): the checks then run in the work tree, hidden files included, as
+//     they always did for ignored folders.
 import { lstat, open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";

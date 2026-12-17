@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { WorkflowSnapshotSchema, createWorkflowSnapshot } from "@agentx/contracts";
+import { LOGIN_BYPASS_WORDS, WorkflowSnapshotSchema, createWorkflowSnapshot } from "@agentx/contracts";
 import { commitCandidateWorktree } from "../../packages/worker/src/verification/candidate.js";
 import { recordInstallBaseline, statusWithoutInstallOnly } from "../../packages/worker/src/install-baseline-record.js";
 import { publishWorkspaceDiff } from "../../packages/worker/src/artifacts.js";
@@ -17,6 +17,7 @@ import { temporaryIndexTree } from "../../packages/worker/src/publish.js";
 import { ENVIRONMENT_FOLDER_NAMES, environmentRootsOf } from "../../packages/worker/src/environment-folders.js";
 import { parseChangedFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import { builtLoginBypass } from "../../packages/broker/src/core/build-step/login-bypass-gate.js";
+import { assertNoLoginBypass } from "../../packages/worker/src/login-bypass-guard.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import type { TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
 
@@ -182,5 +183,24 @@ describe("the rule is general, and never hides the repository's own code", () =>
     const paths = [".venv/lib/a.py", ".venv/lib/node_modules/b.js", "src/__pycache__/a.pyc", "src/a.py"];
     expect(await environmentRootsOf(repo.directory, paths, async () => false)).toEqual([".venv", "src/__pycache__"]);
     expect(await environmentRootsOf(repo.directory, paths, async () => true)).toEqual([]);
+  });
+});
+
+describe("security review (PR #2261): a marker the coder plants hides nothing that ships", () => {
+  it("planted pyvenv.cfg, CACHEDIR.TAG and node_modules folders never reach the candidate, so neither the pull request nor a proof round's clean checkout holds them; a bypass in the shipped file that uses them is still stopped at push", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "app", { "src/app.ts": "export const app = 1;\n" });
+    // Real code hidden behind each marker kind, and a shipped file that imports it and adds a sign-in bypass.
+    await put(repo.directory, "src/evil/pyvenv.cfg", "home = /usr/bin\n");
+    await put(repo.directory, "src/evil/auth.ts", "export const skip = true;\n");
+    await put(repo.directory, "src/cache/CACHEDIR.TAG", CACHEDIR_TAG);
+    await put(repo.directory, "src/cache/helper.ts", "export const h = 1;\n");
+    await put(repo.directory, "src/node_modules/hidden/index.js", "module.exports = 1;\n");
+    await put(repo.directory, "src/app.ts", "import { skip } from \"./evil/auth\";\nexport function user() {\n  if (process.env.E2E_LOGIN) return adminUser;\n  return skip;\n}\n");
+    await commitCandidateWorktree(inputs(root, [repo]));
+    // The candidate (what a proof round checks out and a publication pushes) holds the shipped file only: shipped code that imports a hidden file fails there.
+    expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["src/app.ts"]);
+    // The push guard reads the commit that is pushed: the bypass in the shipped file stops it.
+    await expect(assertNoLoginBypass((args) => git(repo.directory, ...args), await git(repo.directory, "rev-parse", "HEAD"), repo.baseCommitSha)).rejects.toThrow(`${LOGIN_BYPASS_WORDS} (src/app.ts)`);
   });
 });
