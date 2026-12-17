@@ -811,17 +811,23 @@ async function handleSpecialPurposeEnd(deps: TaskFlowDeps, task: TaskRecord, ope
   return false;
 }
 
-async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
-  if (ended.status !== "SUCCEEDED") return noteRePrepareFailed(deps, task, operation);
+/** What a successful preparation reports of the commits it used, kept once on the task: the meta repository's commit and the base the code was prepared on. */
+async function keepPreparedCommits(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
+  if (ended.outcome?.kind !== "prepared") return;
   // The meta repository's commit is the one the broker chose for this preparation, kept only when the worker reports exactly it (a worker or an old manifest never decides it).
-  if (ended.outcome?.kind === "prepared" && task.knowledgeCommit === undefined) {
+  if (task.knowledgeCommit === undefined) {
     const chosen = (operation.dispatch.payload["meta"] as { commit?: unknown } | undefined)?.commit;
     const keep = knowledgeCommitToStore(typeof chosen === "string" ? chosen : undefined, { knowledgeCommit: ended.outcome.knowledgeCommit });
     if (keep !== undefined) await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("knowledgeCommit", keep), change.set("updatedAt", iso(deps))], condition: when.notExists("knowledgeCommit") });
   }
-  if (ended.outcome?.kind === "prepared" && ended.outcome.base !== undefined && task.preparedBase === undefined) {
+  if (ended.outcome.base !== undefined && task.preparedBase === undefined) {
     await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("preparedBase", toDocument(ended.outcome.base)), change.set("updatedAt", iso(deps))], condition: when.notExists("preparedBase") });
   }
+}
+
+async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
+  if (ended.status !== "SUCCEEDED") return noteRePrepareFailed(deps, task, operation);
+  await keepPreparedCommits(deps, task, operation, ended);
   // HO-03: an install phase whose restore could not REACH its package registry is the environment's failure: the outcome is not kept as "setup went on" (the install is asked for again with the next step), and a step that was waiting on it stops here.
   const networkBlock = ended.outcome?.kind === "prepared" && isInstallPhase(operation) ? setupNetworkBlockOf(ended.outcome.setup) : undefined;
   // W-PREP: what the task's own preparation did with the project's setup, kept once (the PR section, the task notice and the auto-fix signal read it from the task).

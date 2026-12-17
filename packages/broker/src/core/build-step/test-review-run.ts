@@ -426,6 +426,10 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
 
 interface OneReviewInput { giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
 
+/** Why a review cannot be asked now, or undefined when it can: given up on (D2, W9) first, then no reviewer, no meter, no model. */
+const reviewStopOf = (deps: Pick<TaskFlowDeps, "tierReviewMeter">, input: Pick<OneReviewInput, "giveUp" | "call" | "checking">): TestReviewOutcome | undefined =>
+  input.giveUp === true ? { ran: false, failure: TEST_REVIEW_GAVE_UP } : input.call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : input.checking === undefined ? { ran: false, failure: "no_model" } : undefined;
+
 /** One test's review, under its claim: "lost" when another asker holds it, "settled" when every answer was kept meanwhile, "asked" when this pass asked and kept the answers. The claim is always given back. */
 async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, key: string, owedReview: OwedReview): Promise<"lost" | "settled" | "asked"> {
   const { proof, workflow, digest, workspace, checking, call, testDiff, context } = input;
@@ -440,7 +444,7 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     const requirements = owedReview.requirements.filter((requirement) => fresh === undefined || !isSettledIn(fresh, testReviewKeyForRequirement(checkId, requirement.id)));
     if (requirements.length === 0) return "settled";
     // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such for every requirement asked: each says why in words, and the task never waits on it. A test review is never made unmetered.
-    const stopped: TestReviewOutcome | undefined = input.giveUp === true ? { ran: false, failure: TEST_REVIEW_GAVE_UP } : call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" } : undefined;
+    const stopped = reviewStopOf(deps, input);
     const answers: TestReviewAnswers = stopped !== undefined || call === undefined || checking === undefined ? Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]))
       : await reviewRovaraTest({ call, model: checking, requirements, testDiff, context, codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked), meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context)) })
         .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));

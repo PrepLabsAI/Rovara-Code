@@ -27,6 +27,8 @@ class ContextToolsRefusal extends Error { constructor() { super(REFUSED); this.n
 /** The store or the search gave an answer that cannot be used. It is a fault on our side of the read, never a refusal: 503. */
 class ContextToolsAnswerInvalid extends Error { constructor() { super(UNAVAILABLE); this.name = "ContextToolsAnswerInvalid"; } }
 const fail = (): never => { throw new ContextToolsRefusal(); };
+/** The capability's operation id when it reads as one (kept for the incident line of a read that failed). */
+const operationIdOf = (claims: { operationId?: unknown }): string | undefined => (typeof claims.operationId === "string" && UUID.test(claims.operationId) ? claims.operationId : undefined);
 const invalidAnswer = (): never => { throw new ContextToolsAnswerInvalid(); };
 /**
  * The refusals an authorization step raises by its own code: the capability's (`CALLBACK_FORBIDDEN`, `STALE_FENCE`) and the access rule's (any 403 or 404 code: a person who may not, a task that is not theirs). Anything else that throws, an
@@ -61,7 +63,7 @@ export async function handleCoreContextTools(request: BrokerRequest, ports: Core
       if (typeof token !== "string" || token.length === 0 || token.length > 4096) return refuse();
       // Whatever a capability's check throws (a bad signature, a body that is not JSON) is its refusal, never a read that failed.
       const claims = (() => { try { return ports.capabilities.verify(token, "context-tools"); } catch { return fail(); } })();
-      operationId = typeof claims.operationId === "string" && UUID.test(claims.operationId) ? claims.operationId : undefined;
+      operationId = operationIdOf(claims);
       // Validate signed fields too: signing is not a substitute for a readable capability.
       if (!UUID.test(claims.workspaceId) || !UUID.test(claims.operationId) || !Number.isSafeInteger(claims.fence) || claims.fence < 1
         || !Number.isFinite(claims.expiresAt) || claims.expiresAt <= Math.floor(Date.now() / 1000)) return refuse();

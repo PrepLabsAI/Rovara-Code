@@ -76,21 +76,42 @@ export function networkBlockOfText(text: string, command?: string): SetupNetwork
   const lines = text.split("\n");
   for (const [index, line] of lines.entries()) {
     if (!UNREACHABLE.test(line)) continue;
-    for (const match of line.matchAll(HOSTNAME)) {
-      const host = match[1]!.toLowerCase();
-      const known = ECOSYSTEMS.find((ecosystem) => ecosystem.hosts.some((base) => dotted(host, base)));
-      if (known !== undefined) return { registry: known.name, host };
-    }
-    if (LOCAL_ADDRESS.test(line)) continue;
-    const tried = URL_HOST.exec(line)?.[1]?.toLowerCase();
-    const named = tried !== undefined && !isLocal(tried) && tried.includes(".") ? tried : undefined;
-    const byCommand = command === undefined ? undefined : ECOSYSTEMS.find((ecosystem) => ecosystem.marks.some((mark) => mark.test(command)));
-    const manager = byCommand ?? (named === undefined ? undefined : ECOSYSTEMS.find((ecosystem) => ecosystem.marks.some((mark) => mark.test(text))));
-    if (manager === undefined || (named === undefined && !NAME_FAILURE.test(line))) continue;
-    const host = named ?? hostBeside(lines, index, manager);
-    return { registry: manager.name, ...(host === undefined ? {} : { host }) };
+    const found = knownRegistryOn(line) ?? managerBlockOf(lines, index, text, command);
+    if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** A known registry host on the failing line: it decides, whatever the command. */
+function knownRegistryOn(line: string): SetupNetworkBlock | undefined {
+  for (const match of line.matchAll(HOSTNAME)) {
+    const host = match[1]!.toLowerCase();
+    const known = ECOSYSTEMS.find((ecosystem) => ecosystem.hosts.some((base) => dotted(host, base)));
+    if (known !== undefined) return { registry: known.name, host };
+  }
+  return undefined;
+}
+
+/** The address a line says the manager tried, when it is a name that is not this machine. */
+const triedHostOf = (line: string): string | undefined => {
+  const tried = URL_HOST.exec(line)?.[1]?.toLowerCase();
+  return tried !== undefined && !isLocal(tried) && tried.includes(".") ? tried : undefined;
+};
+
+/** The ecosystem by the manager's own command, else (only for a line that names the address it tried) by the manager's own output. */
+const managerOf = (text: string, command: string | undefined, named: string | undefined): Ecosystem | undefined =>
+  (command === undefined ? undefined : ECOSYSTEMS.find((ecosystem) => ecosystem.marks.some((mark) => mark.test(command))))
+  ?? (named === undefined ? undefined : ECOSYSTEMS.find((ecosystem) => ecosystem.marks.some((mark) => mark.test(text))));
+
+/** A failing line with no known registry host: named by the manager, and only for a name failure or a line that names the address tried, never an address of this machine. */
+function managerBlockOf(lines: readonly string[], index: number, text: string, command: string | undefined): SetupNetworkBlock | undefined {
+  const line = lines[index]!;
+  if (LOCAL_ADDRESS.test(line)) return undefined;
+  const named = triedHostOf(line);
+  const manager = managerOf(text, command, named);
+  if (manager === undefined || (named === undefined && !NAME_FAILURE.test(line))) return undefined;
+  const host = named ?? hostBeside(lines, index, manager);
+  return { registry: manager.name, ...(host === undefined ? {} : { host }) };
 }
 
 /** For display only: a host of the ecosystem named on the lines beside the failing one. */
