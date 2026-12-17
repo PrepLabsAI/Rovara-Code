@@ -66,6 +66,8 @@ export function goOnline(input: OnlineInput): readonly string[] {
   return [...(has(input, "vendor/modules.txt") ? [] : ["go mod download"]), "go build ./..."];
 }
 export const cargoOnline = (): readonly string[] => ["cargo fetch"];
-export const bundlerOnline = (): readonly string[] => ["bundle install"];
-export const composerOnline = (): readonly string[] => ["composer install"];
+// Bundler: the image's gem folder is read-only for the user a task runs as, so the gems go to the project's own `vendor/bundle` (`.bundle/config`, which every later `bundle exec` reads).
+export const bundlerOnline = (): readonly string[] => ["bundle config set --local path vendor/bundle && bundle install"];
+// Composer: `--prefer-source` (the git repository of each package, from github.com): Packagist's dist addresses are api.github.com zipballs, which the default allow list keeps closed, and Composer does not fall back to the source on its own without a TTY.
+export const composerOnline = (): readonly string[] => ["composer install --prefer-source --no-interaction"];
 export const dotnetOnline = (): readonly string[] => ["dotnet restore"];

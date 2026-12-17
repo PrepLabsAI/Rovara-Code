@@ -12,6 +12,7 @@ import {
 } from "@agentx/contracts";
 import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
 import { readCiEvidence, ciFixPrompt, ciFixPromptWithoutOutput } from "../ci-fix/ci-fix.js";
+import { readTestStrengthBlock, testStrengthPrompt, testStrengthPromptWithoutNotes } from "./test-strengthening-evidence.js";
 import { conflictFixPrompt } from "../branch-sync/branch-sync.js";
 import { withTestRule } from "../proof/verification-report.js";
 import { projectE2EBaselineWanted, readWorkflowE2EBaselineRecord, requestWorkflowE2EBaselineRound } from "../e2e/baseline.js";
@@ -157,31 +158,37 @@ async function feedbackPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 }
 
 async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, requestId: string,
-  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []) {
-  let prompt: string;
-  let approvedPlan: WorkflowApprovedPlan | undefined;
-  if (feedback !== undefined) {
-    prompt = await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound);
-  } else if (workflow.fixSource === "ci" && found2.length === 0 && !ownerRound) {
+  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []): Promise<{ prompt: string; approvedPlan: WorkflowApprovedPlan | undefined }> {
+  if (feedback !== undefined) return { prompt: await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound), approvedPlan: undefined };
+  const fixPrompt = found2.length === 0 && !ownerRound ? await fixRoundPrompt(deps, task, workflow) : undefined;
+  if (fixPrompt !== undefined) return { prompt: fixPrompt, approvedPlan: undefined };
+  const plan = await approvedCodingPlan(deps.artifacts, workflow);
+  // The plan as structured data for the worker's conversation compaction: the worker never reads it back out of the prompt, which can hold a teammate's words.
+  const approvedPlan: WorkflowApprovedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
+  // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
+  const approved = !planApprovalSkipped(workflow, plan.sha256);
+  // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
+  const findTests = workflowIsReviewOnly(workflow.checkPolicy);
+  const prompt = found2.length === 0 && !ownerRound
+    ? implementPrompt(plan, approved, findTests)
+    : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId), verifiedTests), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+  return { prompt, approvedPlan };
+}
+
+/** The first run of a fix round's own prompt (no send-back problems, not an owner's round), by its source; undefined for a source with none (the plan's prompt is used). */
+async function fixRoundPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<string | undefined> {
+  if (workflow.fixSource === "ci") {
     // The first run of a fix for failing CI is told what CI said, kept when the round started; the coder has the plan in its conversation.
     const block = await readCiEvidence(deps.store, task.taskId, deps.companyId, workflow.revision);
-    prompt = block === undefined ? ciFixPromptWithoutOutput({ names: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : ciFixPrompt({ block, notes: NO_PUBLISH_NOTE });
-  } else if (workflow.fixSource === "conflict" && found2.length === 0 && !ownerRound) {
-    // The workspace is in the state the conflicting merge left; the run is told which files.
-    prompt = conflictFixPrompt({ paths: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE });
-  } else {
-    const plan = await approvedCodingPlan(deps.artifacts, workflow);
-    // The plan as structured data for the worker's conversation compaction: the worker never reads it back out of the prompt, which can hold a teammate's words.
-    approvedPlan = { markdown: shortenMarkdown(plan.text, WORKFLOW_PLAN_MAX_BYTES), sha256: plan.sha256, ownerInstructions: ownerPlanInstructions(workflow) };
-    // A plan nobody approved (the lighter flow skipped the approval of a small change) is never called approved.
-    const approved = !planApprovalSkipped(workflow, plan.sha256);
-    // No selected check: the coder finds and runs the repository's own tests, which AgentX reruns (never finished quietly unverified).
-    const findTests = workflowIsReviewOnly(workflow.checkPolicy);
-    prompt = found2.length === 0 && !ownerRound
-      ? implementPrompt(plan, approved, findTests)
-      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId), verifiedTests), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+    return block === undefined ? ciFixPromptWithoutOutput({ names: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : ciFixPrompt({ block, notes: NO_PUBLISH_NOTE });
   }
-  return { prompt, approvedPlan };
+  if (workflow.fixSource === "tests") {
+    // P6 (C9): the one round that strengthens a test the independent review said does not check its requirement. It is told what the review said, kept when the round started; the coder has the plan in its conversation.
+    const block = await readTestStrengthBlock(deps.store, task.taskId, deps.companyId);
+    return block === undefined ? testStrengthPromptWithoutNotes({ problems: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : testStrengthPrompt({ block, notes: NO_PUBLISH_NOTE });
+  }
+  // The workspace is in the state the conflicting merge left; the run is told which files.
+  return workflow.fixSource === "conflict" ? conflictFixPrompt({ paths: workflow.fixProblems ?? [], notes: NO_PUBLISH_NOTE }) : undefined;
 }
 
 // ---- coding

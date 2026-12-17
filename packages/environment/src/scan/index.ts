@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson, formatCommandLine, redactText, type ProjectCommand } from "@agentx/contracts";
 import { SCAN_WORDS, type ScanRepo } from "@preplabsai/rovara-code-api";
-import { lineProblem } from "../line-rules.js";
+import { LINE_PROBLEM_WORDS, lineProblem } from "../line-rules.js";
 import type { DetectedSource, RepositoryReader } from "../reader.js";
 import { readBrowsers, browserHosts } from "./browsers.js";
 import { notReadCiFileNote, readWorkflows } from "./ci.js";
@@ -119,13 +119,15 @@ function checkExtras(check: Detected, folder: string, text: string, kind: string
 async function convert(reader: RepositoryReader, folder: string, detector: string, found: Partial<BuildDetection>, out: Out, ids: Set<string>): Promise<void> {
   for (const item of found.setupCommands ?? []) {
     const text = lineText(item.value, folder);
-    if ("problem" in lineProblem(text, "repo", false)) { out.notes.push(`A ${detector} install line was left out because it is not a plain command.`); continue; }
+    const refused = lineProblem(text, "repo", false);
+    if ("problem" in refused) { out.notes.push(`A ${detector} install line was left out because ${LINE_PROBLEM_WORDS[refused.problem]}.`); continue; }
     out.install.push({ text, source: await sourceOf(reader, folder, item.source, detector) });
   }
   for (const item of found.checks ?? []) {
     const check = item.value;
     const text = lineText(check.command, folder);
-    if ("problem" in lineProblem(text, "repo", false)) { out.notes.push(`A ${detector} check was left out because it is not a plain command.`); continue; }
+    const refusedCheck = lineProblem(text, "repo", false);
+    if ("problem" in refusedCheck) { out.notes.push(`A ${detector} check was left out because ${LINE_PROBLEM_WORDS[refusedCheck.problem]}.`); continue; }
     const kind = KINDS.has(check.kind) ? check.kind : "other";
     out.checks.push({ id: freeCheckId(check.id, folder, ids), label: check.label.slice(0, 80), text, kind, source: await sourceOf(reader, folder, item.source, detector), ...checkExtras(check, folder, text, kind) });
   }

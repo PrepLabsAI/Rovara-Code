@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { PREPARE_PHASES_FEATURE, WORKER_INVOCATION_FEATURES, decideWorkflow } from "@agentx/contracts";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
+import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { clonePhaseFields, isInstallPhase, withoutIdleClonePhase } from "../../packages/broker/src/core/task-flow/install-phase.js";
 import { OPERATION_SK_PREFIX, operationEventPrefix, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -372,5 +373,103 @@ describe("a CODE task on a project with no saved setup, end to end on the broker
     const coding = await nextJob(w);
     expect(coding.invocation.payload, "coding starts once the install has run").toMatchObject({ workflowMode: "IMPLEMENT" });
     expect(await prepares(w), "one clone and one install").toHaveLength(2);
+  });
+});
+
+
+// HO-03 (E2E-C alarm 4): an install whose restore could not REACH its package registry stops the task at setup, before any coding round, and says which registry.
+describe("an install that could not reach its package registry stops at setup, before any coding round", () => {
+  const NET_FAILED = { setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 0, reason: "exited", exitCode: 1, command: "dotnet restore", outputTail: "Demo.Tests.csproj : error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.\n  Name or service not known (api.nuget.org:443)" }], steps: [] };
+  const seen = new WeakMap<World, Array<Record<string, unknown>>>();
+  /** Starts a task whose flow's log lines are kept. */
+  const phased = async (): Promise<{ w: World }> => {
+    const { w } = await startPhased();
+    const lines: Array<Record<string, unknown>> = [];
+    seen.set(w, lines);
+    w.h.deps.log = (entry) => { lines.push(entry); };
+    return { w };
+  };
+  const logsOf = (w: World) => (seen.get(w) ?? []).filter((line) => line["event"] === "task_flow.setup_registry_unreachable");
+
+  it("blocks the coding step that was waiting with INSTALL_FAILED worded for the registry, keeps no setup outcome, and starts no coding", async () => {
+    const { w } = await phased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    await finish(w, install.operation, prepared({ setup: NET_FAILED }));
+    const task = await taskOf(w);
+    expect(task.workflow).toMatchObject({ stage: "IMPLEMENT", state: "BLOCKED" });
+    expect((task as unknown as { setupOutcome?: unknown }).setupOutcome, "the outcome of a run that installed nothing is not kept as the task's setup").toBeUndefined();
+    expect(task.workflow.blockStop?.stop).toMatchObject({ code: "INSTALL_FAILED", params: { registry: "NuGet", host: "api.nuget.org" }, fixer: "admin" });
+    expect(task.workflow.blockReason).toContain("Rovara could not reach the NuGet package registry (api.nuget.org)");
+    expect(task.workflow.blockReason?.toLowerCase()).not.toContain("test");
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "no coding round").toEqual([]);
+    expect(await workspaceOf(w)).toMatchObject({ status: "READY", installPending: true, activeOperationId: null });
+    expect(logsOf(w)).toEqual([expect.objectContaining({ taskId: w.taskId, registry: "NuGet", host: "api.nuget.org", stepDue: true, installPendingMarked: true })]);
+    const view = await viewOf(w);
+    expect(JSON.stringify(view)).toContain("Rovara could not reach the NuGet package registry (api.nuget.org)");
+  });
+
+  it("Retry runs the install again, and coding starts only when it ends well", async () => {
+    const { w } = await phased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    await finish(w, install.operation, prepared({ setup: NET_FAILED }));
+    expect((await taskOf(w)).workflow.state).toBe("BLOCKED");
+    await retryBlockedStep(w.h.deps, w.taskId);
+    const again = await nextJob(w);
+    expect(again.invocation).toMatchObject({ kind: "prepare", payload: { setupMode: "best_effort", phase: "install" } });
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "still no coding while the install runs").toEqual([]);
+    await finish(w, again.operation, prepared({ setup: SETUP_OK }));
+    expect((await taskOf(w)) as unknown as { setupOutcome?: unknown }).toMatchObject({ setupOutcome: SETUP_OK });
+    const coding = await nextJob(w);
+    expect(coding.invocation.payload).toMatchObject({ workflowMode: "IMPLEMENT" });
+    expect(await prepares(w), "one clone and two installs").toHaveLength(3);
+  });
+
+  it("stops nothing while the plan waits for its owner, and the owner's approval meets the install again", async () => {
+    const { w } = await phased();
+    await toPlanForOwner(w);
+    const install = await nextJob(w);
+    await finish(w, install.operation, prepared({ setup: NET_FAILED }));
+    const waiting = await taskOf(w);
+    expect(waiting.workflow).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
+    expect(await workspaceOf(w)).toMatchObject({ status: "READY", installPending: true });
+    expect(logsOf(w)).toEqual([expect.objectContaining({ stepDue: false })]);
+    await approvePlan(w);
+    await w.h.flow.sweepOnce();
+    expect((await operationsOf(w)).filter((operation) => operation.workflowMode === "IMPLEMENT"), "coding waits for a restore that worked").toEqual([]);
+    expect((await prepares(w)).filter(isInstallPhase), "the install is asked for again").toHaveLength(2);
+  });
+
+  it("is only for a registry that could not be reached: a setup that failed for any other reason still goes on to coding as before", async () => {
+    for (const failure of [
+      { stage: "setup", index: 0, reason: "exited", exitCode: 1, command: "dotnet restore", outputTail: "error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.\n  Response status code does not indicate success: 401 (Unauthorized)." },
+      { stage: "setup", index: 0, reason: "exited", exitCode: 2, command: "make setup", outputTail: "make: *** [setup] Error 2" },
+    ]) {
+      const { w } = await phased();
+      await toPlanForOwner(w);
+      const install = await nextJob(w);
+      await approvePlan(w);
+      await w.h.flow.sweepOnce();
+      await finish(w, install.operation, prepared({ setup: { setup: "failed", readinessSkipped: true, failed: [failure], steps: [] } }));
+      expect((await taskOf(w)).workflow.state, "never a block").not.toBe("BLOCKED");
+      expect((await taskOf(w)) as unknown as { setupOutcome?: unknown }).toMatchObject({ setupOutcome: { setup: "failed" } });
+      expect((await nextJob(w)).invocation.payload).toMatchObject({ workflowMode: "IMPLEMENT" });
+      expect(logsOf(w)).toEqual([]);
+    }
+  });
+
+  it("an older worker's one-pass preparation is unchanged: its outcome is kept and the task goes on", async () => {
+    const w = await world({ mode: "never", install: true, features: WITHOUT_PHASES });
+    seen.set(w, []);
+    w.h.deps.log = (entry) => { seen.get(w)!.push(entry); };
+    const first = await nextJob(w);
+    await finish(w, first.operation, prepared({ setup: NET_FAILED }));
+    expect((await taskOf(w)) as unknown as { setupOutcome?: unknown }).toMatchObject({ setupOutcome: { setup: "failed" } });
+    expect(logsOf(w)).toEqual([]);
   });
 });

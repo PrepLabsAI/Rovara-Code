@@ -176,11 +176,11 @@ export async function plannerRunSpendUsd(ports: Pick<RoundRecordPorts, "keySpend
 }
 
 /** The planning step's block for a resolve run that did not finish and was not stopped for its budget: the plan check's own reasons for rule files and leftover programs, else the planning step's. */
-function blockedByResolveEnd(workflow: WorkflowSnapshot, error: string | undefined, now: string, operationId: string): WorkflowSnapshot {
+function blockedByResolveEnd(workflow: WorkflowSnapshot, error: string | undefined, now: string, operationId: string, deps?: Pick<TaskFlowDeps, "log" | "companyId">): WorkflowSnapshot {
   if (error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, now);
   if (error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, now);
   // The worker's own error text: redacted before it is cut, since the reason is read by everyone who can open the task.
-  return blockWorkflow(workflow, redactBlockReason((error === undefined ? undefined : modelFailureWords(error, "planning")) ?? `Rovara stopped while planning${error === undefined ? "" : `: ${customerErrorWords(error)}`}`, 500), now, { typedStop: stepEndStopOf(error, { operationId, step: "plan" }) });
+  return blockWorkflow(workflow, redactBlockReason((error === undefined ? undefined : modelFailureWords(error, "planning")) ?? `Rovara stopped while planning${error === undefined ? "" : `: ${customerErrorWords(error)}`}`, 500), now, { typedStop: stepEndStopOf(error, { operationId, step: "plan" }, deps) });
 }
 
 /**
@@ -204,7 +204,7 @@ export async function designResolveOutcome(
   const expectedRevision = workflow.revision;
   const asReviewed = (): WorkflowSnapshot => closeDesignReview(workflow, { expectedRevision, outcome: "finished", now });
   // B3: only a budget stop ends the review as reviewed; a pause that is no limit (the emergency stop, a failed money read) blocks it with its words like any other end.
-  if (ended.status !== "SUCCEEDED") return isBudgetStop(ended.stop) ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now, operation.id);
+  if (ended.status !== "SUCCEEDED") return isBudgetStop(ended.stop) ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now, operation.id, deps);
   const text = await runtime.readArtifactText(operation, "plan.md", ANSWER_MAX_BYTES);
   if (text === undefined) return asReviewed();
   const previous = workflow.artifacts.filter((entry) => entry.type === "design").at(-1);

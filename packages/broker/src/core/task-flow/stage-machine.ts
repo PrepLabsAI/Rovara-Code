@@ -50,6 +50,7 @@ import { isReapprovalStop, settleLiveSteerReapproval } from "../sessions/live-st
 import { clearLiveDeliveredSince } from "../sessions/steer.js";
 import { markNotesSeen, notesFedUpdate, stepNotes, type NotesForStep } from "../sessions/notes.js";
 import { textReaderOf } from "../build-step/plan-input.js";
+import { testsRoundEndedItems, testsRoundEndedWorkflow } from "../build-step/test-strengthening-end.js";
 import { buildOperation, assertPromptFits, applicationAdmissionFields } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem, dueDispatchRows, rescheduleRowItem, resolveRowItem } from "./dispatch-rows.js"; import { questionEntriesOf } from "../task-log/entries.js"; import { taskLogItems } from "../task-log/store.js";
@@ -62,7 +63,7 @@ import { baseOf, fromDocument, READING_DISPATCH_KINDS, toDocument, type Dispatch
 import { blockStoppedStep } from "./stopped-step.js";
 import { keepGoingStopOf } from "./keep-going.js";
 import { planningEndedOps } from "./task-limit.js";
-import { startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
+import { isInstallPhase, startInstallAfterPlan, startInstallPhase, stepNeedsInstall } from "./install-phase.js";
 import { noteRePrepareFailed, rePreparing } from "./re-prepare.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import { DEFAULT_PROMPTS, iso, log } from "./support.js";
@@ -73,7 +74,7 @@ import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import type { PlanCritique } from "@agentx/contracts";
 import { planCriticBlock } from "../../rovara-code/critic.js";
-import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
+import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, setupNetworkBlockOf, stopOf, type SetupNetworkBlock, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
 import { legacyStopOfWords, planUnreadableStop, stepPauseOf, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
@@ -433,11 +434,27 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   return applied;
 }
 
+/** P6 follow-up: ends a test-strengthening round whose coding run was refused before it ran (READY) or stopped (RUNNING) where it began, with its milestone. False when the workflow is no such round or it cannot be rewound. */
+async function endRefusedTestsRound(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<boolean> {
+  if (workflow.fixSource !== "tests" || workflow.stage !== "IMPLEMENT" || (workflow.state !== "READY" && workflow.state !== "RUNNING")) return false;
+  const rewound = await testsRoundEndedWorkflow(deps, task, workflow);
+  if (rewound === undefined) return false;
+  const why = workflow.state === "READY" ? "notStarted" : "run";
+  if (await commitWorkflow(deps, task, rewound, testsRoundEndedItems(deps, task, workflow, rewound, why))) {
+    log(deps, { event: "build_step.test_strengthening_ended", taskId: task.taskId, why });
+    await Promise.resolve(deps.milestones?.deliver(task.taskId)).catch(() => undefined);
+  }
+  return true;
+}
+
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */
 export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop, typedStop?: TypedStop): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closeOperationId !== undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== expectedRevision || workflow.state === "COMPLETE") return;
+  // P6 follow-up (combine): the coding run of a test-strengthening round refused before it ran (an admission or spending limit, the install's pause, the person no longer allowed) or stopped by one is never a block: the round
+  // ends where it began (the merge wait, the round still counted), with the timeline line that says so. A round that cannot be rewound blocks as before.
+  if (await endRefusedTestsRound(deps, task, workflow)) return;
   try {
     await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop, typedStop }));
   } catch (error) {
@@ -811,25 +828,37 @@ async function handleSpecialPurposeEnd(deps: TaskFlowDeps, task: TaskRecord, ope
   return false;
 }
 
-async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
-  if (ended.status !== "SUCCEEDED") return noteRePrepareFailed(deps, task, operation);
+/** What a successful preparation reports of the commits it used, kept once on the task: the meta repository's commit and the base the code was prepared on. */
+async function keepPreparedCommits(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
+  if (ended.outcome?.kind !== "prepared") return;
   // The meta repository's commit is the one the broker chose for this preparation, kept only when the worker reports exactly it (a worker or an old manifest never decides it).
-  if (ended.outcome?.kind === "prepared" && task.knowledgeCommit === undefined) {
+  if (task.knowledgeCommit === undefined) {
     const chosen = (operation.dispatch.payload["meta"] as { commit?: unknown } | undefined)?.commit;
     const keep = knowledgeCommitToStore(typeof chosen === "string" ? chosen : undefined, { knowledgeCommit: ended.outcome.knowledgeCommit });
     if (keep !== undefined) await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("knowledgeCommit", keep), change.set("updatedAt", iso(deps))], condition: when.notExists("knowledgeCommit") });
   }
-  if (ended.outcome?.kind === "prepared" && ended.outcome.base !== undefined && task.preparedBase === undefined) {
+  if (ended.outcome.base !== undefined && task.preparedBase === undefined) {
     await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("preparedBase", toDocument(ended.outcome.base)), change.set("updatedAt", iso(deps))], condition: when.notExists("preparedBase") });
   }
+}
+
+async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer: TaskPointerRecord, operation: OperationRecord, ended: EndedOperation): Promise<void> {
+  if (ended.status !== "SUCCEEDED") return noteRePrepareFailed(deps, task, operation);
+  await keepPreparedCommits(deps, task, operation, ended);
+  // HO-03: an install phase whose restore could not REACH its package registry is the environment's failure: the outcome is not kept as "setup went on" (the install is asked for again with the next step), and a step that was waiting on it stops here.
+  const networkBlock = ended.outcome?.kind === "prepared" && isInstallPhase(operation) ? setupNetworkBlockOf(ended.outcome.setup) : undefined;
   // W-PREP: what the task's own preparation did with the project's setup, kept once (the PR section, the task notice and the auto-fix signal read it from the task).
-  if (ended.outcome?.kind === "prepared" && ended.outcome.setup !== undefined && task.setupOutcome === undefined) {
+  if (networkBlock === undefined && ended.outcome?.kind === "prepared" && ended.outcome.setup !== undefined && task.setupOutcome === undefined) {
     await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("setupOutcome", toDocument(ended.outcome.setup)), change.set("updatedAt", iso(deps))], condition: when.notExists("setupOutcome") });
     // Which step stopped the setup and, for an exit 127, which program was not found (fixed fields: never the command or its output).
     log(deps, setupOutcomeLogOf(task.taskId, ended.outcome.setup));
   }
   // What the preparation detected to install (or why nothing), kept once for the pull request's "Test setup" line. Best effort: the task goes on whatever happens here.
   await keepDetectedInstallOnTask(deps, task);
+  if (networkBlock !== undefined) {
+    await stopAtSetupNetworkBlock(deps, task, operation, networkBlock);
+    return;
+  }
   if (pointer.pendingPrompt !== undefined) {
     await queueFirstRun(deps, task);
     return;
@@ -838,6 +867,23 @@ async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer:
     const row = await deps.store.get(dispatchRowKey(deps.companyId, task.taskId, task.workflow.revision));
     if (row !== undefined) await runDispatchRow(deps, row as unknown as DispatchRowRecord);
   }
+}
+
+/**
+ * HO-03: the install phase ended with a restore that could not reach its package registry (a host the machines' DNS firewall does not allow, a registry that is down). The workspace is marked install-pending again, so the next step that
+ * needs the install asks for it again (a Retry after an admin allowed the host runs the restore afresh, never the code on a workspace with no dependencies), and the task's `setupOutcome` is left unwritten for that run's own. A step that was due
+ * (its dispatch row is there) is stopped now, with INSTALL_FAILED worded for the registry, before any coding round. With no step due (the plan waits for its owner) nothing is stopped: the owner's approval is the step, and it meets the install again.
+ */
+async function stopAtSetupNetworkBlock(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, block: SetupNetworkBlock): Promise<void> {
+  const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
+  // D3 review (combine): the mark is a condition write. Not applied (the workspace is busy or not ready), the next step does not ask for the install again: that is logged, and a due step is still stopped below.
+  const marked = await deps.store.update({ key: workspace, ops: [change.set("installPending", true), change.set("updatedAt", iso(deps))], condition: when.and(when.eq("status", "READY"), when.eq("activeOperationId", null)) });
+  const workflow = task.workflow;
+  const due = workflow === undefined || workflow.state === "COMPLETE" ? undefined : await deps.store.get(dispatchRowKey(deps.companyId, task.taskId, workflow.revision));
+  log(deps, { event: "task_flow.setup_registry_unreachable", taskId: task.taskId, operationId: operation.id, registry: block.registry, ...(block.host === undefined ? {} : { host: block.host }), stepDue: due !== undefined, installPendingMarked: marked.applied });
+  if (workflow === undefined || due === undefined) return;
+  const typedStop = stopOf("INSTALL_FAILED", { registry: block.registry, ...(block.host === undefined ? {} : { host: block.host }) });
+  await blockTaskWorkflow(deps, task.taskId, workflow.revision, typedStop.cause, undefined, typedStop);
 }
 
 /** Copies the workspace's `detectedInstall` onto the task, once (the task's row is where the pull request reads it). Never throws. */
@@ -890,7 +936,7 @@ async function handleWorkflowStepFailure(
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
   // A failed planning or reading step is a stop with a code, a cause and a move; a limit pause and a re-approval are planned gates, never stops.
-  const typedStop = workflowStepStop(reapproval || keepGoing !== undefined, ended.error, operation);
+  const typedStop = workflowStepStop(reapproval || keepGoing !== undefined, ended.error, operation, deps);
   await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing, typedStop);
   if (reapproval) await settleLiveSteerReapproval(liveSteerDeps(deps), task, ended.error);
 }

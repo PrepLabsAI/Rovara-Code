@@ -6,8 +6,8 @@
 // text; no agent-writable folder is ever put on PATH. A file the task wrote can only choose between versions the image carries and the TOOL STORE holds (tool-store.ts: pinned, hash-checked, installed by the worker, mounted read-only).
 // Two kinds of command (`Catalogue.proof`): the agent's own shell, setup and readiness, where a pinned Rust still comes from rustup into the workspace cache (agent-plantable; home-cache.ts), and a PROOF command (the checks and
 // the sealed rounds, proof-tools.ts), which finds its tools only in the image and the store: a version in neither is refused in words, never replaced by something found in the workspace.
-import { existsSync } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CommandRuntime } from "./devcontainer.js";
 import { readVersions } from "@agentx/environment";
@@ -16,6 +16,9 @@ import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.j
 import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
 import { choosePython, IMAGE_PYTHON, isPythonProgram, OFFERED_PYTHON } from "./runtime-python.js";
 import { chooseGo, DEFAULT_GO, isGoProgram } from "./runtime-go.js";
+import { choosePhp, DEFAULT_PHP, PHP_PROGRAMS } from "./runtime-php.js";
+import { bundlerOf, chooseRuby, DEFAULT_RUBY, RUBY_PROGRAMS } from "./runtime-ruby.js";
+import { chooseDotnet, DEFAULT_DOTNET_MAJOR, DOTNET_PROGRAMS } from "./runtime-dotnet.js";
 import { chooseRust, chooseStoredRust, isRustProgram, RUSTUP_BIN } from "./runtime-rust.js";
 import { createStoreView, toolStoreRoot, type StoreView } from "./tool-store.js";
 import { goStoreView } from "./tool-store-go.js";
@@ -33,6 +36,12 @@ export interface Catalogue {
   jdks(): Readonly<Record<number, string>>;
   /** The folder with rustup and its proxies, or undefined when the image has none. */
   rustupBin(): string | undefined;
+  /** The PHP releases the image carries (P4): full version -> folder (`8.3.37` -> `/opt/mise/installs/php/8.3.37`), where the folder holds `bin/php`. Absent: none. */
+  phps?(): Readonly<Record<string, string>>;
+  /** The Ruby releases the image carries (P4): full version -> folder, where the folder holds `bin/ruby`. Absent: none. */
+  rubies?(): Readonly<Record<string, string>>;
+  /** The .NET SDK majors the image carries (P4): major -> folder (`10` -> `/opt/rovara/dotnet`), where the folder holds `dotnet`. Absent: none. */
+  dotnets?(): Readonly<Record<number, string>>;
   /** The tool store (tool-store.ts), or undefined on a machine without one. */
   store?: StoreView | undefined;
   /** True for a proof command (the checks, the sealed rounds): tools only from the image and the store, nothing fetched into the workspace. */
@@ -49,13 +58,27 @@ function imageJdks(): Readonly<Record<number, string>> {
   }
   return found;
 }
+/** The releases of one mise-layout tool the image carries: `<root>/<version>/<probe>` exists. A folder name that is not a plain version is not a release. */
+function imageReleases(root: string, probe: string): Readonly<Record<string, string>> {
+  const found: Record<string, string> = {};
+  try {
+    for (const name of readdirSync(root)) if (/^\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(name) && existsSync(`${root}/${name}/${probe}`)) found[name] = `${root}/${name}`;
+  } catch { /* no such folder: the image does not carry the tool */ }
+  return found;
+}
+/** Where the image keeps the .NET SDK it carries (environments/base/Dockerfile): the default major only. */
+const IMAGE_DOTNET = "/opt/rovara/dotnet";
 /** The store this machine's environment names, or undefined (none set, or not a plain path: then there is no store, and nothing is offered from it). */
 function machineStore(): StoreView | undefined {
   try { const root = toolStoreRoot(); return root === undefined ? undefined : { ...createStoreView(root), ...goStoreView(root) }; } catch { return undefined; }
 }
 /** The catalogue of this machine: the image's tools, and the tool store when there is one. `proof`: for a check or a sealed round. */
 export function machineCatalogue(proof = false): Catalogue {
-  return { nodeBin: (major) => NODE_BINS[major], jdks: imageJdks, rustupBin: () => (existsSync(`${RUSTUP_BIN}/rustup`) ? RUSTUP_BIN : undefined), store: machineStore(), proof };
+  return {
+    nodeBin: (major) => NODE_BINS[major], jdks: imageJdks, rustupBin: () => (existsSync(`${RUSTUP_BIN}/rustup`) ? RUSTUP_BIN : undefined), store: machineStore(), proof,
+    phps: () => imageReleases("/opt/mise/installs/php", "bin/php"), rubies: () => imageReleases("/opt/mise/installs/ruby", "bin/ruby"),
+    dotnets: () => (existsSync(`${IMAGE_DOTNET}/dotnet`) ? { [DEFAULT_DOTNET_MAJOR]: IMAGE_DOTNET } : {}),
+  };
 }
 
 /** What a proof command ends with when its tool versions cannot be worked out: it is not started, rather than started with whatever is on the machine. */
@@ -98,6 +121,8 @@ interface Chooser {
   tool: string;
   /** The files (relative to the directory) this tool reads. */
   files: readonly string[];
+  /** File names that are not fixed (a .NET project file) and that this tool also reads; at most `PATTERN_FILES_MAX` of a directory are taken. */
+  matches?: (name: string) => boolean;
   choose(reader: DirectoryReader, catalogue: Catalogue, workspaceRoot: string): Promise<Decision | undefined>;
 }
 /** The files of one directory that exist as regular files, read with limits. `readVersions` and `detectNodeMajor` take it as their reader. */
@@ -106,6 +131,9 @@ type DirectoryReader = { paths: readonly string[]; read: (path: string) => Promi
 const HINT_MAX_BYTES = 256 * 1_024;
 /** The most directories walked up from a command's cwd. */
 const WALK_MAX = 64;
+/** The most project files of one pattern read from one directory, and the most directory entries looked at to find them. */
+const PATTERN_FILES_MAX = 8;
+const DIRECTORY_ENTRIES_MAX = 2_000;
 
 /** A regular file's text (never through a link), or undefined. */
 async function readRegular(path: string): Promise<string | undefined> {
@@ -235,18 +263,113 @@ const goChooser: Chooser = {
   },
 };
 
-const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser, rustChooser, goChooser];
+// ---- PHP, Ruby and .NET (P4). The image carries one of each (and the tool store more of Ruby and .NET); a release is chosen from the repository's own files (runtime-php.ts, runtime-ruby.ts, runtime-dotnet.ts), never from text a task wrote
+// into a folder a proof command can reach: a PATH folder is the image's, or an installed store folder (hash-checked, read-only).
+
+/** A store release of `tool` (`ruby` `3.3.14`, `dotnet` `8`): its folder when installed, else installed now by this worker from the pinned manifest, or why it could not be (the words after `needs Ruby 3.3; `). */
+async function storeRoot(store: StoreView, tool: "ruby" | "dotnet", version: string): Promise<{ root: string } | { failed: string }> {
+  const have = store.root(tool, version);
+  return have !== undefined ? { root: have } : store.install(tool, version);
+}
+
+const PHP_FILES = [".php-version", ".tool-versions", "mise.toml", ".mise.toml", "composer.json"] as const;
+const phpChooser: Chooser = {
+  tool: "php",
+  files: PHP_FILES,
+  async choose(reader, catalogue) {
+    const roots = catalogue.phps?.() ?? {};
+    const choice = choosePhp(await readVersions({ ...reader, truncated: false }, "."), Object.keys(roots));
+    if (choice === undefined) return undefined;
+    if (choice.refusal !== undefined) return { used: { php: choice.used }, refuse: { runs: (program) => PHP_PROGRAMS.has(program), sentence: choice.refusal } };
+    const root = roots[choice.version!];
+    // The image's default PHP is on the ordinary PATH already; another carried release goes first.
+    return choice.version === DEFAULT_PHP || root === undefined ? { used: { php: choice.used } } : { used: { php: choice.used }, pathPrefix: [`${root}/bin`] };
+  },
+};
+
+const RUBY_FILES = [".ruby-version", ".tool-versions", "mise.toml", ".mise.toml", "Gemfile", "Gemfile.lock"] as const;
+const rubyChooser: Chooser = {
+  tool: "ruby",
+  files: RUBY_FILES,
+  async choose(reader, catalogue) {
+    const store = catalogue.store;
+    const image = catalogue.rubies?.() ?? {};
+    const offered = [...new Set([...Object.keys(image), ...(store?.offered("ruby") ?? [])])];
+    const versions = await readVersions({ ...reader, truncated: false }, ".");
+    const choice = chooseRuby(versions, offered);
+    if (choice === undefined) return undefined;
+    if (choice.refusal !== undefined) return { used: { ruby: choice.used }, refuse: { runs: (program) => RUBY_PROGRAMS.has(program), sentence: choice.refusal } };
+    // Bundler 2.3 and later reinstalls itself at the version a Gemfile.lock's BUNDLED WITH names before it runs anything; in a sealed round that is a download that cannot happen, and in the sandbox a write the image's read-only gem folder refuses. The
+    // image's Bundler reads the lock as it is (the line is only a note), so the run is told to stay on it.
+    const env = bundlerOf(versions) === undefined ? {} : { BUNDLE_VERSION: "system" };
+    let root = image[choice.version!];
+    if (root === undefined && store !== undefined) {
+      const got = await storeRoot(store, "ruby", choice.version!);
+      if ("failed" in got) return { used: { ruby: `needs ${choice.used}` }, refuse: { runs: (program) => RUBY_PROGRAMS.has(program), sentence: `needs Ruby ${choice.used}; ${got.failed}` } };
+      root = got.root;
+    }
+    return { used: { ruby: choice.used }, ...(Object.keys(env).length === 0 ? {} : { env }), ...(choice.version === DEFAULT_RUBY || root === undefined ? {} : { pathPrefix: [`${root}/bin`] }) };
+  },
+};
+
+const DOTNET_FILES = ["global.json", ".tool-versions", "mise.toml", ".mise.toml"] as const;
+/** The project files of a folder's top that name a target framework (read by `readVersions`; at most 8). */
+const DOTNET_PROJECT = /\.(?:cs|fs|vb)proj$/u;
+const dotnetChooser: Chooser = {
+  tool: "dotnet",
+  files: DOTNET_FILES,
+  matches: (name) => DOTNET_PROJECT.test(name),
+  async choose(reader, catalogue) {
+    const store = catalogue.store;
+    const image = catalogue.dotnets?.() ?? {};
+    const offered = [...new Set([...Object.keys(image).map(Number), ...(store?.offered("dotnet").map(Number) ?? [])])].sort((a, b) => a - b);
+    const choice = chooseDotnet(await readVersions({ ...reader, truncated: false }, "."), offered);
+    if (choice === undefined) return undefined;
+    if (choice.refusal !== undefined) return { used: { dotnet: choice.used }, refuse: { runs: (program) => DOTNET_PROGRAMS.has(program), sentence: choice.refusal } };
+    let root = image[choice.major!];
+    if (root === undefined && store !== undefined) {
+      const got = await storeRoot(store, "dotnet", String(choice.major));
+      if ("failed" in got) return { used: { dotnet: `needs ${String(choice.major)}` }, refuse: { runs: (program) => DOTNET_PROGRAMS.has(program), sentence: `needs .NET ${String(choice.major)}; ${got.failed}` } };
+      root = got.root;
+    }
+    const roll = choice.rollForward === true ? { DOTNET_ROLL_FORWARD: "Major" } : {};
+    // The SDK's own folder is the PATH folder (the `dotnet` host sits at its top) and DOTNET_ROOT; the image's default needs neither (its link is on PATH and DOTNET_ROOT is the image's).
+    if (choice.major === DEFAULT_DOTNET_MAJOR || root === undefined) return { used: { dotnet: choice.used }, ...(choice.rollForward === true ? { env: roll } : {}) };
+    return { used: { dotnet: choice.used }, pathPrefix: [root], env: { DOTNET_ROOT: root, DOTNET_MULTILEVEL_LOOKUP: "0", ...roll } };
+  },
+};
+
+const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser, rustChooser, goChooser, phpChooser, rubyChooser, dotnetChooser];
+
+/** The files of one directory the undecided tools read: their named files, then (bounded, never through a link: `isRegular`) the directory's own entries a tool names by pattern (a .NET project's `*.csproj`). */
+async function presentFilesOf(directory: string, undecided: readonly Chooser[]): Promise<string[]> {
+  const present: string[] = [];
+  for (const name of new Set(undecided.flatMap((chooser) => chooser.files))) if (await isRegular(join(directory, name))) present.push(name);
+  const patterned = undecided.filter((chooser) => chooser.matches !== undefined);
+  if (patterned.length === 0) return present;
+  const names = (await readdir(directory).catch(() => [] as string[])).filter((name) => !present.includes(name)).sort().slice(0, DIRECTORY_ENTRIES_MAX);
+  for (const chooser of patterned) present.push(...await patternFilesOf(directory, names, chooser));
+  return present;
+}
+
+/** The entries one pattern names, at most `PATTERN_FILES_MAX`, regular files only. */
+async function patternFilesOf(directory: string, names: readonly string[], chooser: Chooser): Promise<string[]> {
+  const taken: string[] = [];
+  for (const name of names) {
+    if (taken.length >= PATTERN_FILES_MAX) break;
+    if (chooser.matches!(name) && await isRegular(join(directory, name))) taken.push(name);
+  }
+  return taken;
+}
 
 /** The decisions of one directory, for the tools not yet decided. */
 async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue, workspaceRoot: string): Promise<Map<Chooser, Decision>> {
-  const wanted = [...new Set(undecided.flatMap((chooser) => chooser.files))];
-  const present: string[] = [];
-  for (const name of wanted) if (await isRegular(join(directory, name))) present.push(name);
+  const present = await presentFilesOf(directory, undecided);
   const decided = new Map<Chooser, Decision>();
   if (present.length === 0) return decided;
   for (const chooser of undecided) {
     // Each tool sees only its own files: a `rust` line in .tool-versions must not stand in for the rust-toolchain file rustup actually reads.
-    const own = present.filter((file) => chooser.files.includes(file));
+    const own = present.filter((file) => chooser.files.includes(file) || chooser.matches?.(file) === true);
     if (own.length === 0) continue;
     const reader: DirectoryReader = { paths: own, read: (path) => (own.includes(path) ? readRegular(join(directory, path)) : Promise.resolve(undefined)) };
     const decision = await chooser.choose(reader, catalogue, workspaceRoot).catch(() => (catalogue.proof === true ? PROOF_UNKNOWN : undefined));

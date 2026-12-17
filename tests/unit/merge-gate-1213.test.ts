@@ -143,9 +143,10 @@ describe("the merge ask table: a pending review shows \"checking\" and offers no
   });
 
   it("a list row of a pending pull request says checking and is not a one-tap merge; Home opens the task for every gap", () => {
-    // A judged standing whose test review is still being asked: no Merge at all. (Rovara not having judged the head yet is another "Checking": it keeps a quiet Merge, `keepMerge`.)
+    // A judged standing whose test review is still being asked: the quiet Merge is drawn but cannot be pressed, and says why (D2, W9 review); never the one-press Ready merge. (Rovara not having judged the head yet is
+    // another "Checking": it keeps a quiet Merge that can be pressed, `keepMerge`.)
     const row = mergeRowOf(core(), PENDING_PROOF, { stored: storedStandingsOf(PENDING_PROOF), nowMs: 2 });
-    expect(row.view.action).toBeUndefined();
+    expect(row.view.action).toMatchObject({ id: "task.merge", kind: "secondary", allowed: false, whyNot: "Rovara is still checking the tests; try again in a minute." });
     expect(row.view.mergeAsk).toMatchObject({ state: "checking", oneTap: false });
     expect(mergeRowOf(core(), PENDING_PROOF).view.action).toMatchObject({ id: "task.merge", kind: "secondary" });
     for (const gap of GAPS) {

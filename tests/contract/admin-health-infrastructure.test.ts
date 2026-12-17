@@ -278,6 +278,9 @@ describe("the health route's grants (A13)", () => {
       // Batch C C1: the merge sweep's stored final proof summary (`proof#<task>#<digest>`, in the "Rovara" Check's partition): a CACHE of a value that is read in full when it is missing, read for at most 15 minutes and
       // expired after 30 days. Not a durable record (the proof is rebuilt from the task's own records), and no other file shares its key, so the TTL deletes nothing else.
       "packages/broker/src/core/merge/proof-store.ts",
+      // Batch P P6 (C9): the test-strengthening round's notes and the workflow before it (TEST_STRENGTH, in the task's partition), kept 30 days, then expired. Not a durable record: without it a failed round blocks as any fix
+      // round does (it is not rewound), and the round itself stays counted on the workflow.
+      "packages/broker/src/core/build-step/test-strengthening-evidence.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

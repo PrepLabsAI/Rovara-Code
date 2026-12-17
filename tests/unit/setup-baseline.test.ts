@@ -305,6 +305,21 @@ describe("the profile says Test is verified when a baseline is stored, or a clea
     }
   });
 
+  // P5 review (combine): the Test step names the command its proof is for, the row's own test check, never a different scan command.
+  it("the verified Test step names the test command that ran (the row's own check), whatever the scan or the rules named", () => {
+    const ranRow = { ...row("passed"), checks: [{ id: "unit", text: ".venv/bin/pytest -q tests", kind: "test", result: { status: "passed" as const, seconds: 90 } }] };
+    const run = unitRunOfRow(ranRow, evidenceOf, "t");
+    expect(run.test?.command).toBe(".venv/bin/pytest -q tests");
+    expect(testCapability(reading, run)).toMatchObject({ state: "verified", source: "scan", value: { command: ".venv/bin/pytest -q tests" } });
+    // A reading whose scan found no test command, with no rule naming one: the command that ran is still a test command.
+    const noScan = { kind: "service", scan: { checks: [] }, rules: { commands: [], files: [] } } as never;
+    expect(testCapability(noScan, run)).toMatchObject({ state: "verified", source: "scan", value: { command: ".venv/bin/pytest -q tests" } });
+    // A run that does not say (an older run proof) keeps the scan's command.
+    const { command: _dropped, ...unsaid } = run.test!;
+    void _dropped;
+    expect(testCapability(reading, { ...run, test: unsaid })).toMatchObject({ value: { command: "npm test" } });
+  });
+
   it("a run that is not a clean copy, or whose command failed, or ran out of time, proves nothing without a baseline, and says what is missing", () => {
     expect(testCapability(reading, unitRunOfRow(row("passed", false), evidenceOf, "t"))).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });
     expect(testCapability(reading, unitRunOfRow(row("failed"), evidenceOf, "t"))).toMatchObject({ state: "missing", gap: { fix: { id: "profile.fix_setup" } } });

@@ -8,7 +8,8 @@
 //   5. the full suite could not run                                    -> neutral
 //   6. the merge standing of the proof (owner 2026-12-14; the SAME standing the merge card and the door read, `mergeProofStateOf`):
 //        every behaviour proven (a task whose only unproven rows are implementation details counts), no failing rerun, and no CI problem -> success ("Proven 6 of 6 by Rovara's checks", plus "; no CI on this repository" with no CI)
-//        the pull request is not ready as the card reads it right now (a conflict, a change requested, a draft, a review still asked), or the code host's own merge rules hold the pull request (the card says "GitHub is holding this"), or anything else (unproven, couldn't check, a requirement or check failed, a test review pending, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
+//        a test review still pending (the standing is "checking": the card says "Checking", not final) -> in_progress ("Rovara is still checking the tests"; past ROVARA_CHECK_STALE_MS, neutral "could not finish in time")
+//        the pull request is not ready as the card reads it right now (a conflict, a change requested, a draft, a review still asked), or the code host's own merge rules hold the pull request (the card says "GitHub is holding this"), or anything else (unproven, couldn't check, a requirement or check failed, no proof record or one that cannot be read), or a proven head whose CI is not passing -> neutral ("Review needed: 2 of 6 proven")
 //   7. nothing judged yet (Rovara is still working on the head)        -> in_progress
 // Green is Ready to merge and nothing else: the repository's CI passing never makes an unproven head green, and a repository with no CI never keeps a proven one grey. Red is only a failed full suite.
 // An in-progress Check older than `ROVARA_CHECK_STALE_MS`, or one whose task Rovara stopped following, is neutral ("Rovara could not finish"): a required check must not hang.
@@ -89,6 +90,8 @@ export interface RovaraCheckPayload {
 }
 
 const COULD_NOT_FINISH = "Rovara could not finish";
+/** The Check's title while a test review of the head's proof is still pending (in progress, never a result). */
+export const CHECKING_TESTS_TITLE = "Rovara is still checking the tests";
 /** G1204-100: said above the verdict while the Check is in progress, so a verdict heading such as "Rovara's checks passed" is never read as the gate's final result. */
 export const CHECK_STILL_RUNNING_WORDS = "Still running: this is what Rovara's own checks showed so far. The result is not final.";
 
@@ -236,6 +239,9 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   if (input.fullSuite === "pending") return running("Draft checked; full suite running");
   if (input.fullSuite === "not_run") return done("neutral", "Full suite not run (it does not block the merge)");
   if (input.proof.kind === "standing") {
+    // W9: a test review still pending is not a result: the Check is in progress exactly while the card says "Checking" (card final <=> Check completed). It ends like every in-progress Check: past `ROVARA_CHECK_STALE_MS`
+    // it is neutral "could not finish in time", and the card then says "couldn't finish" (`personMergeView`).
+    if (input.proof.state === "checking") return running(CHECKING_TESTS_TITLE);
     const result = standingResult(input.proof, { ci: input.ci, ciMode: input.ciMode, rerun: input.agentRerun });
     return done(result.conclusion, result.title);
   }

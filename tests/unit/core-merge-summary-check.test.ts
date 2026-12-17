@@ -66,8 +66,8 @@ describe("the colour through the pass is the merge standing", () => {
   it("detail-only: success", async () => {
     expect(await written(async () => standing("proven", { total: 5, proven: 5, detailsNotProven: 1 }))).toMatchObject({ conclusion: "success" });
   });
-  it("a test review still pending: neutral", async () => {
-    expect(await written(async () => standing("checking", { total: 6, proven: 3 }))).toMatchObject({ conclusion: "neutral", title: "Review needed: Rovara is still checking the tests" });
+  it("a test review still pending: in progress, never a finished result (W9)", async () => {
+    expect(await written(async () => standing("checking", { total: 6, proven: 3 }))).toMatchObject({ status: "in_progress", title: "Rovara is still checking the tests" });
   });
   it("a failed full suite is failure, whatever the proof says", async () => {
     expect(await written(async () => PROVEN_6_OF_6, { check: { facts: async () => ({ fullSuite: "failed" }) } })).toMatchObject({ conclusion: "failure" });

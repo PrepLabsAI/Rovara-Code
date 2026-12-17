@@ -14,7 +14,9 @@ import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREAT
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
 import { Membership, membershipKey, boundedCompanyReads, companyReadActions, ownPartitionRow, recordInCompany, resolveCompany, strictLiveMembership, type CompanyMembershipReader } from "./company-check.js";
-import { grantsPkFor, namedCompany, namedCompanyLatestRevisionRow, namedCompanyProjectArchived, noCompanyRefusal, requireNamedCompany } from "./company-layout.js";
+import { grantsPkFor, namedCompany, namedCompanyLatestRevisionRow, noCompanyRefusal, projectMetaArchived, requireNamedCompany } from "./company-layout.js";
+import { readNamedCompanyDefinitions } from "./company-project-definitions.js";
+import { readNamedCompanyRevisionRow } from "./company-revision-row.js";
 import { isProjectUnreadable, logProjectLeftOut } from "../core/project-left-out.js";
 import { slackChannelBindingPkFor } from "./slack-company-layout.js";
  import { putCodeSettings, readCodeSettings } from "./project-code-settings.js"; import { putSkip, readProjectSetupStatus } from "./project-setup-status.js"; import { LIFECYCLE_NOT_FOUND, routeProjectLifecycle, type LifecycleAction } from "./project-lifecycle-routes.js";
@@ -70,7 +72,7 @@ import { META, developerRecordKeyedBy, endedByAdmin, sessionEndBasis, methodSinc
 import type { ChatGptConnections } from "../chatgpt/connections.js";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import type { DeveloperTaskActions } from "./developer-task-actions.js"; import type { ClientProjectNaming } from "./company-project-names.js";
-import { machineReasonWords } from "@agentx/contracts";
+import { machineReasonWords, projectMetaKey } from "@agentx/contracts";
 import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
@@ -718,29 +720,35 @@ async function latestDefinition(deps: DeveloperRouteDependencies, project: strin
 
 /**
  * DEC 254zzz80: a named company's project's latest revision (the core's order, company-layout.ts) and its task policy. An archived project (its META row) stays listed but takes no
- * new work, as the core engine refuses it: its policy is a stored null, which developerTaskPolicy reads as tasks and channel access off (fail closed).
+ * new work, as the core engine refuses it: its policy is a stored null, which developerTaskPolicy reads as tasks and channel access off (fail closed). The META row is read
+ * once: it decides both "deleted" and "archived" (E2E-C alarm 1).
  */
 async function namedCompanyDefinition(deps: DeveloperRouteDependencies, company: OrgId, project: string): Promise<{ revision: number; developerTasks?: unknown } | undefined> {
-  const [row, archived] = await Promise.all([
-    // This feeds LISTS of projects (`projectsWithPolicy`): one project whose current revision cannot be read (arch rule 9 refuses it wherever that project itself is read) is left out, never read from an older revision, and never fails the whole list.
-    namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, company, project).catch((error: unknown) => { if (!isProjectUnreadable(error)) throw error; logProjectLeftOut(company, project); return undefined; }),
-    namedCompanyProjectArchived(deps.documentClient, deps.tableName, company, project),
-  ]);
+  const meta = (await deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: projectMetaKey(company, project), ConsistentRead: true })) as { Item?: Record<string, unknown> } | undefined)?.Item;
+  if (meta?.status === "deleted") return undefined;
+  // One project whose current revision cannot be read (arch rule 9 refuses it wherever that project itself is read) is left out, never read from an older revision.
+  const row = await readNamedCompanyRevisionRow(deps.documentClient, deps.tableName, company, project).catch((error: unknown) => { if (!isProjectUnreadable(error)) throw error; logProjectLeftOut(company, project); return undefined; });
   if (row === undefined) return undefined;
   const definition = row.definition as { revision: number; developerTasks?: unknown };
-  return { revision: definition.revision, developerTasks: archived ? null : definition.developerTasks };
+  return { revision: definition.revision, developerTasks: projectMetaArchived(meta, company) ? null : definition.developerTasks };
 }
 
-/** Each named project's latest revision and task policy; projects with no revision are left out. */
+/**
+ * Each named project's latest revision and task policy; projects with no revision are left out. E2E-C alarm 1: a fixed, small number of reads for any number of projects
+ * (batched META, catalogue and revision reads, company-project-definitions.ts), with exactly namedCompanyDefinition's decisions.
+ */
 export async function projectsWithPolicy(deps: DeveloperRouteDependencies, names: readonly string[], companyId?: string): Promise<Map<string, { revision: number; policy: DeveloperTaskPolicy }>> {
   const unique = [...new Set(names)].sort();
-  const definitions = await mapLimit(unique, REVISION_READS_AT_ONCE, (name) => latestDefinition(deps, name, companyId));
   const found = new Map<string, { revision: number; policy: DeveloperTaskPolicy }>();
-  unique.forEach((name, index) => {
-    const definition = definitions[index];
+  // A company's projects live only in its own partition. #1650: no company (or the built-in one) has none.
+  const named = namedCompany(companyId);
+  if (named === undefined || unique.length === 0) return found;
+  const definitions = await readNamedCompanyDefinitions(deps.documentClient, deps.tableName, named, unique, (project) => logProjectLeftOut(named, project));
+  for (const name of unique) {
+    const definition = definitions.get(name);
     // developerTaskPolicy fails closed: a policy that no longer parses turns tasks and channel access off.
     if (definition !== undefined) found.set(name, { revision: definition.revision, policy: developerTaskPolicy(definition) });
-  });
+  }
   return found;
 }
 
@@ -1215,21 +1223,23 @@ async function installCompanyAccess(deps: DeveloperRouteDependencies, developerI
 async function projectsAPersonUses(deps: DeveloperRouteDependencies, developerId: string, companyId?: string): Promise<{ displayName: string; nameChosen: boolean; projects: AccessCheckResponse["projects"]; notices: string[] } | undefined> {
   const developer = await getSignIn<Pick<DeveloperRecord, "displayName" | "displayNameChosen" | "slackUserId" | "email" | "revoked" | "provider">>(deps, `DEVELOPER#${developerId}`);
   if (developer === undefined || developer.revoked) return undefined;
-  const listed = await listProjects(deps, {
+  const { response: listed, grantRows, policies } = await listProjectsAndGrants(deps, {
     developerId, sessionId: "", amr: developer.provider, name: developer.displayName,
     ...(developer.slackUserId === undefined ? {} : { slackUserId: developer.slackUserId }),
   }, companyId);
-  // An administrator row also gives task access (#630), but this answer keeps naming it `administrator`, after the rest.
-  const administered = (await grantRowsOf<{ projectName: string; role?: string }>(deps, developerId, companyId))
+  // An administrator row also gives task access (#630), but this answer keeps naming it `administrator`, after the rest. E2E-C alarm 1: the administered projects are the
+  // grant rows already read, of the company this call names (none when it names none), and their policies are the ones already read: an `administrator` row is a grant
+  // (mayUseProject), so each administered project is in `policies` exactly when it has a readable latest revision. Nothing is read twice.
+  const administered = (companyId === undefined ? [] : grantRows)
     .filter((membership) => membership.role === "administrator" && typeof membership.projectName === "string")
     .map((membership) => membership.projectName);
-  const registered = await projectsWithPolicy(deps, administered, companyId);
+  const administeredNames = new Set(administered);
   return {
     displayName: developer.displayName,
     nameChosen: developer.displayNameChosen === true,
     projects: [
-      ...listed.projects.filter((project) => !administered.includes(project.name)).map((project) => ({ name: project.name, access: project.access })),
-      ...administered.filter((name) => registered.has(name)).sort().map((name) => ({ name, access: "administrator" as const })),
+      ...listed.projects.filter((project) => !administeredNames.has(project.name)).map((project) => ({ name: project.name, access: project.access })),
+      ...administered.filter((name) => policies.has(name)).sort().map((name) => ({ name, access: "administrator" as const })),
     ],
     notices: listed.notices,
   };
@@ -2032,9 +2042,18 @@ async function buildListedProjects(
 }
 
 async function listProjects(deps: DeveloperRouteDependencies, caller: DeveloperCaller, companyId?: string): Promise<DeveloperProjectsResponse> {
+  return (await listProjectsAndGrants(deps, caller, companyId)).response;
+}
+
+/** listProjects, also handing back the grant rows and policies it read, so a caller that needs them (the access check) does not read them a second time (E2E-C alarm 1). */
+async function listProjectsAndGrants(deps: DeveloperRouteDependencies, caller: DeveloperCaller, companyId?: string): Promise<{
+  response: DeveloperProjectsResponse; grantRows: Array<{ projectName: string; role?: string }>; policies: Map<string, { revision: number; policy: DeveloperTaskPolicy }>;
+}> {
   // Company mode, with or without the workspace service: the caller's company filters every project the list shows (the install's own team is the implicit company's).
   companyId ??= companySlackMode(deps) ? await resolveCompany(deps.companies ?? deps.developer.companies, caller.developerId) : undefined;
-  const grants = await grantsOf(deps, caller, companyId);
+  // grantsOf, keeping the rows: `developer` and `administrator` rows are grants (FR-013.1).
+  const grantRows = await grantRowsOf<{ projectName: string; role?: string }>(deps, caller.developerId, companyId);
+  const grants = grantRows.filter((membership) => mayUseProject(membership.role)).map((membership) => membership.projectName);
   const bindings = await bindingsOf(deps, undefined, companyId);
   const policies = await projectsWithPolicy(deps, [...grants, ...bindings.map((binding) => binding.projectName)], companyId);
   const access = await resolveDeveloperAccess({
@@ -2048,7 +2067,7 @@ async function listProjects(deps: DeveloperRouteDependencies, caller: DeveloperC
   });
   const listed = [...access.projects].filter(([name]) => policies.has(name));
   const projects = await buildListedProjects(deps, listed, policies, bindings, caller.slackUserId, companyId);
-  return {
+  const response: DeveloperProjectsResponse = {
     developer: {
       id: caller.developerId, name: caller.name, provider: caller.amr,
       ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }),
@@ -2057,6 +2076,7 @@ async function listProjects(deps: DeveloperRouteDependencies, caller: DeveloperC
     projects,
     notices: access.slackUnavailable ? ["slack_unavailable"] : [],
   };
+  return { response, grantRows, policies };
 }
 
 async function resolveProjectAccessWorkspaceAndBindings(

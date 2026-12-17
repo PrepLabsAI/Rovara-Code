@@ -36,6 +36,11 @@ const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   "proxy.golang.org", "sum.golang.org",
   "repo.maven.apache.org", "repo1.maven.org",
   "rubygems.org", "*.rubygems.org",
+  // PHP and .NET package registries (owner decision 2026-12-16, P4): Packagist's package metadata (repo.packagist.org; its website host packagist.org, which only counts downloads and lists advisories and which Composer skips when it cannot be reached, is not
+  // added), NuGet's package host (api.nuget.org: the index, the search and every .nupkg are served from it with no redirect, checked with `curl -I`), and Microsoft's own download host for the .NET SDKs the worker's tool store installs
+  // (builds.dotnet.microsoft.com; a download only, nobody outside Microsoft can push to it). A Packagist package's `dist` is an api.github.com zipball, a host that stays closed; Composer is told to install from the package's git repository on
+  // github.com (`--prefer-source`), which is open. Exact names, no wildcard.
+  "repo.packagist.org", "api.nuget.org", "builds.dotnet.microsoft.com",
   // Private npm packages (owner decision 2026-11-29, tasks reach package sites): GitHub Packages' npm registry, and the one host its tarball downloads redirect to. Read access only, exact names; a task's
   // sandbox holds no token for it (the install step is the one holder, in its own walled container).
   "npm.pkg.github.com", "pkg-npm.githubusercontent.com",

@@ -22,6 +22,8 @@ describe("controlCommandOf", () => {
     ["go, a lone new x_test file by path", command("go", "test", "-v", "./wordutil/words_ext_test.go"), "go-test", ["wordutil/words_ext_test.go"], ["test", "-v", "./wordutil"]],
     ["go, a lone new test file at the root", command("go", "test", "new_test.go"), "go-test", ["new_test.go"], ["test", "."]],
     ["maven -Dtest with an old class kept", command("mvn", "test", "-Dtest=CalcTest#gcd,OldTest"), "maven-surefire", ["src/test/java/demo/CalcTest.java"], ["test", "-Dtest=OldTest"]],
+    // A test runner with a default suite keeps C without the new file.
+    ["rails test of a new file", command("bin/rails", "test", "test/new_test.rb"), "minitest", ["test/new_test.rb"], ["test"]],
   ] as const)("%s", (_name, check, runner, added, args) => {
     expect(controlCommandOf(check, runner, added)).toEqual({ ...check, args });
   });
@@ -35,6 +37,9 @@ describe("controlCommandOf", () => {
     ["a cargo target the change did not add", command("cargo", "test", "--test", "old"), "cargo-test", ["tests/new.rs"]],
     ["nothing added", command("pytest", "tests/test_new.py"), "pytest", []],
     ["a word that only ends like an added path", command("pytest", "test_new.py"), "pytest", ["tests/test_new.py"]],
+    // Combine review (P4 x B1): ruby with its only script dropped would run nothing (it reads stdin and exits 0).
+    ["ruby, the only script is the new test", command("ruby", "-Itest", "-Ilib", "test/new_test.rb"), "minitest", ["test/new_test.rb"]],
+    ["bundle exec ruby, the only script is the new test", command("bundle", "exec", "ruby", "-Itest", "test/new_test.rb"), "minitest", ["test/new_test.rb"]],
   ] as const)("keeps the check's command: %s", (_name, check, runner, added) => {
     expect(controlCommandOf(check, runner, added)).toBeUndefined();
   });

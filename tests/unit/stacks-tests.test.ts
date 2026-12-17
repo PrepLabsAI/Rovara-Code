@@ -68,6 +68,10 @@ describe("table 6: runner recognition", () => {
     ["mvn -B test", "maven-surefire"], ["./mvnw test", "maven-surefire"], ["mvn test -DskipTests", undefined], ["mvn package", undefined], ["mvn -B -q dependency:go-offline", undefined],
     ["cargo test", "cargo-test"], ["cargo +nightly test", "cargo-test"], ["cargo build", undefined], ["cargo nextest run", "nextest"],
     ["dotnet test", "dotnet-test"], ["dotnet build", undefined], ["phpunit", "phpunit"], ["php artisan test", "phpunit"], ["php index.php", undefined], ["rspec", "rspec"],
+    // P4: Ruby and PHP, direct forms and through Bundler. `isTestRunnerCommand` says the same about every one of them.
+    ["ruby -Ilib -Itest test/lru_cache_test.rb", "minitest"], ["ruby test/test_cache.rb", "minitest"], ["bundle exec ruby -Itest test/cart_test.rb", "minitest"], ["ruby script.rb", undefined], ["ruby -e puts", undefined],
+    ["rake test", "minitest"], ["bundle exec rake test", "minitest"], ["rake test:units", "minitest"], ["rails test", "minitest"], ["bin/rails test test/models", "minitest"], ["rails server", undefined], ["rake build", undefined],
+    ["bundle exec rspec", "rspec"], ["bundle exec rspec spec/models", "rspec"], ["rake spec", "rspec"], ["bundle exec rake spec:models", "rspec"], ["vendor/bin/phpunit", "phpunit"], ["php vendor/bin/phpunit --filter X", "phpunit"], ["pest", "phpunit"], ["composer install", undefined],
     ["uv run pytest -q", "pytest"], ["poetry run pytest -q tests/test_stats.py", "pytest"], ["uv run --with pytest-cov pytest", "pytest"], ["pipenv run python -m pytest", "pytest"], ["uv run python script.py", undefined], ["poetry install", undefined], ["uv sync", undefined],
     ["node --test", "node-test"], ["node --test test/index.test.js", "node-test"], ["node index.js", undefined],
   ];
@@ -85,7 +89,7 @@ describe("table 6: runner recognition", () => {
       expect(isTestRunnerCommand(line.split(" ")), line).toBe(true);
     }
     // `node --test` has a row now (NODE_TEST): the ten that remain are modelled by no row.
-    expect(RUNNERS_WITHOUT_ROWS).toHaveLength(10);
+    expect(RUNNERS_WITHOUT_ROWS).toHaveLength(8);
     expect(RUNNERS_WITHOUT_ROWS).not.toContain("node --test");
   });
   it("a package-manager script that is exactly `vitest run` is the vitest runner, read from the side's own package.json", async () => {
@@ -193,6 +197,6 @@ describe("table 6: each runner's summary wording is what `showsTestsRan` reads, 
     expect(ids("npm")).toEqual(["vitest", "jest", "node-test"]);
     expect(ids("pip")).toEqual(["pytest"]);
     expect(ids("cargo")).toEqual(["cargo-test", "nextest"]);
-    expect(allRunners.map((runner) => runner.id).sort()).toEqual(["cargo-test", "dotnet-test", "go-test", "gradle-test", "jest", "maven-surefire", "nextest", "node-test", "phpunit", "pytest", "rspec", "vitest"]);
+    expect(allRunners.map((runner) => runner.id).sort()).toEqual(["cargo-test", "dotnet-test", "go-test", "gradle-test", "jest", "maven-surefire", "minitest", "nextest", "node-test", "phpunit", "pytest", "rspec", "vitest"]);
   });
 });

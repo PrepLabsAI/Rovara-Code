@@ -18,6 +18,7 @@ import {
   agentXError,
   privateInstallSkipNote,
   redactText,
+  setupNetworkBlockOf,
   shellLineOf,
   type PrepareMeta,
   type PrepareRegistry,
@@ -654,7 +655,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     if (budget !== undefined) {
       // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
       if (savedEnv?.used() === true && (setupFailure !== undefined || readiness?.ready === false)) throw new Error(setupFailure?.summary ?? "a readiness check failed on the saved environment");
-      return completeBestEffort({ canonicalRoot, project, manifest, setupFailure, readiness, savedImageFailed: options.bestEffort?.savedImageFailed, installLeftOut, lockfileRule, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic });
+      return completeBestEffort({ canonicalRoot, project, manifest, setupFailure, readiness, savedImageFailed: options.bestEffort?.savedImageFailed, installLeftOut, lockfileRule, phase: options.phase, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic });
     }
     // Strict: the readiness commands ran (no setup step failed, or this would have thrown above).
     const strictReadiness = readiness!;
@@ -902,17 +903,16 @@ async function runReadiness(input: { project: StoredProjectDefinition; canonical
 
 /** A best-effort preparation's end: only the passing readiness commands are kept as passed, the manifest is complete and says what happened (`setupOutcome`), and nothing throws for a failed step or command. */
 async function completeBestEffort(input: {
-  canonicalRoot: string; project: StoredProjectDefinition; manifest: PreparationManifest; setupFailure: SetupOutcomeFailure | undefined; readiness: Awaited<ReturnType<typeof evaluateReadiness>> | undefined; savedImageFailed: true | undefined; installLeftOut: SetupLeftOut[]; lockfileRule: boolean; onDiagnostic: (message: string) => void;
+  canonicalRoot: string; project: StoredProjectDefinition; manifest: PreparationManifest; setupFailure: SetupOutcomeFailure | undefined; readiness: Awaited<ReturnType<typeof evaluateReadiness>> | undefined; savedImageFailed: true | undefined; installLeftOut: SetupLeftOut[]; lockfileRule: boolean; phase: "clone" | "install" | undefined; onDiagnostic: (message: string) => void;
 }): Promise<PreparationManifest> {
   const passing = passingReadiness(input.project.readiness, input.readiness?.results);
   if (input.readiness !== undefined) await resetCheckHistory(input.canonicalRoot, passing, input.onDiagnostic);
-  return writeManifest(input.canonicalRoot, withoutInstallPending(withoutFailure({
-    ...input.manifest,
-    readinessResults: input.readiness?.results ?? [],
-    readinessCommandKeys: passingKeys(passing),
-    setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed, privateInstall: input.manifest.registryCheck, installLeftOut: input.installLeftOut, lockfileRule: input.lockfileRule }),
-    complete: true,
-  })));
+  const setupOutcome = setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed, privateInstall: input.manifest.registryCheck, installLeftOut: input.installLeftOut, lockfileRule: input.lockfileRule });
+  const finished = withoutFailure({ ...input.manifest, readinessResults: input.readiness?.results ?? [], readinessCommandKeys: passingKeys(passing), setupOutcome, complete: true });
+  // HO-03: an install phase whose restore could not REACH its package registry did not install anything, whatever it says about the rest. The workspace stays install-pending, so no step that edits or checks may run on it (the worker's own
+  // gate, `assertStepMayRun`) and the next install phase runs the setup again instead of reusing this manifest as finished. The outcome is reported as it is; the broker stops the task on it (`setupNetworkBlockOf`).
+  const registryUnreachable = input.phase === "install" && setupNetworkBlockOf(setupOutcome) !== undefined;
+  return writeManifest(input.canonicalRoot, registryUnreachable ? { ...finished, installPending: true } : withoutInstallPending(finished));
 }
 
 /** #154: the first failed readiness check, and how many more failed. */

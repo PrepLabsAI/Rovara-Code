@@ -21,7 +21,7 @@ import { branchSyncRequestId, keepRoundOrStop, planBranchSyncOutcome, type Branc
 import { noteConflictFiles } from "../branch-sync/branch-note.js";
 import { conflictRunsFor } from "../branch-sync/conflict-progress.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
-import { riskFromFiles } from "./changed-files.js";
+import { recordPublishedDiff, riskFromFiles } from "./changed-files.js";
 import { requireRepositoryKey } from "../merge/repository-key.js";
 import { prHeadItems } from "../merge/store.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -369,12 +369,24 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
     ...(next.stage === "PULL_REQUEST" && next.state === "READY" ? [dispatchRowItem(deps, task.taskId, next.revision, "PUBLISH", now)] : []),
   ];
   if (!(await commitWorkflow(deps, task, next, items))) return;
+  await keepUpdatedDiff(deps, task, next, { host, repositoryUrl: definition.url, repositoryId: pullRequest.repositoryId, number: pullRequest.number, head, state });
   // The pushed fix was found merged and that completes the task: the host is told it ended, once (a later close does not tell it again).
   if (completedByMerge(workflow, next)) {
     await announceTaskEnd(deps, task.taskId, "merged");
     await closeAfterMerge(deps, task.taskId);
   }
   if (next.stage === "PULL_REQUEST" && next.state === "READY") await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PUBLISH" }).catch((error: unknown) => log(deps, { event: "build_step.start_failed", taskId: task.taskId, kind: "PUBLISH", error: error instanceof Error ? error.name : "unknown" }));
+}
+
+/**
+ * E2E-C W9: what the host says the updated (open) pull request changes, kept at the head just recorded, as the first publication keeps it (`recordPublishedDiff`): the follow-up code's tier and its owed test reviews then never wait on a
+ * later pass's allowance. Only when the workflow now records that very head. Never throws.
+ */
+async function keepUpdatedDiff(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, at: { host: Parameters<typeof recordPublishedDiff>[2]["host"]; repositoryUrl: string; repositoryId: string; number: number; head: string; state: "open" | "closed" | "merged" }): Promise<void> {
+  if (at.state !== "open") return;
+  const updatedEntry = next.pullRequests?.find((entry) => entry.repositoryId === at.repositoryId && entry.number === at.number);
+  if (updatedEntry?.headSha !== at.head) return;
+  await recordPublishedDiff(deps, task, { host: at.host, repositoryUrl: at.repositoryUrl, repositoryId: at.repositoryId, number: at.number, headSha: at.head, candidateDigest: updatedEntry.candidateDigest });
 }
 
 /** PR-SYNC-2: the files a conflict named are kept for the card's line ("Conflicts with main in 2 files. Needs you: a.ts, b.ts."), for the head that conflicted. Best effort. */

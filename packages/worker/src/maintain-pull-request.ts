@@ -727,6 +727,6 @@ function sanitize(value: string): string {
 }
 
 /** The message of a reviewed fix's commit: what the fix is for, when the broker says (Plan 6 Task 15), else the one PR feedback fixes always had. */
-function reviewedFixMessage(source: "ci" | "conflict" | "feedback" | undefined): string {
-  return source === "ci" ? "Rovara: fix failing CI" : source === "conflict" ? "Rovara: resolve conflict with the base branch" : "Rovara: address PR feedback";
+function reviewedFixMessage(source: "ci" | "conflict" | "feedback" | "tests" | undefined): string {
+  return source === "ci" ? "Rovara: fix failing CI" : source === "conflict" ? "Rovara: resolve conflict with the base branch" : source === "tests" ? "Rovara: strengthen a test" : "Rovara: address PR feedback";
 }

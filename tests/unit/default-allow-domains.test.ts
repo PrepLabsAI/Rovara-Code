@@ -15,6 +15,8 @@ const EXACT_LIST = [
   "proxy.golang.org", "sum.golang.org",
   "repo.maven.apache.org", "repo1.maven.org",
   "rubygems.org", "*.rubygems.org",
+  // P4 (owner 2026-12-16): Packagist's metadata host, NuGet's package host, and Microsoft's SDK download host (the worker's tool store: .NET 8 and 9).
+  "repo.packagist.org", "api.nuget.org", "builds.dotnet.microsoft.com",
   "npm.pkg.github.com", "pkg-npm.githubusercontent.com",
   "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
   "plugins-artifacts.gradle.org",
