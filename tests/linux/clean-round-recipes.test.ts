@@ -36,12 +36,14 @@ async function removeTree(path: string): Promise<void> {
 /**
  * One command in a new container of the worker image: the workspace mounted at its own path, every capability dropped, run as this host user (so the test can read and remove what the container wrote; the worker's own sandbox runs as uid 1000,
  * the image's `node`), the image's own PATH, and the variables a sandbox command gets. `network: "none"` is the round's offline install: the container has no interface but loopback.
+ * `home`: a HOME folder that sits OUTSIDE `root` (the lockfile step's and the prefetch's), mounted at its own path too. Only what is mounted exists in the container: Docker makes the mount point's missing parents itself, owned by root and not
+ * writable, so an unmounted sibling HOME can never be created there (corepack's mkdir got EACCES, uv could not open its cache, Poetry could not make its virtualenv). The round's container gets no extra mount: it sees its own folder only.
  */
-async function inContainer(root: string, cwd: string, env: Record<string, string>, command: { executable: string; args: readonly string[] }, network: "bridge" | "none", unset: readonly string[] = []): Promise<Ran> {
+async function inContainer(root: string, cwd: string, env: Record<string, string>, command: { executable: string; args: readonly string[] }, network: "bridge" | "none", unset: readonly string[] = [], home?: string): Promise<Ran> {
   const user = userInfo();
   const args = [
     "run", "--rm", "--network", network, "--user", `${String(user.uid)}:${String(user.gid)}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-    "--volume", `${root}:${root}`, "--workdir", join(root, cwd), "--entrypoint", "/usr/bin/env", IMAGE,
+    "--volume", `${root}:${root}`, ...(home === undefined ? [] : ["--volume", `${home}:${home}`]), "--workdir", join(root, cwd), "--entrypoint", "/usr/bin/env", IMAGE,
     ...unset.flatMap((name) => ["-u", name]), ...Object.entries(env).map(([name, value]) => `${name}=${value}`), command.executable, ...command.args,
   ];
   try {
@@ -87,7 +89,7 @@ describe.runIf(IMAGE !== "")("the clean round's install recipes on the worker im
     await execFileAsync("chmod", ["-R", "a+rwX", root]);
     if (lockCommand !== undefined) {
       const home = await folder(`${name}-lock-home`);
-      const made = await inContainer(root, ".", { HOME: home, COREPACK_HOME: join(home, "corepack"), COREPACK_ENABLE_AUTO_PIN: "0", XDG_CACHE_HOME: join(home, "cache") }, sh(lockCommand), "bridge", SANDBOX_UNSET_ENVIRONMENT);
+      const made = await inContainer(root, ".", { HOME: home, COREPACK_HOME: join(home, "corepack"), COREPACK_ENABLE_AUTO_PIN: "0", XDG_CACHE_HOME: join(home, "cache") }, sh(lockCommand), "bridge", SANDBOX_UNSET_ENVIRONMENT, home);
       expect(made.exitCode, `making the lockfile of ${name}: ${tail(made.output)}`).toBe(0);
     }
     return root;
@@ -103,7 +105,7 @@ describe.runIf(IMAGE !== "")("the clean round's install recipes on the worker im
         await execFileAsync("chmod", ["-R", "a+rwX", scratch]);
         const home = await folder(`${scratch.split("/").at(-1)!}-home`);
         for (const command of plan.prefetch) {
-          const ran = await inContainer(root, command.cwd, { HOME: home, ...homeCacheEnvironment(root), ...command.env }, command, "bridge", SANDBOX_UNSET_ENVIRONMENT);
+          const ran = await inContainer(root, command.cwd, { HOME: home, ...homeCacheEnvironment(root), ...command.env }, command, "bridge", SANDBOX_UNSET_ENVIRONMENT, home);
           if (ran.exitCode !== 0) return { ok: false as const, reason: `the PREFETCH step \`${[command.executable, ...command.args].join(" ").slice(0, 120)}\` failed (exit ${String(ran.exitCode)}):\n${tail(ran.output)}` };
         }
         return { ok: true as const, root, cleanup: async () => { await removeTree(scratch); } };
