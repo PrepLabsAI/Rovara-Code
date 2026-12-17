@@ -109,6 +109,23 @@ function recordedAskReason(reason: AutoFixAskReason, dayRoom: DayRoom, spendUnre
   return reason === "day-budget" && dayRoom === "unreadable" ? "day-budget-unreadable" : reason;
 }
 
+/** There is no original-code round in Code, so a decision that waits for or asks for one is the owner's to settle (an unclear fault). */
+const withoutBaselineRound = (first: AutoFixDecision): Exclude<AutoFixDecision, { action: "WAIT_FOR_BASELINE" | "REQUEST_BASELINE" }> =>
+  (first.action === "WAIT_FOR_BASELINE" || first.action === "REQUEST_BASELINE" ? { action: "ASK", reason: "unclear-fault", codes: first.codes } : first);
+
+/**
+ * P6 (C9): a blocked check or review of the test-strengthening round ENDS the round where it began (`testsRoundEndedWorkflow`), in one commit with the row and the milestone: "ENDED", or "STALE" when the commit lost a race.
+ * Undefined (the caller's policy decides) for any other block, or a round that cannot be rewound.
+ */
+async function endBlockedTestsRound(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, stage: "VERIFY" | "REVIEW"): Promise<"ENDED" | "STALE" | undefined> {
+  if (workflow.fixSource !== "tests") return undefined;
+  const rewound = await testsRoundEndedWorkflow(deps, task, workflow);
+  if (rewound === undefined) return undefined;
+  const committed = await commitWorkflow(deps, task, rewound, [resolveRowItem(deps, task.taskId, workflow.revision), ...testsRoundEndedItems(deps, task, workflow, rewound, stage === "REVIEW" ? "reviews" : "checks")]);
+  if (committed) await Promise.resolve(deps.milestones?.deliver(task.taskId)).catch(() => undefined);
+  return committed ? "ENDED" : "STALE";
+}
+
 /** Looks at one blocked VERIFY or REVIEW once, and acts or asks. Never throws for a task that moved on. */
 export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; workflowRevision: number }): Promise<StepStart> {
   const done = async (result: AutofixOutcome): Promise<StepStart> => {
@@ -125,14 +142,8 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
   const stage: "VERIFY" | "REVIEW" = workflow.stage;
   // P6 (C9): the builder's ONE test-strengthening round is an extra, never a gate. When its checks or reviews are blocked it is not sent back to coding or asked about: it ENDS where it began (the pull request is as it was,
   // the round stays counted, the proof stays "Not proven"). A round that cannot be rewound falls through to the policy below, which never sends back a task with an open pull request (`pull-request-open`): the owner is asked.
-  if (workflow.fixSource === "tests") {
-    const rewound = await testsRoundEndedWorkflow(deps, task, workflow);
-    if (rewound !== undefined) {
-      const committed = await commitWorkflow(deps, task, rewound, [resolveRowItem(deps, task.taskId, workflow.revision), ...testsRoundEndedItems(deps, task, workflow, rewound, stage === "REVIEW" ? "reviews" : "checks")]);
-      if (committed) await Promise.resolve(deps.milestones?.deliver(task.taskId)).catch(() => undefined);
-      return done(committed ? "ENDED" : "STALE");
-    }
-  }
+  const ended = await endBlockedTestsRound(deps, task, workflow, stage);
+  if (ended !== undefined) return done(ended);
   // The whole task's spend, when it can be told; nothing priced counts as nothing spent, and the count limits alone then bound the rounds.
   const { spent, notYet } = await readSpend(deps, task.taskId);
   // How the block came about when no finished run wrote it (the row says so): a lost run is the infrastructure's, one automatic retry, never a send back to coding; a merged base is rechecked at once.
@@ -161,7 +172,7 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
     }
   }
   // There is no original-code round in Code, so an unclear fault is the owner's to settle.
-  const decision: AutoFixDecision = first.action === "WAIT_FOR_BASELINE" || first.action === "REQUEST_BASELINE" ? { action: "ASK", reason: "unclear-fault", codes: first.codes } : first;
+  const decision = withoutBaselineRound(first);
   const at = iso(deps);
   const ask = async (reason: AutoFixRecordedAskReason, codes: readonly AutoFixCode[]): Promise<StepStart> => {
     const written = await writeAsk(deps, task.taskId, workflow.revision, reason, codes, at);

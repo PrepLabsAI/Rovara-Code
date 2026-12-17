@@ -80,7 +80,7 @@ async function world(options: WorldOptions = {}) {
   const reviews = options.reviews ?? { [key("1")]: noCheck(), [key("2")]: noCheck("never asserts minutes alone"), [key("3")]: passed };
   await h.store.put({ item: {
     ...testReviewsKey(WORKSPACE, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, reviewRules: TEST_REVIEW_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: NOW,
-    reviews: JSON.parse(JSON.stringify(reviews)) as Record<string, unknown>, attempts: Object.fromEntries(Object.keys(reviews).map((k) => [k, 1])),
+    reviews: JSON.parse(JSON.stringify(reviews)) as never, attempts: Object.fromEntries(Object.keys(reviews).map((k) => [k, 1])),
     askedTexts: Object.fromEntries(Object.keys(reviews).map((k) => [k, requirementTextDigest(texts.get(k.slice(k.lastIndexOf("#claim:") + 7))!)])), owed: {}, testSources: [],
   } });
   const read = async () => fromDocument<TaskRecord>(await h.store.get(taskKey(TASK)))!;

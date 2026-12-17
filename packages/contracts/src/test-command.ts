@@ -26,12 +26,22 @@ function rubyRunsTestFile(args: readonly string[]): boolean {
     const word = args[index]!;
     if (word === "--") return RUBY_TEST_FILE.test(args[index + 1] ?? "");
     if (!word.startsWith("-") || word === "-") return RUBY_TEST_FILE.test(word);
-    if (word.startsWith("--")) { if (word === "--eval" || word.startsWith("--eval=")) return false; continue; }
-    if (RUBY_VALUE_FLAGS.has(word)) { index += 1; continue; }
-    // A short-flag cluster: a flag whose value is attached ends it (`-Itest` holds an `e` that is not `-e`).
-    for (const flag of word.slice(1)) { if (flag === "e") return false; if (RUBY_ATTACHED_VALUE.includes(flag)) break; }
+    const kind = rubyFlagKind(word);
+    if (kind === "inline") return false;
+    if (kind === "takes_next") index += 1;
   }
   return false;
+}
+/** What one flag word of `ruby` is: inline code (`--eval`, `-e` alone or in a cluster: never a test run), a flag whose value is the NEXT word, or a flag that stands alone (its value, if any, attached). */
+function rubyFlagKind(word: string): "inline" | "takes_next" | "alone" {
+  if (word.startsWith("--")) return word === "--eval" || word.startsWith("--eval=") ? "inline" : "alone";
+  if (RUBY_VALUE_FLAGS.has(word)) return "takes_next";
+  // A short-flag cluster: a flag whose value is attached ends it (`-Itest` holds an `e` that is not `-e`).
+  for (const flag of word.slice(1)) {
+    if (flag === "e") return "inline";
+    if (RUBY_ATTACHED_VALUE.includes(flag)) break;
+  }
+  return "alone";
 }
 /** `python -m <module>` that runs tests. */
 const PYTHON_MODULES: ReadonlySet<string> = new Set(["pytest", "unittest", "py.test"]);

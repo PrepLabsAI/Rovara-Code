@@ -359,7 +359,7 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
     const requirement = reviewedRequirementOf(row.claimId, text, reading, tags.get(row.claimId));
     // Kept tests and suite-only keep checks only for a requirement the RULE reads as one to keep (`ruleReadsAsKeep`, the rule's own guard, with the planner's keep tag as the table gives it): otherwise the rule reads the check
     // from the change's tests and must never take a review of the old ones.
-    const ruleKeeps = ruleReadsAsKeep({ keepsBehaviour: reading.keeps, text, ...(reading.keeps && tags.get(row.claimId) === "keep" ? { keepTagged: true as const } : {}) });
+    const ruleKeeps = ruleKeepsOf(reading.keeps, text, tags.get(row.claimId));
     for (const checkId of testChecksOf(proof, workflow, row.claimId, ruleKeeps)) {
       if (kept !== undefined && isSettledIn(kept, testReviewKeyForRequirement(checkId, row.claimId))) continue;
       addOwedFor(owed, { proof, workflow, checkId, requirement: withDoubtOf(proof, doubts, checkId, requirement), keeps: ruleKeeps });
@@ -367,6 +367,8 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
   }
   return owed;
 }
+/** `ruleReadsAsKeep` for a row of the table: the plan's keep reading, its words and the planner's keep tag as the table gives it (`proof-table.ts` `keepFieldsOf`). */
+const ruleKeepsOf = (keeps: boolean, text: string, tag: PlanClaim["kind"]): boolean => ruleReadsAsKeep({ keepsBehaviour: keeps, text, ...(keeps && tag === "keep" ? { keepTagged: true as const } : {}) });
 /** One requirement's review on one check, owed where it belongs (moved out of `owedTestChecks` for its size). */
 function addOwedFor(owed: Map<string, OwedReview>, at: { proof: ProofContext; workflow: WorkflowSnapshot; checkId: string; requirement: ReviewedRequirement; keeps: boolean }): void {
   const { proof, workflow, checkId, requirement } = at;

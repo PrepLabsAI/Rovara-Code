@@ -341,20 +341,30 @@ const dotnetChooser: Chooser = {
 
 const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser, rustChooser, goChooser, phpChooser, rubyChooser, dotnetChooser];
 
+/** The files of one directory the undecided tools read: their named files, then (bounded, never through a link: `isRegular`) the directory's own entries a tool names by pattern (a .NET project's `*.csproj`). */
+async function presentFilesOf(directory: string, undecided: readonly Chooser[]): Promise<string[]> {
+  const present: string[] = [];
+  for (const name of new Set(undecided.flatMap((chooser) => chooser.files))) if (await isRegular(join(directory, name))) present.push(name);
+  const patterned = undecided.filter((chooser) => chooser.matches !== undefined);
+  if (patterned.length === 0) return present;
+  const names = (await readdir(directory).catch(() => [] as string[])).filter((name) => !present.includes(name)).sort().slice(0, DIRECTORY_ENTRIES_MAX);
+  for (const chooser of patterned) present.push(...await patternFilesOf(directory, names, chooser));
+  return present;
+}
+
+/** The entries one pattern names, at most `PATTERN_FILES_MAX`, regular files only. */
+async function patternFilesOf(directory: string, names: readonly string[], chooser: Chooser): Promise<string[]> {
+  const taken: string[] = [];
+  for (const name of names) {
+    if (taken.length >= PATTERN_FILES_MAX) break;
+    if (chooser.matches!(name) && await isRegular(join(directory, name))) taken.push(name);
+  }
+  return taken;
+}
+
 /** The decisions of one directory, for the tools not yet decided. */
 async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue, workspaceRoot: string): Promise<Map<Chooser, Decision>> {
-  const wanted = [...new Set(undecided.flatMap((chooser) => chooser.files))];
-  const present: string[] = [];
-  for (const name of wanted) if (await isRegular(join(directory, name))) present.push(name);
-  // Files a tool names by pattern (a .NET project's `*.csproj`): the directory's own entries, bounded, never through a link (`isRegular`).
-  const patterned = undecided.filter((chooser) => chooser.matches !== undefined);
-  if (patterned.length > 0) {
-    const names = (await readdir(directory).catch(() => [] as string[])).filter((name) => !present.includes(name)).sort().slice(0, DIRECTORY_ENTRIES_MAX);
-    for (const chooser of patterned) {
-      let taken = 0;
-      for (const name of names) if (taken < PATTERN_FILES_MAX && chooser.matches!(name) && await isRegular(join(directory, name))) { present.push(name); taken += 1; }
-    }
-  }
+  const present = await presentFilesOf(directory, undecided);
   const decided = new Map<Chooser, Decision>();
   if (present.length === 0) return decided;
   for (const chooser of undecided) {

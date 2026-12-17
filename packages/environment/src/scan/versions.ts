@@ -116,16 +116,26 @@ async function fromJava(text: Text, at: (name: string) => string, add: Add): Pro
  * Every value is the file's own words (as everywhere here): the worker's choosers read them (runtime-php.ts, runtime-ruby.ts, runtime-dotnet.ts).
  */
 async function fromPhpRubyDotnet(text: Text, at: (name: string) => string, paths: readonly string[], folder: string, add: Add): Promise<void> {
+  await fromComposer(text, at, add);
+  await fromGemfiles(text, at, add);
+  await fromDotnetProjects(text, paths, folder, add);
+}
+
+/** composer.json: `config.platform.php` (a pin) and `require.php` (the constraint the code states). */
+async function fromComposer(text: Text, at: (name: string) => string, add: Add): Promise<void> {
   const composer = await text("composer.json");
-  if (composer !== undefined) {
-    try {
-      const parsed = JSON.parse(composer) as { require?: { php?: unknown }; config?: { platform?: { php?: unknown } } };
-      const platform = parsed.config?.platform?.php;
-      if (typeof platform === "string") add("php", platform, at("composer.json"), `"platform": { "php": "${platform}" }`);
-      const required = parsed.require?.php;
-      if (typeof required === "string") add("php", required, at("composer.json"), `"php": "${required}"`);
-    } catch { /* a composer.json that is not JSON names no version */ }
-  }
+  if (composer === undefined) return;
+  try {
+    const parsed = JSON.parse(composer) as { require?: { php?: unknown }; config?: { platform?: { php?: unknown } } };
+    const platform = parsed.config?.platform?.php;
+    if (typeof platform === "string") add("php", platform, at("composer.json"), `"platform": { "php": "${platform}" }`);
+    const required = parsed.require?.php;
+    if (typeof required === "string") add("php", required, at("composer.json"), `"php": "${required}"`);
+  } catch { /* a composer.json that is not JSON names no version */ }
+}
+
+/** The Gemfile's `ruby` line, and Gemfile.lock's `RUBY VERSION` and `BUNDLED WITH`. */
+async function fromGemfiles(text: Text, at: (name: string) => string, add: Add): Promise<void> {
   const gemfile = await text("Gemfile");
   const rubyLine = gemfile === undefined ? null : /^[ \t]*ruby[ \t]+([^\n#]{1,200})/mu.exec(gemfile);
   if (rubyLine !== null && !/\b(?:file|engine|engine_version)\s*:/u.test(rubyLine[1]!)) {
@@ -137,20 +147,31 @@ async function fromPhpRubyDotnet(text: Text, at: (name: string) => string, paths
   if (locked !== null) add("ruby", locked[1]!, at("Gemfile.lock"), locked[0].replace(/\s+/gu, " "));
   const bundled = lock === undefined ? null : /^BUNDLED WITH\s*\n\s+(\d+\.\d+\.\d+)/mu.exec(lock);
   if (bundled !== null) add("bundler", bundled[1]!, at("Gemfile.lock"), bundled[0].replace(/\s+/gu, " "));
-  // The highest `net8.0` / `net10.0` of the project files at this folder's top (a `netstandard` or `net48` library names no runtime the test host starts on).
-  let highest: { major: number; minor: number; file: string; line: string } | undefined;
+}
+
+type FrameworkPick = { major: number; minor: number; file: string; line: string };
+const higherFramework = (a: FrameworkPick | undefined, b: FrameworkPick | undefined): FrameworkPick | undefined =>
+  a === undefined ? b : b === undefined || a.major > b.major || (a.major === b.major && a.minor >= b.minor) ? a : b;
+
+/** The highest `net8.0` / `net10.0` of the project files at this folder's top (a `netstandard` or `net48` library names no runtime the test host starts on). */
+async function fromDotnetProjects(text: Text, paths: readonly string[], folder: string, add: Add): Promise<void> {
+  let highest: FrameworkPick | undefined;
   for (const name of paths.filter((path) => (folder === "." ? !path.includes("/") : path.startsWith(`${folder}/`) && !path.slice(folder.length + 1).includes("/")) && /\.(?:cs|fs|vb)proj$/u.test(path)).slice(0, 8)) {
-    const project = await text(name.slice(folder === "." ? 0 : folder.length + 1));
-    for (const frameworks of project?.matchAll(/<TargetFrameworks?>\s*([^<]{1,200}?)\s*</gu) ?? []) {
-      for (const framework of frameworks[1]!.split(";")) {
-        const found = /^net(\d{1,2})\.(\d{1,2})(?:-[a-z0-9.]+)?$/u.exec(framework.trim());
-        if (found === null) continue;
-        const [major, minor] = [Number(found[1]), Number(found[2])];
-        if (highest === undefined || major > highest.major || (major === highest.major && minor > highest.minor)) highest = { major, minor, file: name, line: frameworks[0] };
-      }
-    }
+    highest = higherFramework(highest, highestFrameworkOf(await text(name.slice(folder === "." ? 0 : folder.length + 1)), name));
   }
   if (highest !== undefined) add("dotnet", `>=${String(highest.major)}.${String(highest.minor)}`, highest.file, highest.line);
+}
+
+/** The highest `netX.Y` one project file's `TargetFramework(s)` name (the first of equals kept). */
+function highestFrameworkOf(project: string | undefined, file: string): FrameworkPick | undefined {
+  let highest: FrameworkPick | undefined;
+  for (const frameworks of project?.matchAll(/<TargetFrameworks?>\s*([^<]{1,200}?)\s*</gu) ?? []) {
+    for (const framework of frameworks[1]!.split(";")) {
+      const found = /^net(\d{1,2})\.(\d{1,2})(?:-[a-z0-9.]+)?$/u.exec(framework.trim());
+      if (found !== null) highest = higherFramework(highest, { major: Number(found[1]), minor: Number(found[2]), file, line: frameworks[0] });
+    }
+  }
+  return highest;
 }
 
 /** `package.json` engines and volta, `go.mod`, `pyproject.toml` and `global.json`: the manifests that carry a version beside their other content. */

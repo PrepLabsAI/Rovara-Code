@@ -76,47 +76,71 @@ const keysOf = (body: string): string[] => [...body.matchAll(/^[ \t]*([A-Za-z0-9
 export function toxDeps(text: string, paths: readonly string[]): { specs: string[]; files: string[]; line: number } | undefined {
   const section = sectionOf(text, "testenv");
   if (section === undefined) return undefined;
-  const lines = section.body.split("\n");
-  const specs: string[] = [];
-  const files: string[] = [];
-  let collecting = false;
-  let line = section.line;
-  for (const [index, raw] of lines.entries()) {
-    const key = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*[=:](.*)$/u.exec(raw);
-    let value: string | undefined;
-    if (key !== null && !/^[ \t]/u.test(raw)) {
-      collecting = key[1] === "deps";
-      if (collecting) { value = key[2]; line = section.line + index + 1; }
-    } else if (collecting && /^[ \t]+\S/u.test(raw)) value = raw;
-    else if (collecting && raw.trim() !== "" && !raw.trim().startsWith("#")) collecting = false;
-    if (value === undefined) continue;
-    const entry = value.replace(/(?:^|[ \t])#.*$/u, "").trim();
-    if (entry === "" || entry.includes("{")) continue;
-    const required = /^-r[ \t]*([^\s]+)$/u.exec(entry)?.[1];
-    if (required !== undefined) { if (SAFE_PATH.test(required) && !required.includes("..") && paths.includes(required)) files.push(required); continue; }
-    const spec = plainRequirement(entry);
-    if (spec !== undefined) specs.push(spec);
+  const found = { specs: [] as string[], files: [] as string[] };
+  const state = { collecting: false, line: section.line };
+  for (const [index, raw] of section.body.split("\n").entries()) {
+    const value = toxDepsValueOf(raw, state, section.line + index + 1);
+    if (value !== undefined) addToxEntry(value.replace(/(?:^|[ \t])#.*$/u, "").trim(), paths, found);
   }
-  return specs.length === 0 && files.length === 0 ? undefined : { specs, files, line };
+  return found.specs.length === 0 && found.files.length === 0 ? undefined : { ...found, line: state.line };
+}
+
+/** One line of `[testenv]`: the value it adds to `deps` (the key's own line, or a continuation line), moving `state` (in `deps` or not, and the line `deps` starts on). */
+function toxDepsValueOf(raw: string, state: { collecting: boolean; line: number }, lineNumber: number): string | undefined {
+  const key = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*[=:](.*)$/u.exec(raw);
+  if (key !== null && !/^[ \t]/u.test(raw)) {
+    state.collecting = key[1] === "deps";
+    if (!state.collecting) return undefined;
+    state.line = lineNumber;
+    return key[2];
+  }
+  if (!state.collecting) return undefined;
+  if (/^[ \t]+\S/u.test(raw)) return raw;
+  if (raw.trim() !== "" && !raw.trim().startsWith("#")) state.collecting = false;
+  return undefined;
+}
+
+/** One `deps` entry: a `-r file` the repository holds (a safe relative path), or a plain requirement. Substitutions are left out. */
+function addToxEntry(entry: string, paths: readonly string[], found: { specs: string[]; files: string[] }): void {
+  if (entry === "" || entry.includes("{")) return;
+  const required = /^-r[ \t]*([^\s]+)$/u.exec(entry)?.[1];
+  if (required !== undefined) {
+    if (SAFE_PATH.test(required) && !required.includes("..") && paths.includes(required)) found.files.push(required);
+    return;
+  }
+  const spec = plainRequirement(entry);
+  if (spec !== undefined) found.specs.push(spec);
 }
 
 /** The strings of the array a key opens (`key = [ "a", "b" ]`), read with its brackets and quotes counted. Entries that are tables (`{ include-group = "x" }`) are skipped. */
 function arrayStrings(body: string, key: string): string[] {
   const open = new RegExp(`^[ \\t]*"?${key.replace(/[.[\]()*+?^${}|\\]/gu, "\\$&")}"?[ \\t]*=[ \\t]*\\[`, "mu").exec(body);
   if (open === null) return [];
-  const strings: string[] = [];
-  let depth = 1;
-  let quote: string | undefined;
-  let current = "";
-  for (let index = open.index + open[0].length; index < body.length && depth > 0; index += 1) {
+  const state: ArrayScan = { strings: [], depth: 1, quote: undefined, current: "" };
+  for (let index = open.index + open[0].length; index < body.length && state.depth > 0; index += 1) {
     const char = body[index]!;
-    if (quote !== undefined) {
-      if (char === quote) { strings.push(current); quote = undefined; current = ""; } else if (char === "\n") { quote = undefined; current = ""; } else current += char;
-    } else if (char === '"' || char === "'") { if (depth === 1) quote = char; } else if (char === "[" || char === "{") depth += 1; else if (char === "]" || char === "}") depth -= 1;
-    else if (char === "#") { while (index < body.length && body[index] !== "\n") index += 1; }
+    if (state.quote !== undefined) inQuote(state, char);
+    else if (char === "#") index = lineEndFrom(body, index);
+    else outsideQuote(state, char);
   }
-  return strings;
+  return state.strings;
 }
+
+type ArrayScan = { strings: string[]; depth: number; quote: string | undefined; current: string };
+/** Inside a string: its closing quote keeps it; a line end drops it (a quote never spans lines). */
+function inQuote(state: ArrayScan, char: string): void {
+  if (char === state.quote) { state.strings.push(state.current); state.quote = undefined; state.current = ""; }
+  else if (char === "\n") { state.quote = undefined; state.current = ""; }
+  else state.current += char;
+}
+/** Outside a string: a quote opens one (only at the array's own level), brackets and braces count the depth. */
+function outsideQuote(state: ArrayScan, char: string): void {
+  if (char === '"' || char === "'") { if (state.depth === 1) state.quote = char; }
+  else if (char === "[" || char === "{") state.depth += 1;
+  else if (char === "]" || char === "}") state.depth -= 1;
+}
+/** The index of the line end at or after `index` (a `#` comment runs to it). */
+const lineEndFrom = (body: string, index: number): number => { const end = body.indexOf("\n", index); return end < 0 ? body.length : end; };
 
 /** The names that hold test tools: every test-like name, else `dev`. */
 const testLike = (names: readonly string[]): string[] => {
@@ -133,49 +157,68 @@ const TEST_REQUIREMENT_FILES = /^(?:requirements[-_.]?tests?\.txt|requirements\/
  */
 export async function declaredTestDeps(input: { paths: readonly string[]; pyproject?: string | undefined; tox?: string | undefined; read: (path: string) => Promise<string | undefined> }): Promise<DeclaredTestDeps> {
   const found: DeclaredTestDeps = { specs: [], groupSpecs: [], files: [], extras: [], groups: [] };
-  const note = (spec: string, at: { path: string; line: number }): void => { if (found.pytestAt === undefined && isPytest(spec)) found.pytestAt = at; };
+  const note: Note = (spec, at) => { if (found.pytestAt === undefined && isPytest(spec)) found.pytestAt = at; };
+  if (input.tox !== undefined) fromTox(found, toxDeps(input.tox, input.paths), note);
+  await fromRequirementFiles(found, input, note);
+  if (input.pyproject !== undefined) fromPyproject(found, input.pyproject, note);
+  return found;
+}
 
-  if (input.tox !== undefined) {
-    const tox = toxDeps(input.tox, input.paths);
-    if (tox !== undefined) {
-      const at = { path: "tox.ini", line: tox.line };
-      found.specs.push(...tox.specs);
-      found.specsAt = at;
-      for (const spec of tox.specs) note(spec, at);
-      for (const path of tox.files) found.files.push({ path, line: 1 });
-    }
-  }
+type Note = (spec: string, at: { path: string; line: number }) => void;
+
+/** tox.ini's deps: its specs (where they are) and its `-r` files. */
+function fromTox(found: DeclaredTestDeps, tox: ReturnType<typeof toxDeps>, note: Note): void {
+  if (tox === undefined) return;
+  const at = { path: "tox.ini", line: tox.line };
+  found.specs.push(...tox.specs);
+  found.specsAt = at;
+  for (const spec of tox.specs) note(spec, at);
+  for (const path of tox.files) found.files.push({ path, line: 1 });
+}
+
+/** The test requirement files by their names, and where each names pytest. */
+async function fromRequirementFiles(found: DeclaredTestDeps, input: { paths: readonly string[]; read: (path: string) => Promise<string | undefined> }, note: Note): Promise<void> {
   for (const path of input.paths) if (TEST_REQUIREMENT_FILES.test(path) && !found.files.some((file) => file.path === path)) found.files.push({ path, line: 1 });
   for (const file of found.files) {
     const text = await input.read(file.path);
     const line = text === undefined ? undefined : findLine(text, /^[ \t]*pytest(?![A-Za-z0-9_-])/imu);
     if (line !== undefined) note("pytest", { path: file.path, line });
   }
+}
 
-  const toml = input.pyproject;
-  if (toml !== undefined) {
-    const extras = sectionOf(toml, "project.optional-dependencies");
-    if (extras !== undefined) {
-      found.extras = testLike(keysOf(extras.body));
-      for (const name of found.extras) for (const spec of arrayStrings(extras.body, name)) note(spec.trim(), { path: "pyproject.toml", line: extras.line });
-    }
-    const groups = sectionOf(toml, "dependency-groups");
-    if (groups !== undefined) {
-      found.groups = testLike(keysOf(groups.body));
-      for (const name of found.groups) {
-        for (const spec of arrayStrings(groups.body, name).map(plainRequirement)) if (spec !== undefined) { found.groupSpecs.push(spec); note(spec, { path: "pyproject.toml", line: groups.line }); }
-      }
-    }
-    // Poetry: a group marked optional is not installed by `poetry install`; the test-like ones are asked for by name.
-    const poetry = [...toml.matchAll(/^\[tool\.poetry\.group\.([A-Za-z0-9_-]+)\][ \t]*$/gmu)].map((match) => match[1]!);
-    for (const name of testLike(poetry)) {
-      const table = sectionOf(toml, `tool.poetry.group.${name}`);
-      if (table !== undefined && /^[ \t]*optional[ \t]*=[ \t]*true\b/mu.test(table.body)) found.groups.push(name);
-    }
-    for (const name of poetry) {
-      const table = sectionOf(toml, `tool.poetry.group.${name}.dependencies`);
-      if (table !== undefined && /^[ \t]*pytest[ \t]*=/mu.test(table.body)) note("pytest", { path: "pyproject.toml", line: table.line });
-    }
+/** pyproject.toml: the test extras, the test dependency groups (also as plain requirements) and Poetry's groups. */
+function fromPyproject(found: DeclaredTestDeps, toml: string, note: Note): void {
+  const extras = sectionOf(toml, "project.optional-dependencies");
+  if (extras !== undefined) {
+    found.extras = testLike(keysOf(extras.body));
+    for (const name of found.extras) for (const spec of arrayStrings(extras.body, name)) note(spec.trim(), { path: "pyproject.toml", line: extras.line });
   }
-  return found;
+  const groups = sectionOf(toml, "dependency-groups");
+  if (groups !== undefined) {
+    found.groups = testLike(keysOf(groups.body));
+    for (const name of found.groups) addGroupSpecs(found, arrayStrings(groups.body, name), (spec) => note(spec, { path: "pyproject.toml", line: groups.line }));
+  }
+  fromPoetryGroups(found, toml, note);
+}
+
+/** A dependency group's plain requirements, kept as group specs. */
+function addGroupSpecs(found: DeclaredTestDeps, entries: readonly string[], noted: (spec: string) => void): void {
+  for (const spec of entries.map(plainRequirement)) {
+    if (spec === undefined) continue;
+    found.groupSpecs.push(spec);
+    noted(spec);
+  }
+}
+
+/** Poetry: a group marked optional is not installed by `poetry install`; the test-like ones are asked for by name. A group that holds pytest says where. */
+function fromPoetryGroups(found: DeclaredTestDeps, toml: string, note: Note): void {
+  const poetry = [...toml.matchAll(/^\[tool\.poetry\.group\.([A-Za-z0-9_-]+)\][ \t]*$/gmu)].map((match) => match[1]!);
+  for (const name of testLike(poetry)) {
+    const table = sectionOf(toml, `tool.poetry.group.${name}`);
+    if (table !== undefined && /^[ \t]*optional[ \t]*=[ \t]*true\b/mu.test(table.body)) found.groups.push(name);
+  }
+  for (const name of poetry) {
+    const table = sectionOf(toml, `tool.poetry.group.${name}.dependencies`);
+    if (table !== undefined && /^[ \t]*pytest[ \t]*=/mu.test(table.body)) note("pytest", { path: "pyproject.toml", line: table.line });
+  }
 }

@@ -48,19 +48,22 @@ export function strengthenNeedsOf(reviews: Readonly<Record<string, TestReviewOut
   }
   const needs: StrengthenNeed[] = [];
   for (const [claimId, text] of texts) {
-    const outcomes = byClaim.get(claimId);
-    if (outcomes === undefined || outcomes.length === 0) continue;
-    let reason: string | undefined;
-    let missing = true;
-    for (const outcome of outcomes) {
-      const failed = outcome.ran ? firstFailedReview(outcome.verdict) : undefined;
-      if (!outcome.ran || failed === undefined || failed.question !== "checks") { missing = false; break; }
-      reason ??= failed.reason;
-    }
-    if (missing && reason !== undefined) needs.push({ claimId, text, reason });
+    const reason = missingCaseReasonOf(byClaim.get(claimId) ?? []);
+    if (reason !== undefined) needs.push({ claimId, text, reason });
     if (needs.length >= TEST_STRENGTH_REQUIREMENTS_MAX) break;
   }
   return needs;
+}
+
+/** The first reviewer's line when EVERY kept review of a requirement ran and failed its first question (`checks`), else undefined (none kept, one did not run, one passed, or one failed for another reason). */
+function missingCaseReasonOf(outcomes: readonly TestReviewOutcome[]): string | undefined {
+  let reason: string | undefined;
+  for (const outcome of outcomes) {
+    const failed = outcome.ran ? firstFailedReview(outcome.verdict) : undefined;
+    if (failed === undefined || failed.question !== "checks") return undefined;
+    reason ??= failed.reason;
+  }
+  return reason;
 }
 
 /** Why a strengthening round was not started (logged by name; none of these is an error). */
@@ -102,6 +105,16 @@ async function mayAct(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean> {
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 
+/** Why the round may not start now, in the order it is checked, or undefined when it may. */
+async function roundSkipOf(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidateDigest: string; needs: readonly StrengthenNeed[] }): Promise<StrengthenSkip | undefined> {
+  if (deps.autofix?.enabled === false) return "disabled";
+  if (workflowFixRoundsLeft(input.workflow, "tests") <= 0) return "round_used";
+  if (input.needs.length === 0) return "no_need";
+  if (!waitingForRound(input.workflow, input.candidateDigest)) return "not_waiting";
+  if (!(await mayAct(deps, task))) return "not_allowed";
+  return (await roundFits(deps, task)) ? undefined : "no_budget";
+}
+
 /**
  * Starts the round for the requirements the review named: ONE workflow change (waiting for the merge becomes coding, counted in `fixRounds.tests`), the row that keeps the notes and the workflow before it, the coding run's
  * dispatch row and the milestone, in one commit. `workflow` is the task's workflow now (the caller read it fresh); a commit that loses a race with any other change is a no-op, never an error. Never throws.
@@ -109,12 +122,8 @@ const plural = (count: number, one: string, many: string): string => (count === 
 export async function startTestStrengthening(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidateDigest: string; needs: readonly StrengthenNeed[] }): Promise<StrengthenOutcome> {
   const { workflow, needs } = input;
   try {
-    if (deps.autofix?.enabled === false) return { started: false, why: "disabled" };
-    if (workflowFixRoundsLeft(workflow, "tests") <= 0) return { started: false, why: "round_used" };
-    if (needs.length === 0) return { started: false, why: "no_need" };
-    if (!waitingForRound(workflow, input.candidateDigest)) return { started: false, why: "not_waiting" };
-    if (!(await mayAct(deps, task))) return { started: false, why: "not_allowed" };
-    if (!(await roundFits(deps, task))) return { started: false, why: "no_budget" };
+    const skip = await roundSkipOf(deps, task, input);
+    if (skip !== undefined) return { started: false, why: skip };
     const at = iso(deps);
     let next: WorkflowSnapshot;
     try {

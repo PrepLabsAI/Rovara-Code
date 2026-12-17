@@ -215,6 +215,29 @@ async function measuredResultsOf(deps: TaskFlowDeps, task: Pick<TaskRecord, "pro
  * After a coding run or a rerun of the checks ended. Failed: the step blocks with a reason the owner reads. Succeeded: the code it ended on is the candidate; its checks are read against the
  * plan's policy and, when every selected check passed on that very code, the reviews are due. Anything the report does not prove blocks the step with its own reason.
  */
+/** A coding run or a rerun of the checks that did not succeed: the step blocks with the reason the owner reads (a strengthening round ends instead, P6). */
+async function recordFailedBuild(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; operation: OperationRecord; ended: Ended; mode: "IMPLEMENT" | "CHECKS"; now: string; reported: Record<string, unknown> }): Promise<void> {
+  const { workflow, operation, ended, mode, now, reported } = input;
+  // P6 (C9): a strengthening round whose coding run did not finish ends where it began; the pull request is as it was and nobody is asked.
+  if (await endTestsRound(deps, task, workflow, "run", now)) return;
+  // A coding run that left the code as it was reports what it found (redacted and bounded again here); it is kept only with that stop.
+  const reason = blockReasonOfFailedRun(mode, ended, workflow);
+  const blocked = withStoppedRunProgress(blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]), ...stoppedAt(ended, reason) }), { workflow, operation, mode, now });
+  const settle = (): Promise<number> => settleLiveSteerReapproval({ store: deps.store, ...(deps.now === undefined ? {} : { now: deps.now }), ...(deps.log === undefined ? {} : { log: deps.log }) }, task, ended.error);
+  // The owner's message ids are kept with the block that offers Revise the plan, in the same transaction, so a card that offers it always has its record.
+  const kept = mode === "IMPLEMENT" ? liveSteerChangeItems(task.taskId, blocked, ended.error, now) : [];
+  if (kept.length > 0) {
+    if (await commitWorkflow(deps, task, blocked, kept)) await settle();
+    return;
+  }
+  await commitAndContinue(deps, task, blocked, now, causeOfEnd(ended));
+  if (mode === "IMPLEMENT" && isReapprovalStop(ended.error)) await settle();
+}
+
+/** Why a strengthening round's code could not be recorded as checked, in the words of its end (`TEST_STRENGTH_ENDED_WORDS`). */
+const testsRoundWhyOf = (failure: string | undefined): keyof typeof TEST_STRENGTH_ENDED_WORDS =>
+  (failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? "nothing" : failure === WORKFLOW_BLOCK_REASONS.unplannedTestChanges ? "existingTests" : "checks");
+
 export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: Ended): Promise<void> {
   const workflow = task.workflow;
   const mode = operation.workflowMode === "CHECKS" ? "CHECKS" as const : "IMPLEMENT" as const;
@@ -225,19 +248,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   const now = iso(deps);
   const reported = recordOf(ended.outcome?.kind === "built" ? ended.outcome.result : undefined);
   if (ended.status !== "SUCCEEDED") {
-    // P6 (C9): a strengthening round whose coding run did not finish ends where it began; the pull request is as it was and nobody is asked.
-    if (await endTestsRound(deps, task, workflow, "run", now)) return;
-    // A coding run that left the code as it was reports what it found (redacted and bounded again here); it is kept only with that stop.
-    const reason = blockReasonOfFailedRun(mode, ended, workflow);
-    const blocked = withStoppedRunProgress(blockWorkflow(workflow, reason, now, { noChangeFindings: noChangeFindingsFrom(reported["noChangeFindings"]), ...stoppedAt(ended, reason) }), { workflow, operation, mode, now });
-    // The owner's message ids are kept with the block that offers Revise the plan, in the same transaction, so a card that offers it always has its record.
-    const kept = mode === "IMPLEMENT" ? liveSteerChangeItems(task.taskId, blocked, ended.error, now) : [];
-    if (kept.length > 0) {
-      if (await commitWorkflow(deps, task, blocked, kept)) await settleLiveSteerReapproval({ store: deps.store, ...(deps.now === undefined ? {} : { now: deps.now }), ...(deps.log === undefined ? {} : { log: deps.log }) }, task, ended.error);
-      return;
-    }
-    await commitAndContinue(deps, task, blocked, now, causeOfEnd(ended));
-    if (mode === "IMPLEMENT" && isReapprovalStop(ended.error)) await settleLiveSteerReapproval({ store: deps.store, ...(deps.now === undefined ? {} : { now: deps.now }), ...(deps.log === undefined ? {} : { log: deps.log }) }, task, ended.error);
+    await recordFailedBuild(deps, task, { workflow, operation, ended, mode, now, reported });
     return;
   }
 
@@ -412,7 +423,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   } catch (error) {
     log(deps, { event: "build_step.verification_blocked", taskId: task.taskId, operationId: operation.id, errorName: error instanceof Error ? error.name : "unknown", reason: failure, ...(detail === undefined ? {} : { detail }) });
     // P6 (C9): a strengthening round whose code could not be recorded as checked (it changed nothing, the checks could not be read, ...) ends where it began instead of blocking the task on an extra.
-    if (await endTestsRound(deps, task, workflow, failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? "nothing" : failure === WORKFLOW_BLOCK_REASONS.unplannedTestChanges ? "existingTests" : "checks", now, e2eFences)) return;
+    if (await endTestsRound(deps, task, workflow, testsRoundWhyOf(failure), now, e2eFences)) return;
     if (failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing && workflow.fixSource === "ci") {
       // A round for failing CI that left the code as the pull request holds it: the failure is not this change's, so a person is asked to look (the round stays counted).
       next = endWorkflowCiFixUnrelated(workflow, now);

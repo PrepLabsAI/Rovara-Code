@@ -41,6 +41,7 @@ describe("the keep reading vetoes a regressed run", () => {
   it("property: for every count and link, a run is shown only with regressedCount 0, never shown above 0, and says nothing without one", () => {
     for (const regressedCount of [undefined, 0, 1, 2, 50]) for (const links of [undefined, [], ["t::a"], ["t::other"]]) {
       const { regressedCount: _dropped, ...unsaid } = run({});
+      void _dropped;
       const reading = controlKeepReadingOf(regressedCount === undefined ? unsaid : run({ regressedCount }), links);
       if (regressedCount === undefined) expect(reading).toBeUndefined();
       else if (regressedCount > 0) expect(reading).toEqual({ shown: false });

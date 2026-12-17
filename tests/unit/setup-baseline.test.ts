@@ -316,6 +316,7 @@ describe("the profile says Test is verified when a baseline is stored, or a clea
     expect(testCapability(noScan, run)).toMatchObject({ state: "verified", source: "scan", value: { command: ".venv/bin/pytest -q tests" } });
     // A run that does not say (an older run proof) keeps the scan's command.
     const { command: _dropped, ...unsaid } = run.test!;
+    void _dropped;
     expect(testCapability(reading, { ...run, test: unsaid })).toMatchObject({ value: { command: "npm test" } });
   });
 

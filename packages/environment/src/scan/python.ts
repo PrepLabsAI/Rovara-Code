@@ -24,41 +24,59 @@ export const pythonToolPrefix = (paths: readonly string[]): string => (paths.inc
  * requirements file: python-test-deps.ts), so the test runner is in the environment the recorded test command uses. Returns the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`).
  */
 function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup, interpreter: string, tests: DeclaredTestDeps): string {
-  const venv = `${interpreter} -m venv .venv`;
   const projectAt = pyproject !== undefined && /^\[(?:project|tool\.poetry)\]/mu.test(pyproject.text) ? { path: "pyproject.toml", line: findLine(pyproject.text, /^\[(?:project|tool\.poetry)\]/mu) ?? 1 } : undefined;
-  const push = (line: string, source: { path: string; line: number }): void => { setup.push({ value: command(line, 900), source }); };
-  const specLine = tests.specs.length === 0 ? undefined : requirementArgs(tests.specs);
-  // pip reads a test dependency group as plain requirements (its `--group` needs a newer pip than the image's); uv and Poetry ask for the group by name.
-  const pipSpecLine = tests.specs.length + tests.groupSpecs.length === 0 ? undefined : requirementArgs([...tests.specs, ...tests.groupSpecs]);
+  const push: Push = (line, source) => { setup.push({ value: command(line, 900), source }); };
   const specsAt = tests.specsAt ?? { path: tests.groupSpecs.length > 0 ? "pyproject.toml" : "tox.ini", line: 1 };
-  if (paths.includes("uv.lock")) {
-    // `uv sync` installs the `dev` group by itself; the test extras and the other test groups are asked for by name.
-    const flags = [...tests.extras.map((name) => ` --extra ${name}`), ...tests.groups.filter((name) => name !== "dev").map((name) => ` --group ${name}`)].join("");
-    push(`uv sync${flags}`, { path: "uv.lock", line: 1 });
-    for (const file of tests.files) push(`uv pip install -r ${file.path}`, { path: file.path, line: file.line });
-    if (specLine !== undefined) push(`uv pip install ${specLine}`, specsAt);
-    return pythonToolPrefix(paths);
-  }
-  if (paths.includes("poetry.lock")) {
-    push(`poetry install${tests.groups.length === 0 ? "" : ` --with ${tests.groups.join(",")}`}`, { path: "poetry.lock", line: 1 });
-    for (const file of tests.files) push(`poetry run pip install -r ${file.path}`, { path: file.path, line: file.line });
-    if (specLine !== undefined) push(`poetry run pip install ${specLine}`, specsAt);
-    return pythonToolPrefix(paths);
-  }
+  if (paths.includes("uv.lock")) uvInstall(push, tests, specsAt);
+  else if (paths.includes("poetry.lock")) poetryInstall(push, tests, specsAt);
+  else pipInstall({ push, paths, tests, specsAt, projectAt, venv: `${interpreter} -m venv .venv` });
+  return pythonToolPrefix(paths);
+}
+
+type Source = { path: string; line: number };
+type Push = (line: string, source: Source) => void;
+const specLineOf = (tests: DeclaredTestDeps): string | undefined => (tests.specs.length === 0 ? undefined : requirementArgs(tests.specs));
+
+/** uv: `uv sync` installs the `dev` group by itself; the test extras and the other test groups are asked for by name, then the test requirements files and specs. */
+function uvInstall(push: Push, tests: DeclaredTestDeps, specsAt: Source): void {
+  const flags = [...tests.extras.map((name) => ` --extra ${name}`), ...tests.groups.filter((name) => name !== "dev").map((name) => ` --group ${name}`)].join("");
+  push(`uv sync${flags}`, { path: "uv.lock", line: 1 });
+  for (const file of tests.files) push(`uv pip install -r ${file.path}`, { path: file.path, line: file.line });
+  const specLine = specLineOf(tests);
+  if (specLine !== undefined) push(`uv pip install ${specLine}`, specsAt);
+}
+
+/** Poetry: `poetry install` with the test groups, then the test requirements files and specs through its environment. */
+function poetryInstall(push: Push, tests: DeclaredTestDeps, specsAt: Source): void {
+  push(`poetry install${tests.groups.length === 0 ? "" : ` --with ${tests.groups.join(",")}`}`, { path: "poetry.lock", line: 1 });
+  for (const file of tests.files) push(`poetry run pip install -r ${file.path}`, { path: file.path, line: file.line });
+  const specLine = specLineOf(tests);
+  if (specLine !== undefined) push(`poetry run pip install ${specLine}`, specsAt);
+}
+
+/**
+ * pip into `.venv` (made with the first line): requirements, else the project itself, else a setup.py project when there are test dependencies to install beside it (a unittest project with a bare setup.py needs no environment: its tests
+ * run with the system Python), then the test requirements files and specs. pip reads a test dependency group as plain requirements (its `--group` needs a newer pip than the image's).
+ */
+function pipInstall(input: { push: Push; paths: readonly string[]; tests: DeclaredTestDeps; specsAt: Source; projectAt: Source | undefined; venv: string }): void {
+  const { push, paths, tests, specsAt, projectAt, venv } = input;
+  const pipSpecLine = tests.specs.length + tests.groupSpecs.length === 0 ? undefined : requirementArgs([...tests.specs, ...tests.groupSpecs]);
   let made = false;
   // One `pip` line each; the virtual environment is made with the first of them.
-  const pip = (line: string, source: { path: string; line: number }): void => { push(`${made ? "" : `${venv} && `}.venv/bin/pip install ${line}`, source); made = true; };
+  const pip: Push = (line, source) => { push(`${made ? "" : `${venv} && `}.venv/bin/pip install ${line}`, source); made = true; };
   const extras = tests.extras.length === 0 || projectAt === undefined ? "" : `'.[${tests.extras.join(",")}]'`;
-  if (paths.includes("requirements.txt")) {
-    pip("-r requirements.txt", { path: "requirements.txt", line: 1 });
-    if (paths.includes("requirements-dev.txt")) pip("-r requirements-dev.txt", { path: "requirements-dev.txt", line: 1 });
-    if (extras !== "") pip(`-e ${extras}`, { ...projectAt! });
-  } else if (projectAt !== undefined) pip(`-e ${extras === "" ? "." : extras}`, projectAt);
-  // A setup.py project is installed only when there are test dependencies to install next to it (a unittest project with a bare setup.py needs no environment: its tests run with the system Python).
+  if (paths.includes("requirements.txt")) pipRequirements(pip, paths, extras, projectAt);
+  else if (projectAt !== undefined) pip(`-e ${extras === "" ? "." : extras}`, projectAt);
   else if (paths.includes("setup.py") && (pipSpecLine !== undefined || tests.files.length > 0)) pip("-e .", { path: "setup.py", line: 1 });
   for (const file of tests.files) if (file.path !== "requirements.txt" && file.path !== "requirements-dev.txt") pip(`-r ${file.path}`, { path: file.path, line: file.line });
   if (pipSpecLine !== undefined) pip(pipSpecLine, specsAt);
-  return pythonToolPrefix(paths);
+}
+
+/** requirements.txt, requirements-dev.txt beside it, and the project's test extras. */
+function pipRequirements(pip: Push, paths: readonly string[], extras: string, projectAt: Source | undefined): void {
+  pip("-r requirements.txt", { path: "requirements.txt", line: 1 });
+  if (paths.includes("requirements-dev.txt")) pip("-r requirements-dev.txt", { path: "requirements-dev.txt", line: 1 });
+  if (extras !== "" && projectAt !== undefined) pip(`-e ${extras}`, { ...projectAt });
 }
 
 /** Whether the test files are written with `unittest` (a `unittest.TestCase` class or an import of it), read from the first few. A file that cannot be read says nothing. */
