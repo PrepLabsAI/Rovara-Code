@@ -15,18 +15,27 @@
 // Signed out only: a SIGNED-OUT visit that ended on another page than the one asked for, and that other page is a login page (a login-like path, or a password field in its place), has not shown the page. What it lacks says nothing about
 // the change, so a failed positive (and a passed negative) there is `needs_sign_in`, "could not check: the page needs sign-in", on whichever side it happens, and never "it fails on the change". A pass stays a pass. A redirect to any other
 // page (a dashboard, the home page) is an answer like any other. A password field on the page asked for itself is never a wall (a settings page, a login page). A signed-in visit is never read for a wall at all: it has no `signedOutPath`.
-import type { Locator, Page } from "playwright-core";
-import { PAGE_CHECK_ROLES, type PageAssertion } from "@agentx/contracts";
+//
+// BV2: the measured kinds (`style`, `layout`, `fits`, `state`, `accessible`; page-measure.ts) run here too, after the positive assertions have settled and before the negative ones, under the same "what the page could not show is
+// never a failure" rule. Each assertion may name a viewport; the caller visits a page once per viewport its assertions name (`assertionCheckFor`).
+import type { Page } from "playwright-core";
+import type { PageAssertion } from "@agentx/contracts";
 import type { BrowserEvidenceAssertionResult } from "@agentx/contracts";
+import { evaluateMeasures, isPageMeasure, measureLocatorOf, viewportOf, type FamilyOf, type PageMeasureAssertion, type PageMeasured, type PageMeasureViewport } from "./page-measure.js";
+
+/** An assertion the executor evaluates: one of today's three kinds, or a measured kind. */
+export type ExecutorAssertion = PageAssertion | PageMeasureAssertion;
+type LegacyAssertion = Exclude<ExecutorAssertion, PageMeasureAssertion>;
 
 /** How long a page may take to show what a positive assertion looks for after the load event (a client-rendered page), shared by every assertion of the page. Never more than a third of what the page has left. */
 export const ASSERTION_SETTLE_MS = 3_000;
 /** The least wait that makes a failure meaningful. With less than this available (a page that loaded near its deadline) nothing is concluded from the page: every verdict that waiting could have changed is "could not check". */
 export const ASSERTION_MIN_SETTLE_MS = 1_500;
 const POLL_MS = 100;
+/** The extra time a page with measured kinds has past its settle: the stable reads (two per measure), the font wait and the canary. */
+const MEASURES_EXTRA_MS = 4_000;
 /** The most elements of one locator looked at: a locator that matches more is read as far as this. */
 const MATCHES_MAX = 50;
-const ROLES: ReadonlySet<string> = new Set(PAGE_CHECK_ROLES);
 
 const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 const folded = (text: string) => text.replace(/\s+/gu, " ").trim();
@@ -67,19 +76,19 @@ async function showsSignInWall(page: Page, requestedPath: string, stepMs: number
 /** The path a visit asked for when it is SIGNED OUT (the only visit read for a sign-in wall), and nothing for a signed-in one. */
 export const signedOutPathOf = (signIn: unknown, url: Pick<URL, "pathname">): string | undefined => (signIn === undefined ? url.pathname : undefined);
 
-/** The Playwright locator of an assertion, or undefined for a role that is not on the fixed list (never a guess). */
-function locatorOf(page: Page, assertion: PageAssertion): Locator | undefined {
-  const { by } = assertion;
-  if ("role" in by) return ROLES.has(by.role) ? page.getByRole(by.role, { name: by.name }) : undefined;
-  return page.getByText(by.text);
-}
-
-/** Whether a shown element of the locator meets the expectation: any shown element for `visible`, one whose text is exactly `equals` (spaces folded) for `text`. */
-async function someShown(locator: Locator, assertion: PageAssertion, stepMs: number): Promise<boolean> {
+/**
+ * Whether a shown element of the locator meets the expectation: any shown element for `visible`, one whose text is exactly `equals` (spaces folded) for `text`. A locator with a letter-case rule (`caseSensitive`, `exact`) is the
+ * any-case match held to that rule on each element's RENDERED text (`measureLocatorOf`); a role off the fixed list is never a guess (undefined).
+ */
+async function someShown(page: Page, assertion: LegacyAssertion, stepMs: number): Promise<boolean | undefined> {
+  const found = measureLocatorOf(page, assertion.by);
+  if (found === undefined) return undefined;
+  const { locator, rendered } = found;
   const count = Math.min(await locator.count(), MATCHES_MAX);
   for (let index = 0; index < count; index += 1) {
     const element = locator.nth(index);
     if (!(await element.isVisible())) continue;
+    if (rendered !== undefined && !rendered(await element.innerText({ timeout: stepMs }))) continue;
     if (assertion.kind !== "text") return true;
     if (folded(await element.innerText({ timeout: stepMs })) === folded(assertion.equals ?? "")) return true;
   }
@@ -91,24 +100,33 @@ async function someShown(locator: Locator, assertion: PageAssertion, stepMs: num
  * paints after the load event is not failed early; `hidden` is read once, after that wait. A locator that throws (the page went away, a step ran out of time) is "could not check", never a failure: a failed positive on the base code is
  * what proves a change, so it is only ever said of an answer the page really gave.
  */
-export async function evaluatePageAssertions(page: Page, assertions: readonly PageAssertion[], input: { status: number | undefined; settleMs: number; crashed?: (() => boolean) | undefined; /** Set only for a SIGNED-OUT visit: the path it asked for. A visit that ends on a login page instead of this path met a sign-in wall. A signed-in visit leaves it unset and is never read for a wall. */ signedOutPath?: string | undefined }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
+export async function evaluatePageAssertions(page: Page, assertions: readonly ExecutorAssertion[], input: { status: number | undefined; settleMs: number; crashed?: (() => boolean) | undefined; /** Set only for a SIGNED-OUT visit: the path it asked for. A visit that ends on a login page instead of this path met a sign-in wall. A signed-in visit leaves it unset and is never read for a wall. */ signedOutPath?: string | undefined; measure?: MeasureContext | undefined }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
   const verdicts = new Map<string, BrowserEvidenceAssertionResult>();
   if (assertions.length === 0) return verdicts;
   const unanswered = verdictWithoutLooking(input.status, input.settleMs);
   if (unanswered !== undefined) { for (const assertion of assertions) verdicts.set(assertion.id, unanswered); return verdicts; }
   const stepMs = Math.max(250, Math.min(2_000, input.settleMs));
-  const hold = async (assertion: PageAssertion): Promise<"pass" | "fail" | "not_run"> => {
-    const locator = locatorOf(page, assertion);
-    if (locator === undefined) return "not_run";
+  const hold = async (assertion: LegacyAssertion): Promise<"pass" | "fail" | "not_run"> => {
     try {
-      const shown = await someShown(locator, assertion, stepMs);
+      const shown = await someShown(page, assertion, stepMs);
+      if (shown === undefined) return "not_run";
       return assertion.kind === "hidden" ? (shown ? "fail" : "pass") : (shown ? "pass" : "fail");
     } catch { return "not_run"; }
   };
+  const deadline = Date.now() + Math.max(0, input.settleMs);
+  const legacy = assertions.filter((assertion): assertion is LegacyAssertion => !isPageMeasure(assertion));
   // Positive assertions first, retried together until each has held or the shared wait is over.
-  await settlePositives(assertions.filter((assertion) => assertion.kind !== "hidden"), hold, verdicts, Date.now() + Math.max(0, input.settleMs));
+  await settlePositives(legacy.filter((assertion) => assertion.kind !== "hidden"), hold, verdicts, deadline);
+  // The measured kinds next, on the same shared wait: each one's verdict, and its reading (numbers and fixed enums only) for the caller.
+  const measures = assertions.filter(isPageMeasure);
+  if (measures.length > 0) {
+    try {
+      const measured = await evaluateMeasures(page, measures, { deadline, stepMs, familyOf: input.measure?.familyOf, axeSource: input.measure?.axeSource, canary: input.measure?.canary, baseMeasured: input.measure?.baseMeasured });
+      for (const [id, verdict] of measured) { verdicts.set(id, verdict.result); input.measure?.measured?.set(id, verdict.measured); }
+    } catch { for (const measure of measures) verdicts.set(measure.id, "not_run"); }
+  }
   // Negative assertions last, once, when the page has had its time to paint.
-  for (const assertion of assertions) if (assertion.kind === "hidden") verdicts.set(assertion.id, await hold(assertion));
+  for (const assertion of legacy) if (assertion.kind === "hidden") verdicts.set(assertion.id, await hold(assertion));
   await withholdFalseAbsence(page, assertions, verdicts, input.crashed, stepMs, input.signedOutPath);
   return verdicts;
 }
@@ -117,8 +135,8 @@ export async function evaluatePageAssertions(page: Page, assertions: readonly Pa
  * What the page could not show is never a failure: a page that crashed or shows nothing at all has not answered anything (its "failed" and the "hidden" it passes by being empty are "could not check"), and a page that is a sign-in wall in the
  * place of the page asked for says "the page needs sign-in". A pass stays a pass.
  */
-async function withholdFalseAbsence(page: Page, assertions: readonly PageAssertion[], verdicts: Map<string, BrowserEvidenceAssertionResult>, crashed: (() => boolean) | undefined, stepMs: number, signedOutPath: string | undefined): Promise<void> {
-  const falseAbsence = (assertion: PageAssertion): boolean => verdicts.get(assertion.id) === "fail" || (assertion.kind === "hidden" && verdicts.get(assertion.id) === "pass");
+async function withholdFalseAbsence(page: Page, assertions: readonly ExecutorAssertion[], verdicts: Map<string, BrowserEvidenceAssertionResult>, crashed: (() => boolean) | undefined, stepMs: number, signedOutPath: string | undefined): Promise<void> {
+  const falseAbsence = (assertion: ExecutorAssertion): boolean => verdicts.get(assertion.id) === "fail" || (assertion.kind === "hidden" && verdicts.get(assertion.id) === "pass");
   if (!assertions.some(falseAbsence)) return;
   const withhold = (reason: "not_run" | "needs_sign_in"): void => { for (const assertion of assertions) if (falseAbsence(assertion)) verdicts.set(assertion.id, reason); };
   if ((crashed?.() ?? false) || (await pageIsBlank(page, stepMs))) withhold("not_run");
@@ -136,10 +154,10 @@ function verdictWithoutLooking(status: number | undefined, settleMs: number): Br
 }
 
 /** Retries the positive assertions together until each has held or the shared wait is over; one that never held fails. */
-async function settlePositives(positives: readonly PageAssertion[], hold: (assertion: PageAssertion) => Promise<"pass" | "fail" | "not_run">, verdicts: Map<string, BrowserEvidenceAssertionResult>, deadline: number): Promise<void> {
+async function settlePositives(positives: readonly LegacyAssertion[], hold: (assertion: LegacyAssertion) => Promise<"pass" | "fail" | "not_run">, verdicts: Map<string, BrowserEvidenceAssertionResult>, deadline: number): Promise<void> {
   let waiting = positives;
   for (;;) {
-    const next: PageAssertion[] = [];
+    const next: LegacyAssertion[] = [];
     for (const assertion of waiting) {
       const verdict = await hold(assertion);
       if (verdict === "fail") next.push(assertion); else verdicts.set(assertion.id, verdict);
@@ -153,32 +171,62 @@ async function settlePositives(positives: readonly PageAssertion[], hold: (asser
 
 // ---- the driver's use of them
 
-/** What one visit to a page carries: the assertions of that page and the verdicts as they come in. */
-export type AssertionCheck = { assertions: readonly PageAssertion[]; verdicts: Map<string, BrowserEvidenceAssertionResult> };
-
-/** The check of one page: its own assertions of those the run asks for, or undefined when it has none. */
-export function assertionCheckFor(asked: readonly PageAssertion[] | undefined, route: string): AssertionCheck | undefined {
-  const mine = (asked ?? []).filter((assertion) => assertion.route === route);
-  return mine.length === 0 ? undefined : { assertions: mine, verdicts: new Map() };
+/** What the measured kinds need beyond the page: BV1's hue-family table, axe-core's source, the canary switch with the base side's readings, and where the readings go. */
+export interface MeasureContext {
+  familyOf?: FamilyOf | undefined;
+  axeSource?: string | undefined;
+  canary?: boolean | undefined;
+  baseMeasured?: ReadonlyMap<string, PageMeasured> | undefined;
+  measured?: Map<string, PageMeasured> | undefined;
 }
 
-/** The driver's answer with the page's verdicts, whatever became of its picture: an assertion nobody evaluated (the page did not load, the time ran out) is `not_run`. An answer for a page with no assertion is returned as it is. */
-export function withVerdicts<Answer extends object>(answer: Answer, check: AssertionCheck | undefined): Answer | (Answer & { assertions: Array<{ id: string; result: BrowserEvidenceAssertionResult }> }) {
-  return check === undefined ? answer : { ...answer, assertions: check.assertions.map((assertion) => ({ id: assertion.id, result: check.verdicts.get(assertion.id) ?? ("not_run" as const) })) };
+/** What one visit to a page carries: the assertions of that page and the verdicts as they come in, and the readings of its measured kinds. */
+export type AssertionCheck = { assertions: readonly ExecutorAssertion[]; verdicts: Map<string, BrowserEvidenceAssertionResult>; measured?: Map<string, PageMeasured> };
+
+/** The check of one page (at one viewport, when one is given): its own assertions of those the run asks for, or undefined when it has none. */
+export function assertionCheckFor(asked: readonly ExecutorAssertion[] | undefined, route: string, viewport?: PageMeasureViewport): AssertionCheck | undefined {
+  const mine = (asked ?? []).filter((assertion) => assertion.route === route && (viewport === undefined || viewportOf(assertion) === viewport));
+  return mine.length === 0 ? undefined : { assertions: mine, verdicts: new Map(), measured: new Map() };
+}
+
+/** The viewports the assertions of one page name, desktop first when it is among them. */
+export function assertionViewportsFor(asked: readonly ExecutorAssertion[] | undefined, route: string): PageMeasureViewport[] {
+  const named = new Set((asked ?? []).filter((assertion) => assertion.route === route).map(viewportOf));
+  return (["desktop", "tablet", "phone"] as const).filter((viewport) => named.has(viewport));
+}
+
+/** Copies the verdicts and readings of a page's per-viewport checks into the page's whole check; each reading also goes to `alsoMeasured` (the base side's book, for the canary) when it is given. */
+export function mergeAssertionChecks(into: AssertionCheck | undefined, parts: ReadonlyArray<AssertionCheck | undefined>, alsoMeasured?: Map<string, PageMeasured>): void {
+  if (into === undefined) return;
+  for (const part of parts) {
+    for (const [id, verdict] of part?.verdicts ?? []) into.verdicts.set(id, verdict);
+    for (const [id, measured] of part?.measured ?? []) { into.measured?.set(id, measured); alsoMeasured?.set(id, measured); }
+  }
+}
+
+/**
+ * The driver's answer with the page's verdicts, whatever became of its picture: an assertion nobody evaluated (the page did not load, the time ran out) is `not_run`. An answer for a page with no assertion is returned as it is.
+ * A measured kind's reading rides beside its verdict (`measured`: numbers and fixed enums only).
+ */
+export function withVerdicts<Answer extends object>(answer: Answer, check: AssertionCheck | undefined): Answer | (Answer & { assertions: Array<{ id: string; result: BrowserEvidenceAssertionResult; measured?: PageMeasured }> }) {
+  return check === undefined ? answer : { ...answer, assertions: check.assertions.map((assertion) => {
+    const measured = check.measured?.get(assertion.id);
+    return { id: assertion.id, result: check.verdicts.get(assertion.id) ?? ("not_run" as const), ...(measured === undefined ? {} : { measured }) };
+  }) };
 }
 
 /**
  * Evaluates the page's assertions right after it loaded, on the page as the app painted it (before any mask or freeze): read-only, bounded by a share of the page's time, only verdicts kept. A page that is not the app's own answers nothing, and an
  * evaluation that throws or runs out of time leaves its assertions `not_run`.
  */
-export async function checkAfterLoad(check: AssertionCheck | undefined, page: Page, status: number | undefined, ownOrigin: boolean, leftMs: number, crashed?: () => boolean, signedOutPath?: string): Promise<void> {
+export async function checkAfterLoad(check: AssertionCheck | undefined, page: Page, status: number | undefined, ownOrigin: boolean, leftMs: number, crashed?: () => boolean, signedOutPath?: string, measure?: Omit<MeasureContext, "measured">): Promise<void> {
   if (check === undefined || !ownOrigin) return;
   const settleMs = Math.min(ASSERTION_SETTLE_MS, Math.floor(leftMs / 3));
   // Not enough time left for the page to paint what it will paint: nothing is concluded (the assertions stay `not_run`), except that a page that does not exist is still not there.
   if (settleMs < ASSERTION_MIN_SETTLE_MS && status !== 404 && status !== 410) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const evaluated = await Promise.race([evaluatePageAssertions(page, check.assertions, { status, settleMs, crashed, signedOutPath }), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("assertions ran out of time")), Math.min(settleMs + 2_000, Math.max(1, leftMs))); })]);
+    const evaluated = await Promise.race([evaluatePageAssertions(page, check.assertions, { status, settleMs, crashed, signedOutPath, measure: { ...measure, measured: check.measured } }), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("assertions ran out of time")), Math.min(settleMs + 2_000 + (check.assertions.some(isPageMeasure) ? MEASURES_EXTRA_MS : 0), Math.max(1, leftMs))); })]);
     for (const [id, verdict] of evaluated) check.verdicts.set(id, verdict);
   } catch { /* an assertion nobody evaluated is not_run */ } finally { if (timer !== undefined) clearTimeout(timer); }
 }
