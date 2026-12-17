@@ -293,7 +293,7 @@ describe("dotnet, PHPUnit and RSpec", () => {
     // P4: `php artisan test` forwards `--log-junit` to PHPUnit; a run that refuses it (exits at once with no report) is run again as it was, and has no report.
     const artisan = await go(cmd("php", ["artisan", "test"]), { exitCode: 1 });
     expect(artisan.seen).toEqual([cmd("php", ["artisan", "test", "--log-junit", expect.stringMatching(/\/r\.xml$/u) as unknown as string]), cmd("php", ["artisan", "test"])]);
-    expect(artisan.report.state).toBe("none");
+    expect(artisan.report?.state).toBe("none");
     // `--parallel` (another runner) is left alone.
     const parallel = await go(cmd("php", ["artisan", "test", "--parallel"]), { exitCode: 1 });
     expect(parallel.seen).toEqual([cmd("php", ["artisan", "test", "--parallel"])]);
