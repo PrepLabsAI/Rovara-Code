@@ -2,7 +2,7 @@
 // Green is exactly where the card reads "Ready to merge" and the door asks nothing (no tick, no reason, no pending review); grey is everything else; red only a failed full suite.
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_PROOF, ROVARA_PROOF_UNREAD, mergeAskOf, mergeProofRefusal, mergeProofStandingOf, mergeProofStateOf, rovaraCheckOf, rovaraProofOf, type ProofCheck, type ProofRequirement, type ProofSummary, type RovaraCheckInput,
+  CHECKING_TESTS_TITLE, EMPTY_PROOF, ROVARA_PROOF_UNREAD, mergeAskOf, mergeProofRefusal, mergeProofStandingOf, mergeProofStateOf, rovaraCheckOf, rovaraProofOf, type ProofCheck, type ProofRequirement, type ProofSummary, type RovaraCheckInput,
 } from "../../packages/contracts/src/index.js";
 
 const requirement = (id: string, state: "proven" | "not_proven" | "could_not_check" | "failed", extra: Partial<ProofRequirement> = {}): ProofRequirement => ({
@@ -86,10 +86,13 @@ describe("the code host's own rules", () => {
     expect(checkOf(rovaraProofOf(proven, { hostHold: false })).conclusion).toBe("success");
   });
   it("a pending test review or a failed requirement keeps its own state, as the card does", () => {
-    for (const proof of [proofOf([requirement("1", "proven"), requirement("2", "not_proven", { reviewPending: true })]), proofOf([requirement("1", "failed")])]) {
-      expect(rovaraProofOf(proof, { hostHold: true }).state).toBe(mergeAskOf(proof, { hostHold: "needs_review" }).state);
-      expect(checkOf(rovaraProofOf(proof, { hostHold: true })).conclusion).toBe("neutral");
-    }
+    const pending = proofOf([requirement("1", "proven"), requirement("2", "not_proven", { reviewPending: true })]);
+    const failed = proofOf([requirement("1", "failed")]);
+    for (const proof of [pending, failed]) expect(rovaraProofOf(proof, { hostHold: true }).state).toBe(mergeAskOf(proof, { hostHold: "needs_review" }).state);
+    // D2 (W9): a pending test review is not a result: the Check is in progress ("Checking"), never a conclusion; a failed requirement is neutral.
+    expect(checkOf(rovaraProofOf(pending, { hostHold: true }))).toMatchObject({ status: "in_progress", title: CHECKING_TESTS_TITLE });
+    expect(checkOf(rovaraProofOf(pending, { hostHold: true })).conclusion).toBeUndefined();
+    expect(checkOf(rovaraProofOf(failed, { hostHold: true })).conclusion).toBe("neutral");
   });
 });
 
