@@ -337,13 +337,29 @@ describe("the store: a miss prefetches once, a hit does not, and nothing but the
     expect(plan.files.map((file) => file.path)).toEqual([".nvmrc", "package-lock.json", "package.json"]);
     const said: string[] = [];
     await ensureDependencies(store, plan, prefetch(DATA), options((message) => said.push(message)));
-    expect(said[0]).toContain("installing them now from package-lock.json in a clean container");
+    expect(said[0]).toContain("installing the npm packages for this project now from package-lock.json in a clean container");
     // Without a lockfile the note says the manifest.
     await rm(join(checkout, "package-lock.json"));
     const unpinned = (await plans()).plans[0]!;
     const unpinnedSaid: string[] = [];
     await ensureDependencies(store, unpinned, prefetch(DATA), options((message) => unpinnedSaid.push(message)));
-    expect(unpinnedSaid[0]).toContain("installing them now from the manifest in a clean container");
+    expect(unpinnedSaid[0]).toContain("now from the manifest in a clean container");
+  });
+
+  it("a prefetch that fails never says anything was kept or will be reused, and nothing calls it a first install", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    const plan = (await plans()).plans[0]!;
+    const said: string[] = [];
+    const failing: PrefetchRun = { run: async () => ({ ok: false, reason: "installing the npm packages in a clean container failed (exit 1): boom" }) };
+    expect(await ensureDependencies(store, plan, failing, options((message) => said.push(message)))).toMatchObject({ ok: false });
+    expect(said).toHaveLength(1);
+    expect(said.join(" ")).not.toMatch(/reuse|kept|first/iu);
+    // A prefetch that leaves no data to keep is not kept either.
+    const empty: PrefetchRun = prefetch({});
+    const noData = await ensureDependencies(store, plan, empty, options((message) => said.push(message)));
+    expect(noData.ok).toBe(false);
+    expect(said.slice(1).join(" ")).not.toMatch(/reuse|kept/iu);
   });
 
   it("a miss says in words that it is installing, prefetches, keeps the data with a marker, and the second round is a hit", async () => {
@@ -353,7 +369,8 @@ describe("the store: a miss prefetches once, a hit does not, and nothing but the
     const said: string[] = [];
     const run = prefetch(DATA);
     expect(await ensureDependencies(store, plan, run, options((message) => said.push(message)))).toEqual({ ok: true, hit: false });
-    expect(said).toEqual(["Rovara has not installed these npm packages for this project before, so it is installing them now from package-lock.json in a clean container. A first install can take several minutes; later rounds reuse it."]);
+    // "Later rounds reuse it" is said only after the entry was kept, never before the download, and nothing says "first".
+    expect(said).toEqual(["Rovara is installing the npm packages for this project now from package-lock.json in a clean container. This can take several minutes.", "Rovara kept the npm packages for this project, so later rounds reuse them."]);
     expect(run.runs).toBe(1);
     const entry = (await storedDependencies(store, plan))!;
     expect(entry).toBe(join(store, "deps", plan.key));

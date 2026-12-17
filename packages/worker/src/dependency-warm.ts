@@ -60,6 +60,13 @@ export interface WarmOptions {
   log: (message: string) => void;
 }
 
+/**
+ * The warm-up's own cap on one prefetch command (the proof round keeps the store's fifteen minutes). Each task runs on a fresh machine with an empty store, so a prefetch that cannot finish is paid again by every task, and the project's own
+ * setup then runs cold anyway. A small-package Composer project finishes in about 1 to 2 minutes; five minutes is two to five times that and, when the warm-up fails, costs at most five minutes where it cost eleven (beta 2026-12-17: the large-package project
+ * failed after about 11 minutes, every task). A project whose first download needs longer is left to its setup line and to the proof round, which fills the store with its full budget.
+ */
+export const WARM_PREFETCH_SECONDS = 5 * 60;
+
 export type WarmResult = { restored: string[]; failed: string[] };
 
 const exists = async (path: string): Promise<boolean> => (await lstat(path).catch(() => undefined))?.isFile() === true;
@@ -85,7 +92,7 @@ async function warmRepository(options: WarmOptions, repository: WarmRepository, 
     scratch = await options.scratch("warm-");
     // The CLEAN checkout of the commit, from the repository's own object store (no network, no hook, no project file but the committed ones): it names the key and is what the prefetch installs from. A stale `vendor/` of an earlier try is not in it.
     await cloneAtCommit(join(options.rootPath, repository.path, ".git"), repository.commit, scratch, repository.path);
-    const planned = await planDependencies({ checkoutRoot: scratch, repoPath: repository.path, image: options.image, commit: repository.commit });
+    const planned = await planDependencies({ checkoutRoot: scratch, repoPath: repository.path, image: options.image, commit: repository.commit, prefetchSeconds: WARM_PREFETCH_SECONDS });
     for (const plan of planned.plans.filter((entry) => TASK_RESTORED_ECOSYSTEMS.has(entry.ecosystem))) {
       (await warmPlan(options, plan, where, scratch) ? result.restored : result.failed).push(where);
     }
@@ -103,6 +110,8 @@ async function warmPlan(options: WarmOptions, plan: DependencyPlan, where: strin
   const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetch, { signal: options.signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
   if (!ensured.ok) {
     options.log(`could not download the ${plan.words} for ${where} ahead of setup (${ensured.reason}); setup runs as it always did`);
+    // Plain words for the customer, in the progress line the warm-up already uses; the reason (a tool's own words) stays in the worker's log.
+    options.progress?.(`Rovara couldn't download the ${plan.words} for ${where} ahead of time; setup will try the normal install.`);
     return false;
   }
   const bytes = await restoreDependencies(options.dependencyRoot, plan, options.rootPath);

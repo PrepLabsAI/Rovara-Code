@@ -411,7 +411,7 @@ async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | u
   return manifests;
 }
 
-interface PlanInput { input: { repoPath: string; image: string; commit?: string }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> } }
+interface PlanInput { input: { repoPath: string; image: string; commit?: string; prefetchSeconds?: number }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> } }
 
 /** One recipe's plan: its key over every file it reads, the prefetch and the install. */
 function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): DependencyPlan {
@@ -428,7 +428,7 @@ function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): 
   const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
   return {
     ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files,
-    prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, PREFETCH_SECONDS, libraryEnv)),
+    prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
     install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
     data: recipe.data, words: recipe.words,
     ...(lock === undefined ? {} : { lockfile: lock.name }),
@@ -440,7 +440,7 @@ function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): 
  * What to prefetch and install for the repository checked out at `<checkoutRoot>/<repoPath>`: one plan per ecosystem the repository's files name. Reads the checkout only (the fresh one), never the workspace.
  * A stack with no recipe here (`unsupportedStackOf`) is REFUSED with the reason: the side is not made and its checks read couldn't run, never run without their dependencies.
  */
-export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string }): Promise<DependencyPlanResult> {
+export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string; prefetchSeconds?: number }): Promise<DependencyPlanResult> {
   const folder = join(input.checkoutRoot, input.repoPath);
   const plans: DependencyPlan[] = [];
   const notes: string[] = [];
@@ -566,7 +566,7 @@ const INFLIGHT = new Map<string, Promise<{ ok: true } | { ok: false; reason: str
 
 /**
  * Makes sure `plan` is in the store: a hit is touched (so it is the last to be pruned) and returned; a miss is prefetched through `prefetch`, its data checked (no link in it), written into `<store>/deps/<key>` whole with a marker
- * (rename, read-only to group and others), and the store pruned to its size cap. One prefetch of a key at a time in this process. `progress` says in words that a first-time install is under way.
+ * (rename, read-only to group and others), and the store pruned to its size cap. One prefetch of a key at a time in this process. `progress` says in words that an install is under way, and, once the entry is kept, that later rounds reuse it.
  */
 export function ensureDependencies(root: string, plan: DependencyPlan, prefetch: PrefetchRun, options: { signal: AbortSignal; image: string; progress?: ((message: string) => void) | undefined; now?: () => Date; capBytes?: number }): Promise<{ ok: true; hit: boolean } | { ok: false; reason: string }> {
   const running = INFLIGHT.get(plan.key);
@@ -578,7 +578,9 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
       await utimes(join(found, DEPENDENCY_MARKER), now, now).catch(() => undefined);
       return { ok: true, hit: true };
     }
-    options.progress?.(`Rovara has not installed these ${plan.words} for ${plan.repoPath === "." ? "this project" : plan.repoPath} before, so it is installing them now from ${plan.pinned ? plan.lockfile ?? "the lockfile" : "the manifest"} in a clean container. A first install can take several minutes; later rounds reuse it.`);
+    // No "first install" and no "later rounds reuse it" here: on a machine with no entry this says nothing about an earlier try, and nothing is kept yet (the line that says so comes after the entry is made).
+    const where = plan.repoPath === "." ? "this project" : plan.repoPath;
+    options.progress?.(`Rovara is installing the ${plan.words} for ${where} now from ${plan.pinned ? plan.lockfile ?? "the lockfile" : "the manifest"} in a clean container. This can take several minutes.`);
     const prefetched = await prefetch.run(plan, options.signal);
     if (!prefetched.ok) return prefetched;
     const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
@@ -595,6 +597,8 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
       await forceRemove(final);
       await rename(work, final);
       await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
+      // Said only now that the entry is in the store.
+      options.progress?.(`Rovara kept the ${plan.words} for ${where}, so later rounds reuse them.`);
       return { ok: true, hit: false };
     } catch (error) {
       return { ok: false, reason: `Rovara could not keep the ${plan.words} it installed (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };

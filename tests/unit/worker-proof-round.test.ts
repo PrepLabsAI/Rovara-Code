@@ -274,7 +274,8 @@ describe("the dependencies come from the trusted store, never from the workspace
     const refusal = built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
     await expect(refusal).rejects.toBeInstanceOf(CheckNotRunError);
     await expect(refusal).rejects.toThrow(`Rovara did not run this check on a clean copy of the code: ${reason}`);
-    expect(said[0]).toMatch(/^Rovara has not installed these npm packages for this project before, so it is installing them now from package-lock\.json in a clean container\./u);
+    expect(said[0]).toMatch(/^Rovara is installing the npm packages for this project now from package-lock\.json in a clean container\./u);
+    expect(said.join(" ")).not.toMatch(/reuse|first/iu);
     expect(containerRuns(built, "round")).toEqual([]);
     // The same sentence for every check of the side, without a second try.
     await expect(built.round.runners.runProjectCommand(command("npm", ["run", "lint"]), SIGNAL)).rejects.toThrow(reason);
