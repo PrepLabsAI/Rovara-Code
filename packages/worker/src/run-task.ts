@@ -1911,6 +1911,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     closeProofRound = () => proof.close();
     // CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds; they mount the clean checkout the proof round makes, or, when this stage cannot make one, their results say they were not on a clean copy.
     bindTestServicesToProof(testServices, proof);
+    // Hotfix H2: with no proof round, the work tree's untracked regenerable caches go before the checks run in it (work-tree-proof-guard.ts).
+    await proof.beforeChecks();
     const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, proof.runners))));
     const roundBudgetMs = dependencies.checkBudgetMs?.() ?? testEnv?.budgetMs ?? CHECK_ROUND_BUDGET_MS;
     const roundStarted = Date.now();
@@ -2013,8 +2015,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     if (status === "verified" && plan.source === "project" && !stop.signal.aborted) {
       // Hotfix H2: checks that ran in the work tree (no clean proof round) never prove a change that leaves out environment folders the coder made (work-tree-proof-guard.ts).
       const testProof = await guardedWorkTreeProof({ clean: proof.clean, rootPath: canonicalRoot, repositories, say: (message) => events.append("progress", { message }),
-        measure: () => runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
-          budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports() }) });
+        measure: (withheld) => runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
+          budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports(), withheld }) });
       // Read only when the proof ran, and deliberately fail-closed: a read failure here fails the task rather than reporting a candidate nobody confirmed.
       // The after-snapshot is read after the proof run too: whatever it left behind in the candidate is then seen by the broker as drift.
       const afterProof = await readCandidateRepositories(repositories);
@@ -2843,6 +2845,8 @@ async function runTestProofStep(input: {
   originalCode?: Parameters<typeof runTestProof>[0]["originalCode"] | undefined;
   /** P3: the clean round's structured reports on the candidate (`proof-round.ts` `reports()`). */
   headReports?: Parameters<typeof runTestProof>[0]["headReports"];
+  /** Hotfix H2: the proof will be withheld (work-tree-proof-guard.ts), so its counts are not posted; the guard says why instead. */
+  withheld?: boolean;
 }): Promise<Awaited<ReturnType<typeof runTestProof>> | undefined> {
   try {
     // Every repository is passed on: one without a start commit makes the proof "not checked" rather than showing the original code in only some of them.
@@ -2856,7 +2860,7 @@ async function runTestProofStep(input: {
       ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }), ...(input.headReports === undefined ? {} : { headReports: input.headReports }) });
     if (proof.status === "no_changed_tests") {
       await input.events.append("progress", { message: "Rovara found no new or changed tests, so nothing was checked against the original code." });
-    } else if (proof.status === "checked") {
+    } else if (proof.status === "checked" && input.withheld !== true) {
       const count = (verdict: string) => proof.items.filter((item) => item.verdict === verdict).length;
       await input.events.append("progress", { message: `Rovara ran the new or changed tests on the original code: ${count("proves_change")} fail there and pass now, ${count("does_not_prove")} pass there too, ${count("could_not_run_on_old")} could not run there.` });
     }

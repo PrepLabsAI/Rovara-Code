@@ -45,7 +45,7 @@ async function isPlainDirectory(path: string): Promise<boolean> {
 }
 
 /** Whether `CACHEDIR.TAG` in `folder` is a plain file that starts with the standard signature (read without following a link, a few bytes only). */
-async function hasCacheTag(folder: string): Promise<boolean> {
+export async function hasCacheTag(folder: string): Promise<boolean> {
   const file = join(folder, "CACHEDIR.TAG");
   if (!(await isPlainFile(file))) return false;
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);

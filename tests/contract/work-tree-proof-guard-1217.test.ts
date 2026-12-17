@@ -10,7 +10,9 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { TestProofSchema, TestProofWriteSchema, type ProjectCommand, type TestProof } from "@agentx/contracts";
 import { recordInstallBaseline } from "../../packages/worker/src/install-baseline-record.js";
-import { HIDDEN_ENVIRONMENT_SENTENCE, coderEnvironmentRootsIn, guardedWorkTreeProof, hasCoderEnvironment, withheldForHiddenEnvironment } from "../../packages/worker/src/work-tree-proof-guard.js";
+import { HIDDEN_ENVIRONMENT_SENTENCE, coderEnvironmentRootsIn, guardedWorkTreeProof, hasCoderEnvironment, purgeRegenerableCaches, withheldForHiddenEnvironment, withoutBytecodeWrites } from "../../packages/worker/src/work-tree-proof-guard.js";
+import { notComparedReason } from "../../packages/broker/src/core/proof/weakening-flags.js";
+import { access } from "node:fs/promises";
 import { stageProof } from "../../packages/worker/src/proof-round-wiring.js";
 import { newTestsComparison } from "../../packages/worker/src/verification/build-test-proof-run.js";
 import { newTestsRecord } from "../../packages/worker/src/verification/build-test-proof.js";
@@ -96,7 +98,7 @@ describe("which environment folders the coder made", () => {
 });
 
 describe("the CHECKS stage's fallback: a comparison in the work tree", () => {
-  const measured = (proof: TestProof) => { let calls = 0; return { calls: () => calls, measure: async () => { calls += 1; return proof; } }; };
+  const measured = (proof: TestProof) => { let calls = 0; const told: boolean[] = []; return { calls: () => calls, told, measure: async (withheld: boolean) => { calls += 1; told.push(withheld); return proof; } }; };
 
   it("fallback plus a dropped coder-made folder is not Proven: every measured item reads not_checked with the typed reason, and no keep reading is left", async () => {
     const { root, directory, baseCommitSha } = await workspace();
@@ -106,6 +108,8 @@ describe("the CHECKS stage's fallback: a comparison in the work tree", () => {
     const run = measured(PROVED);
     const kept = await guardedWorkTreeProof({ clean: false, rootPath: root, repositories: [{ directory, baseCommitSha }], say: async (message) => { said.push(message); }, measure: run.measure });
     expect(run.calls()).toBe(1);
+    // The comparison is told it will be withheld, so it posts no "N fail there and pass now" line of its own: only the guard's sentence is said.
+    expect(run.told).toEqual([true]);
     expect(kept).toMatchObject({ status: "not_checked", note: "hidden_environment_in_work_tree" });
     expect(kept!.items.map((item) => [item.verdict, item.reason])).toEqual([
       ["not_checked", "hidden_environment_in_work_tree"], ["not_checked", "hidden_environment_in_work_tree"], ["not_applicable", "not_a_test_check"],
@@ -118,6 +122,8 @@ describe("the CHECKS stage's fallback: a comparison in the work tree", () => {
     expect(TestProofWriteSchema.parse(kept)).toEqual(kept);
     expect(TestProofSchema.parse(kept).items[0]).toMatchObject({ verdict: "not_checked", reason: "hidden_environment_in_work_tree" });
     expect(newTestsRecord(kept!, "not_needed")?.outcome).toBe("not_checked");
+    // The reviewer's flags say why, not "the original code was not run".
+    expect(notComparedReason(kept, kept!.candidateDigest)).toBe("the result was withheld: the checks ran in the task's own workspace, and folders the agent created there were not part of the change");
   });
 
   it("fallback with no dropped folder behaves as before: the proof is unchanged and nothing is said", async () => {
@@ -142,6 +148,15 @@ describe("the CHECKS stage's fallback: a comparison in the work tree", () => {
     const { root, directory, baseCommitSha } = await workspace();
     await venv(directory, "env");
     expect(await guardedWorkTreeProof({ clean: true, rootPath: root, repositories: [{ directory, baseCommitSha }], measure: measured(PROVED).measure })).toBe(PROVED);
+  });
+
+  it("a withheld comparison with nothing measured says nothing", async () => {
+    const { root, directory, baseCommitSha } = await workspace();
+    await venv(directory, "env");
+    const none = TestProofWriteSchema.parse({ ...PROVED, status: "no_changed_tests", note: "no_changed_tests", items: [], controlRuns: undefined, readOnHeadBuild: undefined });
+    const said: string[] = [];
+    expect(await guardedWorkTreeProof({ clean: false, rootPath: root, repositories: [{ directory, baseCommitSha }], say: async (message) => { said.push(message); }, measure: async () => none })).toBe(none);
+    expect(said).toEqual([]);
   });
 
   it("no comparison is still no comparison", async () => {
@@ -196,5 +211,72 @@ describe("the build's comparison in the agent's sandbox (the clean re-run fell b
     expect(proof!.items.length).toBeGreaterThan(0);
     expect(proof!.items.every((item) => item.verdict === "not_applicable" || (item.verdict === "not_checked" && item.reason === "hidden_environment_in_work_tree"))).toBe(true);
     expect(notes).toContain(HIDDEN_ENVIRONMENT_SENTENCE);
+  });
+});
+
+describe("regenerable caches: a Python test run in the work tree is not a coder-made folder, and a planted .pyc or cache entry never stays", () => {
+  const exists = (path: string) => access(path).then(() => true, () => false);
+  const fallbackStage = (directory: string, baseCommitSha: string, calls: Array<Record<string, string> | undefined> = []) => stageProof({
+    injectedRunners: undefined, taskShell: { kind: "local" } as never, sandbox: undefined, devcontainer: false, bashOperations: false, localShell: true, testServices: false, rootPath: directory, operationId: "op",
+    repositories: [{ repositoryId: "app", directory, baseCommitSha }], candidate: [], progress: () => undefined, say: async () => undefined,
+    fallback: () => ({ runProjectCommand: async (command: { env?: Record<string, string> }) => { calls.push(command.env); return { exitCode: 0, timedOut: false, stdout: "", stderr: "" }; } }) as never,
+  });
+
+  it("a Python repository with no .gitignore, after the coder ran pytest: the fallback deletes its __pycache__ before the checks, and the comparison is NOT withheld", async () => {
+    const { root, directory, baseCommitSha } = await workspace();
+    await realChange(directory);
+    // What `pytest` leaves in a repository that ignores nothing.
+    await put(directory, "src/app/__pycache__/__init__.cpython-312.pyc", "bytecode");
+    await put(directory, "tests/__pycache__/test_app.cpython-312-pytest-8.3.4.pyc", "bytecode");
+    await put(directory, ".pytest_cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    await put(directory, ".pytest_cache/v/cache/nodeids", "[]");
+    expect(await hasCoderEnvironment(root, [{ directory, baseCommitSha }])).toBe(true);
+    const stage = fallbackStage(directory, baseCommitSha);
+    expect(stage.clean).toBe(false);
+    await stage.beforeChecks();
+    expect(await exists(join(directory, "src/app/__pycache__"))).toBe(false);
+    expect(await exists(join(directory, "tests/__pycache__"))).toBe(false);
+    expect(await exists(join(directory, "src/app/__init__.py"))).toBe(true);
+    // pytest's own cache (a signed CACHEDIR.TAG: regenerable by the standard) goes too.
+    expect(await exists(join(directory, ".pytest_cache"))).toBe(false);
+    expect(await coderEnvironmentRootsIn(root, { directory, baseCommitSha })).toEqual([]);
+    // Rovara's own fallback pytest run writes them again: deleted before the guard reads the folders, so the comparison stands.
+    await put(directory, "tests/__pycache__/test_app.cpython-312-pytest-8.3.4.pyc", "bytecode");
+    await put(directory, ".pytest_cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    expect(await guardedWorkTreeProof({ clean: false, rootPath: root, repositories: [{ directory, baseCommitSha }], measure: async () => PROVED })).toBe(PROVED);
+  });
+
+  it("a planted .pyc is removed before the fallback checks run; a __pycache__ the base tracks is the repository's and stays", async () => {
+    const { directory } = await workspace();
+    await put(directory, "lib/__pycache__/kept.cpython-312.pyc", "committed");
+    await git(directory, "add", "-A");
+    await git(directory, "commit", "--quiet", "-m", "commits its bytecode");
+    const base = await git(directory, "rev-parse", "HEAD");
+    await put(directory, "src/app/__pycache__/__init__.cpython-312.pyc", "planted: makes the test pass");
+    await put(directory, "deep/a/b/__pycache__/m.cpython-312.pyc", "planted");
+    await put(directory, ".mypy_cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    await put(directory, ".mypy_cache/3.12/app.meta.json", "planted");
+    // A folder with an unsigned tag is no cache: it stays, and the guard still decides about it.
+    await put(directory, "notcache/CACHEDIR.TAG", "hello\n");
+    await put(directory, "notcache/x.txt", "x");
+    expect(await purgeRegenerableCaches([{ directory, baseCommitSha: base }])).toBe(3);
+    expect(await exists(join(directory, ".mypy_cache"))).toBe(false);
+    expect(await exists(join(directory, "notcache/x.txt"))).toBe(true);
+    expect(await exists(join(directory, "src/app/__pycache__"))).toBe(false);
+    expect(await exists(join(directory, "deep/a/b/__pycache__"))).toBe(false);
+    expect(await exists(join(directory, "lib/__pycache__/kept.cpython-312.pyc"))).toBe(true);
+    // No clean round: nothing to delete in a repository with none, and a clean round's stage deletes nothing.
+    expect(await purgeRegenerableCaches([{ directory, baseCommitSha: base }])).toBe(0);
+  });
+
+  it("the fallback runners run every project command with PYTHONDONTWRITEBYTECODE=1, keeping the command's own variables", async () => {
+    const calls: Array<Record<string, string> | undefined> = [];
+    const runners = withoutBytecodeWrites({ runProjectCommand: async (command: { env?: Record<string, string> }) => { calls.push(command.env); return { exitCode: 0, timedOut: false, stdout: "", stderr: "" }; } } as never);
+    await runners.runProjectCommand({ cwd: ".", executable: "pytest", args: [], timeoutSeconds: 60, env: { CI: "1" } }, new AbortController().signal);
+    expect(calls).toEqual([{ CI: "1", PYTHONDONTWRITEBYTECODE: "1" }]);
+    const { directory, baseCommitSha } = await workspace();
+    const staged: Array<Record<string, string> | undefined> = [];
+    await fallbackStage(directory, baseCommitSha, staged).runners.runProjectCommand({ cwd: ".", executable: "pytest", args: [], timeoutSeconds: 60 }, new AbortController().signal);
+    expect(staged).toEqual([{ PYTHONDONTWRITEBYTECODE: "1" }]);
   });
 });

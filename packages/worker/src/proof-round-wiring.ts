@@ -11,6 +11,7 @@ import { TASK_SANDBOX_IMAGE_ENVIRONMENT, taskSandboxFor, taskShellSelection, typ
 import { toolStoreRoot } from "./tool-store.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
 import { defaultCopyRoot } from "./environment-run-git.js";
+import { purgeRegenerableCaches, withoutBytecodeWrites } from "./work-tree-proof-guard.js";
 
 export interface ProofRoundWiring {
   injectedRunners: CheckRunners | undefined;
@@ -117,6 +118,8 @@ export interface StageProof {
   runners: CheckRunners;
   /** Whether the stage made a proof round (its checks run on clean checkouts); false: they run on the `fallback` runners, in the work tree. */
   clean: boolean;
+  /** Before the checks run: with no proof round, deletes the work tree's untracked regenerable caches (`__pycache__`, folders with a signed `CACHEDIR.TAG`) the base does not track (work-tree-proof-guard.ts); nothing with one. */
+  beforeChecks(): Promise<void>;
   /**
    * For a task with test services: the clean roots its sealed rounds mount (`TestServicesRun.useCleanRoots`), or, when this stage cannot make a clean round, the reason (`markNotClean`: the results say they were not on a clean copy).
    * Absent for a task without test services.
@@ -134,6 +137,9 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
   let said = 0;
   return {
     clean: round !== undefined,
+    async beforeChecks() {
+      if (round === undefined) await purgeRegenerableCaches(input.repositories.map((repository) => ({ directory: repository.directory, baseCommitSha: repository.baseCommitSha })));
+    },
     runners: round === undefined ? fallbackRunners(input, "reason" in made ? made.reason : undefined) : round.runners,
     services: !input.testServices ? undefined
       : round === undefined ? { notClean: "reason" in made ? made.reason : "this worker could not make a clean copy" }
@@ -153,8 +159,10 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
  * A task with test services is labelled by its sealed rounds instead (`bindTestServicesToProof`); runners a test injected are left as they are (a seam the worker never sets).
  */
 function fallbackRunners(input: Pick<ProofRoundWiring, "testServices" | "injectedRunners"> & { fallback(): CheckRunners }, reason: string | undefined): CheckRunners {
-  const runners = input.fallback();
-  if (input.testServices || input.injectedRunners !== undefined || reason === undefined) return runners;
+  if (input.injectedRunners !== undefined) return input.fallback();
+  // Hotfix H2: the fallback runs in the work tree, so it writes no bytecode there (work-tree-proof-guard.ts).
+  const runners = withoutBytecodeWrites(input.fallback());
+  if (input.testServices || reason === undefined) return runners;
   const note = notCleanNoteOf(reason);
   const ran = (entry: CheckEntry): boolean => entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out";
   return {
