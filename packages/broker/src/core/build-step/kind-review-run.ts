@@ -17,7 +17,7 @@ import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
 import { KIND_REVIEWED_TAGS, kindReviewPromptBytes, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
 import type { TestReviewAnswers } from "./test-review.js";
 import {
-  TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
+  TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
   type TestReviewRunInput, type TestReviewRunOutcome,
 } from "./test-review-run.js";
 
@@ -64,6 +64,19 @@ function tooLateToStart(deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefi
   return endsAt - nowMs < TEST_REVIEW_START_MIN_MS || (bytes !== undefined && !reviewCallFits(endsAt, nowMs, reviewCallEstimateMs(bytes)));
 }
 
+/** Batch TR: put off for want of time (never when the sweep ends the reviews, D2), the task gets the first claim at the start of the review pass's next pass. */
+function putOffForTime(deps: Pick<TaskFlowDeps, "now">, input: TestReviewRunInput, owed: readonly KindReviewedRequirement[]): boolean {
+  if (input.giveUp === true || !tooLateToStart(deps, input.endsAt, { requirements: owed, addedText: addedNonTestTextOf(input.files) })) return false;
+  input.onNeedsTime?.();
+  return true;
+}
+
+/** The test text the row keeps: from the files given; ending with no diff to read (the sweep's give-up on a kept row), the text the row kept for this same code, never an empty text that would change a rule's reading (as the test reviews do, `sourcesFor`). */
+function kindTestSources(input: TestReviewRunInput, kept: Awaited<ReturnType<typeof readKeptRow>>): ReturnType<typeof testSourcesOf> {
+  const given = testSourcesOf(input.files);
+  return input.giveUp === true && given.length === 0 ? [...(kept?.rules.testSources ?? [])] : given;
+}
+
 async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<TestReviewRunOutcome> {
   const { workflow, proof } = input;
   const digest = workflow.candidate?.digest;
@@ -77,10 +90,12 @@ async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestRe
     const kept = await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(proof.testProof), texts);
     const owed = all.filter((requirement) => kept === undefined || !isSettledIn(kept, kindReviewKeyFor(requirement.id)));
     if (owed.length === 0) return "already";
-    // Batch TR: put off for want of time, the task gets the first claim at the start of the review pass's next pass.
-    if (tooLateToStart(deps, input.endsAt, { requirements: owed, addedText: addedNonTestTextOf(input.files) })) { input.onNeedsTime?.(); return "waiting"; }
+    // D2 (W9): the sweep ends the reviews still owed (`giveUp`, two hours after the code was verified): the kind review is kept as a final "couldn't check" too, with no call, and never put off for time (TR2: a kind review
+    // put off on every pass kept the row unsettled, so the end was tried again every pass and the card read "Checking" for good).
+    const givingUp = input.giveUp === true;
+    if (putOffForTime(deps, input, owed)) return "waiting";
     const paying: TaskFlowDeps = input.paidStore === undefined ? deps : { ...deps, store: input.paidStore };
-    const testSources = testSourcesOf(input.files);
+    const testSources = kindTestSources(input, kept);
     // A row kept under older rules is cleared first (only while it is still older: the call is a condition write), as the test reviews do before they note what they owe.
     if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
     await noteOwed(paying, location.workspaceKey, digest, testSources, owed.map((requirement) => kindReviewKeyFor(requirement.id)));
@@ -88,7 +103,7 @@ async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestRe
     const token = await claimReview(paying, claim, task.taskId);
     if (token === undefined) return "waiting";
     try {
-      return await askUnderClaim(paying, task, { input, digest, workspace: location.workspaceKey, texts, owed, testSources });
+      return await askUnderClaim(paying, task, { input, digest, workspace: location.workspaceKey, texts, owed, testSources, givingUp });
     } finally {
       await releaseClaim(paying, claim, token);
     }
@@ -99,12 +114,12 @@ async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestRe
 }
 
 /** Under the claim: the row read again, the still-owed requirements asked (or the reason no call could be made kept for each), and the answers kept by their own keys. */
-async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input: TestReviewRunInput; digest: string; workspace: Parameters<typeof keepReview>[1]; texts: ReturnType<typeof claimTextsOf>; owed: readonly KindReviewedRequirement[]; testSources: ReturnType<typeof testSourcesOf> }): Promise<TestReviewRunOutcome> {
+async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input: TestReviewRunInput; digest: string; workspace: Parameters<typeof keepReview>[1]; texts: ReturnType<typeof claimTextsOf>; owed: readonly KindReviewedRequirement[]; testSources: ReturnType<typeof testSourcesOf>; givingUp: boolean }): Promise<TestReviewRunOutcome> {
   const { input, digest, workspace } = at;
   const fresh = await readKeptRow(paying, workspace, digest, proofRulesOf(input.proof?.testProof), at.texts);
   const asking = at.owed.filter((requirement) => fresh === undefined || !isSettledIn(fresh, kindReviewKeyFor(requirement.id)));
   if (asking.length === 0) return "already";
-  const answers = await kindAnswersOf(paying, task, { asking, addedText: addedNonTestTextOf(input.files), digest });
+  const answers = at.givingUp ? givenUp(asking) : await kindAnswersOf(paying, task, { asking, addedText: addedNonTestTextOf(input.files), digest });
   await keepReview(paying, workspace, digest, {
     answers: asking.map((requirement) => {
       const key = kindReviewKeyFor(requirement.id);
@@ -114,6 +129,9 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, at: { input
   });
   return "reviewed";
 }
+
+/** D2 (W9): every requirement still owed a kind answer, kept as given up on (`TEST_REVIEW_GAVE_UP`, final: "couldn't check"); no call is made. */
+const givenUp = (asking: readonly KindReviewedRequirement[]): TestReviewAnswers => Object.fromEntries(asking.map((requirement) => [requirement.id, { ran: false as const, failure: TEST_REVIEW_GAVE_UP }]));
 
 /** The kind review's answers: the call, or for every requirement the reason it could not be made (no reviewer, no meter, no model, an error). Never a pass without a call. */
 async function kindAnswersOf(paying: TaskFlowDeps, task: TaskRecord, at: { asking: readonly KindReviewedRequirement[]; addedText: string; digest: string }): Promise<TestReviewAnswers> {
