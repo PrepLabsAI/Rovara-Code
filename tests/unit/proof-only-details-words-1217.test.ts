@@ -3,8 +3,8 @@
 // proven. Ask for more checks." beside "Ready to merge". The cases are generated, so no one record is what the words are fitted to.
 import { describe, expect, it } from "vitest";
 import {
-  mergeAskOf, mergeBoxProofWords, proofLevelFor, proofLine, proofLineForChannels, proofRequirementsSentence, proofSafeSentence, rovaraCheckOf, rovaraProofOf,
-  type ProofRequirement, type ProofSummary, type TaskView,
+  mergeAskOf, mergeBoxProofWords, prVerdictOf, readOnlyChecksProofWords, proofLevelFor, proofLine, proofLineForChannels, proofRequirementsSentence, proofSafeSentence, rovaraCheckOf, rovaraProofOf,
+  type PrVerdictInput, type ProofRequirement, type ProofSummary, type TaskView, type VerdictRequirement,
 } from "../../packages/contracts/src/index.js";
 import { mergeBoxProofLine } from "../../packages/broker/src/core-host/app/attention.js";
 import { proofLine as notifierProofLine } from "../../packages/broker/src/core/notifier/render.js";
@@ -107,5 +107,64 @@ describe("the words and the card never disagree (generated records)", () => {
       if (ask.state === "proven") expect(mergeBoxProofWords(proof).canAskForChecks, label).toBe(false);
     }
     expect(readyWithDetails).toBeGreaterThan(50);
+  });
+});
+
+// The pull request description's Proven line and heading (`prVerdictOf`) count the requirement table's rows; with the proof record beside it, they say the same count in the card's words for the same case.
+describe("the pull request description says it too", () => {
+  const table = (rows: Array<[string, VerdictRequirement["result"]]>): VerdictRequirement[] => rows.map(([id, result]) => ({ id, text: `Row ${id}`, result }));
+  const base = (proof: ProofSummary, requirements: VerdictRequirement[], over: Partial<PrVerdictInput> = {}): PrVerdictInput => ({
+    asOf: "2026-12-10T12:00:00.000Z", checks: [{ label: "unit tests", status: "passed", passedTests: 3 }], risk: { level: "low", reasons: [], judged: true },
+    reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false }, requirements, proof, ...over,
+  });
+  const only = summaryOf([behaviour("1"), detail("1.1")]);
+  const rows = table([["1", "proven"], ["1.1", "not_tested"]]);
+
+  it("the Proven line and the heading carry the card's count, and drop the 'not proven' reasons that belong to the detail rows", () => {
+    const verdict = prVerdictOf(base(only, rows));
+    expect(verdict.lines.proven).toContain("1 of 1 behaviour proven (1 implementation detail not proven).");
+    expect(verdict.lines.proven).not.toMatch(/1 of 2|Not proven|no check covers/u);
+    expect(verdict.result).toBe("Rovara's checks passed · 1 of 1 behaviour proven (1 implementation detail not proven)");
+    expect(mergeAskOf(only).headline).toBe(`Ready to merge · ${verdict.lines.proven.match(/1 of 1 behaviour proven \(1 implementation detail not proven\)/u)![0]}`);
+  });
+
+  it("the same words when the checks only read files, and for no check having run", () => {
+    const readOnly = table([["1", "proven"], ["1.1", "not_tested"]]).map((row) => ({ ...row, readOnly: true as const }));
+    expect(prVerdictOf(base(only, readOnly, { checks: [{ label: "reads", status: "passed" }] })).result).toBe("Checks ran: 1 of 1 passed (they read files). 1 of 1 behaviour proven (1 implementation detail not proven).");
+    // The words for no check having run at all (the same shared count).
+    expect(readOnlyChecksProofWords({ proven: 1, total: 2 }, [], { proven: 1, total: 1, details: 1 })).toBe("No tests ran. 1 of 1 behaviour proven (1 implementation detail not proven).");
+    expect(readOnlyChecksProofWords({ proven: 1, total: 2 }, [])).toBe("No tests ran. 1 of 2 requirements proven.");
+  });
+
+  it("without the proof record, or where the record says more is not proven, the words are what they were", () => {
+    const { proof: _none, ...withoutProof } = base(only, rows);
+    void _none;
+    expect(prVerdictOf(withoutProof).lines.proven).toContain("1 of 2 requirements proven.");
+    expect(prVerdictOf(withoutProof).result).toBe("Rovara's checks passed · 1 of 2 requirements proven");
+    const other = summaryOf([behaviour("1"), behaviour("2", "not_proven"), detail("1.1")]);
+    const verdict = prVerdictOf(base(other, table([["1", "proven"], ["2", "not_tested"], ["1.1", "not_tested"]])));
+    expect(verdict.lines.proven).toContain("1 of 3 requirements proven.");
+    expect(verdict.result).toBe("Rovara's checks passed · 1 of 3 requirements proven");
+    // A table row that failed is never worded away.
+    expect(prVerdictOf(base(only, table([["1", "proven"], ["1.1", "failed"]]))).lines.proven).toContain("1 of 2 requirements proven.");
+  });
+
+  it("generated records: the description says the details words exactly where the card is Ready with details not proven", () => {
+    const kinds: Array<[ProofRequirement, VerdictRequirement["result"]]> = [
+      [behaviour("1"), "proven"], [behaviour("1", "not_proven"), "not_tested"], [detail("1", "not_proven"), "not_tested"], [detail("1", "not_checked"), "not_tested"], [detail("1", "proven"), "proven"],
+    ];
+    let said = 0;
+    for (const a of kinds) for (const b of kinds) for (const c of kinds) for (const checks of [[pass], [pass, { name: "x", result: "could_not_run" as const, link: "" }]]) {
+      const reqs = [a, b, c].map(([requirement], index) => ({ ...requirement, id: String(index + 1) }));
+      const proof = summaryOf(reqs, checks);
+      const verdict = prVerdictOf(base(proof, [a, b, c].map(([, result], index) => ({ id: String(index + 1), text: "r", result }))));
+      const card = /^Ready to merge · (.*)$/u.exec(mergeAskOf(proof).headline);
+      const label = JSON.stringify(proof);
+      if (card !== null && /implementation details? not proven/u.test(card[1]!)) {
+        said += 1;
+        expect(verdict.lines.proven, label).toContain(`${card[1]!}.`);
+      } else expect(verdict.lines.proven, label).not.toMatch(/implementation details? not proven/u);
+    }
+    expect(said).toBeGreaterThan(10);
   });
 });

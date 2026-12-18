@@ -384,11 +384,14 @@ const behaviours = (count: number): string => (count === 1 ? "behaviour" : "beha
 /** "1 implementation detail not proven": the card headline's, the box's and every line's words for the details a merge does not wait on. */
 const detailsNotProvenWords = (details: number): string => `${String(details)} implementation ${details === 1 ? "detail" : "details"} not proven`;
 
+/** "1 of 1 behaviour proven (1 implementation detail not proven)": the count the merge card's headline, the pull request description's Proven line and its heading say for `onlyDetailsUnproven`. */
+export const behavioursProvenWords = (only: { proven: number; total: number; details: number }): string => `${String(only.proven)} of ${String(only.total)} ${behaviours(only.total)} proven (${detailsNotProvenWords(only.details)})`;
+
 /**
  * Whether the only requirements not proven are implementation details that do not decide the merge, and nothing else keeps the pull request from "Ready to merge" (owner 2026-12-14): every other requirement proven, no check failed
  * or gave no result, no test review pending. The ONE test every wording surface takes (the card headline, the summary box, the Check title, `proofRequirementsSentence`, `mergeBoxProofWords`), the same ready reading as `mergeProofStandingOf`. Undefined otherwise.
  */
-function onlyDetailsUnproven(proof: ProofSummary): { proven: number; total: number; details: number } | undefined {
+export function onlyDetailsUnproven(proof: ProofSummary): { proven: number; total: number; details: number } | undefined {
   const deciding = mergeDecidingCounts(proof);
   if (deciding.detailsNotProven === 0 || deciding.total === 0 || deciding.proven !== deciding.total) return undefined;
   if (noResultCheckCount(proof) > 0 || checkCounts(proof).fail > 0 || reviewPendingCount(proof) > 0) return undefined;
