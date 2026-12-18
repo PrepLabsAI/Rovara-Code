@@ -109,6 +109,11 @@ export const WORKFLOW_BLOCK_REASONS = {
    * owner to approve the revised plan before coding continues; Retry coding still builds the approved plan without it.
    */
   liveSteerReapprovalRevise: "A live message from the owner asks for a change outside the approved plan, so coding stopped. What the run changed so far is still in the workspace but was not checked. Choose Revise the plan (in the task's Slack thread or on the task page): Rovara plans again with that change, and you approve the revised plan before coding continues. Or choose Retry coding to continue the approved plan from the current code without that change.",
+  /**
+   * A coding run changed no file because Rovara's own sandbox could not start when the agent's edits ran (WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR): the infrastructure's, never the code's. Rovara retries coding
+   * once by itself (build-step/autofix.ts `retryCodingAfterSandbox`); after that the person decides. The same couldn't-run words a check gets when the sandbox could not start (RUNTIME_UNAVAILABLE_CHECK_REASON).
+   */
+  codingSandboxNotStarted: "Rovara's sandbox could not start, so coding could not change any file. This is not a problem with the code. Retry coding, or close the task.",
   /** A step that only reads the code could not first stop the programs earlier work left running (WORKFLOW_LEFTOVER_PROCESSES_MESSAGE). */
   leftoverProcesses: "Rovara couldn't stop the programs left running from earlier work, so this step did not run.",
   /** The checks' fresh dev container ran its setup commands and they changed the project's files (WORKFLOW_SETUP_CHANGED_FILES_MESSAGE); the files are left as they are. */

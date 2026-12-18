@@ -210,6 +210,8 @@ export interface VerifyPassOptions {
   paidStore?: TaskFlowDeps["store"] | undefined; endsAt?: number | undefined; onReviewWaiting?: (() => void) | undefined;
   /** E2E-C r2 alarm 1: this pass asked a review and kept its answer (a model call spent the pass's time), so the caller reads the row again soon to commit what the answer changed. */
   onReviewAsked?: (() => void) | undefined;
+  /** Batch TR: a review was not started because the pass's time left could not cover its call (its estimate from its prompt), so the review pass gives the task the first claim at the start of its next pass. */
+  onReviewNeedsTime?: (() => void) | undefined;
   /**
    * Lane R (E2E-C r3): the reviews of Rovara's own tests are asked in a pass of their own (`test-review-pass.ts`, the `test-reviews` job), never here. Set by the merge job: a review this code may still owe is never
    * started; the task is put on that pass's due list (this callback), and the job reads only the answers kept. Absent (the publication): the reviews are asked here, as before.
@@ -314,9 +316,9 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
 
 /** Runs the reviews of Rovara's own tests with what the pass gives them (the store it is built on, its end), and tells the pass when one waits for a later pass. */
 async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, pass: VerifyPassOptions): Promise<TestReviewRunOutcome> {
-  const tests = await runTestReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt });
+  const tests = await runTestReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // P3 (owner D3, D4): the kind review of the detail and file-text rows no test carries, kept in the same row (so the sweep's "settled" counts it); asked after the test reviews, which clear a row kept under older rules first.
-  const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt });
+  const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   const reviewed = combinedReviewOutcome(tests, kinds);
   if (reviewed === "waiting") pass.onReviewWaiting?.();
   if (reviewed === "reviewed") pass.onReviewAsked?.();

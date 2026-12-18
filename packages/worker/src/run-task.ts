@@ -13,7 +13,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type TestProof, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
+import { stopSentence, WORKFLOW_CODING_SANDBOX_NOT_STARTED_MESSAGE, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type TestProof, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
 import { readSetupProposalAnswer, setupProposalInstructions, setupProposalRetryPrompt } from "./setup-draft.js";
 import { testEnvDraftResult } from "./test-env-detect.js";
 import { applyTestEnvironmentPlan } from "./verification/test-env-plan.js";
@@ -512,6 +512,8 @@ async function runTask(
   });
   let fileTools: FileOpsTarget | undefined;
   let fileToolsNote: string | undefined;
+  // The sandbox the agent's file tools run in (when they run in one): its typed start fact tells a round whose edits all hit a sandbox that could not start (`FileChangeAttempts`).
+  let fileToolsSandbox: TaskSandbox | undefined = sandbox;
   if (sandbox !== undefined) {
     fileTools = sandbox.fileOpsTarget();
   } else if (devcontainer !== undefined && startedDevcontainer !== undefined) {
@@ -526,6 +528,7 @@ async function runTask(
       if (fileSandbox !== undefined) {
         sandboxes.push(fileSandbox);
         await fileSandbox.start();
+        fileToolsSandbox = fileSandbox;
         fileTools = { ...fileSandbox.fileOpsTarget(), ...(containerPaths === undefined ? {} : { paths: containerPaths }) };
         fileToolsNote = "Rovara's file tools run in a separate sandbox for this devcontainer, so they may not be able to change files your devcontainer's user created.";
       }
@@ -1021,7 +1024,7 @@ async function runTask(
     },
   });
   // A task whose every edit or write failed, and that changed nothing, did not do its job (#158).
-  const fileChanges = new FileChangeAttempts([canonicalRoot, resolve(dependencies.rootPath)]);
+  const fileChanges = new FileChangeAttempts([canonicalRoot, resolve(dependencies.rootPath)], () => fileToolsSandbox?.startFailedSinceLastSuccess() === true);
   let loopStop: Error | undefined;
   // pi ends a turn normally even when its model call failed or was aborted; only the last assistant
   // message says so (#136).
@@ -2636,12 +2639,15 @@ const MAX_REPORTED_PATH = 200;
  * file contents.
  */
 class FileChangeAttempts {
-  constructor(private readonly roots: readonly string[]) {}
+  /** `sandboxStartFailing`: the file tools' sandbox's TYPED start fact (`TaskSandbox.startFailedSinceLastSuccess`), read as each failed call ends; never the tool's text, which an agent or a file can make say anything. */
+  constructor(private readonly roots: readonly string[], private readonly sandboxStartFailing: () => boolean = () => false) {}
 
   private readonly paths = new Map<string, string>();
   private readonly tools = new Set<string>();
   private tried = 0;
   private failed = 0;
+  /** The failed calls that ended while the sandbox's last start had failed (and none had succeeded since). */
+  private failedSandboxDown = 0;
   private last: { path: string; reason: string } | undefined;
 
   observe(event: unknown): void {
@@ -2664,10 +2670,16 @@ class FileChangeAttempts {
     this.tried += 1;
     this.tools.add(value.toolName);
     if (value.isError !== true) return;
+    this.noteFailure(value.toolName, path, text);
+  }
+
+  /** A failed call: counted, with whether the sandbox's last start had failed as it ended (the typed fact, read now), and kept as the last failure (its file and a fixed-wording reason). */
+  private noteFailure(toolName: string, path: string | undefined, text: string): void {
     this.failed += 1;
+    if (this.sandboxStartFailing()) this.failedSandboxDown += 1;
     this.last = {
       path: path === undefined ? "unknown file" : this.reportedPath(path),
-      reason: failureReason(value.toolName, text),
+      reason: failureReason(toolName, text),
     };
   }
 
@@ -2683,6 +2695,8 @@ class FileChangeAttempts {
   /** The task's error when the agent tried to change files, every try failed, and no repository changed. */
   noChangeFailure(changed: boolean): Error | undefined {
     if (changed || this.tried === 0 || this.failed !== this.tried || this.last === undefined) return undefined;
+    // Every call failed while Rovara's sandbox could not start: one fixed error with no path or tool text in it, which the broker words as the sandbox's (never "the build step failed").
+    if (this.failedSandboxDown === this.failed) return agentXError("RUNTIME_UNAVAILABLE", WORKFLOW_CODING_SANDBOX_NOT_STARTED_MESSAGE);
     const kinds = ["edit", "write"].filter((tool) => this.tools.has(tool)).join(" and ");
     const count = this.tried === 1 ? `the only ${kinds} call failed` : `all ${this.tried} ${kinds} calls failed`;
     return agentXError("OPERATION_INTERRUPTED", `no file changed: ${count} (last: ${this.last.path}, ${this.last.reason})`);

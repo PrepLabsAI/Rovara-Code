@@ -875,6 +875,13 @@ function reviewBindOf(claims: TaskClaims, scope: MeterScope, route: GatewayRoute
   const grant = claims.reviewer;
   return grant === undefined ? "" : JSON.stringify([scope.cid, scope.pid, scope.tid, claims.ws, claims.op, grant.kind, grant.slot, claims.mdl[0], route.payer, route.provider, route.chargeSource, customerReview ? "per_call" : "session_ceiling"]);
 }
+/**
+ * TE2: the receipt a review session's hold shows in its run's record (`ReserveInput.runReceipt`): a whole-ceiling review holds no charge receipt, so without it the run's charges could not be read at all. Only where the source
+ * can be named; it changes nothing about how the hold is held or settled.
+ */
+function sessionRunReceiptOf(claims: TaskClaims, source: ChargeSource | undefined, model: ChargeReceiptV1["model"], ceilingMicros: number, at: number, price: ResolvedPrice): { runReceipt?: ChargeReceiptV1 } {
+  return source === undefined ? {} : { runReceipt: initialCharge(claims, model, source, ceilingMicros, at, price) };
+}
 /** The price class of an OpenRouter call that has no worst case to hold ("free", or "unknown" for a router or an unreadable price), else undefined. */
 function unpricedClassOf(policy: OpenRouterPolicy | undefined): "free" | "unknown" | undefined { return policy === undefined || policy.class === "priced" ? undefined : policy.class; }
 type ReviewSession = NonNullable<Awaited<ReturnType<ReviewerGrantStore["read"]>>>;
@@ -1384,7 +1391,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       // GATEWAY-RUN-CHARGES-ROUTE: every hold of a task call is findable by its run, so the run's charges are read whole or not at all.
       run: { operationId: claims.op },
       ...(route.payer === "bedrock_byo" ? { customerSource: "bedrock_byo" as const } : route.provider === "openrouter" ? { customerSource: "openrouter" as const } : {}), ...(charge === undefined ? {} : { charge: { receipt: charge, kind: guarded.priceKind ?? "chat", requestFingerprint: createHash("sha256").update(guarded.bytes).digest("hex") }, ...(!provisionalAllowed(claims, customerBedrock, route) ? {} : { provisional: { requestBytes: inputBytes, toolInputAllowanceTokens: guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, maxOutputTokens: guarded.maxTokens, price } }) }), ...(line === undefined ? {} : { line }),
-      ...(grant === undefined || customerReview ? {} : { sweepAfter: now() + (REVIEW_SESSION_SECONDS * 1000) + REVIEW_SESSION_CLOSE_GRACE_MS, review: { jti: claims.jti.toLowerCase() } }),
+      ...(grant === undefined || customerReview ? {} : { sweepAfter: now() + (REVIEW_SESSION_SECONDS * 1000) + REVIEW_SESSION_CLOSE_GRACE_MS, review: { jti: claims.jti.toLowerCase() }, ...sessionRunReceiptOf(claims, paidSource, { provider: route.provider, modelId: guarded.model }, ceilingMicros, now(), price) }),
       ...(!overrunCapable ? {} : { overrun: { deadlineSeconds: Math.floor(deadline / 1000), tokenExpiresSeconds: admissionExpiresSeconds } }),
     });
     if (!reserved.ok) {

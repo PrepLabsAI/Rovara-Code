@@ -99,8 +99,8 @@ export interface CostLedger {
  * It stays pending until the run's real figures arrive (a late worker report, or the gateway's own record of the run), or the run is proven to have had no model key; `resolvePendingEstimate` then takes it out.
  */
 export interface PendingEstimate { companyId: string; taskId: string; entryId: string; at: string; provider: string; modelId: string; micros: number }
-/** How a pending estimate was taken out: the worker's report arrived, the gateway's own record was booked, the run was proven to have had no key, or an audited repair (owner decision 5). */
-export type EstimateResolution = "reported" | "gateway_actual" | "no_key" | "repair_no_key";
+/** How a pending estimate was taken out: the worker's report arrived, the gateway's own record was booked, the run was proven to have had no key, an audited repair (owner decision 5), or TE3's tier review give-ups (`no_gateway_record` $0, `run_unreadable` worst case as an estimate). */
+export type EstimateResolution = "reported" | "gateway_actual" | "no_key" | "repair_no_key" | "no_gateway_record" | "run_unreadable";
 
 /** Books a pending estimate once (the company's once-guard on the entry id, the same one every booking uses). */
 export async function recordPendingEstimate(store: DocumentStore, input: PendingEstimate): Promise<{ counted: boolean }> {

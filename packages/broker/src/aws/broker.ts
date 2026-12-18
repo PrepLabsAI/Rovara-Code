@@ -56,7 +56,7 @@ import { linearCompanyWiring } from "./linear-wiring.js";
 import { boundedCompanyReads, ownPartitionRow, recordInCompany } from "./company-check.js"; import { grantKeyFor, noCompanyRefusal, requireNamedCompany, revisionKeyFor } from "./company-layout.js";
 
 import { handleGithubWebhookRoute } from "./github-webhook-route.js";
-import { liveMentionNames } from "./github-core-webhooks.js";
+import { liveBotLogin, liveMentionNames } from "./github-core-webhooks.js";
 
 import { CredentialUnavailable } from "@agentx/gateway";
 import { unsupportedThinkingLevels } from "@agentx/model-runtime/thinking-levels";
@@ -129,7 +129,7 @@ import { taskAccessFence } from "../developer/task-people.js";
 import { MAX_ARTIFACT_BYTES, MAX_SETUP_PROPOSAL_BYTES, MAX_SETUP_EVIDENCE_BYTES, LEGACY_E2E_COMPANY, SETUP_ARTIFACT_CHUNK_BYTES, EVENT_TRANSACTION_CHUNK, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type MembershipRecord, type PullRequestRecord, type CodeBuildRecord, type AwsBrokerDependencies, type AwsBrokerInput, type SlackServiceConfiguration, DOT_SEGMENT, DEVELOPER_ROUTE_KEY, CORE_APP_ROUTE_KEY, FEEDBACK_REVIEW_ROUTE_KEY, CLIENT_PROJECT_INSTRUCTIONS, revisionGrantCompany } from "./broker-types.js";
 import { type SlackDirectMessageEvent, type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, type SlackIntakeRecordEvent, type SlackThreadNoteEvent } from "./slack-broker-events.js";
 import { projectSetupPolicy, plannedAgentRoute, untestedAgentRouteNote, brokerDependencies, adminCompanyReader, sharedThread, sharedThreadOpen, slackThreadOwnRow, readWorkspaceTaskLegacyProject, getSlackBinding, developerRequested, requireOwnedWorkspace, requireWorkspace, getDefaultWorkspace, getThreadWorkspace, channelLinkRouteDependencies, channelConversationDependencies, conversationStarterId, conversationProjectName, requireLatestProject, resolveProjectModel, requirePullRequest, adoptLegacyPullRequest, requireMembership, getMembership, requireAdministrator, requireAdministratorGrant, closeReleasesStorage, workspaceItem, membershipRecord, workspaceKey, pullRequestKey, codeBuildKey, issueRepositoryGrant, requireGithubProjectBinding, verifyCapability, object, parseBody, uuid, name, positiveInteger, encodeCursor, decodeCursor, startsConversation, isStatus, parseStoredEvent, json } from "./broker-primitives.js";
-import { dispatchAdminHttpRoute, dispatchCoreAndOperatorEvent, dispatchPreAuthHttpRoute, dispatchSlackIngressEvent } from "./broker-router.js";
+import { answerWithinHttpDeadline, dispatchAdminHttpRoute, dispatchCoreAndOperatorEvent, dispatchPreAuthHttpRoute, dispatchSlackIngressEvent } from "./broker-router.js";
 export { PROJECT_SETUP_CAPTURE_POLICY, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type AwsBrokerInput } from "./broker-types.js";
 export { type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackWorkflowFeedbackFindingsDecisionEvent, type SlackWorkflowFeedbackNoteEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskAuthorizationEvent, isSlackWorkflowStartEvent, type SlackIntakeRecordEvent, isSlackIntakeRecordEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowCloseEvent, isSlackWorkflowReviewRetryEvent, type SlackWorkflowPublishRetryEvent, isSlackWorkflowPublishRetryEvent, type SlackWorkflowKeepPullRequestsEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, type SlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowFeedbackReviewRetryEvent, type SlackThreadNoteEvent, isSlackThreadNoteEvent, isSlackStopTaskEvent } from "./slack-broker-events.js";
 export { channelLinkRouteDependencies } from "./broker-primitives.js";
@@ -697,6 +697,13 @@ function webhookGithubBindings(dependencies: AwsBrokerDependencies): GithubInsta
 }
 
 const mentionNameReaders = new WeakMap<object, () => Promise<readonly string[]>>();
+const botLoginReaders = new WeakMap<object, () => Promise<string | undefined>>();
+/** Batch GH: one reader of the App bot's login per App client (remembered across deliveries), so Rovara's own pull request edits are told apart by who sent them. */
+function botLoginFor(github: { appSlug(): Promise<string> }): () => Promise<string | undefined> {
+  let reader = botLoginReaders.get(github);
+  if (reader === undefined) { reader = liveBotLogin(() => github.appSlug()); botLoginReaders.set(github, reader); }
+  return reader;
+}
 /** One reader per App client, so the live slug is remembered across deliveries (a flood of deliveries does not ask GitHub per delivery). */
 function mentionNamesFor(github: { appSlug(): Promise<string> }): () => Promise<readonly string[]> {
   let reader = mentionNameReaders.get(github);
@@ -713,7 +720,7 @@ async function routeGithubWebhook(dependencies: AwsBrokerDependencies, request: 
     headers: request.headers, body: request.body, secret: dependencies.githubWebhookSecret, isSecretMissing: isWebhookSecretMissing, now: Date.now, log: brokerLogLine,
     ...(bindings === undefined ? {} : { core: { documentClient: dependencies.documentClient, tableName: dependencies.tableName, bindings, onReviewRequest: async (companyId, event) => await builtCoreRoot?.reviewRequest?.(companyId, event),
       // A comment is a request only when it mentions the App: its LIVE slug and bot login (read lazily, remembered), the product's names as the fallback.
-      ...(appSlugReader === undefined ? {} : { mentionNames: mentionNamesFor(appSlugReader) }) } }),
+      ...(appSlugReader === undefined ? {} : { mentionNames: mentionNamesFor(appSlugReader), ownBotLogin: botLoginFor(appSlugReader) }) } }),
     // Guided onboarding PR 3: an `installation` event (uninstalled, suspended, unsuspended) marks the binding; it is verified by the same signature check first. D1: the old workflow engine's
     // pull request handler is gone: every other delivery that maps to no core task is answered 202 IGNORED by the route.
     installation: bindings === undefined ? undefined : (webhookSecret) => handleGithubInstallationWebhook({ rawBody: request.body ?? "", headers: request.headers, secret: webhookSecret, bindings, log: brokerLogLine }),
@@ -836,30 +843,35 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
     const slackIngress = await dispatchSlackIngressEvent(dependencies, tasks, event, context?.awsRequestId, slackHooks);
     if (slackIngress !== undefined) return slackIngress;
     const request = adaptHttpApiEvent(event as HttpApiV2Event);
-    try {
-      // Checked on the raw path, before URL parsing normalizes it (D17).
-      if (DOT_SEGMENT.test((event as HttpApiV2Event).rawPath ?? "/")) throw routeNotServed();
-      const url = new URL(request.path, "https://agentx.invalid");
-      const routeKey = (event as HttpApiV2Event).routeKey;
-      if (routeKey === FEEDBACK_REVIEW_ROUTE_KEY) return await dispatchReviewHttpRoute(core, dependencies, tasks, request, url);
-      if (routeKey === DEVELOPER_ROUTE_KEY && !url.pathname.startsWith("/v1/dev/")) throw routeNotServed();
-      if (routeKey === CORE_APP_ROUTE_KEY && !url.pathname.startsWith("/v1/app/")) throw routeNotServed();
-      const handled = await dispatchPreAuthHttpRoute(dependencies, request, url, preAuthHooks)
-        ?? await dispatchWorkerInternalHttpRoute(core, dependencies, request, url)
-        ?? await dispatchDevAndAppHttpRoute(core, dependencies, tasks, routeKey, request, url);
-      if (handled !== undefined) return handled;
-      const identity = identityFromJwtClaims(request.jwtClaims, {
-        issuer: dependencies.issuer,
-        adminClaim: dependencies.adminClaim,
-        adminValues: dependencies.adminValues,
-      });
-      return await dispatchAdminHttpRoute(dependencies, identity, request, url, adminHooks);
-    } catch (error) {
-      if (error instanceof AgentXError) {
-        return json(errorBody(error), request.requestId, error.statusCode);
+    // Batch TR2 (P2): the single HTTP entry point. The request path ends within its own deadline (29 s, inside the gateway's 30 s), not the function's 60 s.
+    const remainingMs = typeof context?.getRemainingTimeInMillis === "function" ? context.getRemainingTimeInMillis() : undefined;
+    const serve = async () => {
+      try {
+        // Checked on the raw path, before URL parsing normalizes it (D17).
+        if (DOT_SEGMENT.test((event as HttpApiV2Event).rawPath ?? "/")) throw routeNotServed();
+        const url = new URL(request.path, "https://agentx.invalid");
+        const routeKey = (event as HttpApiV2Event).routeKey;
+        if (routeKey === FEEDBACK_REVIEW_ROUTE_KEY) return await dispatchReviewHttpRoute(core, dependencies, tasks, request, url);
+        if (routeKey === DEVELOPER_ROUTE_KEY && !url.pathname.startsWith("/v1/dev/")) throw routeNotServed();
+        if (routeKey === CORE_APP_ROUTE_KEY && !url.pathname.startsWith("/v1/app/")) throw routeNotServed();
+        const handled = await dispatchPreAuthHttpRoute(dependencies, request, url, preAuthHooks)
+          ?? await dispatchWorkerInternalHttpRoute(core, dependencies, request, url)
+          ?? await dispatchDevAndAppHttpRoute(core, dependencies, tasks, routeKey, request, url);
+        if (handled !== undefined) return handled;
+        const identity = identityFromJwtClaims(request.jwtClaims, {
+          issuer: dependencies.issuer,
+          adminClaim: dependencies.adminClaim,
+          adminValues: dependencies.adminValues,
+        });
+        return await dispatchAdminHttpRoute(dependencies, identity, request, url, adminHooks);
+      } catch (error) {
+        if (error instanceof AgentXError) {
+          return json(errorBody(error), request.requestId, error.statusCode);
+        }
+        return unexpectedErrorAnswer(error, request.requestId);
       }
-      return unexpectedErrorAnswer(error, request.requestId);
-    }
+    };
+    return answerWithinHttpDeadline(serve, remainingMs, request.requestId, brokerLogLine);
   };
 }
 

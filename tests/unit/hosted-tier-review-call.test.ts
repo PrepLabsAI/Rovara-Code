@@ -70,13 +70,16 @@ describe("the hosted tier review call", () => {
     expect(w.booked).toHaveLength(0);
   });
 
-  it("mints a tier_review reviewer grant: step = kind, three members, the call's priced worst case as the ceiling, one model, 120 seconds, a fresh jti, the task's own workspace and operation, the signed price; the token is in the header only", async () => {
+  it("mints a tier_review reviewer grant: step = kind, three members, the call's priced worst case as the ceiling, one model, 120 seconds, a fresh jti, the task's own workspace, the call's OWN run (TE2), the signed price; the token is in the header only", async () => {
     const w = world();
     expect(await w.run()).toBe("{\"findings\":[]}");
     await w.run();
     const sent = w.posts[0]!;
     const claims = claimsOf(sent.headers.get("x-api-key")!);
-    expect(claims).toMatchObject({ stp: "tier_review", mdl: [MODEL], tid: "t1", ws: "11111111-1111-4111-8111-111111111111", op: "22222222-2222-4222-8222-222222222222", reviewer: { kind: "tier_review", slot: "tier_code" } });
+    expect(claims).toMatchObject({ stp: "tier_review", mdl: [MODEL], tid: "t1", ws: "11111111-1111-4111-8111-111111111111", reviewer: { kind: "tier_review", slot: "tier_code" } });
+    expect(claims.op, "a run of its own (a fresh UUID), never the task's run").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+    expect(claims.op).not.toBe("22222222-2222-4222-8222-222222222222");
+    expect(claimsOf(w.posts[1]!.headers.get("x-api-key")!).op, "one run per call").not.toBe(claims.op);
     expect(Object.keys(claims.reviewer!).sort(), "exactly kind, slot and ceilingUsd").toEqual(["ceilingUsd", "kind", "slot"]);
     expect(claims.reviewer!.ceilingUsd, "the ceiling is the worst case of the request as sent").toBe(gatewayCallUsd(price, { system: "", user: PROMPT, maxOutputTokens: 4096 }));
     expect(claims.exp - claims.iat).toBe(120);
@@ -88,16 +91,19 @@ describe("the hosted tier review call", () => {
     expect(w.booked).toHaveLength(2);
   });
 
-  // RUN-KEY-RECORD (L2): the run's key record says `no_key` until the broker mints a key, flips to `issued` before signing, and a flip that fails refuses the key.
-  it("flips the run's key record to issued before the key goes out, and refuses the key (nothing sent) when the flip fails", async () => {
+  // RUN-KEY-RECORD (L2): a key is recorded as issued on the run it is bound to before it is signed, and a flip that fails refuses the key. TE2: that run is the call's own, so the task's run keeps its record.
+  it("records the key as issued on the call's own run before the key goes out (the task's run record is untouched), and refuses the key (nothing sent) when the flip fails", async () => {
     const operationId = "22222222-2222-4222-8222-222222222222";
     const at = runKeyRecordKey(COMPANY, operationId);
     const seeded = rowsStore();
     seeded.rows.set(`${at.pk}|${at.sk}`, { ...at, entityType: "RUN_KEY_RECORD", companyId: COMPANY, operationId, state: "no_key", createdWithRun: true, at: "2026-12-16T00:00:00.000Z" });
     const flipped = world({ store: seeded.store });
     expect(await flipped.run()).toBe("{\"findings\":[]}");
-    expect(seeded.rows.get(`${at.pk}|${at.sk}`), "issued, and still the run's own record").toMatchObject({ state: "issued", createdWithRun: true, taskId: "t1" });
+    expect(seeded.rows.get(`${at.pk}|${at.sk}`), "the task's run: no review key is on it").toMatchObject({ state: "no_key", createdWithRun: true });
     expect(flipped.posts).toHaveLength(1);
+    const own = claimsOf(flipped.posts[0]!.headers.get("x-api-key")!).op;
+    const ownKey = runKeyRecordKey(COMPANY, own);
+    expect(seeded.rows.get(`${ownKey.pk}|${ownKey.sk}`), "the call's own run: issued").toMatchObject({ state: "issued", operationId: own, taskId: "t1" });
     const broken = rowsStore();
     const refusing = world({ store: { ...broken.store, update: async () => { throw new Error("store down"); } } });
     await expect(refusing.run()).rejects.toThrow();
@@ -140,13 +146,17 @@ describe("the hosted tier review call", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("a socket cut after the request was written may have reached the model: booked at the worst case as an estimate, once, never repeated", async () => {
-    const w = world({ reply: () => Promise.reject(new TypeError("fetch failed")) });
+  it("a socket cut after the request was written may have reached the model: never repeated, and never booked as spend at its worst case (E2E-C-R7 INV3: it is held, then settled at the gateway's figure; tier-review-held-estimate.test.ts)", async () => {
+    const shared = rowsStore();
+    const w = world({ store: shared.store, reply: () => Promise.reject(new TypeError("fetch failed")) });
     await expect(callWithDeadline((input) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call(input)), { model: undefined, prompt: PROMPT, purpose: "code_review" }, 10_000)).rejects.toBeInstanceOf(TierReviewNoRetry);
     expect(w.posts, "one request").toHaveLength(1);
-    expect(w.booked).toHaveLength(1);
-    expect((w.booked[0] as { entryId: string; payload: { costUsd: number } }).entryId).toContain("tier-review:estimate:");
-    expect((w.booked[0] as { payload: { costUsd: number } }).payload.costUsd).toBeGreaterThan(0);
+    expect(w.booked, "no spend booked at the worst case").toHaveLength(0);
+    const kept = [...shared.rows.values()].filter((row) => row["entityType"] === "TIER_REVIEW_HELD");
+    expect(kept, "the call is kept to be held and settled").toHaveLength(1);
+    expect(kept[0]).toMatchObject({ taskId: "t1", callId: claimsOf(w.posts[0]!.headers.get("x-api-key")!).op, modelId: MODEL });
+    expect(kept[0]!["keyExpiresAt"], "when the call's key stops being accepted").toEqual(expect.any(String));
+    expect(kept[0]!["worstMicros"]).toBeGreaterThan(0);
   });
 
   it("a connection refused before anything was sent is tried once more, and books nothing", async () => {
@@ -168,6 +178,43 @@ describe("the hosted tier review call", () => {
     expect(w.posts).toHaveLength(1);
     expect(w.booked).toHaveLength(1);
     expect((w.booked[0] as { payload: { costUsd: number } }).payload.costUsd).toBeCloseTo(0.0123, 6);
+  });
+
+  it("TE3: a 400, 404 or 413, and a 5xx the gateway marks released, prove nothing was charged: nothing is held or booked; a 5xx without the mark (a load balancer's, one that broke after the send) is still held, never repeated", async () => {
+    vi.useFakeTimers();
+    try {
+      const outcome = async (reply: () => Response) => {
+        const shared = rowsStore();
+        const w = world({ store: shared.store, reply });
+        const done = callWithDeadline((input) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call(input)), { model: undefined, prompt: PROMPT, purpose: "code_review" }, 60_000);
+        const settled = done.then(() => undefined, (error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(5_000);
+        const error = await settled;
+        return { error, held: [...shared.rows.values()].filter((row) => row["entityType"] === "TIER_REVIEW_HELD").length, booked: w.booked.length, posts: w.posts.length };
+      };
+      for (const [label, reply] of [
+        ["400 (a body the gateway refused before any hold)", () => Response.json({ error: { type: "invalid_request" } }, { status: 400 })],
+        ["404 (a path or model it does not serve)", () => Response.json({ error: { type: "not_found_error" } }, { status: 404 })],
+        ["413 (too large)", () => Response.json({ error: { type: "request_too_large" } }, { status: 413 })],
+        ["500 marked released", () => new Response("{}", { status: 500, headers: { "x-rovara-call-released": "1" } })],
+        ["502 marked released (a provider error head released at $0)", () => new Response("{}", { status: 502, headers: { "x-rovara-call-released": "1" } })],
+      ] as const) {
+        const seen = await outcome(reply);
+        expect(seen.error, label).toBeInstanceOf(Error);
+        expect(seen.error, label).not.toBeInstanceOf(TierReviewNoRetry);
+        expect({ held: seen.held, booked: seen.booked }, label).toEqual({ held: 0, booked: 0 });
+      }
+      for (const [label, reply] of [
+        ["500 with no mark", () => new Response("{}", { status: 500 })],
+        ["502 with no mark (a load balancer)", () => new Response("<html>bad gateway</html>", { status: 502 })],
+        ["502 with another value of the mark", () => new Response("{}", { status: 502, headers: { "x-rovara-call-released": "0" } })],
+        ["a 4xx the set does not name (408)", () => new Response("{}", { status: 408 })],
+      ] as const) {
+        const seen = await outcome(reply);
+        expect(seen.error, label).toBeInstanceOf(TierReviewNoRetry);
+        expect({ held: seen.held, booked: seen.booked, posts: seen.posts }, label).toEqual({ held: 1, booked: 0, posts: 1 });
+      }
+    } finally { vi.useRealTimers(); }
   });
 
   it("a 422 is the spending limit only by its code: budget_exceeded for the task or company is; the grant's own refusal (Key=reviewer) or an unreadable one is an unsupported source, never retried", async () => {

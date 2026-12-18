@@ -26,8 +26,9 @@ import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
 import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
 import type { WebDrainDeps } from "../core/notifier/index.js";
-import { boundedCorePass, CORE_PASS_MAX_MS, mergeJobBounds, type MergeJobLimits } from "./core-job-pass.js";
+import { boundedCorePass, CORE_PASS_MAX_MS, corePassLimitsFor, mergeJobBounds, type MergeJobLimits } from "./core-job-pass.js";
 import { rowTaskReads } from "../core/merge/row-task-read.js";
+import { TEST_REVIEW_PASS_MAX_MS } from "../core/build-step/test-review-pass.js";
 import { evalCheckEvidencePort } from "../core/ci-evidence/eval-check-setting.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
@@ -200,7 +201,9 @@ export const MERGE_JOB_COST_EVENT = "merge job cost";
 const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", MERGE_JOB_COST_EVENT, "merge_due.enrolled", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS, ...TEST_REVIEW_PASS_LOG_EVENTS]);
 const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted",
   "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied",
-  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed", "due", "looked", "reviewed", "waiting", "left"] as const;
+  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed", "due", "looked", "reviewed", "waiting", "needTime", "left",
+  // Batch GH: a paced pass says how many jobs a minute the requests left pay for, how many were left and what a job measured.
+  "pacedPerMinute", "requestsLeft", "perJob"] as const;
 /** A job's costs per phase, kept only as numbers under fixed phase names (`MERGE_JOB_PHASES`). */
 function phasesOf(value: unknown): Record<string, { operations: number; items: number; bytes: number }> | undefined {
   if (value === null || typeof value !== "object") return undefined;
@@ -240,7 +243,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   const log = () => options.log?.({ event: "core_job.notice", companyId });
   const people = options.people ?? (options.taskPeople === undefined ? failNoTaskPeople() : createHostedMergePeople(registry.require("identity"), options.taskPeople));
   const settings = options.settings ?? fixedCodeSettings(DEFAULT_CODE_SETTINGS);
-  const pass = (work: Parameters<typeof boundedCorePass>[2]) => boundedCorePass(flow.deps.store, now, work);
+  const pass = (work: Parameters<typeof boundedCorePass>[2], limits?: Parameters<typeof boundedCorePass>[3]) => boundedCorePass(flow.deps.store, now, work, limits);
   const depsFor = (store: TaskFlow["deps"]["store"]): TaskFlow["deps"] => ({ ...flow.deps, store, projects: createStoreProjectSource(store, companyId) });
   // L4-HW7: the merge's milestones (`merged`, `stuck`, the order warning) are the COMPANY's own milestone service, the one that has the handlers registered on it (the chat thread, the ticket write-back, the lessons
   // and team-record capture, as on the laptop's one `milestones`), so each is told once and a handler that failed is told again by the lessons pass's `deliverDue`. Read at pass time: the company's lessons attach it to the
@@ -331,8 +334,15 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       return { ...report, complete: report.complete && failed === 0, failed };
     } },
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
-    "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(rowTaskReads(store)).tracking.tierChecks({ endsAt: deadlineMs }) })),
+    // TE2: then, with what is left of the pass (the sweep takes at most `HELD_SWEEP_MAX_MS` of it), the held tier review calls are settled at the gateway's figure (core-host/tier-review-estimate.ts): a task that closed is settled too.
+    "tier-checks": pass(async (store, deadlineMs) => {
+      const tierChecked = await trackingIn(rowTaskReads(store)).tracking.tierChecks({ endsAt: deadlineMs });
+      const left = deadlineMs - now();
+      const held = left > 0 ? await flow.deps.tierReviewSettleHeld?.(left) : undefined;
+      return { tierChecked, ...(held === undefined ? {} : { heldReviewsSettled: held.settled, heldReviewsWaiting: held.waiting }) };
+    }),
     // Lane R (E2E-C r3): the reviews of Rovara's own tests the merge jobs found owed have a pass of their own (core-host/jobs.ts `test-reviews`): the merge job never starts one, so a review is never put off for want of a job's time.
-    "test-reviews": pass(async (store, deadlineMs) => ({ ...(await trackingIn(rowTaskReads(store)).tracking.testReviews({ endsAt: deadlineMs })) })),
+    // Batch TR: its pass is its own 50 s (`TEST_REVIEW_PASS_MAX_MS`, the job's budget on the 60 s function), with the store allowance of a pass that long, so a review call of 9 to 25 s is started only when it can finish.
+    "test-reviews": pass(async (store, deadlineMs) => ({ ...(await trackingIn(rowTaskReads(store)).tracking.testReviews({ endsAt: deadlineMs })) }), corePassLimitsFor(TEST_REVIEW_PASS_MAX_MS)),
   };
 }

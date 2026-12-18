@@ -9,12 +9,15 @@ import { change, HostRateLimitError, PROOF_RULES_VERSION, queryAll, testReviewKe
 import { replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
-import { readKeptTestRules, runTestReviews, TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { readKeptTestRules, reviewCallEstimateMs, runTestReviews, TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { addedNonTestTextOf, kindReviewRequirementsOf, runKindReviews } from "../../packages/broker/src/core/build-step/kind-review-run.js";
+import { kindReviewPromptBytes } from "../../packages/broker/src/core/build-step/kind-review.js";
 import { publishedDiffKey, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
-import { markTestReviewDue, runTestReviewPass, testReviewDueKey, TEST_REVIEW_TASK_MAX_REQUESTS, TEST_REVIEW_TASK_MIN_MS, type TestReviewPassPorts } from "../../packages/broker/src/core/build-step/test-review-pass.js";
+import { markTestReviewDue, runTestReviewPass, testReviewDueKey, TEST_REVIEW_PASS_MAX_MS, TEST_REVIEW_TASK_MAX_REQUESTS, TEST_REVIEW_TASK_MIN_MS, type TestReviewPassPorts } from "../../packages/broker/src/core/build-step/test-review-pass.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { kindReviewKeyFor } from "../../packages/broker/src/core/proof/row-kind.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { ROVARA_CHECK_STALE_MS } from "../../packages/contracts/src/index.js";
 import { ORG } from "../support/service-host.js";
@@ -30,7 +33,7 @@ const PLAN: PlanDocument = {
 };
 const IDS = ["1", "2"];
 const TEST_PATCH = ["@@ -0,0 +1,5 @@", "+import { app } from '../src/app';", "+test('status', async () => {", "+  const response = await app.inject('/status');", "+  expect(response.statusCode).toBe(200);", "+});"].join("\n");
-const patched = [{ path: "test/route.test.ts", status: "added", patch: TEST_PATCH }, { path: "src/app.ts", status: "modified", patch: "@@ -1 +1,2 @@\n+app.get('/status', () => ({ service: 'fx' }))" }];
+const PATCHED = [{ path: "test/route.test.ts", status: "added", patch: TEST_PATCH }, { path: "src/app.ts", status: "modified", patch: "@@ -1 +1,2 @@\n+app.get('/status', () => ({ service: 'fx' }))" }];
 const files = { files: [{ repository: "fx-node", path: "src/app.ts", added: 1, removed: 0 }, { repository: "fx-node", path: "test/route.test.ts", added: 5, removed: 0 }], complete: true };
 const testProof = {
   schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
@@ -56,8 +59,10 @@ const idOf = (n: number): string => `4f0c1d2e-3b4a-4c5d-8e6f-${String(n).padStar
  * A company's world: `tasks` tasks, each verified at its own code with its own workspace, the real reviewer (a reply per requirement) and a meter that counts. `host`: the code host answers for the pull request (else the project
  * names no repository and nothing can be read from the host).
  */
-function world(options: { host?: boolean; tasks?: number } = {}) {
+function world(options: { host?: boolean; tasks?: number; testPatch?: string } = {}) {
   const store = new MemoryDocumentStore();
+  // Batch TR: the test file's patch can be given (a large one makes the reviewer's prompt as large as X11's on beta).
+  const patched = options.testPatch === undefined ? PATCHED : [{ ...PATCHED[0]!, patch: options.testPatch }, PATCHED[1]!];
   const prompts: string[] = [];
   const metered: string[] = [];
   const reads: string[] = [];
@@ -88,13 +93,13 @@ function world(options: { host?: boolean; tasks?: number } = {}) {
   const budgets: Array<{ requests: number; ms: number }> = [];
   let requests = 0;
   let pausedUntil: number | undefined;
-  const ports = (endsAt = clock + 20_000, extra: Partial<TestReviewPassPorts> = {}): TestReviewPassPorts => ({
+  const ports = (endsAt = clock + TEST_REVIEW_PASS_MAX_MS, extra: Partial<TestReviewPassPorts> = {}): TestReviewPassPorts => ({
     flow: deps as never, paidStore: store, companyId: ORG, now: () => clock, endsAt, log: (entry) => { logs.push(entry); },
     readBudget: (limits) => { budgets.push(limits); return { beforeRequest: () => { requests += 1; }, stop: () => undefined }; },
     wake: async (taskId) => { wakes.push(taskId); }, pausedUntil: async () => pausedUntil, pause: async (until) => { pauses.push(until); pausedUntil = until; }, ...extra,
   });
   return {
-    deps: deps as never, store, prompts, metered, reads, logs, ids, wakes, pauses, budgets, ports,
+    deps: deps as never, store, prompts, metered, reads, logs, ids, wakes, pauses, budgets, ports, patched,
     task: (n = 0) => taskOf(ids[n]!, n) as never,
     requests: () => requests,
     failHost: (error: Error | undefined) => { hostFails = error; },
@@ -239,7 +244,7 @@ describe("Lane R: the review pass asks the owed reviews, as the sweep did", () =
   // Freeze rule (TEST_REVIEW_TASK_MIN_MS is a time bound, tested over a grid): a task is taken only while its reads and a review's own least time are left, and a task taken always starts its review.
   it("takes a task exactly from TEST_REVIEW_TASK_MIN_MS left, and a task taken starts its review", async () => {
     expect(TEST_REVIEW_TASK_MIN_MS).toBeGreaterThan(TEST_REVIEW_START_MIN_MS);
-    for (const left of [0, TEST_REVIEW_START_MIN_MS, TEST_REVIEW_TASK_MIN_MS - 1, TEST_REVIEW_TASK_MIN_MS, TEST_REVIEW_TASK_MIN_MS + 1, 20_000]) {
+    for (const left of [0, TEST_REVIEW_START_MIN_MS, TEST_REVIEW_TASK_MIN_MS - 1, TEST_REVIEW_TASK_MIN_MS, TEST_REVIEW_TASK_MIN_MS + 1, TEST_REVIEW_PASS_MAX_MS]) {
       const w = world({ host: true });
       await w.verified({ byPass: true, diff: true });
       await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
@@ -330,7 +335,7 @@ describe("Lane R review: the wake and the row are never lost", () => {
     await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
     // The publication's own verify keeps every answer (no pass end: it always starts its reviews).
     const task = w.task() as unknown as { workflow: WorkflowSnapshot };
-    expect(await runTestReviews(w.deps, task as never, { workflow: task.workflow, proof, read: files, files: patched })).toBe("reviewed");
+    expect(await runTestReviews(w.deps, task as never, { workflow: task.workflow, proof, read: files, files: PATCHED })).toBe("reviewed");
     expect(await runTestReviewPass(w.ports())).toMatchObject({ due: 1, looked: 1, reviewed: 0 });
     expect(w.wakes).toEqual([w.ids[0]]);
     expect(await dueRow(w)).toBeUndefined();
@@ -403,13 +408,13 @@ describe("Lane R review (L4): a review call the pass's time cannot hold is cance
   const slowPass = async (w: World): Promise<void> => {
     const pass = runTestReviewPass(w.ports());
     await vi.advanceTimersByTimeAsync(1_000);
-    await advanceBoth(w, 20_000);
+    await advanceBoth(w, TEST_REVIEW_PASS_MAX_MS);
     await vi.advanceTimersByTimeAsync(130_000);
     await pass;
   };
   const claimsOf = async (w: World): Promise<unknown[]> => await queryAll(w.store, { pk: (await w.workspace()).pk, sk: { op: "beginsWith", prefix: "TEST_REVIEW_CLAIM#" } });
 
-  // Kills: a review call allowed its own 120 s inside a 20 s pass: the function's hard stop killed it before its answer was kept, the claim stayed until stale, and the review was paid for again five minutes later.
+  // Kills: a review call allowed its own 120 s inside its pass: the function's hard stop killed it before its answer was kept, the claim stayed until stale, and the review was paid for again five minutes later.
   it("a call slower than the pass is cancelled at the pass's remaining time less the commit margin, its claim is given back, and the review stays owed", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const w = world({ host: true });
@@ -420,7 +425,7 @@ describe("Lane R review (L4): a review call the pass's time cannot hold is cance
     await vi.advanceTimersByTimeAsync(1_000);
     expect(calls).toHaveLength(1);
     // Not yet: the call may take until the pass's end less the commit margin.
-    await advanceBoth(w, 20_000 - TEST_REVIEW_COMMIT_MARGIN_MS - 1_000 - 100);
+    await advanceBoth(w, TEST_REVIEW_PASS_MAX_MS - TEST_REVIEW_COMMIT_MARGIN_MS - 1_000 - 100);
     expect(calls[0]!.signal.aborted).toBe(false);
     await advanceBoth(w, 200);
     expect(calls[0]!.signal.aborted).toBe(true);
@@ -484,8 +489,8 @@ describe("Lane R review (L4): a review call the pass's time cannot hold is cance
     await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
     const put = w.store.put.bind(w.store);
     // Taking the claim takes the pass's time (a slow store): the call's own time is then under TEST_REVIEW_CALL_MIN_MS.
-    (w.store as unknown as { put: typeof put }).put = async (input) => { const written = await put(input); if (String(input.item.sk).startsWith("TEST_REVIEW_CLAIM#")) w.advance(20_000 - TEST_REVIEW_COMMIT_MARGIN_MS - TEST_REVIEW_CALL_MIN_MS + 1); return written; };
-    const report = await runTestReviewPass(w.ports(w.clock() + 20_000));
+    (w.store as unknown as { put: typeof put }).put = async (input) => { const written = await put(input); if (String(input.item.sk).startsWith("TEST_REVIEW_CLAIM#")) w.advance(TEST_REVIEW_PASS_MAX_MS - TEST_REVIEW_COMMIT_MARGIN_MS - TEST_REVIEW_CALL_MIN_MS + 1); return written; };
+    const report = await runTestReviewPass(w.ports(w.clock() + TEST_REVIEW_PASS_MAX_MS));
     (w.store as unknown as { put: typeof put }).put = put;
     expect(report).toMatchObject({ looked: 1, waiting: 1 });
     expect(w.prompts).toHaveLength(0);
@@ -496,5 +501,147 @@ describe("Lane R review (L4): a review call the pass's time cannot hold is cance
     w.advance(60_000);
     await runTestReviewPass(w.ports());
     expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+  });
+});
+
+// Batch TR (E2E-C r16c7): a review call is started only when the pass's time left covers its estimate (from the prompt it would send); a review put off for time has the first claim at the start of the next pass.
+describe("Batch TR: a review is started only when its call can finish", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  /** A test patch large enough that the reviewer's prompt is about X11's on beta (26.4 KB). */
+  const BIG_PATCH = [TEST_PATCH, ...Array.from({ length: 300 }, (_, n) => `+  expect(response.headers['x-check-${String(n).padStart(3, "0")}']).toBe('value ${String(n)}');`)].join("\n");
+  /** The bytes of the prompt the reviewer is sent for this world's review, read from a twin world given all the time it needs (never from the code under test). */
+  async function promptBytesOf(testPatch: string | undefined): Promise<number> {
+    const twin = world({ host: true, ...(testPatch === undefined ? {} : { testPatch }) });
+    await twin.verified({ byPass: true, diff: true });
+    await markTestReviewDue(twin.store, ORG, twin.ids[0]!, twin.clock());
+    await runTestReviewPass(twin.ports());
+    expect(twin.prompts).toHaveLength(1);
+    return Buffer.byteLength(twin.prompts[0]!);
+  }
+
+  it("a large review whose estimate the time left does not cover is not started (nothing asked, metered or claimed), is said to need time, and has the first claim; at a pass's start it is asked and kept", async () => {
+    const bytes = await promptBytesOf(BIG_PATCH);
+    // As large as X11's prompt on beta, and its estimate is more than the 13 to 15 s a 20 s pass left its call at the gateway.
+    expect(bytes).toBeGreaterThan(25_000);
+    const estimate = reviewCallEstimateMs(bytes);
+    expect(estimate).toBeGreaterThan(20_000 - TEST_REVIEW_COMMIT_MARGIN_MS);
+    const w = world({ host: true, testPatch: BIG_PATCH });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const from = w.logs.length;
+    // One millisecond short of the estimate (the world's reads take no time).
+    expect(await runTestReviewPass(w.ports(w.clock() + TEST_REVIEW_COMMIT_MARGIN_MS + estimate - 1))).toMatchObject({ looked: 1, waiting: 1, needTime: 1, reviewed: 0 });
+    expect(w.prompts).toHaveLength(0);
+    expect(w.metered).toHaveLength(0);
+    expect(await queryAll(w.store, { pk: (await w.workspace()).pk, sk: { op: "beginsWith", prefix: "TEST_REVIEW_CLAIM#" } })).toHaveLength(0);
+    expect(w.logs.slice(from).filter((entry) => entry["event"] === "test_review.waiting")).toMatchObject([{ deferred: 1 }]);
+    expect(w.logs.slice(from).find((entry) => entry["event"] === "test_review.pass")).toMatchObject({ needTime: 1 });
+    expect(await dueRow(w)).toMatchObject({ startFirst: true });
+    expect(await provenRows(w)).not.toContainEqual(expect.arrayContaining(["proven"]));
+    // The next pass, with exactly the estimate left for the call: asked once, kept, Proven; the first claim is given up.
+    w.advance(60_000);
+    expect(await runTestReviewPass(w.ports(w.clock() + TEST_REVIEW_COMMIT_MARGIN_MS + estimate))).toMatchObject({ looked: 1, reviewed: 1, needTime: 0 });
+    expect(w.prompts.map((prompt) => Buffer.byteLength(prompt))).toEqual([bytes]);
+    expect(w.metered).toEqual([w.ids[0]]);
+    expect(await provenRows(w)).toEqual(IDS.map((id) => [id, "proven"]));
+    expect((await dueRow(w))?.["startFirst"]).toBeUndefined();
+  });
+
+  it("the call keeps its own cap: the time left less the commit margin, not the estimate", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const bytes = await promptBytesOf(undefined);
+    const w = world({ host: true });
+    await w.verified({ byPass: true, diff: true });
+    await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+    const timeouts: number[] = [];
+    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+    // Records the delay of every timer the code asks for. Not a vi.spyOn: a spy made on the fake clock's setTimeout and restored by the suite's own restoreAllMocks puts the fake clock's function back as the global, and every later file in the worker then waits on a timer that never fires.
+    const realSetTimeout = globalThis.setTimeout;
+    const requested: number[] = [];
+    globalThis.setTimeout = ((handler: () => void, delay?: number, ...args: unknown[]) => { requested.push(Number(delay)); return (realSetTimeout as (...all: unknown[]) => ReturnType<typeof setTimeout>)(handler, delay, ...args); }) as typeof setTimeout;
+    (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = async ({ prompt }: { prompt: string }) => { timeouts.push(...requested); w.prompts.push(prompt); return reply(prompt); };
+    try {
+      const left = TEST_REVIEW_PASS_MAX_MS;
+      expect(await runTestReviewPass(w.ports(w.clock() + left))).toMatchObject({ reviewed: 1 });
+      expect(reviewCallEstimateMs(bytes)).toBeLessThan(left - TEST_REVIEW_COMMIT_MARGIN_MS);
+      expect(timeouts).toContain(left - TEST_REVIEW_COMMIT_MARGIN_MS);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+  });
+
+  it("a task with the first claim is taken first at the next pass, before tasks due earlier and never looked at; among several, the oldest due first", async () => {
+    const order = async (flags: Record<number, number>): Promise<string[]> => {
+      const w = world({ host: true, tasks: 8 });
+      await w.verified({ byPass: true, diff: true });
+      for (const [n, id] of w.ids.entries()) await markTestReviewDue(w.store, ORG, id, w.clock() + n);
+      // `flags`: task index -> its dueAt, with the first claim and a look already made (behind every never-looked-at task by the old order).
+      for (const [n, dueAt] of Object.entries(flags)) await w.store.update({ key: testReviewDueKey(ORG, w.ids[Number(n)]!), ops: [change.set("startFirst", true), change.set("lastRunAt", w.clock()), change.set("dueAt", dueAt)] });
+      const read: string[] = [];
+      const get = w.store.get.bind(w.store);
+      (w.store as unknown as { get: typeof get }).get = async (key) => { const id = w.ids.find((candidate) => JSON.stringify(taskKey(candidate)) === JSON.stringify(key)); if (id !== undefined) read.push(String(w.ids.indexOf(id))); return await get(key); };
+      await runTestReviewPass(w.ports());
+      return read;
+    };
+    // Without a first claim, the 8th task (due last) is not among the six the pass takes at its start.
+    expect((await order({})).slice(0, 6)).not.toContain("7");
+    // With it, it is taken first; with two, the older due first.
+    expect((await order({ 7: Date.parse(now) + 7 }))[0]).toBe("7");
+    expect((await order({ 7: Date.parse(now) + 1, 6: Date.parse(now) + 5 })).slice(0, 2)).toEqual(["7", "6"]);
+  });
+
+  // TR2 (review of TR, P3): a review whose reads are slow on every pass is put off for time on every pass. D2's two hours end it too, test reviews and the kind review alike: before, the kind review was still put off for
+  // time (and would have been asked, and paid) when the sweep ended the reviews, so the row stayed unsettled, the end was tried again every pass, and the card read "Checking" for good.
+  // Kills: the kind review not given up (still put off for time, or asked) when the sweep ends the reviews; the give-up not applied to a row that defers for time.
+  it("TR2: reads slow on every pass put the test and kind reviews off every pass; at TEST_REVIEW_GIVE_UP_MS both are ended as a final 'couldn't check', with no call, and the row goes", async () => {
+    const claims = [...PLAN.claims, { id: "3", text: "The route handler lives in src/app.ts", kind: "detail" as const }];
+    const kindProof: ProofContext = { ...proof, plan: { ...PLAN, claims } };
+    for (const host of [true, false]) {
+      const w = world({ host, testPatch: BIG_PATCH });
+      await w.verified({ byPass: true, diff: host });
+      // Every look's reads take 45 s of a 50 s pass (a slow code host): no review has time to start after them.
+      (w.deps as unknown as { designReview: unknown }).designReview = { proofContext: async () => { w.advance(45_000); return kindProof; } };
+      await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+      const keptSources = (await readKeptTestRules(w.deps, await w.workspace(), CODE.digest))!.testSources;
+      expect(keptSources.length, String(host)).toBeGreaterThan(0);
+      for (let index = 0; index < 20; index += 1) {
+        w.advance(60_000);
+        // With no diff to read (no host), the look finds nothing to show a reviewer: no try, and only the time bound ends it.
+        expect(await runTestReviewPass(w.ports()), String(host)).toMatchObject({ looked: 1, reviewed: 0, waiting: host ? 1 : 0 });
+      }
+      expect(w.prompts, String(host)).toHaveLength(0);
+      expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest), String(host)).toBe("unsettled");
+      if (host) expect(await dueRow(w)).toMatchObject({ startFirst: true });
+      w.advance(TEST_REVIEW_GIVE_UP_MS);
+      await runTestReviewPass(w.ports());
+      expect(w.prompts, String(host)).toHaveLength(0);
+      expect(w.metered, String(host)).toHaveLength(0);
+      const kept = await readKeptTestRules(w.deps, await w.workspace(), CODE.digest);
+      for (const id of IDS) expect(kept!.reviews[testReviewKeyForRequirement("proposed-1", id)], String(host)).toEqual({ ran: false, failure: TEST_REVIEW_GAVE_UP });
+      expect(kept!.reviews[kindReviewKeyFor("3")], String(host)).toEqual({ ran: false, failure: TEST_REVIEW_GAVE_UP });
+      // Ended with no diff to read, the row keeps the test text it had for this code.
+      expect(kept!.testSources, String(host)).toEqual(keptSources);
+      expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest), String(host)).toBe("settled");
+      expect((await verifiedRow(w))?.["testReviewGaveUp"], String(host)).toBe(true);
+      expect(w.wakes, String(host)).toEqual([w.ids[0]]);
+      await runTestReviewPass(w.ports());
+      expect(await dueRow(w), String(host)).toBeUndefined();
+    }
+  });
+
+  it("the kind review is not started when its estimate is not covered, says it needs time, and is started with exactly its estimate left", async () => {
+    const claims = [...PLAN.claims, { id: "3", text: "The route handler lives in src/app.ts", kind: "detail" as const }];
+    const kindProof: ProofContext = { ...proof, plan: { ...PLAN, claims } };
+    const run = async (leftMs: (estimate: number) => number) => {
+      const w = world({ host: true });
+      await w.verified({ byPass: true, diff: true });
+      const task = w.task();
+      const bytes = kindReviewPromptBytes({ requirements: kindReviewRequirementsOf(claims), addedText: addedNonTestTextOf(w.patched) })!;
+      let needed = 0;
+      const outcome = await runKindReviews(w.deps, task, { workflow: (task as { workflow: WorkflowSnapshot }).workflow, proof: kindProof, read: files, files: w.patched, endsAt: w.clock() + leftMs(reviewCallEstimateMs(bytes)), onNeedsTime: () => { needed += 1; } });
+      return { outcome, needed, prompts: w.prompts.length };
+    };
+    expect(await run((estimate) => TEST_REVIEW_COMMIT_MARGIN_MS + estimate - 1)).toEqual({ outcome: "waiting", needed: 1, prompts: 0 });
+    expect(await run((estimate) => TEST_REVIEW_COMMIT_MARGIN_MS + estimate)).toMatchObject({ needed: 0, prompts: 1 });
   });
 });

@@ -104,6 +104,12 @@ export const CheckEntrySchema = z.object({
    * from the check's output (a project's test can print the same line). The broker reads a check carrying it, whose output is exactly that refusal, as "couldn't run" with these words. Absent on every other check. Older workers send none.
    */
   toolchainRefused: z.string().min(1).max(200).optional(),
+  /**
+   * The worker's own runtime could not run this check's command: Rovara's task sandbox (or the runner it uses) refused or failed with RUNTIME_UNAVAILABLE before the command could run ("Rovara could not start the task sandbox").
+   * Set by the worker from the typed error it raised itself, never read from the check's output (a project's test can print the same words), and only on a check marked `not_run` (the command never ran, so
+   * it is never a regression the agent is told to fix). The broker reads it as "couldn't run" (the check never started): Rovara retries it once by itself and never sends it back to coding as the change's failure. Absent on every other check. Older workers send none.
+   */
+  runtimeUnavailable: z.literal(true).optional(),
   /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
   docsFake: docsFakeServiceSchema.optional(),
 }).strict();

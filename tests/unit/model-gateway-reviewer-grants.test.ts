@@ -263,6 +263,28 @@ describe("(c) short-lived, one task, one kind, single use", () => {
   /** What one call of this review holds at worst, measured on a run of the same request (the session's first debit). */
   const worstCase = async (): Promise<number> => { const spy = spyStore(); const g = gateway({ grants: spy.store }); expect((await call(g.deps, requestBody, grant())).status).toBe(200); return spy.opened[0]!.firstDebitMicros; };
   const ceilingFor = (micros: number) => ({ reviewer: { kind: "second_review", slot: "second_review", ceilingUsd: micros / 1_000_000 } });
+  it("TE2: a review on Rovara's AI (a whole-ceiling session, no charge receipt) is readable in its run's record: awaiting its usage while the session is open, at what the session settled at once it closes", async () => {
+    const E = await worstCase(); const ceiling = 3 * E;
+    const rovaraSource = { source: { kind: "rovara_ai" as const, id: "rovara", name: "Rovara AI", provider: "bedrock", connectionRevision: "1" }, billing: "customer" as const };
+    const spy = spyStore(); const g = gateway({ heavy: true, grants: spy.store, overrides: { chargeReceipts: { source: () => rovaraSource } } }); g.choices.saved.set(cidA, "rovara");
+    const op = randomUUID(); const token = grant({ ...ceilingFor(ceiling), op });
+    const jti = (JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { jti: string }).jti;
+    expect((await call(g.deps, requestBody, token)).status).toBe(200);
+    const run = { iss: claims.iss, cid: cidA, tid: claims.tid };
+    const open = await g.meter.runCharges(run, op);
+    expect(open).toMatchObject({ found: true, complete: false });
+    if (!open.found) throw new Error("not found");
+    expect(open.receipts).toHaveLength(1);
+    expect(open.receipts[0]).toMatchObject({ operationId: op, status: "awaiting_usage", amountMicros: { state: "available", value: ceiling } });
+    expect(await closeReviewSession(spy.store, g.meter, { iss: claims.iss, cid: cidA }, jti)).toBe(true);
+    const closed = await g.meter.runCharges(run, op);
+    expect(closed).toMatchObject({ found: true, complete: true });
+    if (!closed.found) throw new Error("not found");
+    const spent = (await rows(g.meter)).find((r) => r.item === "task")!.spent;
+    expect(spent, "the hold settled as before: at what the session debited, below the ceiling").toBeGreaterThan(0);
+    expect(spent).toBeLessThan(ceiling);
+    expect(closed.receipts[0], "the run's record says what the meter booked").toMatchObject({ status: "estimated", reason: "legacy_unknown", amountMicros: { state: "available", value: spent } });
+  });
   it("the first call opens the review: it holds the WHOLE ceiling once, and the grant's later calls hold nothing new", async () => {
     const E = await worstCase(); const ceiling = 3 * E + Math.floor(E / 2);
     const g = gateway({ heavy: true }); const token = grant(ceilingFor(ceiling));

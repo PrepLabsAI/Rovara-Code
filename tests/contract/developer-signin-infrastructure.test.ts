@@ -60,6 +60,7 @@ import { B, SECRET, sharedSignInWorld, WEB, X, type SharedSignInWorld } from "..
 import { withoutEmergencyStop } from "../support/emergency-stop-template.js";
 import { withoutCoreDispatchRedriveChange } from "../support/core-dispatch-redrive-template.js";
 import { withoutSlackIngressMemoryChange } from "../support/slack-ingress-memory-template.js";
+import { withoutBrokerTimeoutChange } from "../support/broker-timeout-template.js";
 import { withoutBrokerOperatorSettings } from "../support/broker-operator-settings-template.js";
 
 skipLambdaBundling();
@@ -183,7 +184,7 @@ beforeAll(() => {
   // #1612 (Rule D): the DeveloperSignInTableName output is asserted and taken out too (tests/support/install-company-output-template.ts), so every pin below holds as recorded.
   // Pricing PR 12 (Rule D): the safety ceiling is taken out and the retired per-task cap put back first (tests/support/task-safety-cap-template.ts), so every pin below holds as recorded.
   // COLDSTART-1208 (Rule D): the Slack ingress function's memory is put back to the recorded 512 after asserting its new value (tests/support/slack-ingress-memory-template.ts).
-  const raw = withoutSlackIngressMemoryChange(withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutDeveloperSignInTableOutput(withoutMachineGone(controlPlane(app, "agentx-staging-control-plane"))))));
+  const raw = withoutBrokerTimeoutChange(withoutSlackIngressMemoryChange(withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutDeveloperSignInTableOutput(withoutMachineGone(controlPlane(app, "agentx-staging-control-plane")))))));
   namedRaw = structuredClone(raw);
   const full = withoutSlackCompanyMode(raw) as TemplateJson;
   namedWithSignInGrants = structuredClone(full);
