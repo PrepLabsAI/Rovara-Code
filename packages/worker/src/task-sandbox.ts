@@ -426,6 +426,8 @@ export class TaskSandbox {
     // A reattachment changes the host ifindex, so never cache the port or the verdict.
     const gate = async () => {
       if (gatewayEgressFor(options.environment ?? process.env) === undefined) return;
+      // The start this gate checks, taken BEFORE the check: a slower gate that fails after that start was replaced or forgotten must not touch the newer start's container (below).
+      const checked = this.starting;
       try {
         const image = options.image ?? (options.environment ?? process.env)[TASK_SANDBOX_IMAGE_ENVIRONMENT];
         if (!image) throw new Error("no trusted sandbox image");
@@ -433,10 +435,12 @@ export class TaskSandbox {
       } catch {
         // F2: a container that vanished after its start succeeded is not kept as started, or every later command would fail here for the rest of the operation: the start is forgotten once the
         // container is removed, so the next command does the FULL start again (name files, run, model network, this gate). Never while a start is in flight: the gate inside it (and any gate
-        // that runs meanwhile) leaves the start to fail or succeed by itself, which keeps the start single flight.
-        const cached = this.starting;
-        const removed = await this.remove();
-        if (removed && !this.startInFlight && this.starting === cached) this.starting = undefined;
+        // that runs meanwhile) leaves the start to fail or succeed by itself, which keeps the start single flight. A gate whose start was already replaced or forgotten (another gate's
+        // clean-up, `stopAllProcesses`) removes nothing and forgets nothing: the container under this name, and `containerMayExist`, belong to the newer start, whose own gate checks it.
+        if (this.starting === checked) {
+          const removed = await this.remove();
+          if (removed && !this.startInFlight && this.starting === checked) this.starting = undefined;
+        }
         throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not set and verify sandbox bridge port isolation, so it did not run the task's commands");
       }
     };

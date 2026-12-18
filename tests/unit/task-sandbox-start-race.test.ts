@@ -31,9 +31,12 @@ async function nameFileDirectories(base: string): Promise<string[]> {
  * successful `run` and an `rm`, and the isolation gate's `inspect` of a container that does not exist fails. That `inspect` waits until a start has made its name files first, so the old
  * ordering (gate clean-up during a start) happens every time, not by luck.
  */
-function gatewayDocker(base: string, behaviour: { failCreates?: number; createDelayMs?: number; onKill?: () => void } = {}) {
+function gatewayDocker(base: string, behaviour: { failCreates?: number; createDelayMs?: number; onKill?: () => void; onCreate?: () => Promise<void> } = {}) {
   let running = false;
+  let timeOutAfterCreate = false;
   let failCreates = behaviour.failCreates ?? 0;
+  /** A held endpoint check: the next isolation `inspect` waits for `release()`, then answers as the daemon did when it was asked (the container was gone). */
+  let held: { reached: () => void; released: Promise<void> } | undefined;
   const calls: string[][] = [];
   const execBytesCalls: string[][] = [];
   const docker: DockerCli = {
@@ -41,16 +44,26 @@ function gatewayDocker(base: string, behaviour: { failCreates?: number; createDe
       calls.push([...args]);
       const [verb] = args;
       if (verb === "run" && args[1] === "--detach") {
+        await behaviour.onCreate?.();
         await pause(behaviour.createDelayMs ?? 30);
         const mount = args.find((arg) => arg.includes("dst=/etc/resolv.conf"));
         const source = mount?.split(",src=")[1]?.split(",dst=")[0];
         if (source !== undefined && !(await exists(source))) return { exitCode: 125, stdout: "", stderr: `docker: Error response from daemon: invalid mount config for type "bind": bind source path does not exist: ${source}` };
         if (failCreates > 0) { failCreates -= 1; return { exitCode: 125, stdout: "", stderr: "docker: Error response from daemon: failed to create task" }; }
         running = true;
+        // The daemon created the container, but the CLI call ran out of time first (a start failure after the create, which the start does not try again).
+        if (timeOutAfterCreate) return { exitCode: 125, stdout: "", stderr: "", timedOut: true };
         return { exitCode: 0, stdout: "abc123\n", stderr: "" };
       }
       if (verb === "run") return { exitCode: 0, stdout: "", stderr: "" }; // the isolation helper (`run --rm`)
       if (verb === "inspect" && args.includes(MAC_FORMAT)) {
+        if (held !== undefined) {
+          const hold = held;
+          held = undefined;
+          hold.reached();
+          await hold.released;
+          return { exitCode: 1, stdout: "", stderr: "Error: No such object" };
+        }
         if (running) return { exitCode: 0, stdout: "02:42:ac:1c:fa:03\n", stderr: "" };
         for (let waited = 0; waited < 500 && (await nameFileDirectories(base)).length === 0; waited += 5) await pause(5);
         return { exitCode: 1, stdout: "", stderr: "Error: No such object" };
@@ -71,6 +84,17 @@ function gatewayDocker(base: string, behaviour: { failCreates?: number; createDe
     docker, calls, execBytesCalls, creates: () => calls.filter((args) => args[0] === "run" && args[1] === "--detach"), isRunning: () => running,
     /** The container is gone without Rovara removing it (the agent stopped its init, the daemon lost it). */
     vanish: () => { running = false; },
+    /** Holds the next isolation check (a slow gate): `reached` resolves when it is asked, `release` lets it answer "no such object". */
+    holdNextEndpointCheck: () => {
+      let release!: () => void;
+      let reached!: () => void;
+      const reachedPromise = new Promise<void>((done) => { reached = done; });
+      held = { reached, released: new Promise<void>((done) => { release = done; }) };
+      return { reached: reachedPromise, release };
+    },
+    removals: () => calls.filter((args) => args[0] === "rm"),
+    /** Every later docker run creates the container and then times out. */
+    timeOutAfterCreate: () => { timeOutAfterCreate = true; },
   };
 }
 
@@ -197,6 +221,65 @@ describe("a stopped task sandbox restarts safely for the shell and the file tool
     expect(reply.exitCode).toBe(0);
     expect(fake.creates()).toHaveLength(3);
     await sandbox.dispose();
+  });
+
+  it("a slower gate that fails after its start was replaced removes nothing: the new start's container stays and is used", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base);
+    const sandbox = sandboxOf(root, base, fake.docker);
+    await sandbox.exec(["true"], {});
+    fake.vanish();
+    // Commands A and B both passed start() on the first start; B's isolation check is the slow one.
+    const slow = fake.holdNextEndpointCheck();
+    const b = sandbox.exec(["true"], {}).then(() => "ran", (error: unknown) => error);
+    await slow.reached;
+    // A's gate fails first: it removes the vanished container and forgets the first start.
+    await expect(sandbox.exec(["true"], {})).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    // C begins and finishes the second start (a new docker run, gated) and runs.
+    await expect(sandbox.exec(["true"], {})).resolves.toBeDefined();
+    expect(fake.creates()).toHaveLength(2);
+    const removalsBefore = fake.removals().length;
+    // B's check now fails (it was asked while the container was gone): B is refused, and its clean-up leaves the second start's container alone.
+    slow.release();
+    expect(await b).toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(fake.removals()).toHaveLength(removalsBefore);
+    expect(fake.isRunning()).toBe(true);
+    expect(await nameFileDirectories(base)).toHaveLength(1);
+    // The second start is still the one start: the next command uses it, with no third docker run.
+    await expect(sandbox.exec(["true"], {})).resolves.toBeDefined();
+    expect(fake.creates()).toHaveLength(2);
+    await sandbox.dispose();
+    expect(fake.isRunning()).toBe(false);
+  });
+
+  it("a slower gate's clean-up during a new start's docker run does not lose that container: dispose still removes it when the start fails after the create", async () => {
+    const { root, base } = await setup();
+    const box: { slow?: { reached: Promise<void>; release(): void }; b?: Promise<unknown> } = {};
+    let creates = 0;
+    const fake = gatewayDocker(base, {
+      // The second start's docker run: B's slow check answers and B's clean-up runs while the daemon is creating the container.
+      onCreate: async () => {
+        creates += 1;
+        if (creates !== 2) return;
+        box.slow!.release();
+        await box.b;
+      },
+    });
+    const sandbox = sandboxOf(root, base, fake.docker, () => undefined);
+    await sandbox.exec(["true"], {});
+    fake.vanish();
+    box.slow = fake.holdNextEndpointCheck();
+    box.b = sandbox.exec(["true"], {}).then(() => "ran", (error: unknown) => error);
+    await box.slow.reached;
+    await expect(sandbox.exec(["true"], {})).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    // C's start: its docker run creates the container, then the CLI call times out (not tried again), so the start fails with a container left under the name.
+    fake.timeOutAfterCreate();
+    await expect(sandbox.exec(["true"], {})).rejects.toThrow(/timed out/u);
+    expect(await box.b).toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(fake.isRunning()).toBe(true);
+    // The container that start may have left is still known: dispose removes it.
+    await sandbox.dispose();
+    expect(fake.isRunning()).toBe(false);
   });
 
   it("F3: stopAllProcesses forgets only the start it waited on, never a start another command began meanwhile", async () => {
