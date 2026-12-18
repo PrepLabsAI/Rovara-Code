@@ -55,14 +55,14 @@ export interface HeldReviewCall {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const ID = /^[A-Za-z0-9_-]{1,200}$/u;
-const time = (value: unknown): boolean => typeof value === "string" && Number.isFinite(Date.parse(value));
+const time = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 
 /** A stored row as a held call of this company, or undefined when it does not read (it is then never settled). */
 export function readHeldReviewCall(row: Record<string, unknown>, companyId: string): HeldReviewCall | undefined {
-  const { callId, taskId, modelId, worstMicros } = row;
+  const { callId, taskId, modelId, worstMicros, sentAt, endedAt, keyExpiresAt } = row;
   if (row["companyId"] !== companyId || typeof callId !== "string" || !UUID.test(callId) || typeof taskId !== "string" || !ID.test(taskId) || typeof modelId !== "string" || modelId === "") return undefined;
-  if (typeof worstMicros !== "number" || !Number.isSafeInteger(worstMicros) || worstMicros <= 0 || !time(row["sentAt"]) || !time(row["endedAt"]) || !time(row["keyExpiresAt"])) return undefined;
-  return { callId, companyId: companyId as OrgId, taskId, modelId, worstMicros, sentAt: row["sentAt"] as string, endedAt: row["endedAt"] as string, keyExpiresAt: row["keyExpiresAt"] as string };
+  if (typeof worstMicros !== "number" || !Number.isSafeInteger(worstMicros) || worstMicros <= 0 || !time(sentAt) || !time(endedAt) || !time(keyExpiresAt)) return undefined;
+  return { callId, companyId, taskId, modelId, worstMicros, sentAt, endedAt, keyExpiresAt };
 }
 
 /** Keeps the call's row (so a restart does not forget it). Throws what the store throws. */

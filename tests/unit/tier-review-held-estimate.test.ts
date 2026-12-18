@@ -309,7 +309,8 @@ describe("TE2 F2: a held call is settled after its task closed, merged or ended"
     const w = world({ store, replies: ["hang"], charges: charges([{ micros: 640, status: "final" }]) });
     await expect(w.call()).rejects.toThrow();
     const kept = (await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#" } })).items[0]!;
-    await store.put({ item: { ...kept, sk: `TASK#t2#CALL#${String(kept["callId"])}`, taskId: "t2" } });
+    const keptId = kept["callId"] as string;
+    await store.put({ item: { ...kept, sk: `TASK#t2#CALL#${keptId}`, taskId: "t2" } });
     const other = "org_otherco0000000000a" as OrgId;
     await store.put({ item: { ...kept, pk: heldReviewCallsPk(other), companyId: other } });
     w.clock.now += 5 * 60_000;
@@ -318,7 +319,7 @@ describe("TE2 F2: a held call is settled after its task closed, merged or ended"
     expect((await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#t2#" } })).items, "another task's row is not this task's").toHaveLength(1);
     expect((await store.query({ pk: heldReviewCallsPk(other), sk: { op: "beginsWith", prefix: "TASK#" } })).items, "another company's partition is never read").toHaveLength(1);
     // A row in this company's partition that names another company is never settled by the sweep.
-    await store.put({ item: { ...kept, sk: `TASK#t3#CALL#${String(kept["callId"])}`, taskId: "t3", companyId: other } });
+    await store.put({ item: { ...kept, sk: `TASK#t3#CALL#${keptId}`, taskId: "t3", companyId: other } });
     expect((await sweepHeldReviewCalls(w.settleDeps)).settled).toBe(1);
     expect((await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#t3#" } })).items).toHaveLength(1);
   });

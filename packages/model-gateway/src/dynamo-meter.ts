@@ -10,7 +10,7 @@ import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
 import { binding, check, latchableCap, latchCap, latches, type CapFailure } from "./limits.js";
-import { ALLOWANCE_ROW_PARTS, checkRunReceipt, checkRunReceiptTemplate, correctionCapOf, fitMicrosFor, isSourceStopRefusal, RUN_CALLS_MAX, runKeyPrefix, sessionRunReceipt, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, stopOrLimit, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
+import { ALLOWANCE_ROW_PARTS, checkRunReceipt, correctionCapOf, holdIdOf, fitMicrosFor, isSourceStopRefusal, RUN_CALLS_MAX, runKeyPrefix, runReceiptRefused, sessionRunReceipt, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, stopOrLimit, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
 import type { BillLine, Fit, SplitItem, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -78,6 +78,15 @@ export const HOLD_SWEEP_MAX = 100;
 interface Target { sk: string; item: MeterItem | SplitItem; cap?: number; combined?: true }
 interface Hold { perProject?: true; slotted?: true; fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; ceiling?: number; provisional?: ProvisionalContext; cutoffAt?: number; charge?: ReserveInput["charge"]; scope: MeterScope; month: string; estimate: number; targets: Target[]; status: string; line?: BillLine; review?: string; /** TE2: the review session hold's run receipt as taken, as stored (read only by `runCharges`, so it can never make the hold unsettleable). */ runReceipt?: unknown }
 
+/** The receipts a hold carries are its own as taken (the call's charge receipt; TE2: a review session's run receipt), else the hold is refused. */
+function receiptsRefused(input: ReserveInput, scope: MeterScope, id: string, estimateMicros: number, month: string): boolean {
+  if (input.charge !== undefined) {
+    try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, id, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(id) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint)) return true; } catch { return true; }
+  }
+  return runReceiptRefused(input, scope, id, estimateMicros, month);
+}
+/** TE2: the stored form of a review session hold's run receipt (none without one). */
+const runReceiptItem = (input: ReserveInput): Record<string, Plain> => (input.runReceipt === undefined ? {} : { runReceipt: JSON.parse(JSON.stringify(input.runReceipt)) as Plain });
 function validScope(value: unknown): value is MeterScope {
   const s = record(value);
   return s !== undefined && typeof s.iss === "string" && s.iss.length > 0 && s.iss.length <= 2048 && typeof s.cid === "string" && COMPANY.test(s.cid) && typeof s.pid === "string" && PROJECT.test(s.pid) && typeof s.tid === "string" && TASK.test(s.tid) && (s.per === undefined || (typeof s.per === "string" && PERSON.test(s.per)));
@@ -163,7 +172,7 @@ function readHold(item: Item | undefined, combined: boolean): Hold | undefined {
   if (item.routeClass !== undefined && !validRouteClass(item.routeClass)) throw new Error("settlement unavailable");
   if (item.fit !== undefined && item.fit !== "spend-first") throw new Error("settlement unavailable");
   if (item.customerSource !== undefined && !validCustomerSource(item.customerSource)) throw new Error("settlement unavailable");
-  return { ...holdFlags(item), ...ceilingOfHold(item), ...(item.fit === "spend-first" ? { fit: item.fit } : {}), ...(item.routeClass === undefined ? {} : { routeClass: item.routeClass }), ...(item.customerSource === undefined ? {} : { customerSource: item.customerSource }), ...(item.provisional === undefined ? {} : { provisional: item.provisional as unknown as ProvisionalContext }), ...(whole(item.cutoffAt) ? { cutoffAt: item.cutoffAt } : {}), ...(item.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(item.charge)) as NonNullable<ReserveInput["charge"]> }), scope, month: item.month, estimate: item.estimateMicros, targets, status: item.status, ...(item.review === undefined ? {} : { review: item.review }), ...(item.runReceipt === undefined ? {} : { runReceipt: item.runReceipt }), ...(item.line === undefined ? {} : { line: { source: item.line.source, charge: item.line.charge, model: item.line.model } }) };
+  return { ...holdFlags(item), ...ceilingOfHold(item), ...(item.fit === "spend-first" ? { fit: item.fit } : {}), ...(item.routeClass === undefined ? {} : { routeClass: item.routeClass }), ...(item.customerSource === undefined ? {} : { customerSource: item.customerSource }), ...(item.provisional === undefined ? {} : { provisional: item.provisional as unknown as ProvisionalContext }), ...(whole(item.cutoffAt) ? { cutoffAt: item.cutoffAt } : {}), ...(item.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(item.charge)) as NonNullable<ReserveInput["charge"]> }), scope, month: item.month, estimate: item.estimateMicros, targets, status: item.status, ...(item.review === undefined ? {} : { review: item.review }), runReceipt: item.runReceipt, ...(item.line === undefined ? {} : { line: { source: item.line.source, charge: item.line.charge, model: item.line.model } }) };
 }
 function rowOf(item: Item | undefined, target: Target, company: string): MeterRow {
   if (item === undefined) return { item: target.item, company, spentMicros: 0, estimatedMicros: 0, reservedMicros: 0, committed: 0, overrun: false };
@@ -419,11 +428,8 @@ export class DynamoMeter implements Meter {
     // Existing ROW/task kind with a reserved key tuple, no monthly suffix or TTL.
     if (input.charge?.receipt.model.provider === "openrouter") items.push({ sk: `ROW#${JSON.stringify(openRouterRowParts(input.routeClass, scope.pid, input.charge.receipt.source.id))}`, item: "task" });
     items.push(...splitTargets(input, month));
-    const id = input.charge?.receipt.callId ?? input.runReceipt?.callId ?? randomUUID();
-    if (input.charge !== undefined) {
-      try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, id, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(id) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
-    }
-    if (input.runReceipt !== undefined) { try { checkRunReceiptTemplate(input.runReceipt, scope, id, estimateMicros, month); } catch { return { ok: false, reason: "busy" }; } }
+    const id = holdIdOf(input);
+    if (receiptsRefused(input, scope, id, estimateMicros, month)) return { ok: false, reason: "busy" };
     for (let attempt = 0; attempt < 3; attempt++) {
       let stored: Array<Item | undefined>;
       try { stored = await this.#rows(pk, items); } catch { return { ok: false, reason: "busy" }; }
@@ -466,7 +472,7 @@ export class DynamoMeter implements Meter {
         ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }),
         ...(input.line === undefined ? {} : { line: { source: input.line.source, charge: input.line.charge, model: input.line.model } }),
         ...(input.review === undefined ? {} : { review: input.review.jti }),
-        ...(input.runReceipt === undefined ? {} : { runReceipt: JSON.parse(JSON.stringify(input.runReceipt)) as Plain }),
+        ...runReceiptItem(input),
       } });
       // The run's index item: in the hold's own transaction, so a hold that exists is always found by its run (GATEWAY-RUN-CHARGES-ROUTE). Read tolerantly: only `callId` is read.
       if (input.run !== undefined) actions.push({ kind: "Put", table: this.#t.meter, item: { pk, sk: `${runKeyPrefix(scope.tid, input.run.operationId)}${id}`, callId: id, createdAt: now }, condition: (e) => `attribute_not_exists(${e.name("pk")})` });
@@ -522,23 +528,28 @@ export class DynamoMeter implements Meter {
       receipts.push(...await Promise.all(ids.slice(at, at + 8).map(async (id) => {
         const hold = readHold(await this.#db.get(this.#t.meter, { pk, sk: `HOLD#${id}` }), this.#combined !== undefined);
         if (hold === undefined || hold.scope.iss !== scope.iss || hold.scope.cid !== scope.cid || hold.scope.tid !== scope.tid) throw new Error("run charges unavailable");
-        if (hold.status === "open") {
-          // Still open (or a settle that has not landed): the run is not complete. A review session's hold shows its run receipt as taken (TE2).
-          const taken = hold.charge?.receipt ?? hold.runReceipt;
-          if (taken === undefined) throw new Error("run charges unavailable");
-          complete = false;
-          return checkRunReceipt(readSettlementReceipt(taken), scope, operationId, id);
-        }
-        const call = await this.#db.get(this.#t.ledger, { pk, sk: `CALL#${id}` });
-        if (call !== undefined && call.receipt === undefined && hold.runReceipt !== undefined && whole(call.settledMicros) && whole(call.settledAt)) {
-          // TE2: a closed review session's hold: its run receipt at what the ledger's row settled it at.
-          return checkRunReceipt(sessionRunReceipt(readSettlementReceipt(hold.runReceipt), call.settledMicros, call.settledAt), scope, operationId, id);
-        }
-        if (call === undefined || call.receipt === undefined) throw new Error("run charges unavailable");
-        return checkRunReceipt(readSettlementReceipt(call.receipt), scope, operationId, id);
+        // Still open (or a settle that has not landed): the run is not complete.
+        if (hold.status === "open") complete = false;
+        return checkRunReceipt(await this.#runReceiptOf(pk, id, hold), scope, operationId, id);
       })));
     }
     return { found: true, complete, receipts, indexedSince: since, startedBeforeIndex: startedBeforeIndex(first, since) };
+  }
+
+  /**
+   * One call's receipt as its run's record shows it: an open hold's as taken (its charge receipt, or TE2: a review session's run receipt), else the ledger row's; a closed review session's hold has no receipt of its own,
+   * so its run receipt is shown at what the row settled it at. Throws when there is none.
+   */
+  async #runReceiptOf(pk: string, id: string, hold: Hold): Promise<ChargeReceiptV1> {
+    if (hold.status === "open") {
+      const taken = hold.charge?.receipt ?? hold.runReceipt;
+      if (taken === undefined) throw new Error("run charges unavailable");
+      return readSettlementReceipt(taken);
+    }
+    const call = await this.#db.get(this.#t.ledger, { pk, sk: `CALL#${id}` });
+    if (call?.receipt !== undefined) return readSettlementReceipt(call.receipt);
+    if (call === undefined || hold.runReceipt === undefined || !whole(call.settledMicros) || !whole(call.settledAt)) throw new Error("run charges unavailable");
+    return sessionRunReceipt(readSettlementReceipt(hold.runReceipt), call.settledMicros, call.settledAt);
   }
 
   /**

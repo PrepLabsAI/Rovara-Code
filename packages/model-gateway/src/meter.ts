@@ -211,7 +211,7 @@ export function correctionCapOf(target: { item: MeterItem | SplitItem; cap?: num
 }
 /** `combined`: the partner (agent) meter's company row, the one combined company monthly cap (DEC 228c). */
 interface Target { key: string; item: MeterItem; cap: number | undefined; combined?: true }
-interface Open { fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; ceiling: number | undefined; provisional?: ProvisionalContext; charge?: ReserveInput["charge"]; runReceipt?: ChargeReceiptV1; month: string; appliedMaxOutputTokens?: number; scope: MeterScope; estimate: number; targets: Target[]; line?: BillLine }
+interface Open { fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; ceiling: number | undefined; provisional?: ProvisionalContext; charge?: ReserveInput["charge"]; runReceipt?: ChargeReceiptV1 | undefined; month: string; appliedMaxOutputTokens?: number; scope: MeterScope; estimate: number; targets: Target[]; line?: BillLine }
 function validScope(value: unknown): value is MeterScope {
   const s = record(value);
   return s !== undefined && typeof s.iss === "string" && s.iss.length > 0 && s.iss.length <= 2048 && typeof s.cid === "string" && COMPANY.test(s.cid) && typeof s.pid === "string" && PROJECT.test(s.pid) && typeof s.tid === "string" && TASK.test(s.tid) && (s.per === undefined || (typeof s.per === "string" && PERSON.test(s.per)));
@@ -256,6 +256,14 @@ export function validReserveParts(input: ReserveInput): boolean {
   if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return false;
   if (input.runReceipt !== undefined && (input.charge !== undefined || input.review === undefined || input.run === undefined || record(input.runReceipt)?.operationId !== input.run.operationId)) return false;
   return input.run === undefined || (validRunScope(input.scope, input.run.operationId) && (input.charge === undefined || input.charge.receipt.operationId === input.run.operationId));
+}
+/** The id a hold is taken under: its charge receipt's call, else its run receipt's (TE2), else a fresh one. */
+export const holdIdOf = (input: ReserveInput): string => input.charge?.receipt.callId ?? input.runReceipt?.callId ?? randomUUID();
+/** TE2: whether a hold's run receipt is refused (its id is already held, or it is not the hold's own as taken: `checkRunReceiptTemplate`). No run receipt: not refused. */
+export function runReceiptRefused(input: ReserveInput, scope: MeterScope, id: string, estimate: number, month: string, inUse = false): boolean {
+  if (input.runReceipt === undefined) return false;
+  if (inUse) return true;
+  try { checkRunReceiptTemplate(input.runReceipt, scope, id, estimate, month); return false; } catch { return true; }
 }
 /** TE2: a review session hold's run receipt as taken: this hold's own (scope, id, the hold's amount, this month), awaiting its usage. Throws otherwise. */
 export function checkRunReceiptTemplate(input: unknown, scope: MeterScope, id: string, estimate: number, month: string): ChargeReceiptV1 {
@@ -387,9 +395,8 @@ export class InMemoryMeter implements Meter {
     if (input.charge !== undefined) {
       try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, r.callId, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(r.callId) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint) || this.#open.has(r.callId)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
     }
-    if (input.runReceipt !== undefined) {
-      try { const r = checkRunReceiptTemplate(input.runReceipt, scope, input.runReceipt.callId, estimateMicros, month); if (this.#open.has(r.callId)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
-    }
+    const id = holdIdOf(input);
+    if (runReceiptRefused(input, scope, id, estimateMicros, month, this.#open.has(id))) return { ok: false, reason: "busy" };
     const items = targets(scope, caps, month, this.combinedCompanyRow, this.combinedCompany);
     // Existing spend-row kind, reserved non-task key: source quarantine survives month/task changes.
     // Review clears this row's sticky overrun explicitly; key rotation does not clear it.
@@ -417,12 +424,12 @@ export class InMemoryMeter implements Meter {
       // Expiry frees ONLY the concurrency marker. Open reservations and their rows stay.
       if (marker !== undefined && marker.expiresSeconds <= clock) this.#inFlight.delete(companyKey);
       if (expiresSeconds !== undefined && this.#inFlight.has(companyKey)) return { ok: false, reason: "busy", overrunInFlight: true };
-      const reservation = Object.freeze({ id: input.charge?.receipt.callId ?? input.runReceipt?.callId ?? randomUUID(), ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }) });
+      const reservation = Object.freeze({ id, ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }) });
       for (const target of items) { const row = this.#row(target, scope); this.#store(target).set(target.key, { ...row, reservedMicros: row.reservedMicros + estimateMicros, committed: row.committed + estimateMicros }); }
       if (expiresSeconds !== undefined) this.#inFlight.set(companyKey, { owner: reservation.id, expiresSeconds });
       if (input.run !== undefined) { const runKey = JSON.stringify([scope.iss, scope.cid, scope.tid, input.run.operationId]); const at = this.#runs.get(runKey); this.#runs.set(runKey, { ids: [...(at?.ids ?? []), reservation.id], first: at?.first ?? this.now() }); }
       if (customerSource !== undefined && sourceKey !== undefined) this.#stops.set(sourceKey, { source: customerSource, ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), pid: scope.pid, stopped: false, ...sourceStop, slots: slotsAfter(sourceStop, 1) });
-      this.#open.set(reservation.id, { ceiling: keptCeiling(input.ceilingMicros, estimateMicros), ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), ...(customerSource === undefined ? {} : { customerSource }), ...(input.provisional === undefined ? {} : { provisional: structuredClone(input.provisional) }), ...(input.charge === undefined ? {} : { charge: structuredClone(input.charge) }), ...(input.runReceipt === undefined ? {} : { runReceipt: structuredClone(input.runReceipt) }), month, ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }), scope: { ...scope }, estimate: estimateMicros, targets: items, ...(input.line === undefined ? {} : { line: { ...input.line } }) });
+      this.#open.set(reservation.id, { ceiling: keptCeiling(input.ceilingMicros, estimateMicros), ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), ...(customerSource === undefined ? {} : { customerSource }), ...(input.provisional === undefined ? {} : { provisional: structuredClone(input.provisional) }), ...(input.charge === undefined ? {} : { charge: structuredClone(input.charge) }), runReceipt: input.runReceipt, month, ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }), scope: { ...scope }, estimate: estimateMicros, targets: items, ...(input.line === undefined ? {} : { line: { ...input.line } }) });
       return { ok: true, reservation };
     }
     return { ok: false, reason: "busy" };
@@ -451,7 +458,7 @@ export class InMemoryMeter implements Meter {
       const latched = latches(open.fit, latchableCap(target.item, target.cap), row.spentMicros, spentMicros, row.overrun);
       this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latched, ...(latched ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
     }
-    if (open.runReceipt !== undefined && receipt === undefined) this.#sessionReceipts.set(JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]), sessionRunReceipt(open.runReceipt, actualMicros, this.now()));
+    this.#keepSessionReceipt(open, reservation.id, actualMicros, receipt);
     if (open.line !== undefined) {
       const callKey = JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]);
       this.#billed.set(callKey, { ...open.scope, callKey, month: open.month, line: { ...open.line }, settledMicros: actualMicros, estimated: estimated !== undefined });
@@ -473,6 +480,17 @@ export class InMemoryMeter implements Meter {
     const companyKey = JSON.stringify([open.scope.iss, open.scope.cid, open.scope.pid]);
     if (this.#inFlight.get(companyKey)?.owner === reservation.id) this.#inFlight.delete(companyKey);
   }
+  /** TE2: a review session hold closed with no receipt of its own keeps its run receipt at what it settled at. */
+  #keepSessionReceipt(open: Open, id: string, actualMicros: number, receipt: ChargeReceiptV1 | undefined): void {
+    if (open.runReceipt !== undefined && receipt === undefined) this.#sessionReceipts.set(JSON.stringify([open.scope.iss, open.scope.cid, id]), sessionRunReceipt(open.runReceipt, actualMicros, this.now()));
+  }
+  /** One call's receipt as its run's record shows it: an open hold's as taken (its charge receipt, or a review session's run receipt), else the settled one. */
+  #runReceiptOf(scope: RunScope, id: string): { receipt: ChargeReceiptV1 | undefined; open: boolean } {
+    const open = this.#open.get(id);
+    if (open !== undefined) return { receipt: open.charge?.receipt ?? open.runReceipt, open: true };
+    const key = JSON.stringify([scope.iss, scope.cid, id]);
+    return { receipt: this.#receipts.get(key)?.receipt ?? this.#sessionReceipts.get(key), open: false };
+  }
   async runCharges(scope: RunScope, operationId: string): Promise<RunChargesRead> {
     if (!validRunScope(scope, operationId)) throw new Error("run charges unavailable");
     const run = this.#runs.get(JSON.stringify([scope.iss, scope.cid, scope.tid, operationId]));
@@ -481,11 +499,10 @@ export class InMemoryMeter implements Meter {
     if (ids.length > RUN_CALLS_MAX) throw new Error("run charges unavailable");
     let complete = true;
     const receipts = ids.map((id) => {
-      const open = this.#open.get(id);
-      if (open !== undefined) { complete = false; const taken = open.charge?.receipt ?? open.runReceipt; if (taken === undefined) throw new Error("run charges unavailable"); return checkRunReceipt(structuredClone(taken), scope, operationId, id); }
-      const stored = this.#receipts.get(JSON.stringify([scope.iss, scope.cid, id]))?.receipt ?? this.#sessionReceipts.get(JSON.stringify([scope.iss, scope.cid, id]));
-      if (stored === undefined) throw new Error("run charges unavailable");
-      return checkRunReceipt(structuredClone(stored), scope, operationId, id);
+      const found = this.#runReceiptOf(scope, id);
+      if (found.open) complete = false;
+      if (found.receipt === undefined) throw new Error("run charges unavailable");
+      return checkRunReceipt(structuredClone(found.receipt), scope, operationId, id);
     });
     return { found: true, complete, receipts, indexedSince: this.#runIndexSince, startedBeforeIndex: startedBeforeIndex(run.first, this.#runIndexSince) };
   }
