@@ -14,7 +14,7 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
-import { InMemoryMeter, RUN_CALLS_MAX, RUN_INDEX_GRACE_MS, type MeterScope } from "../../packages/model-gateway/src/meter.js";
+import { InMemoryMeter, RUN_CALLS_MAX, RUN_INDEX_GRACE_MS, RunUnreadableError, type MeterScope } from "../../packages/model-gateway/src/meter.js";
 import { readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import {
   answerRunCharges, createRunChargesHandler, projectRunReceipt, RUN_CHARGES_AUDIENCE, RUN_CHARGES_PER_MINUTE, RUN_CHARGES_TOKEN_KIND, type RunChargesHandlerOptions,
@@ -66,7 +66,7 @@ function world(kind: Kind, since = now - 10 * DAY) {
     await meter.settleV2({ reservationId: held.reservation.id, receipt: final });
     return { initial, final };
   };
-  return { meter, opts, reads, call, db };
+  return { meter, opts, reads, call, db, wire };
 }
 const pathOf = (company: string, op: string, task: string | null = "task_1") => `/v1/service/companies/${company}/runs/${op}/charges${task === null ? "" : `?task=${encodeURIComponent(task)}`}`;
 async function get(opts: RunChargesHandlerOptions, url: string, token: string | null = mintRead(), o: { headers?: Record<string, string>; method?: string } = {}) {
@@ -78,6 +78,8 @@ const NOT_FOUND = { status: 404, body: { error: { type: "not_found", message: "n
 const RUN_UNKNOWN = (since = now - 10 * DAY) => ({ status: 404, body: { error: { type: "run_unknown", message: "not found" }, allHeldSince: new Date(since + RUN_INDEX_GRACE_MS).toISOString() } });
 /** TE3: a run with a record the gateway cannot read whole: still a 503, with its own code (a draining gateway's 503 says `unavailable`). */
 const UNAVAILABLE = { status: 503, body: { error: { type: "run_unreadable", message: "model access unavailable" } } };
+/** TE3 review (Low-1): a store that does not answer right now is the generic 503, which says nothing about the run, so a reader keeps waiting. */
+const STORE_UNAVAILABLE = { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } };
 type Body = { version: number; operationId: string; seen: boolean; complete: boolean; receipts: ChargeReceiptV1[] };
 const amountOf = (r: ChargeReceiptV1) => chargeValue(r.amountMicros)!;
 
@@ -280,9 +282,9 @@ describe("a run that cannot be read whole is a 503, never a smaller figure", () 
     await w.call({ op, reported: 100 }); await w.call({ op, settle: "unreceipted" });
     expect(await get(w.opts, pathOf(A, op))).toEqual(UNAVAILABLE);
   });
-  it("a meter that throws, and one that answers a run with no receipts", async () => {
+  it("a meter that answers a run with no receipts (and, TE3 review Low-1: a meter that throws a plain error is the store's fault, `unavailable`)", async () => {
     const w = world("memory"); const op = randomUUID();
-    expect(await get({ ...w.opts, meter: { runCharges: async () => { throw new Error("store down"); } } }, pathOf(A, op))).toEqual(UNAVAILABLE);
+    expect(await get({ ...w.opts, meter: { runCharges: async () => { throw new Error("store down"); } } }, pathOf(A, op))).toEqual(STORE_UNAVAILABLE);
     expect(await get({ ...w.opts, meter: { runCharges: async () => ({ found: true, complete: true, receipts: [], indexedSince: now, startedBeforeIndex: false }) } }, pathOf(A, op))).toEqual(UNAVAILABLE);
   });
   it("a receipt that does not read as a receipt", async () => {
@@ -302,6 +304,35 @@ describe("a run that cannot be read whole is a 503, never a smaller figure", () 
     const pk = `CO#${JSON.stringify([ISS, A])}`;
     await w.db.put(TABLES.meter, { pk, sk: `RUN#${JSON.stringify(["task_1", op])}#${id}`, callId: id, createdAt: now });
     expect(await get(w.opts, pathOf(A, op))).toEqual(UNAVAILABLE);
+  });
+});
+
+describe("TE3 review (Low-1): a store fault is `unavailable`, never `run_unreadable` (a reader may book its worst case on that one)", () => {
+  const THROTTLE = { kind: "error", status: 400, type: "ProvisionedThroughputExceededException" } as const;
+  it.each([
+    // [what, which calls, how many answers refused: three tries per read, for each matching read (two calls' holds and ledger rows)]
+    ["the run's index query", (c: { operation: string; keys: Array<{ sk: string }> }) => c.operation === "Query", 3],
+    ["the calls' holds", (c: { operation: string; keys: Array<{ sk: string }> }) => c.operation === "GetItem" && c.keys.some((k) => k.sk.startsWith("HOLD#")), 6],
+    ["the settled calls' ledger rows", (c: { operation: string; keys: Array<{ sk: string }> }) => c.operation === "GetItem" && c.keys.some((k) => k.sk.startsWith("CALL#")), 6],
+    ["the index marker", (c: { operation: string; keys: Array<{ sk: string }> }) => c.operation === "GetItem" && c.keys.some((k) => k.sk === "SINCE"), 3],
+  ] as const)("a throttle on %s answers `unavailable`, and the next read answers the run whole", async (_what, match, times) => {
+    const w = world("dynamo"); const op = randomUUID();
+    await w.call({ op, reported: 100 }); await w.call({ op, reported: 250 });
+    // A throttle that outlasts the client's own two read retries (gateway-client dynamo: bounded reads are tried three times).
+    w.wire.fault(match, THROTTLE, times);
+    expect(await get(w.opts, pathOf(A, op))).toEqual(STORE_UNAVAILABLE);
+    const again = await get(w.opts, pathOf(A, op));
+    expect(again.status).toBe(200);
+    expect((again.body as Body).receipts.map(amountOf).sort((a, b) => a - b)).toEqual([100, 250]);
+  });
+  it("a review session hold with no run receipt is still `run_unreadable` on both meters (the genuine case), and the meter's own throw says so", async () => {
+    for (const kind of ["dynamo", "memory"] as const) {
+      const w = world(kind); const op = randomUUID();
+      const held = await w.meter.reserve({ scope: { iss: ISS, cid: A, pid: "web", tid: "task_1" }, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review: { jti: randomUUID() } });
+      if (!held.ok) throw new Error("not held");
+      expect(await get(w.opts, pathOf(A, op)), kind).toEqual(UNAVAILABLE);
+      await expect(w.meter.runCharges({ iss: ISS, cid: A, tid: "task_1" }, op)).rejects.toBeInstanceOf(RunUnreadableError);
+    }
   });
 });
 

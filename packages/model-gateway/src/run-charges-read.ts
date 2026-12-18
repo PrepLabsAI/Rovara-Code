@@ -15,8 +15,9 @@
 //                                                               balancer's 404). The proof it carries: every hold of a run is indexed under the run in the hold's own transaction, and `allHeldSince` is the index
 //                                                               marker plus RUN_INDEX_GRACE_MS (serving tasks of an older version still draining may have held without indexing until then), so a call that began
 //                                                               after `allHeldSince` and has no record was never held: nothing was charged for it. A store with no index marker answers the plain 404.
-//   503 {"error":{"type":"run_unreadable",...}}                 the gateway cannot read the whole run right now (a call with no receipt, too many calls, a store that does not answer); TE3: its own code, so a reader can
+//   503 {"error":{"type":"run_unreadable",...}}                 the gateway found the run but cannot read it whole (a call with no receipt, a receipt that does not read, too many calls); TE3: its own code, so a reader can
 //                                                               tell it from a draining gateway's or a load balancer's 503 (`unavailable`, or no code), which say nothing about the run
+//   503 {"error":{"type":"unavailable",...}}                    a store that does not answer right now (a throttle, a fault, the index marker unreadable): says nothing about the run, so a reader keeps waiting
 //
 // What a run is: the task token's `op` (the operation id; Code's `OperationRecord.id`). Every call the gateway admits for it takes a hold; the meter writes the run's index item in the same transaction as the hold
 // (meter.ts `ReserveInput.run`, dynamo-meter.ts `RUN#`), so a call that holds money is never missing from the run. What `complete` means: NO call of the run holds an open reservation (every call is settled, or is the
@@ -33,7 +34,7 @@
 // "restricted" values, so the answer holds money, model, usage counts and times only. The stored receipts are untouched.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { chargeValue, parseChargeReceiptV1, type ChargeReceiptV1 } from "./charge-receipt.js";
-import { RUN_INDEX_GRACE_MS, type RunChargesRead, type RunScope } from "./meter.js";
+import { RUN_INDEX_GRACE_MS, RunUnreadableError, type RunChargesRead, type RunScope } from "./meter.js";
 import { COMPANY, TASK, record, whole } from "./model-gateway-token.js";
 import { SERVICE_TOKEN_CLAIMS, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE } from "./offered-models.js";
 import { serviceCallLimiter } from "./service-call.js";
@@ -105,6 +106,11 @@ function taskOf(query: string): string | undefined {
   return all.length === 1 && all[0] === "task" && params.getAll("task").length === 1 && task !== null && TASK.test(task) ? task : undefined;
 }
 
+/** Only a run found whose record cannot be read whole is `run_unreadable` (a reader may book its worst case on it); a store throttle or fault is `unavailable`, so the reader keeps waiting (TE3 review, Low-1). */
+function failedReadAnswer(error: unknown): { status: number; body: unknown } {
+  return error instanceof RunUnreadableError ? ANSWERS.unreadable : ANSWERS.unavailable;
+}
+
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
 export async function answerRunCharges(options: RunChargesHandlerOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }, signal?: AbortSignal): Promise<{ status: number; body: unknown }> {
   const cut = request.url.indexOf("?");
@@ -131,7 +137,7 @@ export async function answerRunCharges(options: RunChargesHandlerOptions, reques
     // A run whose record may start before the index did is never complete (a reader would take the sum as final): `reason` says why.
     const answer: RunChargesAnswer = { version: 1, operationId, seen: true, complete: read.complete && !read.startedBeforeIndex, indexedSince: new Date(read.indexedSince).toISOString(), ...(read.startedBeforeIndex ? { reason: "started_before_index" as const } : {}), receipts };
     return { status: 200, body: answer };
-  } catch { return ANSWERS.unreadable; }
+  } catch (error) { return failedReadAnswer(error); }
 }
 
 /** The HTTP handler the serving process mounts for RUN_CHARGES_PATH (process.ts). */

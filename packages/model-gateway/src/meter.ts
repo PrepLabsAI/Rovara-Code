@@ -182,8 +182,19 @@ export const validRunScope = (scope: unknown, operationId: unknown): scope is Ru
   return s !== undefined && typeof s.iss === "string" && s.iss.length > 0 && s.iss.length <= 2048 && typeof s.cid === "string" && COMPANY.test(s.cid) && typeof s.tid === "string" && TASK.test(s.tid) && typeof operationId === "string" && RUN_UUID.test(operationId);
 };
 /** One call's receipt must be this run's own (company, task, run, call): anything else makes the whole read unreadable. */
+/**
+ * A run that was found but whose record cannot be read whole (a call with no receipt, a receipt that does not read or is not the run's, too many calls). Only this is `run_unreadable`; a store's
+ * throttle or fault is a plain throw, which the route answers `unavailable`, so a reader keeps waiting instead of booking the worst case on a passing fault (TE3 review, Low-1).
+ */
+export class RunUnreadableError extends Error {
+  constructor() { super("run charges unavailable"); this.name = "RunUnreadableError"; }
+}
+/** Runs a pure read of stored run data; any throw from it is the run's own record not reading (RunUnreadableError), never a store fault. */
+export function readRunRecord<T>(read: () => T): T {
+  try { return read(); } catch { throw new RunUnreadableError(); }
+}
 export function checkRunReceipt(r: ChargeReceiptV1, scope: RunScope, operationId: string, callId: string): ChargeReceiptV1 {
-  if (r.issuer !== scope.iss || r.companyId !== scope.cid || r.taskId !== scope.tid || r.operationId !== operationId || r.callId !== callId) throw new Error("run charges unavailable");
+  if (r.issuer !== scope.iss || r.companyId !== scope.cid || r.taskId !== scope.tid || r.operationId !== operationId || r.callId !== callId) throw new RunUnreadableError();
   return r;
 }
 export interface EstimatedSettlement { provider: string; model: string; kind: PriceKind; usage?: TokenUsage; settledAt: number; priceVersion?: number }
@@ -497,12 +508,12 @@ export class InMemoryMeter implements Meter {
     const run = this.#runs.get(JSON.stringify([scope.iss, scope.cid, scope.tid, operationId]));
     if (run === undefined || run.ids.length === 0) return { found: false, indexedSince: this.#runIndexSince };
     const ids = run.ids;
-    if (ids.length > RUN_CALLS_MAX) throw new Error("run charges unavailable");
+    if (ids.length > RUN_CALLS_MAX) throw new RunUnreadableError();
     let complete = true;
     const receipts = ids.map((id) => {
       const found = this.#runReceiptOf(scope, id);
       if (found.open) complete = false;
-      if (found.receipt === undefined) throw new Error("run charges unavailable");
+      if (found.receipt === undefined) throw new RunUnreadableError();
       return checkRunReceipt(structuredClone(found.receipt), scope, operationId, id);
     });
     return { found: true, complete, receipts, indexedSince: this.#runIndexSince, startedBeforeIndex: startedBeforeIndex(run.first, this.#runIndexSince) };

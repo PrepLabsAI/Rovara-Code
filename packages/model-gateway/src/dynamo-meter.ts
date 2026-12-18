@@ -10,7 +10,7 @@ import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
 import { binding, check, latchableCap, latchCap, latches, type CapFailure } from "./limits.js";
-import { ALLOWANCE_ROW_PARTS, checkRunReceipt, correctionCapOf, holdIdOf, fitMicrosFor, isSourceStopRefusal, RUN_CALLS_MAX, runKeyPrefix, runReceiptRefused, sessionRunReceipt, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, stopOrLimit, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
+import { ALLOWANCE_ROW_PARTS, RunUnreadableError, readRunRecord, checkRunReceipt, correctionCapOf, holdIdOf, fitMicrosFor, isSourceStopRefusal, RUN_CALLS_MAX, runKeyPrefix, runReceiptRefused, sessionRunReceipt, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, stopOrLimit, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
 import type { BillLine, Fit, SplitItem, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -517,17 +517,18 @@ export class DynamoMeter implements Meter {
     const since = await this.markRunIndex();
     const rows = await this.#db.query(this.#t.meter, { limit: RUN_CALLS_MAX + 1, key: (e) => `${e.name("pk")} = ${e.value(pk)} AND ${e.name("sk")} BETWEEN ${e.value(low)} AND ${e.value(`${low.slice(0, -1)}$`)}` });
     if (rows.length === 0) return { found: false, indexedSince: since };
-    if (rows.length > RUN_CALLS_MAX) throw new Error("run charges unavailable");
-    const ids = rows.map((row) => { const id = row.callId; if (typeof id !== "string" || !/^[0-9a-f-]{36}$/u.test(id) || row.sk !== `${low}${id}`) throw new Error("run charges unavailable"); return id; });
+    if (rows.length > RUN_CALLS_MAX) throw new RunUnreadableError();
+    const ids = rows.map((row) => { const id = row.callId; if (typeof id !== "string" || !/^[0-9a-f-]{36}$/u.test(id) || row.sk !== `${low}${id}`) throw new RunUnreadableError(); return id; });
     const created = rows.map((row) => row.createdAt);
-    if (!created.every(whole)) throw new Error("run charges unavailable");
+    if (!created.every(whole)) throw new RunUnreadableError();
     const first = Math.min(...created);
     let complete = true;
     const receipts: ChargeReceiptV1[] = [];
     for (let at = 0; at < ids.length; at += 8) {
       receipts.push(...await Promise.all(ids.slice(at, at + 8).map(async (id) => {
-        const hold = readHold(await this.#db.get(this.#t.meter, { pk, sk: `HOLD#${id}` }), this.#combined !== undefined);
-        if (hold === undefined || hold.scope.iss !== scope.iss || hold.scope.cid !== scope.cid || hold.scope.tid !== scope.tid) throw new Error("run charges unavailable");
+        const stored = await this.#db.get(this.#t.meter, { pk, sk: `HOLD#${id}` });
+        const hold = readRunRecord(() => readHold(stored, this.#combined !== undefined));
+        if (hold === undefined || hold.scope.iss !== scope.iss || hold.scope.cid !== scope.cid || hold.scope.tid !== scope.tid) throw new RunUnreadableError();
         // Still open (or a settle that has not landed): the run is not complete.
         if (hold.status === "open") complete = false;
         return checkRunReceipt(await this.#runReceiptOf(pk, id, hold), scope, operationId, id);
@@ -543,13 +544,14 @@ export class DynamoMeter implements Meter {
   async #runReceiptOf(pk: string, id: string, hold: Hold): Promise<ChargeReceiptV1> {
     if (hold.status === "open") {
       const taken = hold.charge?.receipt ?? hold.runReceipt;
-      if (taken === undefined) throw new Error("run charges unavailable");
-      return readSettlementReceipt(taken);
+      if (taken === undefined) throw new RunUnreadableError();
+      return readRunRecord(() => readSettlementReceipt(taken));
     }
     const call = await this.#db.get(this.#t.ledger, { pk, sk: `CALL#${id}` });
-    if (call?.receipt !== undefined) return readSettlementReceipt(call.receipt);
-    if (call === undefined || hold.runReceipt === undefined || !whole(call.settledMicros) || !whole(call.settledAt)) throw new Error("run charges unavailable");
-    return sessionRunReceipt(readSettlementReceipt(hold.runReceipt), call.settledMicros, call.settledAt);
+    if (call?.receipt !== undefined) return readRunRecord(() => readSettlementReceipt(call.receipt));
+    if (call === undefined || hold.runReceipt === undefined || !whole(call.settledMicros) || !whole(call.settledAt)) throw new RunUnreadableError();
+    const template = hold.runReceipt;
+    return sessionRunReceipt(readRunRecord(() => readSettlementReceipt(template)), call.settledMicros, call.settledAt);
   }
 
   /**
