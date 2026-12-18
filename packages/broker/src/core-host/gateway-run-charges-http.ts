@@ -4,6 +4,7 @@
 //   GET <gateway origin>/v1/service/companies/<company>/runs/<operationId>/charges?task=<taskId>
 //     ->  200 { version: 1, operationId, seen: boolean, complete: boolean, indexedSince: ISO time, receipts: [ChargeReceiptV1, ...] }      (GATEWAY-RUN-CHARGES-ROUTE; Cloud serves it)
 //     ->  404 for a run the route does not know / 501 when the route is not served at all
+//     ->  TE3: 404 {"error":{"type":"run_unknown"},"allHeldSince"} is the gateway's signed word that the route is served and has no record of the run (`RunUnknown`, read only by the wide reader)
 //
 // The contract the route must keep (the Code reader trusts it, so a $0 here is a final $0):
 //   `seen`      true ONLY when the gateway has recorded at least one call for the run, or has positively recorded that the run made none. A run the gateway never saw (a call still in flight upstream, a run that did not
@@ -21,7 +22,7 @@
 import { OrgIdSchema, canonicalModelName, chargeValue, parseChargeReceiptV1 } from "@agentx/contracts";
 import { readGatewayUrl } from "./gateway-model-access.js";
 import type { OfferedModelsHttpInputs } from "./offered-models-http.js";
-import { GatewayAnswerUnusableError, gatewayRequest, readMoney, unusableStatus } from "./gateway-read-retry.js";
+import { GatewayAnswerUnusableError, gatewayRequest, moneyReadDetailOf, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
 export const RUN_CHARGES_AUDIENCE = "rovara-model-gateway-run-charges";
 const BODY_MAX_BYTES = 1_048_576;
@@ -46,6 +47,24 @@ export interface RunCharges {
   indexedSinceMs: number;
 }
 export type GatewayRunChargesReader = (companyId: string, taskId: string, operationId: string) => Promise<RunCharges | "not_served" | undefined>;
+/**
+ * TE3: the gateway's signed word that the route IS served and holds no record of the run for this company and task (its 404 `run_unknown`): every hold of a call that began after `allHeldSinceMs` is indexed under its run in
+ * the hold's own transaction, so such a call with no record was never held. A plain 404 (an older gateway, a load balancer, no route) stays "not_served": nothing is proven by it.
+ */
+export interface RunUnknown { allHeldSinceMs: number }
+/** TE3: the gateway's route answered its own "run_unreadable" 503: it has a record of the run that it cannot read whole (a review session's hold with no run receipt, too many calls, a store that did not answer). */
+export interface RunUnreadable { runUnreadable: true }
+/** The reader that also tells those two apart (the tier review settle, `tier-review-estimate.ts`); every other reader takes the narrow answer (`narrowRunReader`). */
+export type GatewayRunReader = (companyId: string, taskId: string, operationId: string) => Promise<RunCharges | RunUnknown | RunUnreadable | "not_served" | undefined>;
+export const isRunUnknown = (answer: unknown): answer is RunUnknown => typeof answer === "object" && answer !== null && typeof (answer as Partial<RunUnknown>).allHeldSinceMs === "number";
+export const isRunUnreadable = (answer: unknown): answer is RunUnreadable => typeof answer === "object" && answer !== null && (answer as Partial<RunUnreadable>).runUnreadable === true;
+/** The narrow reader over the wide one: "run unknown" reads as "not_served" and "unreadable" as no answer, exactly what this reader answered before TE3. */
+export function narrowRunReader(reader: GatewayRunReader): GatewayRunChargesReader {
+  return async (companyId, taskId, operationId) => {
+    const answer = await reader(companyId, taskId, operationId);
+    return isRunUnknown(answer) ? "not_served" : isRunUnreadable(answer) ? undefined : answer;
+  };
+}
 
 /** One name for a model across the worker's report and the gateway's receipt (`us.amazon.ergo-1.0` and `amazon.ergo-1.0` read the same; an id both sides spell alike always matches). */
 export const usageModelKey = (modelId: string): string => canonicalModelName({ provider: "amazon-bedrock", modelId });
@@ -86,33 +105,64 @@ export function readRunCharges(body: unknown, expected: { companyId: string; tas
   return { complete: record["complete"], ...sum, calls: receipts.length, indexedSinceMs: Date.parse(since) };
 }
 
+/** The time after which a "run unknown" 404 says every hold is in the run index (ms), or undefined when the answer is not that one (any other 404 proves nothing). */
+function runUnknownSince(answer: { status: number; errorType?: string; body?: unknown }): number | undefined {
+  if (answer.status !== 404 || answer.errorType !== "run_unknown" || answer.body === null || typeof answer.body !== "object") return undefined;
+  const since = (answer.body as { allHeldSince?: unknown }).allHeldSince;
+  const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
+type RunReaderInput = Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined };
+
 /**
- * The reader over the gateway's route. A 404 or 501 is "not_served"; a read that fails, is refused, is slow or does not read answers undefined. Never cached: a figure is read when it is needed. MONEY-READ: the shared client
- * (one try held to its time, one quick retry of a read that FAILED, why logged).
+ * The wide reader over the gateway's route (TE3). A "run unknown" 404 is `RunUnknown`; any other 404, or a 501, is "not_served"; the route's own 503 after the retry is `RunUnreadable`; a read that fails otherwise, is refused,
+ * is slow or does not read answers undefined. Never cached: a figure is read when it is needed. MONEY-READ: the shared client (one try held to its time, one quick retry of a read that FAILED, why logged).
  */
-export function gatewayRunChargesReader(input: Omit<OfferedModelsHttpInputs, "signer" | "issuer"> & { signing: () => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined }): GatewayRunChargesReader {
+export function gatewayRunReader(input: RunReaderInput): GatewayRunReader {
   return async (companyId, taskId, operationId) => {
     if (!OrgIdSchema.safeParse(companyId).success || !ID.test(taskId) || !ID.test(operationId)) return undefined;
     const signing = input.signing();
     if (signing === undefined) return undefined;
     try {
-      return await readMoney("run_charges", { timeoutMs: input.timeoutMs, pauseMs: input.retryPauseMs, log: input.log, words: WORDS }, async ({ signal }) => {
-        const answer = await gatewayRequest({ inputs: { ...input, ...signing }, companyId, audience: RUN_CHARGES_AUDIENCE, path: `/v1/service/companies/${companyId}/runs/${encodeURIComponent(operationId)}/charges?${new URLSearchParams({ task: taskId }).toString()}`, maxBytes: BODY_MAX_BYTES, words: WORDS, answerStatuses: [501] }, signal);
-        if (answer.status === 404 || answer.status === 501) return "not_served" as const;
+      return await readMoney("run_charges", { timeoutMs: input.timeoutMs, pauseMs: input.retryPauseMs, log: input.log, words: WORDS }, async ({ signal }): Promise<RunCharges | RunUnknown | "not_served"> => {
+        const answer = await gatewayRequest({ inputs: { ...input, ...signing }, companyId, audience: RUN_CHARGES_AUDIENCE, path: `/v1/service/companies/${companyId}/runs/${encodeURIComponent(operationId)}/charges?${new URLSearchParams({ task: taskId }).toString()}`, maxBytes: BODY_MAX_BYTES, words: WORDS, answerStatuses: [404, 501] }, signal);
+        const unknownSince = runUnknownSince(answer);
+        if (unknownSince !== undefined) return { allHeldSinceMs: unknownSince };
+        if (answer.status === 404 || answer.status === 501) return "not_served";
         if (answer.status !== 200) throw unusableStatus(WORDS, answer);
         const charges = readRunCharges(answer.body, { companyId, taskId, operationId });
         if (charges === undefined) throw new GatewayAnswerUnusableError(WORDS, { reason: "unread_record", status: 200 });
         return charges;
       });
-    } catch { return undefined; }
+    } catch (error) {
+      // The route's own "run_unreadable" 503 (its fixed `error.type`), still so after the retry: the gateway has a record of the run it cannot read whole. A draining gateway's or a load balancer's 503 carries no such code and stays unknown.
+      const detail = moneyReadDetailOf(error);
+      return detail.status === 503 && detail.bodyReason === "run_unreadable" ? { runUnreadable: true } : undefined;
+    }
   };
+}
+
+/** The reader over the gateway's route: the wide reader's answer, narrowed to what every lost-run reader takes (a 404 or 501 is "not_served"; anything else that is not a figure is undefined). */
+export function gatewayRunChargesReader(input: RunReaderInput): GatewayRunChargesReader {
+  return narrowRunReader(gatewayRunReader(input));
 }
 
 /** The reader for a root: the gateway's origin from the environment and the task-key signer it already holds; undefined where either is missing (no reader: the settler counts what it can without the gateway). */
 export function gatewayRunChargesReaderFromEnvironment(env: NodeJS.ProcessEnv, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined, fetchImpl?: typeof fetch): GatewayRunChargesReader | undefined {
+  const wide = gatewayRunReaderFromEnvironment(env, tokens, fetchImpl);
+  return wide === undefined ? undefined : narrowRunReader(wide);
+}
+/** Both readers for a root over one wide reader (TE3): `wide` for the tier review settle, `narrow` for every lost-run reader; both undefined where the origin or the signer is missing. */
+export function gatewayRunReadersFromEnvironment(env: NodeJS.ProcessEnv, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined): { wide?: GatewayRunReader; narrow?: GatewayRunChargesReader } {
+  const wide = gatewayRunReaderFromEnvironment(env, tokens);
+  return wide === undefined ? {} : { wide, narrow: narrowRunReader(wide) };
+}
+/** The wide reader for a root (TE3, the tier review settle): as above, undefined where the origin or the signer is missing. */
+export function gatewayRunReaderFromEnvironment(env: NodeJS.ProcessEnv, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined, fetchImpl?: typeof fetch): GatewayRunReader | undefined {
   const url = readGatewayUrl(env);
   if (typeof url !== "string" || tokens === undefined) return undefined;
-  return gatewayRunChargesReader({ gatewayUrl: url, signing: tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
+  return gatewayRunReader({ gatewayUrl: url, signing: tokens, ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }) });
 }
 
 /**

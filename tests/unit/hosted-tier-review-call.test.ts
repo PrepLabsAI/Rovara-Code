@@ -180,6 +180,43 @@ describe("the hosted tier review call", () => {
     expect((w.booked[0] as { payload: { costUsd: number } }).payload.costUsd).toBeCloseTo(0.0123, 6);
   });
 
+  it("TE3: a 400, 404 or 413, and a 5xx the gateway marks released, prove nothing was charged: nothing is held or booked; a 5xx without the mark (a load balancer's, one that broke after the send) is still held, never repeated", async () => {
+    vi.useFakeTimers();
+    try {
+      const outcome = async (reply: () => Response) => {
+        const shared = rowsStore();
+        const w = world({ store: shared.store, reply });
+        const done = callWithDeadline((input) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call(input)), { model: undefined, prompt: PROMPT, purpose: "code_review" }, 60_000);
+        const settled = done.then(() => undefined, (error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(5_000);
+        const error = await settled;
+        return { error, held: [...shared.rows.values()].filter((row) => row["entityType"] === "TIER_REVIEW_HELD").length, booked: w.booked.length, posts: w.posts.length };
+      };
+      for (const [label, reply] of [
+        ["400 (a body the gateway refused before any hold)", () => Response.json({ error: { type: "invalid_request" } }, { status: 400 })],
+        ["404 (a path or model it does not serve)", () => Response.json({ error: { type: "not_found_error" } }, { status: 404 })],
+        ["413 (too large)", () => Response.json({ error: { type: "request_too_large" } }, { status: 413 })],
+        ["500 marked released", () => new Response("{}", { status: 500, headers: { "x-rovara-call-released": "1" } })],
+        ["502 marked released (a provider error head released at $0)", () => new Response("{}", { status: 502, headers: { "x-rovara-call-released": "1" } })],
+      ] as const) {
+        const seen = await outcome(reply);
+        expect(seen.error, label).toBeInstanceOf(Error);
+        expect(seen.error, label).not.toBeInstanceOf(TierReviewNoRetry);
+        expect({ held: seen.held, booked: seen.booked }, label).toEqual({ held: 0, booked: 0 });
+      }
+      for (const [label, reply] of [
+        ["500 with no mark", () => new Response("{}", { status: 500 })],
+        ["502 with no mark (a load balancer)", () => new Response("<html>bad gateway</html>", { status: 502 })],
+        ["502 with another value of the mark", () => new Response("{}", { status: 502, headers: { "x-rovara-call-released": "0" } })],
+        ["a 4xx the set does not name (408)", () => new Response("{}", { status: 408 })],
+      ] as const) {
+        const seen = await outcome(reply);
+        expect(seen.error, label).toBeInstanceOf(TierReviewNoRetry);
+        expect({ held: seen.held, booked: seen.booked, posts: seen.posts }, label).toEqual({ held: 1, booked: 0, posts: 1 });
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("a 422 is the spending limit only by its code: budget_exceeded for the task or company is; the grant's own refusal (Key=reviewer) or an unreadable one is an unsupported source, never retried", async () => {
     const limit = world({ reply: () => Response.json({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=task" } }, { status: 422 }) });
     await expect(limit.run()).rejects.toBeInstanceOf(TierReviewCapError);

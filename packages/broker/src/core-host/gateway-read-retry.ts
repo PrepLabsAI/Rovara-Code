@@ -162,7 +162,7 @@ export function bodyReasonOf(text: string | undefined, only?: "error.type"): str
   return undefined;
 }
 
-/** What a GET of a gateway service route answered: its status, the parsed body of a 200 (`body`), and the gateway's own reason code for any other status (`bodyReason`). */
+/** What a GET of a gateway service route answered: its status, the parsed body of a 200 or of a status the reader named in `answerStatuses` (`body`), and the gateway's own reason code for any other status (`bodyReason`). */
 export interface GatewayAnswer { status: number; body?: unknown; bodyReason?: string; /** The refusal's own `error.type` code, when it has one (the company records' 409 says `unreadable` there). */ errorType?: string }
 
 export interface GatewayGetInput {
@@ -205,8 +205,12 @@ async function refusalAnswer(response: Response, words: string, answer: boolean)
   const text = await boundedText(response, 4_096).catch(() => undefined);
   const bodyReason = bodyReasonOf(text), errorType = bodyReasonOf(text, "error.type");
   if (!answer && isTransientStatus(response.status)) throw new GatewayReadFailedError(words, { reason: "status", status: response.status, ...(bodyReason === undefined ? {} : { bodyReason }) });
-  return { status: response.status, ...(bodyReason === undefined ? {} : { bodyReason }), ...(errorType === undefined ? {} : { errorType }) };
+  // A status the reader asked to have answered (`answerStatuses`) also carries its parsed body, for the reader's own fields (TE3: the run-charges route's `allHeldSince` on its "run unknown" 404).
+  const body = answer ? parsedOf(text) : undefined;
+  return { status: response.status, ...(body === undefined ? {} : { body }), ...(bodyReason === undefined ? {} : { bodyReason }), ...(errorType === undefined ? {} : { errorType }) };
 }
+
+const parsedOf = (text: string | undefined): unknown => { if (text === undefined || text === "") return undefined; try { return JSON.parse(text) as unknown; } catch { return undefined; } };
 
 /** A 200: its body parsed; a body cut off by the abort is a read failure, one too large or not JSON an unusable answer. */
 async function okAnswer(response: Response, input: Pick<GatewayGetInput, "maxBytes" | "words">, signal: AbortSignal): Promise<GatewayAnswer> {

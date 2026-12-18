@@ -97,7 +97,7 @@ import { createHostedHostApproval } from "../core-host/host-approval.js";
 import { boundEvalMonthlyCap } from "../core/eval-plan/eval-reservation.js";
 import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
-import { gatewayRunActualsFrom, gatewayRunChargesReaderFromEnvironment, type GatewayRunActuals } from "../core-host/gateway-run-charges-http.js";
+import { gatewayRunActualsFrom, gatewayRunReadersFromEnvironment, type GatewayRunActuals } from "../core-host/gateway-run-charges-http.js";
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
@@ -116,7 +116,7 @@ import {
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
-import { settleTaskHeldReviewCalls } from "../core-host/tier-review-estimate.js";
+import { settleSpendRead } from "../core-host/tier-review-estimate.js";
 import { type LessonsApi } from "../core-host/lessons-api.js";
 import { createLessonsSlackSwitchApi, type LessonsSlackSwitchApi } from "../core-host/lessons-slack-switch-api.js";
 import { createKnowledgeSwitchApi, type KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
@@ -1035,7 +1035,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // Task cost truth: ONE quote reader (its cache is shared) for the model-access answer (the worker prices from it) and the usage booking (its floor is priced from it).
   const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, taskTokens);
   // LOST-RUN-ACTUAL-SPEND: the gateway's own record of a run's calls, the actual figure of a run whose usage never arrived (none where the gateway or the task key is not set up: the settler then counts without it).
-  const runCharges = gatewayRunChargesReaderFromEnvironment(env, taskTokens);
+  // TE3: one reader of the gateway's run record. The tier review settle takes it whole (it also tells "run unknown" and "run unreadable"); every lost-run reader takes the narrow answer it always had.
+  const { wide: runReader, narrow: runCharges } = gatewayRunReadersFromEnvironment(env, taskTokens);
   const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, taskTokens);
   const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, taskTokens);
   const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), rateQuote: previewRates, mutationCheck: pricedMutationCheckOf(inputs.codeSettings), now: () => now().getTime(), log, personName: displayNameOf });
@@ -1212,10 +1213,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       taskSpendUsd: createCompanyTaskSpend({ store: registry.require("storage"), companyId, refused: (reason) => log({ event: "core_engine.task_spend_refused", companyId, reason }),
         // SPEND-UNREPORTED-RUN: an ended run that sent no usage report is settled on this read (the gateway's record, a provable no-call, or an estimate), so the spend is never unreadable for good.
         // TE2: and the task's held tier review calls, at the gateway's figure for each call's own run (never a refusal of the read).
-        settle: async (taskId) => {
-          await createUnreportedRunSettler({ store: registry.require("storage"), companyId, moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }), now, log, keysRecorded: modelGateway() !== undefined, ...(runCharges === undefined ? {} : { gatewayCharges: runCharges }) })(taskId);
-          await settleTaskHeldReviewCalls({ store: registry.require("storage"), runCharges, now, companyId, log }, taskId);
-        } }),
+        // TE3 (L2): the held calls are settled even when the lost-run settler throws (its fault still reaches the read), and within a short time of their own (`HELD_TASK_SETTLE_MAX_MS`).
+        settle: (taskId) => settleSpendRead({ store: registry.require("storage"), runCharges: runReader, now, companyId, log }, taskId,
+          () => createUnreportedRunSettler({ store: registry.require("storage"), companyId, moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }), now, log, keysRecorded: modelGateway() !== undefined, ...(runCharges === undefined ? {} : { gatewayCharges: runCharges }) })(taskId)) }),
       // L4-TA6: and the cap it is held to: the task's LIVE cap, the value Admission and the run stop enforce (the install's cap lowered to the project's own limit), never autofix's larger default; unknown throws and asks.
       autofixDayBudgetHasRoom: hostedAutofixDayBudgetHasRoom({ store: registry.require("storage"), companyId, settings: admissionSettings, now }),
       taskCapUsd: hostedTaskCapUsd({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }),
@@ -1455,7 +1455,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         // TIER-GROWTH-MERGE: the code and security reviews a change that grew must pass on its current head, over the gateway's agent route as the task's own paid call (the meter is the task's cap and the admission).
         // AI behaviour checks: the project's own AI source, the plan-keyed hold and its signed claim (PLAN-APPROVAL-CLAIM), and the judge, over the same gateway and task key.
         wireHostedPromptChecks({ env, taskTokens, flow: flow.deps, companyId, now: () => now().getTime() });
-        wireHostedTierReview({ env, taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), ...(runCharges === undefined ? {} : { runCharges }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
+        wireHostedTierReview({ env, taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), ...(runReader === undefined ? {} : { runCharges: runReader }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
           taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task),
           roomLimit: (task) => reviewerRoomLimit({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }, task) });
         flow.deps.secondReview = createHostedReviewers({ flow: flow.deps, registry, companyId, offered: engineOffered, taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task) }).secondReview;

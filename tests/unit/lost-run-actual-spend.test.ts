@@ -12,7 +12,7 @@ import { GATEWAY_ACTUAL_MODEL_ID, createHostedLedger, createHostedMoneyStop, run
 import { TASK_SPEND_UNKNOWN, createCompanyTaskSpend, type TaskSpendRefusal } from "../../packages/broker/src/core-host/company-task-spend.js";
 import { UNREPORTED_SETTLE_GRACE_MS, createUnreportedRunSettler } from "../../packages/broker/src/core-host/unreported-run-settle.js";
 import { ACTUAL_FIGURE_WAIT_MS } from "../../packages/broker/src/core-host/lost-run-actual.js";
-import { readRunCharges, gatewayRunChargesReader, type GatewayRunChargesReader, type RunCharges } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
+import { readRunCharges, gatewayRunChargesReader, gatewayRunReader, type GatewayRunChargesReader, type RunCharges } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
 import { createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
 import { endUnflushed } from "../../packages/broker/src/core/task-flow/money-stop.js";
 import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
@@ -368,6 +368,28 @@ describe("the gateway's record of a run", () => {
     expect(await read("not-a-company", ids.taskId, ids.operationId)).toBeUndefined();
     expect(await read(ids.companyId, "bad id!", ids.operationId)).toBeUndefined();
     expect(await gatewayRunChargesReader({ gatewayUrl: "https://gateway.example", signing: () => undefined })(ids.companyId, ids.taskId, ids.operationId)).toBeUndefined();
+  });
+
+  it("TE3: the wide reader tells the gateway's signed \"run unknown\" 404 and its \"run_unreadable\" 503 apart; the narrow reader every lost run uses answers exactly as before (not_served, undefined)", async () => {
+    const signing = signingWorld();
+    let answer: () => Response = () => Response.json(body([]));
+    const inputs = { gatewayUrl: "https://gateway.example", signing: () => ({ signer: signing.signer, issuer: "https://install.example/v1/auth" }), retryPauseMs: 1, fetch: (async () => answer()) as never };
+    const wide = gatewayRunReader(inputs), narrow = gatewayRunChargesReader(inputs);
+    const ask = async () => [await wide(ids.companyId, ids.taskId, ids.operationId), await narrow(ids.companyId, ids.taskId, ids.operationId)];
+    answer = () => Response.json({ error: { type: "run_unknown", message: "not found" }, allHeldSince: "2026-11-25T12:15:00.000Z" }, { status: 404 });
+    expect(await ask()).toEqual([{ allHeldSinceMs: Date.parse("2026-11-25T12:15:00.000Z") }, "not_served"]);
+    for (const [label, make] of [
+      ["a plain 404 (an older gateway, a load balancer)", () => Response.json({ error: { type: "not_found", message: "not found" } }, { status: 404 })],
+      ["a run-unknown 404 with no time", () => Response.json({ error: { type: "run_unknown" } }, { status: 404 })],
+      ["a 404 of another code, even with a time", () => Response.json({ error: { type: "not_found" }, allHeldSince: "2026-11-25T12:15:00.000Z" }, { status: 404 })],
+      ["a run-unknown 404 whose time does not read", () => Response.json({ error: { type: "run_unknown" }, allHeldSince: "soon" }, { status: 404 })],
+      ["a 404 that is not JSON", () => new Response("<html>", { status: 404 })],
+    ] as const) { answer = make; expect(await ask(), label).toEqual(["not_served", "not_served"]); }
+    answer = () => Response.json({ error: { type: "run_unreadable", message: "model access unavailable" } }, { status: 503 });
+    expect(await ask(), "the route's own unreadable record, still so after the retry").toEqual([{ runUnreadable: true }, undefined]);
+    for (const make of [() => Response.json({ error: { type: "unavailable" } }, { status: 503 }), () => new Response("busy", { status: 503 }), () => Response.json({ error: { type: "run_unreadable" } }, { status: 502 })]) {
+      answer = make; expect(await ask(), "a draining gateway's or a load balancer's 5xx says nothing about the run").toEqual([undefined, undefined]);
+    }
   });
 });
 

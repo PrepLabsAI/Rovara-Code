@@ -163,7 +163,8 @@ export interface Meter {
 }
 export interface RunScope { iss: string; cid: string; tid: string }
 /** `complete`: no call of the run holds an open reservation. `receipts` has one (the latest revision) per call, an open call's as the hold wrote it (`awaiting_usage`). */
-export type RunChargesRead = { found: false } | { found: true; complete: boolean; receipts: ChargeReceiptV1[]; indexedSince: number; startedBeforeIndex: boolean };
+/** `found: false` carries `indexedSince` (TE3): since then every hold of a run is indexed under it in the hold's own transaction, so "no record" of a run is proof that no call of it was held after that time. */
+export type RunChargesRead = { found: false; indexedSince?: number } | { found: true; complete: boolean; receipts: ChargeReceiptV1[]; indexedSince: number; startedBeforeIndex: boolean };
 /**
  * Indexing of a run's holds began at `indexedSince` (epoch ms; a per-environment marker, dynamo-meter.ts `markRunIndex`). A run whose calls from before then are not in the index, so a run whose EARLIEST indexed call is
  * at or before `indexedSince` plus this much (one call's longest life, CALL_HARD_CEILING_MS, and the sweep's quarter hour; it also covers serving tasks of the older version still draining) may have spent more than it shows:
@@ -494,7 +495,7 @@ export class InMemoryMeter implements Meter {
   async runCharges(scope: RunScope, operationId: string): Promise<RunChargesRead> {
     if (!validRunScope(scope, operationId)) throw new Error("run charges unavailable");
     const run = this.#runs.get(JSON.stringify([scope.iss, scope.cid, scope.tid, operationId]));
-    if (run === undefined || run.ids.length === 0) return { found: false };
+    if (run === undefined || run.ids.length === 0) return { found: false, indexedSince: this.#runIndexSince };
     const ids = run.ids;
     if (ids.length > RUN_CALLS_MAX) throw new Error("run charges unavailable");
     let complete = true;

@@ -35,7 +35,7 @@ import { boundedText } from "./offered-models-http.js";
 import { runPriceReader } from "./run-price-http.js";
 import type { TaskKeyTokens } from "./offered-models-http.js";
 import type { UsageBooking } from "./usage-booking.js";
-import type { GatewayRunChargesReader } from "./gateway-run-charges-http.js";
+import type { GatewayRunReader } from "./gateway-run-charges-http.js";
 import { holdReviewCall, keepHeldReviewCall, readHeldReviewCalls, settleHeldReviewCalls, sweepHeldReviewCalls, type HeldReviewCall } from "./tier-review-estimate.js";
 
 /** The path every task step's model call takes on the gateway. */
@@ -66,7 +66,7 @@ export interface HostedTierReviewOptions {
   /** Whether the live gateway enforces a task's own limit from its token (`gateway-capabilities.ts`): only then is the limit signed into the review's grant (an older gateway refuses a claim it does not know). Absent: none is signed (the meter above still holds it). */
   taskLimitSupported?: () => Promise<boolean>;
   /** The gateway's record of a run's calls: where a held call's real figure comes from (`tier-review-estimate.ts`). Absent: a held call stays held (never spend). */
-  runCharges?: GatewayRunChargesReader;
+  runCharges?: GatewayRunReader;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
@@ -89,8 +89,17 @@ async function taskScopeOf(flow: TaskFlowDeps, task: NonNullable<Awaited<ReturnT
 /** The text of the model's answer. */
 const textOf = (blocks: ReadonlyArray<{ type?: unknown; text?: unknown }>): string => blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("");
 
-/** The gateway's refusals that come before any provider is called. A status that is none of them returns, and the caller books it as a call that may have been paid for. */
-const GATEWAY_REFUSALS = new Set([401, 403, 409, 422, 429, 503]);
+/**
+ * The answers that prove nothing was charged. A status that is none of them returns, and the caller books it as a call that may have been paid for.
+ *   - 401, 403, 409, 422, 429, 503: the gateway's refusals before any provider is called.
+ *   - TE3: 400, 404, 413: a request the gateway (or the load balancer in front of it) refused before it was held (a body that does not parse or is too large, a path or model it does not serve), or a provider's error
+ *     answer the gateway releases at $0 (it answers a charged provider failure as a 502, never a 4xx: model-gateway server.ts `providerFailure`, ANTHROPIC-FREE-ERRORS-1208).
+ *   - TE3: any 5xx carrying the gateway's released mark (`x-rovara-call-released: 1`, model-gateway server.ts RELEASED_FAULT_HEADER): the gateway's positive word that the call was never sent or its hold was released. A 5xx
+ *     without it (a load balancer's 502, a call that broke after the send) may have been charged and is held as before.
+ */
+const GATEWAY_REFUSALS = new Set([400, 401, 403, 404, 409, 413, 422, 429, 503]);
+const RELEASED_HEADER = "x-rovara-call-released";
+const provablyUncharged = (response: Response): boolean => GATEWAY_REFUSALS.has(response.status) || (response.status >= 500 && response.status <= 599 && response.headers.get(RELEASED_HEADER) === "1");
 /** What a failed connection says when it never reached the gateway. */
 const PRE_SEND = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 
@@ -98,7 +107,7 @@ const PRE_SEND = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const provablyNotSent = (error: unknown, aborted: boolean): boolean => !aborted && PRE_SEND.has(String((error as { cause?: { code?: unknown } } | undefined)?.cause?.code));
 
 async function refuseBeforeSend(response: Response): Promise<void> {
-  if (!GATEWAY_REFUSALS.has(response.status)) return;
+  if (!provablyUncharged(response)) return;
   // The status rides on the error's cause, so the log can tell a gateway that does not know the reviewer kind (401) from a limit or an outage; it is never shown to a person.
   if (response.status !== 422) throw new Error(TIER_REVIEW_CALL_FAILED, { cause: { gatewayStatus: response.status } });
   // A 422 with the code `budget_exceeded` is the limit of the task, the person, the project or the company, unless it is about the grant itself ("Key=reviewer": a source or an estimate the grant cannot serve, for example an
@@ -306,8 +315,9 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       await bookUsage(undefined, null);
       throw new TierReviewNoRetry();
     }
-    // Not 2xx. The gateway's own refusals come before any provider is called (401 a kind it does not know, 403, 409, 422 a limit or an unsupported source, 429, 503 unavailable): nothing was spent. Any other status may come AFTER
-    // the model was called (an upstream failure): booked at the gateway's figure when it gives one, else held at the worst case until that figure is read, and never repeated.
+    // Not 2xx. The gateway's own refusals come before any provider is called (401 a kind it does not know, 403, 409, 422 a limit or an unsupported source, 429, 503 unavailable), a 400, 404 or 413 is never charged, nor a 5xx
+    // the gateway marks released (`provablyUncharged`): nothing was spent. Any other status may come AFTER the model was called (an upstream failure): booked at the gateway's figure when it gives one, else held at the worst
+    // case until that figure is read, and never repeated.
     if (response.status < 200 || response.status >= 300) {
       await refuseBeforeSend(response);
       await bookUsage(undefined, response.headers.get("x-rovara-cost-usd"));

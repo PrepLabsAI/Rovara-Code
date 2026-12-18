@@ -516,7 +516,7 @@ export class DynamoMeter implements Meter {
     const pk = companyPartition(scope.iss, scope.cid), low = runKeyPrefix(scope.tid, operationId);
     const since = await this.markRunIndex();
     const rows = await this.#db.query(this.#t.meter, { limit: RUN_CALLS_MAX + 1, key: (e) => `${e.name("pk")} = ${e.value(pk)} AND ${e.name("sk")} BETWEEN ${e.value(low)} AND ${e.value(`${low.slice(0, -1)}$`)}` });
-    if (rows.length === 0) return { found: false };
+    if (rows.length === 0) return { found: false, indexedSince: since };
     if (rows.length > RUN_CALLS_MAX) throw new Error("run charges unavailable");
     const ids = rows.map((row) => { const id = row.callId; if (typeof id !== "string" || !/^[0-9a-f-]{36}$/u.test(id) || row.sk !== `${low}${id}`) throw new Error("run charges unavailable"); return id; });
     const created = rows.map((row) => row.createdAt);

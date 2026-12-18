@@ -74,7 +74,10 @@ async function get(opts: RunChargesHandlerOptions, url: string, token: string | 
 }
 const UNSIGNED = { status: 401, body: { error: { type: "unauthorized", message: "the service call is not signed" } } };
 const NOT_FOUND = { status: 404, body: { error: { type: "not_found", message: "not found" } } };
-const UNAVAILABLE = { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } };
+/** TE3: a signed read of a run the company and task have no record of: still a 404, with its own code and the time after which every hold is in the run index (the marker plus its grace). */
+const RUN_UNKNOWN = (since = now - 10 * DAY) => ({ status: 404, body: { error: { type: "run_unknown", message: "not found" }, allHeldSince: new Date(since + RUN_INDEX_GRACE_MS).toISOString() } });
+/** TE3: a run with a record the gateway cannot read whole: still a 503, with its own code (a draining gateway's 503 says `unavailable`). */
+const UNAVAILABLE = { status: 503, body: { error: { type: "run_unreadable", message: "model access unavailable" } } };
 type Body = { version: number; operationId: string; seen: boolean; complete: boolean; receipts: ChargeReceiptV1[] };
 const amountOf = (r: ChargeReceiptV1) => chargeValue(r.amountMicros)!;
 
@@ -157,7 +160,7 @@ describe.each(["dynamo", "memory"] as const)("the answer (%s meter)", (kind) => 
     expect((await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review, runReceipt: template(4_000, randomUUID()) })).ok).toBe(false);
     const both = template(4_000);
     expect((await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review, runReceipt: both, charge: { receipt: both, kind: "chat", requestFingerprint: "a".repeat(64) } })).ok).toBe(false);
-    expect(await get(w.opts, pathOf(A, op)), "nothing was held for the run").toEqual(NOT_FOUND);
+    expect(await get(w.opts, pathOf(A, op)), "nothing was held for the run").toEqual(RUN_UNKNOWN());
     const bare = await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review });
     if (!bare.ok) throw new Error("not held");
     expect(await get(w.opts, pathOf(A, op))).toEqual(UNAVAILABLE);
@@ -184,21 +187,30 @@ describe.each(["dynamo", "memory"] as const)("the answer (%s meter)", (kind) => 
 describe.each(["dynamo", "memory"] as const)("not found is one answer (%s meter)", (kind) => {
   it("no record: the fixed 404, never a 200 with no receipts (a reader would take that as $0)", async () => {
     const w = world(kind);
-    expect(await get(w.opts, pathOf(A, randomUUID()))).toEqual(NOT_FOUND);
+    expect(await get(w.opts, pathOf(A, randomUUID()))).toEqual(RUN_UNKNOWN());
   });
   it("another company's run is the same 404 as an unknown run, byte for byte, and its amounts never appear", async () => {
     const w = world(kind); const op = randomUUID();
     await w.call({ company: B, op, reported: 4_242 });
     const theirs = await get(w.opts, pathOf(A, op));
     const nobody = await get(w.opts, pathOf(A, randomUUID()));
-    expect(theirs).toEqual(NOT_FOUND); expect(JSON.stringify(theirs)).toBe(JSON.stringify(nobody));
+    expect(theirs).toEqual(RUN_UNKNOWN()); expect(JSON.stringify(theirs)).toBe(JSON.stringify(nobody));
     // B itself reads it.
     expect(((await get(w.opts, pathOf(B, op), mintRead({ cid: B }))).body as Body).receipts.map(amountOf)).toEqual([4_242]);
+  });
+  it("TE3: the run-unknown 404 names the time after which every hold is in the run index (the marker plus its grace); a meter that cannot say the marker answers the plain 404; one held call makes it a record", async () => {
+    const since = now - 3 * DAY;
+    const w = world(kind, since); const op = randomUUID();
+    expect(await get(w.opts, pathOf(A, op))).toEqual(RUN_UNKNOWN(since));
+    expect(await get({ ...w.opts, meter: { runCharges: async () => ({ found: false }) } }, pathOf(A, op)), "no marker: nothing proven").toEqual(NOT_FOUND);
+    expect(await get({ ...w.opts, meter: { runCharges: async () => ({ found: false, indexedSince: 0 }) } }, pathOf(A, op))).toEqual(NOT_FOUND);
+    await w.call({ op, reported: 5 });
+    expect((await get(w.opts, pathOf(A, op))).status, "a hold of the run is always found (indexed in its own transaction)").toBe(200);
   });
   it("the right run under the wrong task is the same 404", async () => {
     const w = world(kind); const op = randomUUID();
     await w.call({ op, task: "task_1", reported: 77 });
-    expect(await get(w.opts, pathOf(A, op, "task_2"))).toEqual(NOT_FOUND);
+    expect(await get(w.opts, pathOf(A, op, "task_2"))).toEqual(RUN_UNKNOWN());
     expect(((await get(w.opts, pathOf(A, op, "task_1"))).body as Body).receipts.map(amountOf)).toEqual([77]);
   });
   it("the query is exactly one task of the gateway's own format; anything else is the 404 and reads nothing", async () => {
@@ -257,7 +269,7 @@ describe("the index marker (the Dynamo meter)", () => {
     const wire = new WireDynamo(Object.values(TABLES));
     const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport });
     const meter = new DynamoMeter({ db, tables: TABLES, now: () => now });
-    expect(await meter.runCharges({ iss: ISS, cid: A, tid: "task_1" }, randomUUID())).toEqual({ found: false });
+    expect(await meter.runCharges({ iss: ISS, cid: A, tid: "task_1" }, randomUUID()), "TE3: the not-found read says the marker it was read against").toEqual({ found: false, indexedSince: now });
     expect(await meter.markRunIndex()).toBe(now);
   });
 });
@@ -447,6 +459,8 @@ describe("the agent route holds every call under its run", () => {
     if (!after.found) throw new Error("not found");
     expect(after.receipts).toHaveLength(1);
     expect(after.receipts[0]).toMatchObject({ companyId: claims.cid, taskId: claims.tid, operationId: claims.op });
-    expect(await meter.runCharges({ iss: claims.iss, cid: claims.cid, tid: "task_other" }, claims.op)).toEqual({ found: false });
+    const other = await meter.runCharges({ iss: claims.iss, cid: claims.cid, tid: "task_other" }, claims.op);
+    expect(other.found).toBe(false);
+    expect(typeof other.indexedSince, "TE3: the not-found read says the marker it was read against").toBe("number");
   });
 });
