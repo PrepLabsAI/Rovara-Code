@@ -129,10 +129,9 @@ describe("jobs run several at once, each on its own allowance", () => {
     const order: string[] = [];
     hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
     await w.tracking.sweep({ budgetMs: 5_000 });
-    // Woken (oldest wake first), timed, woken, timed...
-    expect(order[0]).toBe(ids[5]);
-    expect(order[2]).toBe(ids[4]);
-    expect([ids[5], ids[4]]).not.toContain(order[1]);
+    // Woken (oldest wake first). Review of #2275: the other rows read quiet (nothing new), so they are in the quiet band, which takes one turn in eight after the news (`QUIET_TURNS`): both woken rows come first, then
+    // the quiet ones. Woken and timed rows still take turns (merge-github-budget-1217.test.ts, "not short").
+    expect(order.slice(0, 2)).toEqual([ids[5], ids[4]]);
     expect(order).toHaveLength(7);
   });
 

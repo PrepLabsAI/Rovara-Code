@@ -521,10 +521,11 @@ describe("Batch GH: the burst on an installation with GitHub's request limit and
   const BACKGROUND = 190;
   const HISTORY_MIN = 180;
 
-  it("spends GitHub's requests on news first and paces itself by what is left: every card final in under 20 minutes, every first Check under 2, never past the limit", async () => {
+  // Review of #2275: also with slower verifies (4-12 s, so jobs of about 6-14 s): beta has been slower than the simulation before (REVIEW-LANE-MR-2267), and the realistic profile alone left little margin.
+  it.each([["realistic verifies (3-7 s)", 3_000, 1_000], ["slow verifies (4-12 s)", 4_000, 2_000]] as const)("spends GitHub's requests on news first and paces itself by what is left, %s: every card final in under 20 minutes, every first Check under 2, never past the limit", async (_profile, verifyBase, verifyStep) => {
     const w = await burstWorld(40, false, BACKGROUND);
     for (const [index, taskId] of w.ids.entries()) {
-      sim.tasks.set(taskId, { failVisits: index % 7, verifyMs: 3_000 + (index % 5) * 1_000, slowFirstMs: index % 8 === 5 ? 20_000 - COMMIT_RESERVE_MS - 1_000 : 0, visits: 0, owed: index % 3 === 0 ? 2 + ((index / 3) % 3) : 0, reviewMs: 6_000 + (index % 4) * 1_000, asked: 0 });
+      sim.tasks.set(taskId, { failVisits: index % 7, verifyMs: verifyBase + (index % 5) * verifyStep, slowFirstMs: index % 8 === 5 ? 20_000 - COMMIT_RESERVE_MS - 1_000 : 0, visits: 0, owed: index % 3 === 0 ? 2 + ((index / 3) % 3) : 0, reviewMs: 6_000 + (index % 4) * 1_000, asked: 0 });
     }
     for (const [index, taskId] of w.backgroundIds.entries()) {
       sim.tasks.set(taskId, { failVisits: 0, verifyMs: 3_000 + (index % 4) * 1_000, slowFirstMs: 0, visits: 1, owed: 0, reviewMs: 0, asked: 0 });

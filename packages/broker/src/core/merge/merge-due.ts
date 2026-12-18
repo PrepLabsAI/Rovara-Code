@@ -5,15 +5,15 @@
 //   pk  ORG#<company>#MERGE_DUE
 //   sk  <band>#<due time, ms, 15 digits>#<taskId>
 //
-// Three bands, each read oldest due first:
+// Four bands, each read oldest due first:
 //   F  first read (Batch GH): a row no job has read yet (a new pull request). Read before the other two, with its own page, so a new pull request is never hidden behind older woken rows (E2E-C r7: the `firstRead` mark
 //      on a woken entry was found only inside the woken band's first page, two entries in a throttled pass, and new pull requests waited 5 to 6 minutes for their first Check).
 //   W  woken: something happened that the job must read (a webhook, a person's press, a wake of Rovara's own) or a time the last read named for its answer to change by itself (the end of "is there CI here").
 //   T  timed: the wait after a failed or cut-off job, and the next read of a row whose last read changed something.
-//   Q  quiet (Batch GH): the slow safety net of a row whose last read found nothing new (its quiet poll, the idle tiers). Taken with the timed band in due order, but while GitHub's requests are short only one turn
-//      in so many, after the news and the retries (merge-tracking.ts `dueEntries`).
-// A pass takes the due first reads, then the woken and timed entries in turn, so neither of those two can starve the other (while GitHub's requests are short, the woken band gets most of the turns: merge-tracking.ts
-// `dueEntries`).
+//   Q  quiet (Batch GH): the slow safety net of a row whose last read found nothing new (its quiet poll, the idle tiers). One turn in eight, after the news and the retries, whether or not GitHub's requests are short
+//      (merge-tracking.ts `dueOrder`).
+// A pass takes the due first reads, then the woken and timed bands in turn (three woken for each timed while GitHub's requests are short), then the quiet band one turn in eight; a pass too small for a whole cycle of
+// turns moves the cycle on a place each minute, so no band starves another, whatever the page size (merge-tracking.ts `dueOrder`).
 //
 // The task's tracking row (`recoveryRowKey`) keeps the job's state (attempts, quiet, lastHintAt, ...) and names its one entry (`dueSk`) and its company (`companyId`). Every move of the entry is ONE transaction: the row's
 // update (conditional on the entry it names), the old entry's delete and the new entry's put, so a row never names an entry that is not there and never has two.

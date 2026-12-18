@@ -174,22 +174,41 @@ export const COMMIT_RESERVE_REQUESTS = 8;
 export const ENROL_RESCAN_MS = 60 * 60_000;
 /** The most due entries a pass reads of each band (one page of its company's due index). */
 export const DUE_PAGE_MAX = 100;
-/** Batch GH: while the sweep is short of GitHub's requests, the woken band takes this many turns for each turn of the timed band (`dueEntries`). */
+/** Batch GH: while the sweep is short of GitHub's requests, the woken band takes this many turns for each turn of the timed band (`dueOrder`). */
 export const WOKEN_TURNS_WHEN_SHORT = 3;
-/** Batch GH: while short of GitHub's requests, the rows whose last read found nothing new (the quiet band) take one turn for each this many of the news and the retries. */
-export const QUIET_TURNS_WHEN_SHORT = 7;
-/** Two due-ordered lists as one, oldest due first. Pure. */
-const byDue = (left: readonly MergeDueEntry[], right: readonly MergeDueEntry[]): MergeDueEntry[] => [...left, ...right].sort((a, b) => a.atMs - b.atMs || (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0));
-/** `woken` and `timed` in turns: `wokenTurns` of the woken for each of the timed; what is left of either once the other runs out follows in order. Pure. */
-export function inTurns<T>(woken: readonly T[], timed: readonly T[], wokenTurns: number): T[] {
+/**
+ * Batch GH: the rows whose last read found nothing new (the quiet band, the slow safety net) take one turn for each this many of the news and the retries (`dueOrder`). Review of #2275: in every pass, not only while short:
+ * the burst is slot-bound before it is request-bound, and old quiet rows read with the timed band in due order took every other slot of a full pass from the news (simulation: 18.1 min, and 23.1 min with slower verifies).
+ */
+export const QUIET_TURNS = 7;
+/**
+ * `woken` and `timed` in turns: `wokenTurns` of the woken for each of the timed; what is left of either once the other runs out follows in order. `phase` starts the pattern that many places in (0: the woken first). Pure.
+ */
+export function inTurns<T>(woken: readonly T[], timed: readonly T[], wokenTurns: number, phase = 0): T[] {
+  const cycle = Math.max(1, wokenTurns) + 1;
   const order: T[] = [];
   let w = 0;
   let t = 0;
-  while (w < woken.length || t < timed.length) {
-    for (let turn = 0; turn < Math.max(1, wokenTurns) && w < woken.length; turn += 1) order.push(woken[w++]!);
-    if (t < timed.length) order.push(timed[t++]!);
+  for (let place = phase % cycle; w < woken.length || t < timed.length; place += 1) {
+    const timedTurn = place % cycle === cycle - 1;
+    if ((timedTurn && t < timed.length) || w >= woken.length) order.push(timed[t++]!);
+    else order.push(woken[w++]!);
   }
   return order;
+}
+/**
+ * The phase of a pass's turns (`inTurns`): 0 while the pass plans a whole cycle of turns, so it starts with the news; else the minute of the pass, so the cycle moves on by one place a minute. Review of #2275: a paced
+ * pass plans one to three jobs, so turns that always started with the news gave the timed band (and the quiet band, below eight jobs) no turn at all for as long as the sweep was short, up to the rest of GitHub's hour.
+ */
+const turnPhase = (at: number, most: number, wokenTurns: number): number => (most > wokenTurns ? 0 : Math.floor(at / TRACKING_POLL_MS));
+/**
+ * The order a pass takes the woken, timed and quiet entries in (after the first reads): the woken and timed in turn (three woken for each timed while short of GitHub's requests), then the quiet band one turn in eight; a
+ * pass that plans fewer jobs than a cycle moves its turns on by a place each minute (`turnPhase`), so no band waits more than a cycle of minutes for a turn, whatever the page size. Pure.
+ */
+export function dueOrder(at: number, most: number, short: boolean, woken: readonly MergeDueEntry[], timed: readonly MergeDueEntry[], quiet: readonly MergeDueEntry[]): MergeDueEntry[] {
+  const turns = short ? WOKEN_TURNS_WHEN_SHORT : 1;
+  // The quiet cycle runs one minute ahead of the timed one, so a one-job pass never gives the quiet band the minute the timed band's turn comes first (minute 7 of 8 would be both).
+  return inTurns(inTurns(woken, timed, turns, turnPhase(at, most, turns)), quiet, QUIET_TURNS, turnPhase(at + TRACKING_POLL_MS, most, QUIET_TURNS));
 }
 export const COMMIT_RESERVE_MS = 3_000;
 /** One job's time is split in phases that never take each other's time: verify takes this share of it, feedback takes `FEEDBACK_SHARE` of what is left, reconcile takes the rest. */
@@ -1188,8 +1207,15 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    */
   const notePace = (state: { remaining: number; limit: number; resetAt: number }): void => {
     const kept = ratePaces.get(companyId);
-    if (kept !== undefined && state.resetAt < kept.resetAt) return;
-    if (kept === undefined || state.resetAt > kept.resetAt) { ratePaces.set(companyId, { ...state, credits: Number.POSITIVE_INFINITY, creditsAt: now() }); return; }
+    const at = now();
+    if (kept !== undefined && state.resetAt !== kept.resetAt && kept.resetAt > at) {
+      // Review of #2275: a company can have several installations, each with its own window (its own reset); the answers carry no installation. While the kept window is still open, another window's answer replaces it
+      // only when it allows fewer jobs (the tighter installation paces the company), never when it allows more: a quiet installation's answers must not end the pacing of a busy one until the busy one's window resets.
+      const pacedOf = (pace: { remaining: number; limit: number; resetAt: number }): number => pacedJobsPerMinute(pace, perJob(), at) ?? Number.POSITIVE_INFINITY;
+      if (pacedOf(state) < pacedOf(kept)) ratePaces.set(companyId, { ...state, credits: kept.credits, creditsAt: kept.creditsAt });
+      return;
+    }
+    if (kept === undefined || state.resetAt !== kept.resetAt) { ratePaces.set(companyId, { ...state, credits: Number.POSITIVE_INFINITY, creditsAt: at }); return; }
     kept.remaining = Math.min(kept.remaining, state.remaining);
     kept.limit = state.limit;
   };
@@ -1335,10 +1361,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
 
   /**
-   * The company's due jobs at `at`: first the rows no job has read yet (the first-read band, its own page: Batch GH), then the woken and timed bands, the oldest due of each, at most `most` of each, taken in turn (woken, timed,
-   * woken, ...), so neither starves the other. While the sweep is short of GitHub's requests (`short`), news comes first: the woken band takes `WOKEN_TURNS_WHEN_SHORT` turns for each turn of the timed band (the slow safety net
-   * of quiet rows), which still gets one in so many, so no timed row waits for ever; and the quiet band (rows whose last read found nothing new) one turn for each `QUIET_TURNS_WHEN_SHORT` of the rest. Not short, the quiet band
-   * is read with the timed band in due order, as one band. Four queries of this company's partition only.
+   * The company's due jobs at `at`: first the rows no job has read yet (the first-read band, its own page: Batch GH), then the woken, timed and quiet bands, the oldest due of each, at most `most` of each, in `dueOrder`
+   * (woken and timed in turn, three woken for each timed while the sweep is short of GitHub's requests, the quiet band one turn in eight; no band starves, whatever the page size). Four queries of this company's partition only.
    */
   const dueEntries = async (at: number, most: number, short: boolean): Promise<MergeDueEntry[]> => {
     const firstReads: MergeDueEntry[] = [];
@@ -1353,8 +1377,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       });
     };
     const [first, woken, timed, quiet] = await Promise.all([band("F"), band("W"), band("T"), band("Q")]);
-    const rest = short ? inTurns(inTurns(woken, timed, WOKEN_TURNS_WHEN_SHORT), quiet, QUIET_TURNS_WHEN_SHORT) : inTurns(woken, byDue(timed, quiet), 1);
-    return [...first, ...firstReads, ...rest].slice(0, most);
+    return [...first, ...firstReads, ...dueOrder(at, most, short, woken, timed, quiet)].slice(0, most);
   };
 
   /**

@@ -17,8 +17,8 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { isWokenBand, mergeDueEnrolment, mergeDueEntryOf, mergeDueMoveItems } from "../../packages/broker/src/core/merge/merge-due.js";
 import {
-  JOB_REQUESTS_DEFAULT, RATE_PACE_KEEP_SHARE, RATE_RESERVE_MIN, RATE_THROTTLE_SHARE, TRACKING_HOOKED_IDLE_TIERS, WOKEN_TURNS_WHEN_SHORT, createMergeTrackingService, createMilestoneService, forgetFeedbackCollections,
-  forgetRateThrottle, idleWaitMs, inTurns, pacedJobsPerMinute, wakeMergeTracking,
+  JOB_REQUESTS_DEFAULT, RATE_PACE_KEEP_SHARE, RATE_RESERVE_MIN, RATE_THROTTLE_SHARE, TRACKING_HOOKED_IDLE_TIERS, WOKEN_TURNS_WHEN_SHORT, QUIET_TURNS, createMergeTrackingService, createMilestoneService, forgetFeedbackCollections,
+  forgetRateThrottle, idleWaitMs, inTurns, dueOrder, pacedJobsPerMinute, wakeMergeTracking,
 } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
@@ -182,6 +182,33 @@ describe("F1: a sweep short of GitHub's requests paces its jobs", () => {
     expect(after.attempted).toBeGreaterThan(8);
   });
 
+  it("review of #2275: a company with two installations is paced by the tighter one; the quiet installation's answers (a later reset, plenty left) never end the busy one's pacing before its window resets", async () => {
+    const w = await world(8);
+    await w.addTasks(20, 0, "T", w.clock.ms - 10 * MINUTE);
+    await keptPace(w, 1_000, 5, 35);
+    const busy = { remaining: 1_000, resetAt: w.clock.ms + 5 * MINUTE };
+    const quiet = { remaining: LIMIT, resetAt: w.clock.ms + 40 * MINUTE };
+    let calls = 0;
+    const answer = async (_taskId: string, budget: ReadBudget): Promise<{ kind: "OBSERVED" }> => {
+      for (let n = 0; n < 35; n += 1) budget.beforeRequest();
+      const bucket = calls++ % 2 === 0 ? quiet : busy;
+      bucket.remaining -= 35;
+      githubRequestContext()?.onRateLimit?.({ remaining: bucket.remaining, limit: LIMIT, resetAt: bucket.resetAt });
+      return { kind: "OBSERVED" };
+    };
+    hooks.reconcile = answer;
+    await w.tracking.sweep({ budgetMs: 20_000 });
+    w.clock.ms += MINUTE;
+    await w.tracking.sweep({ budgetMs: 20_000 });
+    expect(w.lastPass()["pacedPerMinute"]).toBeDefined();
+    expect(w.lastPass()["slots"]).toBeLessThan(8);
+    // The busy window resets: the next answer (of either installation) ends the pacing.
+    w.clock.ms = busy.resetAt + 1;
+    Object.assign(busy, { remaining: LIMIT, resetAt: w.clock.ms + 60 * MINUTE });
+    await w.tracking.sweep({ budgetMs: 20_000 });
+    expect(w.lastPass()["pacedPerMinute"]).toBeUndefined();
+  });
+
   it("measures a job's requests as it goes: until one is measured a job counts as a cold one", async () => {
     const w = await world(8);
     await w.addTasks(3, 0, "T", w.clock.ms - 10 * MINUTE);
@@ -198,7 +225,33 @@ describe("F2 and F3: what a pass reads first", () => {
     expect(inTurns(["w1", "w2", "w3"], ["t1", "t2", "t3"], 1)).toEqual(["w1", "t1", "w2", "t2", "w3", "t3"]);
     expect(inTurns(["w1", "w2", "w3", "w4", "w5"], ["t1", "t2", "t3"], 3)).toEqual(["w1", "w2", "w3", "t1", "w4", "w5", "t2", "t3"]);
     expect(inTurns([], ["t1", "t2"], 3)).toEqual(["t1", "t2"]);
-    expect(WOKEN_TURNS_WHEN_SHORT).toBe(3);
+    expect([WOKEN_TURNS_WHEN_SHORT, QUIET_TURNS]).toEqual([3, 7]);
+    // A phase starts the pattern that many places in.
+    expect(inTurns(["w1", "w2", "w3", "w4"], ["t1", "t2"], 3, 2)).toEqual(["w1", "t1", "w2", "w3", "w4", "t2"]);
+    expect(inTurns(["w1", "w2", "w3", "w4"], ["t1", "t2"], 3, 3)).toEqual(["t1", "w1", "w2", "w3", "t2", "w4"]);
+    expect(inTurns(["w1", "w2", "w3"], ["t1", "t2", "t3"], 1, 0)).toEqual(inTurns(["w1", "w2", "w3"], ["t1", "t2", "t3"], 1));
+  });
+
+  it("dueOrder (review of #2275): a pass that plans a whole cycle starts with the news; a smaller one moves the cycle on a place a minute, so in any 4 minutes the timed band, and in any 8 the quiet band, gets a turn (pure)", () => {
+    const entry = (band: "W" | "T" | "Q", id: string) => ({ sk: `${band}#${"0".repeat(15)}#${id}`, band, atMs: 0, taskId: id });
+    const woken = ["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9"].map((id) => entry("W", id));
+    const timed = [entry("T", "t1")];
+    const quiet = [entry("Q", "q1")];
+    const ids = (at: number, most: number, short: boolean): string[] => dueOrder(at, most, short, woken, timed, quiet).slice(0, most).map((e) => e.taskId);
+    // A page of a whole cycle: the news first, whatever the minute (not short: woken and timed in turn, the quiet band one in eight).
+    for (let minute = 0; minute < 8; minute += 1) {
+      expect(ids(minute * MINUTE, 16, true).slice(0, 5)).toEqual(["w1", "w2", "w3", "t1", "w4"]);
+      expect(ids(minute * MINUTE, 16, false).slice(0, 8)).toEqual(["w1", "t1", "w2", "w3", "w4", "w5", "w6", "q1"]);
+    }
+    // A paced pass that plans one or two jobs: the timed row within any 4 minutes, the quiet row within any 8.
+    for (const most of [1, 2]) {
+      for (let start = 0; start < 8; start += 1) {
+        const seen = new Set(Array.from({ length: 8 }, (_, n) => ids((start + n) * MINUTE, most, true)).flat());
+        expect(seen.has("q1"), `most ${String(most)} from minute ${String(start)}`).toBe(true);
+        const firstFour = new Set(Array.from({ length: 4 }, (_, n) => ids((start + n) * MINUTE, most, true)).flat());
+        expect(firstFour.has("t1"), `most ${String(most)} from minute ${String(start)}`).toBe(true);
+      }
+    }
   });
 
   /** Six timed rows due an hour ago, six woken rows due a minute ago, and one new pull request (a first read) just now: the order one slot claims them in. */
@@ -228,6 +281,23 @@ describe("F2 and F3: what a pass reads first", () => {
   it("not short: the new pull request, then woken and timed in turn, as before", async () => {
     const { got, timed, woken, fresh } = await order(false);
     expect(got.slice(0, 5)).toEqual([fresh, woken[0], timed[0], woken[1], timed[1]]);
+  });
+
+  it("review of #2275: passes that plan one or two jobs, with more woken rows due than that every pass, still read the timed row within four minutes", async () => {
+    const w = await world(8);
+    const [timed] = await w.addTasks(1, 0, "T", w.clock.ms - 10 * MINUTE);
+    await w.addTasks(12, 10, "W", w.clock.ms - 30_000);
+    await w.h.store.put({ item: { ...PACE_KEY, entityType: "WORKFLOW_MERGE_SWEEP", remaining: 1_600, limit: LIMIT, resetAt: w.clock.ms + 10 * MINUTE, credits: 2, creditsAt: w.clock.ms, perJob: 35 } });
+    const bucket = { remaining: 1_600, resetAt: w.clock.ms + 10 * MINUTE };
+    hooks.reconcile = githubBucket(bucket, 35);
+    const start = w.clock.ms;
+    for (let minute = 0; minute < 4; minute += 1) {
+      w.clock.ms = start + minute * MINUTE;
+      await w.tracking.sweep({ budgetMs: 20_000 });
+      expect(w.lastPass()["pacedPerMinute"]).toBeDefined();
+      expect(Number(w.lastPass()["candidates"])).toBeLessThanOrEqual(2);
+    }
+    expect(w.jobs()).toContain(timed);
   });
 
   it("F3: a new pull request is read first however many older woken rows are due, even when the pass plans two jobs (its band has its own page)", async () => {
