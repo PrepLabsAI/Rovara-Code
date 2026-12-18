@@ -84,19 +84,27 @@ interface JobState { phase: MergeJobPhase; operations: number; items: number; by
 const itemsOf = (result: unknown): number => Array.isArray(result) ? result.length : result !== null && typeof result === "object" && Array.isArray((result as { items?: unknown }).items) ? (result as { items: unknown[] }).items.length : result === undefined ? 0 : 1;
 
 /**
+ * The running merge jobs of every `mergeJobBounds`, keyed by the bounds they belong to. ONE storage for the process, never one per call: Node keeps an AsyncLocalStorage that has run once in its list for good, and
+ * every async step (each promise, timer and immediate) then walks that list, so a storage made per pass (per company, per scheduled run) made every later async step of a warm process slower without end.
+ */
+const runningMergeJobs = new AsyncLocalStorage<ReadonlyMap<object, JobState>>();
+
+/**
  * The merge jobs' bounds over one store: `store` (every call made inside a job counts against that job, and is cut by its cap in the capped phases), `paidStore` (counted, never cut: a paid answer, a row's bookkeeping and the
  * commit's records are always kept) and `scope`, which runs one job with a cap of its own. Outside a job both stores are the store itself. Jobs that run at the same time each have their own count (the job is found from the
  * async context, never from a shared counter).
  */
 export function mergeJobBounds(store: DocumentStore, limits: Readonly<MergeJobLimits> = MERGE_JOB_MAX): { store: DocumentStore; paidStore: DocumentStore; scope: MergeJobScope } {
-  const jobs = new AsyncLocalStorage<JobState>();
+  // This bounds' own key in `runningMergeJobs`: a store call finds only a job of the bounds it came from, as before.
+  const own = {};
+  const runningJob = (): JobState | undefined => runningMergeJobs.getStore()?.get(own);
   const cut = (job: JobState): never => { job.capHit = true; throw new PassBudgetExhausted(); };
   const routed = (paid: boolean): DocumentStore => new Proxy(store, {
     get(target, property) {
       const value = Reflect.get(target, property, target) as unknown;
       if (typeof value !== "function") return value;
       return async (...args: unknown[]) => {
-        const job = jobs.getStore();
+        const job = runningJob();
         if (job === undefined) return await Reflect.apply(value, target, args) as unknown;
         const capped = !paid && !job.committing && CAPPED_PHASES.has(job.phase);
         if (capped && (job.capHit || job.operations >= job.limits.operations)) cut(job);
@@ -137,7 +145,7 @@ export function mergeJobBounds(store: DocumentStore, limits: Readonly<MergeJobLi
       },
       cost: () => ({ capHit: job.capHit, faulted: job.faulted, operations: job.operations, items: job.items, bytes: job.bytes, phases: structuredClone(job.phases) }),
     };
-    return await jobs.run(job, () => work(control));
+    return await runningMergeJobs.run(new Map(runningMergeJobs.getStore() ?? []).set(own, job), () => work(control));
   };
   return { store: routed(false), paidStore: routed(true), scope };
 }
