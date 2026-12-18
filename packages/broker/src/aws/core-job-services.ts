@@ -35,7 +35,6 @@ import { installCiFixDecider } from "../core/ci-fix/ci-fix.js";
 import { installBranchSyncDeciders } from "../core/branch-sync/branch-sync.js";
 import { registerMergeActionDecider } from "../core/merge/merge-tracking.js";
 import { withGithubRequestContext } from "../plugins/code-host/github/request-context.js";
-import { HELD_SWEEP_MAX_MS } from "../core-host/tier-review-estimate.js";
 
 /**
  * Batch C lane C2: the merge sweep no longer reads the shared recovery index (each company reads its own due index, `core/merge/merge-due.ts`), so a scheduled run has nothing to share between company passes. Kept as a
@@ -332,10 +331,10 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       return { ...report, complete: report.complete && failed === 0, failed };
     } },
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
-    // TE2: then, with what is left of the pass (at most `HELD_SWEEP_MAX_MS`), the held tier review calls are settled at the gateway's figure (core-host/tier-review-estimate.ts): a task that closed is settled too.
+    // TE2: then, with what is left of the pass (the sweep takes at most `HELD_SWEEP_MAX_MS` of it), the held tier review calls are settled at the gateway's figure (core-host/tier-review-estimate.ts): a task that closed is settled too.
     "tier-checks": pass(async (store, deadlineMs) => {
       const tierChecked = await trackingIn(rowTaskReads(store)).tracking.tierChecks({ endsAt: deadlineMs });
-      const left = Math.min(HELD_SWEEP_MAX_MS, deadlineMs - now());
+      const left = deadlineMs - now();
       const held = left > 0 ? await flow.deps.tierReviewSettleHeld?.(left) : undefined;
       return { tierChecked, ...(held === undefined ? {} : { heldReviewsSettled: held.settled, heldReviewsWaiting: held.waiting }) };
     }),

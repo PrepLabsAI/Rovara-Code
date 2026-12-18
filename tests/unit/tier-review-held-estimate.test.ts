@@ -159,7 +159,7 @@ describe("a tier review call whose cost is not known is held, then settled at th
     await store.put({ item: { ...(await store.get({ pk: costPartition(COMPANY, TASK_ID), sk: "TOTAL" }))!, micros: CAP_MICROS - worst - 10 } });
     expect(await settledLater(w), "not settled yet (no answer): the hold stays and the call does not fit").not.toBe(true);
     expect(w.lines).toContainEqual(expect.objectContaining({ event: "tier_review.meter_refused" }));
-    gateway.answer = await charges([{ micros: 0, status: "final" }])();
+    gateway.answer = record([{ micros: 0, status: "final" }]);
     expect(await w.meterAsk(), "settled at $0: the hold is given back and the call fits again").toBe(true);
   });
 

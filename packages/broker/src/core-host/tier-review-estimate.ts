@@ -161,6 +161,7 @@ export async function settleTaskHeldReviewCalls(deps: HeldSettleDeps, taskId: st
 /** The company's held calls, whatever their task's state (closed, merged, ended), settled where they can be, page by page within `maxMs` (the periodic pass; calls that still wait never starve later pages). Never throws. */
 export async function sweepHeldReviewCalls(deps: HeldSettleDeps, maxMs = HELD_SWEEP_MAX_MS): Promise<{ settled: number; waiting: number; complete: boolean }> {
   const started = deps.now().getTime();
+  maxMs = Math.min(maxMs, HELD_SWEEP_MAX_MS);
   const report = { settled: 0, waiting: 0, complete: false };
   let cursor: string | undefined;
   try {
