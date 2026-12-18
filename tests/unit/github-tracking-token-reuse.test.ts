@@ -4,7 +4,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, agentXError } from "@agentx/contracts";
-import { GitHubAppCredentialProvider, TRACKING_TOKEN_REUSE_MS } from "../../packages/broker/src/plugins/code-host/github/client.js";
+import { GitHubAppCredentialProvider, TOKEN_EXPIRY_MARGIN_MS, TOKEN_REUSE_MAX_MS, TRACKING_TOKEN_REUSE_MS, tokenUsableUntil } from "../../packages/broker/src/plugins/code-host/github/client.js";
 
 const HEAD = "c".repeat(40);
 const REPO = "https://github.com/acme/svc";
@@ -17,7 +17,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 /** One phase's allowance: its own signal and request count, as the sweep gives each phase. */
 const phase = () => ({ budget: { signal: new AbortController().signal, beforeRequest: () => undefined } });
 
-function world(options: { bound?: () => Promise<void>; tokenAnswers?: number[] } = {}) {
+function world(options: { bound?: () => Promise<void>; tokenAnswers?: number[]; expiresAt?: string | null } = {}) {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const clock = { ms: Date.parse("2026-12-09T10:00:00Z") };
@@ -31,7 +31,7 @@ function world(options: { bound?: () => Promise<void>; tokenAnswers?: number[] }
     fetchImplementation: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       if (/^\/repos\/[^/]+\/[^/]+\/installation$/u.test(url.pathname)) { calls.installation += 1; return json(200, { id: 1, account: { login: "acme" } }); }
-      if (url.pathname.endsWith("/access_tokens")) { calls.mint += 1; minted.push((JSON.parse(init?.body as string) as { permissions: Record<string, string> }).permissions); const status = answers.shift() ?? 201; return status === 201 ? json(201, { token: `token-${String(calls.mint)}`, expires_at: "2026-12-09T11:00:00Z" }) : json(status, { message: "x" }); }
+      if (url.pathname.endsWith("/access_tokens")) { calls.mint += 1; minted.push((JSON.parse(init?.body as string) as { permissions: Record<string, string> }).permissions); const status = answers.shift() ?? 201; return status === 201 ? json(201, { token: `token-${String(calls.mint)}`, ...(options.expiresAt === null ? {} : { expires_at: options.expiresAt ?? new Date(clock.ms + 3_600_000).toISOString() }) }) : json(status, { message: "x" }); }
       calls.other += 1;
       if (url.pathname === "/repos/acme/svc/pulls/1") return json(200, pull);
       if (url.pathname === "/repos/acme/svc/pulls/1/reviews") return json(200, []);
@@ -76,22 +76,51 @@ describe("tracking reads share the installation and its tokens across phases, ro
     expect(w.calls.installation).toBe(1);
     // Every token these reads reuse was minted for reads alone.
     expect(w.minted.map((permissions) => Object.values(permissions).every((level) => level === "read"))).toEqual([true, true, true]);
-    // Past the reuse time they are minted again, once: the two read sets after five minutes, the tracking row's token (kept for ten) not yet.
-    w.clock.ms += 6 * 60_000;
+    // Batch GH: GitHub said each token lasts an hour, so all three are kept until five minutes before that (not five or ten minutes after their mint), then minted again, once each.
+    w.clock.ms += 54 * 60_000;
     for (const read of reads) await read().catch(() => undefined);
-    expect(w.calls.mint).toBe(5);
+    expect(w.calls.mint).toBe(3);
+    w.clock.ms += 2 * 60_000;
+    for (const read of reads) await read().catch(() => undefined);
+    expect(w.calls.mint).toBe(6);
   });
 
-  it("mints again once the token is older than the reuse time, and keeps the installation", async () => {
+  it("Batch GH: keeps a token until shortly before the expiry GitHub stated, and mints again after; the installation is kept", async () => {
     const w = world();
     await w.read();
-    w.clock.ms += TRACKING_TOKEN_REUSE_MS - 1_000;
+    // Minted at 10:00, GitHub says it expires an hour on (11:00): used until 10:55.
+    w.clock.ms += 60 * 60_000 - TOKEN_EXPIRY_MARGIN_MS - 1_000;
     await w.read();
     expect(w.calls.mint).toBe(1);
     w.clock.ms += 2_000;
     await w.read();
     expect(w.calls.mint).toBe(2);
     expect(w.calls.installation).toBe(1);
+  });
+
+  it("Batch GH: a token GitHub stated no expiry for is kept only the old reuse time; a stated expiry sooner than that is honoured", async () => {
+    const none = world({ expiresAt: null });
+    await none.read();
+    none.clock.ms += TRACKING_TOKEN_REUSE_MS - 1_000;
+    await none.read();
+    expect(none.calls.mint).toBe(1);
+    none.clock.ms += 2_000;
+    await none.read();
+    expect(none.calls.mint).toBe(2);
+    const short = world({ expiresAt: "2026-12-09T10:08:00Z" });
+    await short.read();
+    short.clock.ms += 3 * 60_000 + 1_000;
+    await short.read();
+    expect(short.calls.mint).toBe(2);
+  });
+
+  it("Batch GH: how long a token is used (pure)", () => {
+    const at = 1_000_000;
+    expect(tokenUsableUntil(at, undefined, TRACKING_TOKEN_REUSE_MS)).toBe(at + TRACKING_TOKEN_REUSE_MS);
+    expect(tokenUsableUntil(at, at + 60 * 60_000, TRACKING_TOKEN_REUSE_MS)).toBe(at + 60 * 60_000 - TOKEN_EXPIRY_MARGIN_MS);
+    // Never longer than the cap, whatever expiry is stated.
+    expect(tokenUsableUntil(at, at + 10 * 3_600_000, TRACKING_TOKEN_REUSE_MS)).toBe(at + TOKEN_REUSE_MAX_MS);
+    expect(tokenUsableUntil(at, Number.NaN, TRACKING_TOKEN_REUSE_MS)).toBe(at + TRACKING_TOKEN_REUSE_MS);
   });
 
   it("checks the org's binding on every read, so a binding removed after the token was kept refuses at once and reads nothing", async () => {

@@ -9,7 +9,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, forgetFeedbackCollections, forgetRateThrottle, wakeMergeTracking, FEEDBACK_REUSE_MS, idleWaitMs, VERIFY_OWED_REQUESTS, ENROL_RESCAN_MS } from "../../packages/broker/src/services/merge-tracking.js";
 import { testReviewDueKey } from "../../packages/broker/src/core/build-step/test-review-pass.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
@@ -37,7 +37,8 @@ vi.mock("../../packages/broker/src/core/merge/merge-tracking.js", async (importO
   reconcileTrackingTask: (_deps: unknown, taskId: string, budget: ReadBudget) => hooks.current.reconcile === undefined ? Promise.resolve({ kind: "OBSERVED" as const }) : hooks.current.reconcile(taskId, budget),
 }));
 
-beforeEach(() => { hooks.current = {}; forgetFeedbackCollections(); });
+// Batch GH: the rate-limit pace is kept in the process, by company, as the old throttle mark was: each test starts with none.
+beforeEach(() => { hooks.current = {}; forgetFeedbackCollections(); forgetRateThrottle(); });
 afterEach(() => { hooks.current = {}; });
 
 /** Waits until the phase that runs this read is ended by its own signal (what a hung GitHub request does under the request context). */
@@ -316,6 +317,8 @@ it("pauses the background sweep at the rate-limit reserve (5 % of the limit, at 
     { remaining: 10, paused: true }, { remaining: 240, paused: true }, { remaining: 249, paused: true }, { remaining: 250, paused: false }, { remaining: 400, paused: false }, { remaining: 4_000, paused: false },
   ];
   for (const { remaining, paused } of cases) {
+    // Each case is a fresh process (Batch GH: the rate-limit pace is kept in the process).
+    forgetRateThrottle();
     const w = await world();
     await w.addTasks(1);
     const resetAt = Math.floor((w.clock.ms + 900_000) / 1000) * 1000;
@@ -396,12 +399,12 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     expect(passes[0]?.onReviewAsked).toBeUndefined();
     // On the review pass's list, written to the store the pass is built on.
     expect(await w.h.store.get(testReviewDueKey(ORG, TASK_ID))).toMatchObject({ entityType: "TEST_REVIEWS_DUE", companyId: ORG, taskId: TASK_ID, dueAt: at });
-    // The row is not put back for a review: its normal wait, in the timed band, no recheck of its own.
+    // The row is not put back for a review: its normal wait, in the timed band (Batch GH: the quiet band, when the read found nothing new), no recheck of its own.
     const read = await w.row(TASK_ID);
     expect(read).toMatchObject({ attempts: 0 });
     expect(read["nextAttemptAt"]).toBeGreaterThanOrEqual(at + 60_000);
     expect(read["recheckAt"]).toBeUndefined();
-    expect(read["dueSk"]).toBe(mergeDueSk("T", read["nextAttemptAt"] as number, TASK_ID));
+    expect(read["dueSk"]).toBe(mergeDueSk(Number(read["quiet"]) > 0 ? "Q" : "T", read["nextAttemptAt"] as number, TASK_ID));
   });
 
   it("a finished read replaces the claim: nothing of it stays on a row that was read", async () => {

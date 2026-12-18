@@ -344,16 +344,27 @@ const AGENT_LABEL_PAGES = 10;
 /** The scope of a read made for a signed webhook delivery (or a bare installation lookup): it names no org. */
 const WEBHOOK_SCOPE: GitHubTokenScope = { system: "webhook" };
 
-/** How long a tracking read keeps an installation token it minted for the next phase, row or sweep (GitHub's last an hour). */
+/** How long a tracking read keeps an installation token it minted for the next phase, row or sweep, when GitHub stated no expiry for it. */
 export const TRACKING_TOKEN_REUSE_MS = 10 * 60_000;
-/** A kept tracking token: the mint, when it started, and (once GitHub answered) the token itself. */
-interface TrackingTokenEntry { minted: Promise<string>; at: number; token?: string }
-/** Within the reuse time; a clock that went back never makes a token look younger than it is. */
-const trackingTokenFresh = (entry: TrackingTokenEntry, now: number): boolean => now >= entry.at && now - entry.at < TRACKING_TOKEN_REUSE_MS;
-/** A reused read token: the mint, when it started, and (once GitHub answered) the token itself, so a 401 to it can forget it. */
-interface ReadTokenEntry { token: Promise<string>; at: number; value?: string }
-/** Within the read reuse time; a clock that went back never makes a token look younger than it is. */
-const readTokenFresh = (entry: ReadTokenEntry, now: number): boolean => now >= entry.at && now - entry.at < READ_TOKEN_REUSE_MS;
+/**
+ * Batch GH (E2E-C r7: 664 token mints in an hour, one of GitHub's requests each, kept only ten minutes of their hour): a token whose expiry GitHub stated is kept until this long before that expiry, and never longer than
+ * `TOKEN_REUSE_MAX_MS` after its mint (GitHub's last an hour). Everything else about a kept token stands: `installed()` checks the org's binding before every use, a 401 forgets it at once, a refused mint is not kept.
+ */
+export const TOKEN_EXPIRY_MARGIN_MS = 5 * 60_000;
+export const TOKEN_REUSE_MAX_MS = 55 * 60_000;
+/** Until when a token minted at `at` is used: before its stated expiry less the margin, at most `TOKEN_REUSE_MAX_MS`; with no stated expiry, `fallbackMs` after its mint. Pure. */
+export const tokenUsableUntil = (at: number, expiresAt: number | undefined, fallbackMs: number): number =>
+  expiresAt === undefined || !Number.isFinite(expiresAt) ? at + fallbackMs : Math.min(expiresAt - TOKEN_EXPIRY_MARGIN_MS, at + TOKEN_REUSE_MAX_MS);
+/** A kept tracking token: the mint, when it started, (once GitHub answered) the token itself, and the expiry GitHub stated for it. */
+interface TrackingTokenEntry { minted: Promise<string>; at: number; token?: string; expiresAt?: number }
+/** Within its usable time; a clock that went back never makes a token look younger than it is. */
+const trackingTokenFresh = (entry: TrackingTokenEntry, now: number): boolean => now >= entry.at && now < tokenUsableUntil(entry.at, entry.expiresAt, TRACKING_TOKEN_REUSE_MS);
+/** A reused read token: the mint, when it started, (once GitHub answered) the token itself, so a 401 to it can forget it, and the expiry GitHub stated for it. */
+interface ReadTokenEntry { token: Promise<string>; at: number; value?: string; expiresAt?: number }
+/** Within its usable time; a clock that went back never makes a token look younger than it is. */
+const readTokenFresh = (entry: ReadTokenEntry, now: number): boolean => now >= entry.at && now < tokenUsableUntil(entry.at, entry.expiresAt, READ_TOKEN_REUSE_MS);
+/** The expiry GitHub stated for a minted token, as milliseconds (undefined when none, or not a time). */
+const statedExpiry = (expiry: { expiresAt?: string }): number | undefined => { const at = expiry.expiresAt === undefined ? Number.NaN : Date.parse(expiry.expiresAt); return Number.isFinite(at) ? at : undefined; };
 /** What a tracking pass's reads ask for: the pull request, its reviews, the head's checks and statuses, the base branch and the workflow files, all at read. */
 const STATUS_TOKEN_PERMISSIONS = { contents: "read", pull_requests: "read", checks: "read", statuses: "read" } as const;
 /**
@@ -2264,10 +2275,11 @@ export class GitHubAppCredentialProvider {
     const cached = this.readTokens.get(key);
     if (cached !== undefined && readTokenFresh(cached, at)) return cached.token;
     for (const [other, entry] of this.readTokens) if (!readTokenFresh(entry, at)) this.readTokens.delete(other);
-    const token = this.createInstallationToken(repository, Object.fromEntries(asked), scope);
+    const expiry: { expiresAt?: string } = {};
+    const token = this.createInstallationToken(repository, Object.fromEntries(asked), scope, false, {}, false, expiry);
     const entry: ReadTokenEntry = { token, at };
     this.readTokens.set(key, entry);
-    token.then((value) => { entry.value = value; }, () => { if (this.readTokens.get(key) === entry) this.readTokens.delete(key); });
+    token.then((value) => { entry.value = value; const until = statedExpiry(expiry); if (until !== undefined) entry.expiresAt = until; }, () => { if (this.readTokens.get(key) === entry) this.readTokens.delete(key); });
     return token;
   }
 
@@ -3258,11 +3270,12 @@ export class GitHubAppCredentialProvider {
       if (kept !== undefined && trackingTokenFresh(kept, at)) return kept.minted;
       // Tokens past the reuse time are dropped, so none stays in memory after it can no longer be used.
       for (const [other, entry] of cache) if (!trackingTokenFresh(entry, at)) cache.delete(other);
-      const minted = this.createInstallationToken(installed, permissions, scope, retried, options, true);
+      const stated: { expiresAt?: string } = {};
+      const minted = this.createInstallationToken(installed, permissions, scope, retried, options, true, stated);
       const entry: TrackingTokenEntry = { minted, at };
       cache.set(key, entry);
-      // A refused mint is not kept: the next call asks again. A minted one is remembered by value, so a 401 to it can forget it.
-      minted.then((token) => { entry.token = token; }, () => { if (cache.get(key) === entry) cache.delete(key); });
+      // A refused mint is not kept: the next call asks again. A minted one is remembered by value, so a 401 to it can forget it, with the expiry GitHub stated (it is kept until shortly before that: `tokenUsableUntil`).
+      minted.then((token) => { entry.token = token; const until = statedExpiry(stated); if (until !== undefined) entry.expiresAt = until; if (expiry !== undefined && stated.expiresAt !== undefined) expiry.expiresAt = stated.expiresAt; }, () => { if (cache.get(key) === entry) cache.delete(key); });
       return minted;
     }
     const response = await this.postInstallationToken(installed.installationId, { repositories: [installed.name], permissions });
