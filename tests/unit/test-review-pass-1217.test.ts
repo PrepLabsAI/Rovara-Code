@@ -506,6 +506,7 @@ describe("Lane R review (L4): a review call the pass's time cannot hold is cance
 
 // Batch TR (E2E-C r16c7): a review call is started only when the pass's time left covers its estimate (from the prompt it would send); a review put off for time has the first claim at the start of the next pass.
 describe("Batch TR: a review is started only when its call can finish", () => {
+  afterEach(() => { vi.useRealTimers(); });
   /** A test patch large enough that the reviewer's prompt is about X11's on beta (26.4 KB). */
   const BIG_PATCH = [TEST_PATCH, ...Array.from({ length: 300 }, (_, n) => `+  expect(response.headers['x-check-${String(n).padStart(3, "0")}']).toBe('value ${String(n)}');`)].join("\n");
   /** The bytes of the prompt the reviewer is sent for this world's review, read from a twin world given all the time it needs (never from the code under test). */
@@ -554,13 +555,19 @@ describe("Batch TR: a review is started only when its call can finish", () => {
     await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
     const timeouts: number[] = [];
     const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = async ({ prompt }: { prompt: string }) => { timeouts.push(...setTimeoutSpy.mock.calls.map((call) => Number(call[1]))); w.prompts.push(prompt); return reply(prompt); };
-    const left = TEST_REVIEW_PASS_MAX_MS;
-    expect(await runTestReviewPass(w.ports(w.clock() + left))).toMatchObject({ reviewed: 1 });
-    expect(reviewCallEstimateMs(bytes)).toBeLessThan(left - TEST_REVIEW_COMMIT_MARGIN_MS);
-    expect(timeouts).toContain(left - TEST_REVIEW_COMMIT_MARGIN_MS);
-    setTimeoutSpy.mockRestore();
+    // Records the delay of every timer the code asks for. Not a vi.spyOn: a spy made on the fake clock's setTimeout and restored by the suite's own restoreAllMocks puts the fake clock's function back as the global, and every later file in the worker then waits on a timer that never fires.
+    const realSetTimeout = globalThis.setTimeout;
+    const requested: number[] = [];
+    globalThis.setTimeout = ((handler: () => void, delay?: number, ...args: unknown[]) => { requested.push(Number(delay)); return (realSetTimeout as (...all: unknown[]) => ReturnType<typeof setTimeout>)(handler, delay, ...args); }) as typeof setTimeout;
+    (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = async ({ prompt }: { prompt: string }) => { timeouts.push(...requested); w.prompts.push(prompt); return reply(prompt); };
+    try {
+      const left = TEST_REVIEW_PASS_MAX_MS;
+      expect(await runTestReviewPass(w.ports(w.clock() + left))).toMatchObject({ reviewed: 1 });
+      expect(reviewCallEstimateMs(bytes)).toBeLessThan(left - TEST_REVIEW_COMMIT_MARGIN_MS);
+      expect(timeouts).toContain(left - TEST_REVIEW_COMMIT_MARGIN_MS);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
   });
 
   it("a task with the first claim is taken first at the next pass, before tasks due earlier and never looked at; among several, the oldest due first", async () => {

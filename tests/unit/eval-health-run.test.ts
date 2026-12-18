@@ -2,7 +2,7 @@
 // worker holds with comes from the request's own approved item and the install's bound adapter, never from the request's estimate; the result is kept as the baseline only after it matches the broker's own plan, once.
 // Every guard has a named mutant in briefs/lead4/L4-EVH-MUTANTS-20261118.md, each broken by hand and seen to fail one of these tests.
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVAL_HEALTH_MAX_AGE_MS, EVAL_HEALTH_RUN_MAX_MS, EvalHealthResultBodySchema, evalBaseCacheKey, standInSettingsFingerprint, createDocumentBaseScoreCache, evalHealthNotRunWords, type EvalBaseCacheKeyParts, type EvalBaseRecord, type EvalReservationAdapter, type Principal } from "@agentx/contracts";
 import { deliverEvalHealthPlan, recordEvalHealthResult, startEvalHealthRun, type EvalHealthRunDeps } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";
 import { evalHealthKeyOf } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";
@@ -69,6 +69,7 @@ function withStore<S extends object>(real: S, over: Partial<Record<keyof S, unkn
 
 describe("the health baseline binds the stand-in version to its claim", () => {
   const version = "c".repeat(64);
+  afterEach(() => { vi.useRealTimers(); });
   it("hits the stand-in task's versioned key and releases only the original unversioned lock", async () => {
     const w = await world(); const lease = await started(w); const plain = await partsOf(w);
     const delivered = (await deliverEvalHealthPlan(w.deps(), project, lease))!;
@@ -87,6 +88,8 @@ describe("the health baseline binds the stand-in version to its claim", () => {
     const operation = { kind: "task", workflowMode: "CHECKS", status: "RUNNING", companyId: A, dispatch: { payload: {
       evalRequest: { aiChange: true, reason: "eval_hint", evalPass: 1, callsAlreadyUsed: 0, costAlreadyUsedMicros: 0 }, workflowBase: [{ repositoryId: "web", baseCommitSha: HEAD }],
     } } };
+    // The delivered cache reads on the real wall clock (production has no injected clock there), but this world's record was written at the fixed NOW and lives 30 days. Hold the clock at NOW for the delivered read so the test does not expire the day the fixed date ages out (it began failing on 2026-12-18).
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(NOW);
     const answer = await handleEvalPlanDelivery({ sources, companyId: A, projectOf: async () => project }, operation);
     const taskSources = evalSourcesFromDelivery(answer)!;
     expect(await taskSources.cache.read(taskParts)).toEqual({ ...record(), standInSetVersion: version });
