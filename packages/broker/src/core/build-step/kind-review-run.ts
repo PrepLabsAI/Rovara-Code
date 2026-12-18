@@ -14,10 +14,10 @@ import { log } from "../task-flow/support.js";
 import { KIND_REVIEW_CHECK_ID, kindReviewKeyFor } from "../proof/row-kind.js";
 import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
-import { KIND_REVIEWED_TAGS, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
+import { KIND_REVIEWED_TAGS, kindReviewPromptBytes, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
 import type { TestReviewAnswers } from "./test-review.js";
 import {
-  TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
+  TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
   type TestReviewRunInput, type TestReviewRunOutcome,
 } from "./test-review-run.js";
 
@@ -53,8 +53,16 @@ export function runKindReviews(deps: TaskFlowDeps, task: TaskRecord, input: Test
   return tierReviewTask.run({ taskId: task.taskId }, () => kindReviewsOf(deps, task, input));
 }
 
-/** A pass that ends at `endsAt` has too little time left to start a review (`TEST_REVIEW_START_MIN_MS`); a pass with no end known never has. */
-const tooLateToStart = (deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined): boolean => endsAt !== undefined && endsAt - (deps.now?.() ?? new Date()).getTime() < TEST_REVIEW_START_MIN_MS;
+/**
+ * A pass that ends at `endsAt` has too little time left to start the kind review: under `TEST_REVIEW_START_MIN_MS`, or (Batch TR) less than its call is expected to take, from the prompt it would send (`reviewCallFits`). A pass with
+ * no end known never has.
+ */
+function tooLateToStart(deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined, call: { requirements: readonly KindReviewedRequirement[]; addedText: string }): boolean {
+  if (endsAt === undefined) return false;
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  const bytes = kindReviewPromptBytes(call);
+  return endsAt - nowMs < TEST_REVIEW_START_MIN_MS || (bytes !== undefined && !reviewCallFits(endsAt, nowMs, reviewCallEstimateMs(bytes)));
+}
 
 async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<TestReviewRunOutcome> {
   const { workflow, proof } = input;
@@ -69,7 +77,8 @@ async function kindReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestRe
     const kept = await readKeptRow(deps, location.workspaceKey, digest, proofRulesOf(proof.testProof), texts);
     const owed = all.filter((requirement) => kept === undefined || !isSettledIn(kept, kindReviewKeyFor(requirement.id)));
     if (owed.length === 0) return "already";
-    if (tooLateToStart(deps, input.endsAt)) return "waiting";
+    // Batch TR: put off for want of time, the task gets the first claim at the start of the review pass's next pass.
+    if (tooLateToStart(deps, input.endsAt, { requirements: owed, addedText: addedNonTestTextOf(input.files) })) { input.onNeedsTime?.(); return "waiting"; }
     const paying: TaskFlowDeps = input.paidStore === undefined ? deps : { ...deps, store: input.paidStore };
     const testSources = testSourcesOf(input.files);
     // A row kept under older rules is cleared first (only while it is still older: the call is a condition write), as the test reviews do before they note what they owe.

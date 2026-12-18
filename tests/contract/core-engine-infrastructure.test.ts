@@ -38,6 +38,7 @@ import { withoutCanarySession } from "../support/canary-session-template.js";
 import { withoutDeveloperSignInTableOutput } from "../support/install-company-output-template.js";
 import { withoutCoreDispatchRedriveChange } from "../support/core-dispatch-redrive-template.js";
 import { withoutSlackIngressMemoryChange } from "../support/slack-ingress-memory-template.js";
+import { withoutBrokerTimeoutChange } from "../support/broker-timeout-template.js";
 import { withoutLegacySharedTasks } from "../support/legacy-shared-tasks-template.js";
 import { withoutInstallCompanyJoinGrant } from "../support/install-company-join-grant-template.js";
 import { withoutMachineQueueSchedule } from "../support/machine-queue-schedule-template.js";
@@ -681,7 +682,7 @@ describe("L1a broker environment derivation", () => {
     // #1963 F1 (Rule D: tests/support/model-check-refresh-template.ts): the helper function BrokerModelAccess (it runs as the broker's role), the dispatcher's BROKER_MODEL_ACCESS_FUNCTION_NAME and the helper's one invoke permission for the dispatcher's role are asserted and taken out first, innermost, so every pin below holds as recorded.
     // The safety ceiling is taken out and the retired per-task cap put back innermost (Rule D: tests/support/task-safety-cap-template.ts); the live template's new parameter is asserted above.
     // CONNECTORS J2 and J4 (Rule D: tests/support/sources-poll-template.ts): the Jira bell route, its throttle, the poll rule and its one invoke permission are asserted and taken out first, innermost, so every pin below holds as recorded.
-    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutLegacySharedTasks(withoutSlackIngressMemoryChange(withoutCoreDispatchRedriveChange(withoutModelCheckRefresh(withoutCoreDesignReview(withoutSourcesPoll(structuredClone(legacy.toJSON()))))))))))))));
+    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutLegacySharedTasks(withoutBrokerTimeoutChange(withoutSlackIngressMemoryChange(withoutCoreDispatchRedriveChange(withoutModelCheckRefresh(withoutCoreDesignReview(withoutSourcesPoll(structuredClone(legacy.toJSON())))))))))))))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     // SLACK-LINK: the packed `wo` (the web app origin the broker reads) is asserted and taken out with the relay (tests/support/web-app-origin-template.ts), so every pin below holds as recorded.
     const relayless = () => withTaskPeopleInvitationSwitches(withoutWebAppOrigin(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless()))));

@@ -59,6 +59,13 @@ export function kindReviewPrompt(input: Pick<KindReviewInput, "requirements" | "
   ].join("\n");
 }
 
+/** Batch TR: the size in bytes of the longest prompt `reviewKinds` would send for these requirements (its calls run side by side), or undefined when it would send none. */
+export function kindReviewPromptBytes(input: Pick<KindReviewInput, "requirements" | "addedText">): number | undefined {
+  const requirements = input.requirements.filter((requirement) => requirement.text.trim() !== "");
+  if (requirements.length === 0) return undefined;
+  return Math.max(...requirementChunksOf(requirements).map((chunk) => Buffer.byteLength(kindReviewPrompt({ requirements: chunk, addedText: input.addedText }))));
+}
+
 const allOf = (requirements: readonly KindReviewedRequirement[], outcome: TestReviewOutcome): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, outcome]));
 
 /** Asks the kind review for every requirement given, in as many calls as their text needs. Never throws; fails closed (`{ ran: false, failure }` for the requirements of a call that did not answer). */

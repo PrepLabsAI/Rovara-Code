@@ -8,6 +8,9 @@
 //   2. On the DEPLOYED composition (`createBrokerCoreServices`: per-PR jobs, the real due index, reconcile, standing, Check, the `test-reviews` pass and its wake) under the REAL per-company runner (`runPerCompany`, the jobs'
 //      own share floors), 40 pull requests opened within 3 minutes in one company, with mixed verify outcomes (0 to 6 visits that do not finish, some a verify slow enough to cut the job before its commit) and owed reviews of
 //      Rovara's own tests: every card is final in under 20 minutes of simulated time. On the code before this change the same burst has cards over 20 minutes.
+//      Batch TR (E2E-C r16c7): the reviews take what beta measured (9 to 15 s for a 14 to 20 KB prompt, 18 to 25 s for a 26 KB one), the review pass has its deployed budget (50 s on the 60 s function) and runs at the same
+//      time as the merge pass, and a review starts only under the real rules (its call cap covers its estimate); still every card is final in under 20 minutes and no call is started that its time cannot cover.
+import { appendFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRateLimitError, change, companyScoped, type CodeHost } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
@@ -19,9 +22,10 @@ import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/re
 import { mergeDueEnrolment, mergeDueEntryOf, mergeDueMoveItems } from "../../packages/broker/src/core/merge/merge-due.js";
 import { createBrokerCoreServices, sweepLogEntryOf } from "../../packages/broker/src/aws/core-job-services.js";
 import { COMMIT_RESERVE_MS, OWN_SHORTFALL_FAST_MAX, ROW_MIN_MS, failureWaitMs, forgetFeedbackCollections, forgetRateThrottle, isOwnShortfall, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
-import { TEST_REVIEW_START_MIN_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS, reviewCallEstimateMs, reviewCallFits } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { CORE_JOBS, MORE_BATCHES_MAX, companyShareMinMs, companyStartMinMs, rotationAt, runPerCompany } from "../../packages/broker/src/core-host/jobs.js";
-import { createCoreHostApp, scheduleEventOf } from "../../packages/broker/src/core-host/index.js";
+import { createCoreHostApp, scheduleEventOf, scheduledJobBudgetMs } from "../../packages/broker/src/core-host/index.js";
+import { CORE_BROKER_TIMEOUT_SECONDS } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { FAKE_COMPANY, createFakeWorld } from "../support/core-host-fakes.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
@@ -32,7 +36,9 @@ const sim = vi.hoisted(() => ({
   clock: { ms: 0 },
   pending: [] as Array<{ t: number; resolve: () => void }>,
   pumping: false,
-  tasks: new Map<string, { failVisits: number; verifyMs: number; slowFirstMs: number; visits: number; owed: number; reviewMs: number; keptAt?: number; asked: number }>(),
+  tasks: new Map<string, { failVisits: number; verifyMs: number; slowFirstMs: number; visits: number; owed: number; reviewMs: number; promptBytes?: number; keptAt?: number; asked: number; cuts?: number; putOff?: number }>(),
+  /** Batch TR: every review call started: its cap (the time left less the commit margin) and its estimate. */
+  starts: [] as Array<{ taskId: string; capMs: number; estimateMs: number }>,
   /** The last merge visit of each task: when, and whether it read a verified change with no review owed (a visit that can make the card final). */
   lastVisit: new Map<string, { at: number; ok: boolean }>(),
 }));
@@ -75,17 +81,22 @@ vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (imp
       const owedOnly = pass.reviewsOwed === undefined ? pass : { ...pass, reviewsOwed: async () => { if (entry.owed > 0) await pass.reviewsOwed!(); } };
       return await real.verifyPublishedChanges(deps, task as never, beforeRequest, owedOnly);
     },
-    // The review pass's one entry: the owed reviews one after another, each started only with `TEST_REVIEW_START_MIN_MS` before `endsAt` (the real rule), each a model call of `reviewMs`.
+    // The review pass's one entry: the owed reviews one after another, each started only under the real rules (`TEST_REVIEW_START_MIN_MS` before `endsAt`, and Batch TR's: the call's cap covers the estimate from its prompt), each a
+    // model call of `reviewMs`, cut at its cap when slower (kept as cut short, asked again by a later pass).
     reviewOwedTestsOfTask: async (_deps: unknown, task: { taskId: string }, pass: ChangedFilesModule.VerifyPassOptions) => {
       const entry = sim.tasks.get(task.taskId);
       if (entry === undefined || entry.owed === 0) return "settled";
       let asked = 0;
       while (entry.owed > 0) {
-        if (pass.endsAt !== undefined && pass.endsAt - sim.clock.ms < TEST_REVIEW_START_MIN_MS) { pass.onReviewWaiting?.(); break; }
+        const estimateMs = reviewCallEstimateMs(entry.promptBytes ?? 16_000);
+        if (pass.endsAt !== undefined && (pass.endsAt - sim.clock.ms < TEST_REVIEW_START_MIN_MS || !reviewCallFits(pass.endsAt, sim.clock.ms, estimateMs))) { entry.putOff = (entry.putOff ?? 0) + 1; pass.onReviewNeedsTime?.(); pass.onReviewWaiting?.(); break; }
+        const capMs = pass.endsAt === undefined ? Number.POSITIVE_INFINITY : pass.endsAt - sim.clock.ms - TEST_REVIEW_COMMIT_MARGIN_MS;
+        sim.starts.push({ taskId: task.taskId, capMs, estimateMs });
+        asked += 1;
+        if (entry.reviewMs > capMs) { await sleep(capMs); entry.cuts = (entry.cuts ?? 0) + 1; break; }
         await sleep(entry.reviewMs);
         entry.owed -= 1;
         entry.asked += 1;
-        asked += 1;
         if (entry.owed === 0) entry.keptAt = sim.clock.ms;
       }
       return asked > 0 ? "reviewed" : "waiting";
@@ -93,7 +104,7 @@ vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (imp
   };
 });
 
-beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); Object.assign(sim, { on: false, pending: [], pumping: false }); sim.tasks.clear(); sim.lastVisit.clear(); });
+beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); Object.assign(sim, { on: false, pending: [], pumping: false, starts: [] }); sim.tasks.clear(); sim.lastVisit.clear(); });
 
 const MINUTE = 60_000;
 const STORE_OP_MS = 40;
@@ -385,17 +396,24 @@ async function openPr(w: Awaited<ReturnType<typeof burstWorld>>, taskId: string,
   await wakeMergeTracking(w.h.store, taskId, at);
 }
 
-/** The minute's two scheduled jobs for this one company, each under the real per-company runner and its own share floor: the merge jobs, then the review pass 20 s on (the worst case for a review kept this minute). */
+/** The deployed budget of a scheduled job's run (core-host/app.ts `scheduledJobBudgetMs` on the broker's own timeout): 20 s for the merge pass, Batch TR: 50 s for the review pass. */
+const deployedBudgetMs = (name: string): number => scheduledJobBudgetMs(CORE_JOBS.find((entry) => entry.name === name)!, 50_000, CORE_BROKER_TIMEOUT_SECONDS * 1_000);
+
+/**
+ * The minute's two scheduled jobs for this one company, each under the real per-company runner, its own share floor and its deployed budget, at the same time as on the deployed function: the merge jobs, and the review pass 20 s on (the
+ * worst case for a review kept this minute).
+ */
 async function minute(w: Awaited<ReturnType<typeof burstWorld>>, begun: number): Promise<{ mergePassMs: number }> {
   let mergePassMs = 0;
-  for (const [name, offset] of [["merge-tracking", 0], ["test-reviews", 20_000]] as const) {
+  w.clock.ms = Math.max(w.clock.ms, begun);
+  await Promise.all(([["merge-tracking", 0], ["test-reviews", 20_000]] as const).map(async ([name, offset]) => {
     const job = CORE_JOBS.find((entry) => entry.name === name)!;
-    w.clock.ms = Math.max(w.clock.ms, begun + offset);
+    if (offset > 0) await sleep(offset);
     const at = w.clock.ms;
     // As the host runs it (core-host/app.ts `handleScheduledJob`): the job's floors and, for the merge job, more batches while its pass says rows are still due.
-    await runPerCompany([ORG], async (_companyId, leftMs) => ({ ...(await w.services[name].pass({ budgetMs: leftMs })) }), { rotation: rotationAt(job.trigger, w.clock.ms), budgetMs: 20_000, nowMs: () => w.clock.ms, minShareMs: companyShareMinMs(job), minStartMs: companyStartMinMs(job), ...(job.moreDue === undefined ? {} : { again: job.moreDue }) });
+    await runPerCompany([ORG], async (_companyId, leftMs) => ({ ...(await w.services[name].pass({ budgetMs: leftMs })) }), { rotation: rotationAt(job.trigger, w.clock.ms), budgetMs: deployedBudgetMs(name), nowMs: () => w.clock.ms, minShareMs: companyShareMinMs(job), minStartMs: companyStartMinMs(job), ...(job.moreDue === undefined ? {} : { again: job.moreDue }) });
     if (name === "merge-tracking") mergePassMs = w.clock.ms - at;
-  }
+  }));
   return { mergePassMs };
 }
 
@@ -421,8 +439,9 @@ describe("Batch MR: 40 pull requests opened within 3 minutes in one company", ()
     for (const [index, taskId] of w.ids.entries()) {
       // Mixed: 0 to 6 verify visits that do not finish (the job's own shortfall, `verify_unfinished`); verifies of 3 to 7 s, so a job takes 5 to 9 s as on the deployed function (E2E-C r3 measured 3.5 to 17 s a job; with
       // verifies of 0.4 to 4 s the pass looked twice as fast as it is); every 8th a first verify slow enough to cut the job before its commit (put back, hotfix H);
-      // every 3rd owes 2 to 4 reviews of Rovara's own tests of 6 to 9 s each.
-      sim.tasks.set(taskId, { failVisits: index % 7, verifyMs: 3_000 + (index % 5) * 1_000, slowFirstMs: index % 8 === 5 ? 20_000 - COMMIT_RESERVE_MS - 1_000 : 0, visits: 0, owed: index % 3 === 0 ? 2 + ((index / 3) % 3) : 0, reviewMs: 6_000 + (index % 4) * 1_000, asked: 0 });
+      // every 3rd owes 2 to 4 reviews of Rovara's own tests; Batch TR: 9 to 15 s each for a 14 to 20 KB prompt, and every 4th of those a 26 KB prompt of 18 to 25 s (E2E-C r16c7's measurements).
+      const large = index % 12 === 9;
+      sim.tasks.set(taskId, { failVisits: index % 7, verifyMs: 3_000 + (index % 5) * 1_000, slowFirstMs: index % 8 === 5 ? 20_000 - COMMIT_RESERVE_MS - 1_000 : 0, visits: 0, owed: index % 3 === 0 ? 2 + ((index / 3) % 3) : 0, reviewMs: large ? 18_000 + (index % 8) * 1_000 : 9_000 + (index % 7) * 1_000, promptBytes: large ? 26_433 : 14_000 + (index % 7) * 1_000, asked: 0 });
       // Opened within 3 minutes: one every 4.5 s.
       openedAt.set(taskId, start + index * 4_500);
     }
@@ -463,7 +482,10 @@ describe("Batch MR: 40 pull requests opened within 3 minutes in one company", ()
     const median = (sorted[19]! + sorted[20]!) / 2;
     const failures = w.lines.filter((line) => line["event"] === "sweep.pass_failed").reduce<Record<string, number>>((counts, line) => ({ ...counts, [String(line["reason"])]: (counts[String(line["reason"])] ?? 0) + 1 }), {});
     const cuts = w.lines.filter((line) => line["event"] === "merge job cost" && line["outcome"] === "cut_before_commit").length;
-    console.log(JSON.stringify({ tasks: w.ids.length, mostJobsInAPass: mostJobs, longestPassMs, maxOpenToFirstVisitMin: firstSorted.at(-1), medianOpenToFirstVisitMin: (firstSorted[19]! + firstSorted[20]!) / 2, maxOpenToFinalMin: sorted.at(-1), medianOpenToFinalMin: median, over20: minutes.filter((value) => !(value < 20)).length, failures, cuts, minutes }));
+    const reviewCuts = [...sim.tasks.values()].reduce((total, entry) => total + (entry.cuts ?? 0), 0);
+    const reviewsPutOff = [...sim.tasks.values()].reduce((total, entry) => total + (entry.putOff ?? 0), 0);
+    if (process.env["TR_PROOF_FILE"] !== undefined) appendFileSync(process.env["TR_PROOF_FILE"], `${JSON.stringify({ test: "burst-40", maxOpenToFinalMin: sorted.at(-1), medianOpenToFinalMin: median, over20: minutes.filter((value) => !(value < 20)).length, reviewCalls: sim.starts.length, reviewCuts, reviewsPutOff, largeTasks: [...sim.tasks.values()].filter((entry) => entry.owed >= 0 && entry.promptBytes === 26_433 && entry.asked > 0).length })}\n`);
+    console.log(JSON.stringify({ tasks: w.ids.length, mostJobsInAPass: mostJobs, longestPassMs, reviewCalls: sim.starts.length, reviewCuts, reviewsPutOff, maxOpenToFirstVisitMin: firstSorted.at(-1), medianOpenToFirstVisitMin: (firstSorted[19]! + firstSorted[20]!) / 2, maxOpenToFinalMin: sorted.at(-1), medianOpenToFinalMin: median, over20: minutes.filter((value) => !(value < 20)).length, failures, cuts, minutes }));
     // The burst exercised what it claims: verifies that did not finish, cuts before the commit, owed reviews.
     expect(failures["verify_unfinished"] ?? 0).toBeGreaterThan(40);
     expect(cuts).toBeGreaterThan(0);
@@ -478,5 +500,9 @@ describe("Batch MR: 40 pull requests opened within 3 minutes in one company", ()
     expect(reviewPasses.length).toBeGreaterThan(10);
     for (const line of reviewPasses) for (const field of ["due", "looked", "reviewed", "waiting", "left"]) expect(typeof line[field], field).toBe("number");
     expect(reviewPasses.some((line) => (line["reviewed"] as number) > 0)).toBe(true);
+    // Batch TR: no review call was started that its time left could not cover, and the large prompts were reviewed too.
+    for (const call of sim.starts) expect(call.capMs, JSON.stringify(call)).toBeGreaterThanOrEqual(call.estimateMs);
+    expect([...sim.tasks.values()].filter((entry) => entry.promptBytes === 26_433 && entry.asked > 0).length).toBeGreaterThan(0);
+    expect([...sim.tasks.values()].filter((entry) => entry.owed > 0)).toEqual([]);
   }, 900_000);
 });

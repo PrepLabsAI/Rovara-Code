@@ -14,7 +14,7 @@ import type { TestReviewOutcome } from "../../packages/contracts/src/test-review
 import { testRequirementProofOf, testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { ruleCheckProves } from "../../packages/broker/src/core/proof/proof-table.js";
-import { readKeptTestRules, runTestReviews, TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { readKeptTestRules, runTestReviews, TEST_REVIEW_CALL_ESTIMATE_MAX_MS, TEST_REVIEW_CLAIM_STALE_MS, TEST_REVIEW_COMMIT_MARGIN_MS, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
 import { publishedDiffKey, TEST_REVIEW_PRIORITY_WAITS_MAX, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -461,7 +461,8 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
     expect(w.prompts).toHaveLength(0);
     expect(waited).toBe(TEST_REVIEW_SWEEPS_MAX + 2);
     expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBeUndefined();
-    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 10_000 });
+    // Batch TR: the time to ask it is the call's estimate from its prompt (at most TEST_REVIEW_CALL_ESTIMATE_MAX_MS) plus the commit margin, no longer TEST_REVIEW_START_MIN_MS alone.
+    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + TEST_REVIEW_COMMIT_MARGIN_MS + TEST_REVIEW_CALL_ESTIMATE_MAX_MS });
     expect(w.prompts).toHaveLength(1);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
   });
@@ -531,7 +532,7 @@ describe("a review that waits on every pass, and owed keys of an older plan (bet
     expect(verified?.["testReviewSweeps"]).toBeUndefined();
     expect(w.prompts).toHaveLength(0);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
-    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + 10_000 });
+    await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + TEST_REVIEW_COMMIT_MARGIN_MS + TEST_REVIEW_CALL_ESTIMATE_MAX_MS });
     expect(w.prompts).toHaveLength(1);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
   });
