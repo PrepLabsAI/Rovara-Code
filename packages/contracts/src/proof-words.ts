@@ -152,6 +152,9 @@ export function proofRequirementsSentence(proof: ProofSummary): string {
   if (consistent.level === "could_not_run") return counts.total === 0 ? "Couldn't check: no check could run." : `Couldn't check: no check could run for ${counts.total} ${noun(counts.total)}.`;
   if (counts.total === 0) return "Not proven: the plan names no requirement to prove.";
   if (consistent.level === "proven") return `Proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`;
+  // Only implementation details are not proven (owner 2026-12-14, `onlyDetailsUnproven`): the merge card says "Ready to merge", so this line says the same count in the card's words, never "Not proven: 1 of 2 requirements proven" beside it.
+  const details = onlyDetailsUnproven(consistent);
+  if (details !== undefined) return `Proven: ${details.proven} of ${details.total} ${behaviours(details.total)} (${detailsNotProvenWords(details.details)}).`;
   // A partly proven task says "Not proven: 1 of 3 requirements proven."; "Not proven" (nothing proven) goes straight to what is missing, so the words never say "Not proven: 0 of 2 ... Not proven: no check covers 2".
   if (consistent.level === "partly_proven") return [`${PROOF_SHOWN_WORDS.not_proven}: ${counts.proven} of ${counts.total} ${noun(counts.total)} proven.`, ...missingWords(counts).map(lowerLead)].join(" ");
   // A failed check: nothing is "Proven" beside it, whatever else has passing evidence.
@@ -247,6 +250,9 @@ export function mergeBoxProofWords(proof: ProofSummary): { sentence: string; can
   const consistent = consistentProof(proof);
   const counts = proofCounts(consistent);
   if (consistent.level === "proven") return { sentence: `Proven ${counts.proven} of ${counts.total}`, canAskForChecks: false };
+  // Only implementation details are not proven: the box is Ready to merge, so it says so and offers no "Ask for more checks" (the same counts as the card's headline).
+  const details = onlyDetailsUnproven(consistent);
+  if (details !== undefined) return { sentence: `Proven ${details.proven} of ${details.total} ${behaviours(details.total)} (${detailsNotProvenWords(details.details)})`, canAskForChecks: false };
   return { sentence: proofRequirementsSentence(consistent), canAskForChecks: true };
 }
 
@@ -374,12 +380,29 @@ export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine
   return { tone: "check", sentence: `Look before you merge: ${String(counts.proven)} of ${lines(counts.total)} proven; ${unprovenParts(counts)}.` };
 }
 
+const behaviours = (count: number): string => (count === 1 ? "behaviour" : "behaviours");
+/** "1 implementation detail not proven": the card headline's, the box's and every line's words for the details a merge does not wait on. */
+const detailsNotProvenWords = (details: number): string => `${String(details)} implementation ${details === 1 ? "detail" : "details"} not proven`;
+
+/** "1 of 1 behaviour proven (1 implementation detail not proven)": the count the merge card's headline, the pull request description's Proven line and its heading say for `onlyDetailsUnproven`. */
+export const behavioursProvenWords = (only: { proven: number; total: number; details: number }): string => `${String(only.proven)} of ${String(only.total)} ${behaviours(only.total)} proven (${detailsNotProvenWords(only.details)})`;
+
+/**
+ * Whether the only requirements not proven are implementation details that do not decide the merge, and nothing else keeps the pull request from "Ready to merge" (owner 2026-12-14): every other requirement proven, no check failed
+ * or gave no result, no test review pending. The ONE test every wording surface takes (the card headline, the summary box, the Check title, `proofRequirementsSentence`, `mergeBoxProofWords`), the same ready reading as `mergeProofStandingOf`. Undefined otherwise.
+ */
+export function onlyDetailsUnproven(proof: ProofSummary): { proven: number; total: number; details: number } | undefined {
+  const deciding = mergeDecidingCounts(proof);
+  if (deciding.detailsNotProven === 0 || deciding.total === 0 || deciding.proven !== deciding.total) return undefined;
+  if (noResultCheckCount(proof) > 0 || checkCounts(proof).fail > 0 || reviewPendingCount(proof) > 0) return undefined;
+  return { proven: deciding.proven, total: deciding.total, details: deciding.detailsNotProven };
+}
+
 /** Only implementation details are not proven and every check gave a verdict (owner 2026-12-14): the box says what the merge card says. Undefined otherwise. */
 function onlyDetailsSentence(proof: ProofSummary): { tone: ProofSummaryLine["tone"]; sentence: string } | undefined {
-  const deciding = mergeDecidingCounts(proof);
-  if (deciding.detailsNotProven === 0 || deciding.total === 0 || deciding.proven !== deciding.total || noResultCheckCount(proof) > 0) return undefined;
-  const details = deciding.detailsNotProven;
-  return { tone: "safe", sentence: `Safe to merge as far as Rovara can check: all ${String(deciding.total)} ${deciding.total === 1 ? "behaviour" : "behaviours"} proven and no check failed (${String(details)} implementation ${details === 1 ? "detail" : "details"} not proven).` };
+  const only = onlyDetailsUnproven(proof);
+  if (only === undefined) return undefined;
+  return { tone: "safe", sentence: `Safe to merge as far as Rovara can check: all ${String(only.total)} ${behaviours(only.total)} proven and no check failed (${detailsNotProvenWords(only.details)}).` };
 }
 
 /** Every requirement is proven and no check failed: safe, unless a check gave no verdict (it couldn't run, or was already failing), which asks a look. */

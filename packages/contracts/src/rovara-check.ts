@@ -61,6 +61,8 @@ const RovaraCheckInputSchema = z.object({
   nowMs: CLOCK,
   /** Rovara stopped following this pull request's task (closed, released, gone). */
   stopped: z.boolean().optional(),
+  /** A newer commit replaced this head: its run is finished as neutral, whatever else the input says (it is never a merge decision; the newest head carries the result). */
+  superseded: z.boolean().optional(),
   /** Never quietly unverified: Rovara reran the tests the builder found and ran, and not all of them passed (`failed`: none did; `partly`: some did). Absent: no rerun, or every test passed. Such a head is never "Ready". */
   agentRerun: z.enum(["failed", "partly"]).optional(),
   /** L4-C B4: the verdict of the pull request's code, rendered (inert, one markdown line each). Absent: the Check is what it was. */
@@ -92,6 +94,8 @@ export interface RovaraCheckPayload {
 const COULD_NOT_FINISH = "Rovara could not finish";
 /** The Check's title while a test review of the head's proof is still pending (in progress, never a result). */
 export const CHECKING_TESTS_TITLE = "Rovara is still checking the tests";
+/** The title of a head's run that a newer commit replaced (finished neutral once, never a merge decision). */
+export const SUPERSEDED_CHECK_TITLE = "A newer commit replaced this one";
 /** G1204-100: said above the verdict while the Check is in progress, so a verdict heading such as "Rovara's checks passed" is never read as the gate's final result. */
 export const CHECK_STILL_RUNNING_WORDS = "Still running: this is what Rovara's own checks showed so far. The result is not final.";
 
@@ -215,6 +219,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   const parsed = RovaraCheckInputSchema.safeParse(raw);
   if (!parsed.success) return refusal();
   const input = parsed.data;
+  if (input.superseded === true) return finish({ status: "completed", conclusion: "neutral", title: SUPERSEDED_CHECK_TITLE, lines: [SUPERSEDED_CHECK_TITLE, "Rovara checks the newest commit of this pull request, so this one does not block the merge."] });
   const sections = [
     { heading: "Change proof", lines: proofLines(input.proof) },
     { heading: "Your CI", lines: input.ciMode === "sandbox_only" ? ["This project is checked in Rovara's sandbox only, by its own choice."] : [CI_WORDS[input.ci]] },

@@ -2,7 +2,7 @@
 // over the fake GitHub HTTP API (token, lookup, create, update, refusal).
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { EMPTY_PROOF, ROVARA_CHECK_STALE_MS, type ProofSummary, type RovaraCheckInput } from "../../packages/contracts/src/index.js";
+import { EMPTY_PROOF, ROVARA_CHECK_STALE_MS, SUPERSEDED_CHECK_TITLE, rovaraCheckOf, type ProofSummary, type RovaraCheckInput } from "../../packages/contracts/src/index.js";
 import {
   SUMMARY_CHECK_PERMISSION_RETRY_MS, taskRecordKey, summaryCheckKey, syncSummaryCheck, trackPullRequest, type MergeTrackingDependencies, type SummaryCheckSource, type SummaryCheckVerdictInput,
 } from "../../packages/broker/src/core/merge/index.js";
@@ -200,6 +200,134 @@ describe("Rovara stops following the task", () => {
     const writes = pr.model.summaryCheckWrites;
     await trackPullRequest(tracking, TASK_ID);
     expect(pr.model.summaryCheckWrites).toBe(writes);
+  });
+});
+
+// A new commit on a pull request: the old head's run is finished as neutral, once; the new head still gets its own run (E2E-C r16c7 issue 2: nine old heads stayed "in progress" for good).
+describe("a newer commit replaces the old head's run", () => {
+  const CHECKING = () => headStanding(standing("checking", { total: 6, proven: 3 }), { ci: "passing", judged: true });
+  /** One pass of the Check for a head: the host's Check writes are recorded (the run, the head, the words); `failFor` makes the write to one run throw. */
+  async function pass(options: { gate?: () => boolean; failFor?: string } = {}) {
+    const w = await mergeWorld();
+    const pr = w.prs[0]!;
+    const task = await w.task();
+    const real = (await w.host.repository("web", 1, "app", ORG))!.codeHost;
+    const posts: Array<{ runId: string | undefined; headRevision: string; title: string; conclusion: string | undefined }> = [];
+    const host = Object.create(real, {
+      upsertSummaryCheck: {
+        value: async (...args: Parameters<NonNullable<typeof real.upsertSummaryCheck>>) => {
+          const post = args[1];
+          if (options.failFor !== undefined && post.runId === options.failFor) throw new Error("GitHub said no ghs_abcdefabcdefabcdefabcdefabcdefabcdef");
+          posts.push({ runId: post.runId, headRevision: post.headRevision, title: post.payload.title, conclusion: post.payload.conclusion });
+          return real.upsertSummaryCheck!(...args);
+        },
+      },
+    }) as typeof real;
+    const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const sync = (head: string, over: Partial<Parameters<typeof syncSummaryCheck>[1]> = {}) => syncSummaryCheck(
+      { store: w.store, now: () => w.now.value, source: source({ enabled: options.gate ?? (() => true) }), log: (event, fields) => { logs.push({ event, fields }); } },
+      { task: { ...task, orgId: ORG }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG }, status: { headRevision: head, draft: false, state: "open" }, standing: CHECKING(), ...over },
+    );
+    // The pull request's head, then two commits pushed to its branch (heads the fake host knows; the pass is told which one it reads).
+    const heads = [pr.head];
+    for (const n of [1, 2]) heads.push(pr.model.commit(pr.model.getChangeRequest(String(pr.number)).sourceBranch, { "src/c.ts": `export const c = ${String(n)};\n` }));
+    const record = async () => await w.store.get(summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number));
+    return { w, pr, posts, logs, sync, heads, checks: () => pr.model.summaryChecks, record };
+  }
+
+  it("a new head finishes the old run as neutral, and the new head still gets its own run", async () => {
+    const { sync, checks, logs, heads: HEADS } = await pass();
+    expect(await sync(HEADS[0]!)).toBe("written");
+    const first = checks()[0]!;
+    expect(first.payload.status).toBe("in_progress");
+    expect(await sync(HEADS[1]!)).toBe("written");
+    expect(checks()).toHaveLength(2);
+    expect(checks()[0]).toMatchObject({ runId: first.runId, revision: HEADS[0], payload: { status: "completed", conclusion: "neutral", title: SUPERSEDED_CHECK_TITLE } });
+    expect(checks()[1]).toMatchObject({ revision: HEADS[1], payload: { status: "in_progress" } });
+    expect(checks()[1]!.runId).not.toBe(first.runId);
+    expect(logs.filter((entry) => entry.event === "summary_check.superseded")).toHaveLength(1);
+  });
+
+  it("the old run is finished once: later passes, and a third head, never write to it again", async () => {
+    const { sync, checks, posts, heads: HEADS } = await pass();
+    await sync(HEADS[0]!);
+    const first = checks()[0]!;
+    await sync(HEADS[1]!);
+    await sync(HEADS[1]!);
+    await sync(HEADS[1]!);
+    expect(posts.filter((post) => post.runId === first.runId)).toHaveLength(1);
+    const second = checks()[1]!;
+    await sync(HEADS[2]!);
+    expect(posts.filter((post) => post.runId === first.runId)).toHaveLength(1);
+    expect(posts.filter((post) => post.runId === second.runId && post.title === SUPERSEDED_CHECK_TITLE)).toHaveLength(1);
+    expect(checks()).toHaveLength(3);
+    expect(checks().filter((entry) => entry.payload.status === "in_progress")).toHaveLength(1);
+  });
+
+  it("a pass that comes again with the old head's record still in progress does not finish it twice: the finish is recorded before the record is replaced", async () => {
+    const { sync, record, posts, checks, heads: HEADS } = await pass();
+    await sync(HEADS[0]!);
+    const first = checks()[0]!;
+    await sync(HEADS[1]!);
+    // The state a crash between the two writes leaves: the old head's record, already finished.
+    expect((await record())?.["headSha"]).toBe(HEADS[1]);
+    await sync(HEADS[1]!, { standing: undefined });
+    expect(posts.filter((post) => post.runId === first.runId)).toHaveLength(1);
+  });
+
+  it("a finish that fails is logged with a fixed name and never fails the pass: the new head still gets its run", async () => {
+    const { sync, checks, logs, heads: HEADS } = await pass({ failFor: "rovara-1" });
+    await sync(HEADS[0]!);
+    expect(checks()[0]!.runId).toBe("rovara-1");
+    expect(await sync(HEADS[1]!)).toBe("written");
+    const failed = logs.find((entry) => entry.event === "summary_check.supersede_failed");
+    expect(failed).toBeDefined();
+    expect(JSON.stringify(failed)).not.toContain("ghs_");
+    expect(checks()).toHaveLength(2);
+    expect(checks()[1]).toMatchObject({ revision: HEADS[1], payload: { status: "in_progress" } });
+  });
+
+  it("a run that already ended is left as it is (only an open run is finished)", async () => {
+    const { sync, checks, posts, heads: HEADS } = await pass();
+    expect(await sync(HEADS[0]!, { standing: headStanding(PROVEN_6_OF_6) })).toBe("written");
+    expect(checks()[0]!.payload).toMatchObject({ status: "completed", conclusion: "success" });
+    await sync(HEADS[1]!);
+    expect(posts.some((post) => post.title === SUPERSEDED_CHECK_TITLE)).toBe(false);
+    expect(checks()[0]!.payload).toMatchObject({ status: "completed", conclusion: "success" });
+    expect(checks()).toHaveLength(2);
+  });
+
+  it("with the gate switched off the old open run is still finished, once, and nothing is written for the new head", async () => {
+    let on = true;
+    const { sync, checks, posts, heads: HEADS } = await pass({ gate: () => on });
+    await sync(HEADS[0]!);
+    on = false;
+    expect(await sync(HEADS[1]!)).toBe("off");
+    await sync(HEADS[1]!);
+    expect(checks()).toHaveLength(1);
+    expect(checks()[0]!.payload).toMatchObject({ status: "completed", conclusion: "neutral", title: SUPERSEDED_CHECK_TITLE });
+    expect(posts.filter((post) => post.conclusion === "neutral")).toHaveLength(1);
+  });
+
+  it("through the real tracking pass: a pushed commit finishes the old run, the pull request still waits for its merge (it is no merge decision)", async () => {
+    const { tracking, checks, w, pr } = await world({ check: source({ facts: async () => ({ fullSuite: "pending" }) }) });
+    await trackPullRequest(tracking, TASK_ID);
+    const first = checks()[0]!;
+    expect(first.payload.status).toBe("in_progress");
+    const head = pr.model.commit(pr.model.getChangeRequest(String(pr.number)).sourceBranch, { "src/c.ts": "export const c = 3;\n" });
+    await trackPullRequest(tracking, TASK_ID);
+    expect(checks()).toHaveLength(2);
+    expect(checks()[0]!.payload).toMatchObject({ status: "completed", conclusion: "neutral", title: SUPERSEDED_CHECK_TITLE });
+    expect(checks()[1]).toMatchObject({ revision: head });
+    // Neither the finished old run nor Rovara's own new one is read as the customer's CI (the new head has no CI result yet: pending, not failing).
+    expect(await w.trackingOf(pr)).toMatchObject({ ci: "pending", failingChecks: [] });
+    expect((await w.task()).workflow.stage).toBe("WAIT_FOR_MERGE");
+  });
+
+  it("the superseded words: neutral, whatever else the input says, with no section of the old head's proof", () => {
+    const payload = rovaraCheckOf({ proof: { kind: "not_judged" }, ci: "failing", ciMode: "their_ci_fix", fullSuite: "failed", problem: "rovara_problem", firstSeenAtMs: 0, nowMs: 1, superseded: true });
+    expect(payload).toMatchObject({ status: "completed", conclusion: "neutral", title: SUPERSEDED_CHECK_TITLE });
+    expect(payload.text).not.toContain("Your CI");
   });
 });
 
