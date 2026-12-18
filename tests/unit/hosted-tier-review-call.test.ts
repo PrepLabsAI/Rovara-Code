@@ -140,13 +140,16 @@ describe("the hosted tier review call", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("a socket cut after the request was written may have reached the model: booked at the worst case as an estimate, once, never repeated", async () => {
-    const w = world({ reply: () => Promise.reject(new TypeError("fetch failed")) });
+  it("a socket cut after the request was written may have reached the model: never repeated, and never booked as spend at its worst case (E2E-C-R7 INV3: it is held, then settled at the gateway's figure; tier-review-held-estimate.test.ts)", async () => {
+    const shared = rowsStore();
+    const w = world({ store: shared.store, reply: () => Promise.reject(new TypeError("fetch failed")) });
     await expect(callWithDeadline((input) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call(input)), { model: undefined, prompt: PROMPT, purpose: "code_review" }, 10_000)).rejects.toBeInstanceOf(TierReviewNoRetry);
     expect(w.posts, "one request").toHaveLength(1);
-    expect(w.booked).toHaveLength(1);
-    expect((w.booked[0] as { entryId: string; payload: { costUsd: number } }).entryId).toContain("tier-review:estimate:");
-    expect((w.booked[0] as { payload: { costUsd: number } }).payload.costUsd).toBeGreaterThan(0);
+    expect(w.booked, "no spend booked at the worst case").toHaveLength(0);
+    const kept = [...shared.rows.values()].filter((row) => row["entityType"] === "TIER_REVIEW_HELD");
+    expect(kept, "the call is kept to be held and settled").toHaveLength(1);
+    expect(kept[0]).toMatchObject({ taskId: "t1", operationId: "22222222-2222-4222-8222-222222222222", modelId: MODEL });
+    expect(kept[0]!["worstMicros"]).toBeGreaterThan(0);
   });
 
   it("a connection refused before anything was sent is tried once more, and books nothing", async () => {

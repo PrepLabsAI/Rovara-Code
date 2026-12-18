@@ -1,0 +1,242 @@
+// E2E-C-R7 INV3 (Fix A): a tier review call whose cost the broker cannot know (cut by the broker's own deadline with nothing back, or a reply with no figure) is HELD at its worst case, never booked as spend, and
+// settled at the gateway's own figure for that call (`core-host/tier-review-estimate.ts`). The live case: Bedrock gave nothing for 60 s, the broker cut the call, the gateway settled it at $0, and the task page showed
+// the worst case ($0.03-0.13) the gateway never charged, which also counted against the task's limit.
+// Real in-memory store, the real ledger (pending estimates, holds), the real hosted call; the gateway is a stub `fetch` and a stub run-charges reader; the clock is a variable.
+import { describe, expect, it, vi } from "vitest";
+import type { MeterEntry, OrgId } from "@agentx/contracts";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { admittedTaskSpend, costPartition } from "../../packages/broker/src/core/cost/ledger.js";
+import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { tierReviewTask } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
+import { createHostedLedger } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
+import { RECEIPT_CLOCK_SKEW_MS, callFigure, tierReviewEstimateEntryId, tierReviewSettledEntryId } from "../../packages/broker/src/core-host/tier-review-estimate.js";
+import type { GatewayRunChargesReader, RunCharges } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
+import { runPriceFor } from "../support/hosted-run-price.js";
+import { signingWorld } from "../support/model-gateway.js";
+
+const OPERATION = "22222222-2222-4222-8222-222222222222";
+vi.mock("../../packages/broker/src/core/task-flow/stage-machine.js", async (original) => ({ ...(await original<object>()), readWorkspace: async () => ({ id: "11111111-1111-4111-8111-111111111111", projectName: "demo" }) }));
+vi.mock("../../packages/broker/src/core/task-flow/reads.js", async (original) => ({ ...(await original<object>()), workspaceOperations: async () => [{ kind: "task", id: "22222222-2222-4222-8222-222222222222", fence: 3, companyId: "org_corehost00000000000a" }] }));
+vi.mock("../../packages/broker/src/core/model-gateway/describer.js", async (original) => ({ ...(await original<object>()), taskPayerOf: async () => ({ payer: { kind: "project", project: "demo" }, person: undefined, origin: "app", repairDraft: false }) }));
+
+const COMPANY = "org_corehost00000000000a" as OrgId;
+const TASK_ID = "t1";
+const MODEL = "claude-sonnet-4-6";
+const CAP_MICROS = 5_000_000;
+const START = Date.parse("2026-12-17T01:40:00.000Z");
+const signer = signingWorld().signer;
+const price = { ...runPriceFor(MODEL), companyId: COMPANY };
+const PROMPT = "review this ".repeat(50);
+/** The usage booking's meter: tokens at a fixed price, else the figure the report carries. */
+const meter = { async price() { return null; }, async record(entry: MeterEntry) { return { cost: { micros: entry.reportedCost?.micros ?? entry.usage.tokens.input * 10 + entry.usage.tokens.output * 50, currency: "USD" }, source: "price-table" as const }; } };
+
+type Reply = "hang" | "answer" | { status: number; cost?: string };
+type Receipt = NonNullable<RunCharges["receipts"]>[number];
+
+function world(input: { store?: MemoryDocumentStore; replies?: Reply[]; charges?: () => Promise<RunCharges | "not_served" | undefined> } = {}) {
+  const clock = { now: START };
+  const now = () => new Date(clock.now);
+  const store = input.store ?? new MemoryDocumentStore();
+  const replies = [...(input.replies ?? [])];
+  let posts = 0;
+  const fetchStub = (async (url: string | URL, init?: RequestInit) => {
+    if (new URL(String(url)).pathname.endsWith("/rate-quote")) return Response.json({ runPrice: { ...price, expiresAt: Date.now() + 300_000 } });
+    posts += 1;
+    const reply = replies.shift() ?? "answer";
+    if (reply === "answer") return Response.json({ content: [{ type: "text", text: "{\"findings\":[]}" }], usage: { input_tokens: 10, output_tokens: 5 } }, { headers: { "x-rovara-cost-usd": "0.0021" } });
+    if (reply === "hang") return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => { clock.now += 60_000; reject(new Error("aborted")); }); });
+    return new Response("{}", { status: reply.status, ...(reply.cost === undefined ? {} : { headers: { "x-rovara-cost-usd": reply.cost } }) });
+  }) as unknown as typeof fetch;
+  const reads: string[] = [];
+  const runCharges: GatewayRunChargesReader = async (companyId, taskId, operationId) => { reads.push(`${companyId}|${taskId}|${operationId}`); return input.charges === undefined ? "not_served" : await input.charges(); };
+  const ledger = createHostedLedger({ store, metering: meter, now });
+  const cost = () => ledger.taskCost(COMPANY, TASK_ID);
+  /** The room the reviewers read (`reviewerRoomUsd`): the cap less the spend and the pending estimates (ADMISSION-SAFETY). */
+  const room = async () => Math.max(0, CAP_MICROS - admittedTaskSpend(await cost()).micros) / 1_000_000;
+  const lines: Array<Record<string, unknown>> = [];
+  const flow = { store, companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) }, log: (entry: Record<string, unknown>) => { lines.push(entry); } };
+  const roomOverride: { usd?: number } = {};
+  const built = hostedTierReview({
+    env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now,
+    taskRoomUsd: async () => roomOverride.usd ?? await room(), booking: createUsageBooking({ store, metering: meter, now }), fetch: fetchStub, runCharges, timeoutMs: 20,
+  })!;
+  const call = () => tierReviewTask.run({ taskId: TASK_ID }, () => built.call({ model: undefined, prompt: PROMPT, purpose: "code_review", signal: new AbortController().signal }));
+  const meterAsk = () => built.meter({ taskId: TASK_ID, purpose: "code_review", model: undefined, promptChars: 10, prompt: PROMPT });
+  const entries = async () => (await store.query({ pk: costPartition(COMPANY, TASK_ID), sk: { op: "beginsWith", prefix: "ENTRY#" } })).items;
+  return { store, clock, call, meterAsk, cost, room, roomOverride, entries, reads, lines, posts: () => posts };
+}
+
+async function seed(store: MemoryDocumentStore): Promise<void> {
+  await store.put({ item: { ...taskKey(TASK_ID), entityType: "DEVELOPER_TASK", taskId: TASK_ID, companyId: COMPANY, project: "demo", workspaceId: "11111111-1111-4111-8111-111111111111", workflow: { stage: "WAIT_FOR_MERGE" } } });
+}
+
+/** The gateway's record of the run: one earlier worker call well before the review, and what the review call came to (taken 0.2 s after it was sent). */
+function charges(review: Array<Omit<Receipt, "occurredAtMs"> & { atMs?: number }>, extra: Partial<RunCharges> = {}): () => Promise<RunCharges> {
+  return async () => {
+    const receipts: Receipt[] = [{ occurredAtMs: START - 600_000, micros: 1_250_000, status: "final" }, ...review.map((receipt) => ({ occurredAtMs: receipt.atMs ?? START + 200, micros: receipt.micros, status: receipt.status }))];
+    return { complete: true, actualMicros: receipts.reduce((sum, receipt) => sum + receipt.micros, 0), final: true, calls: receipts.length, indexedSinceMs: START - 86_400_000, receipts, ...extra };
+  };
+}
+
+const idOf = (entry: Record<string, unknown>): string => (typeof entry["entryId"] === "string" ? entry["entryId"] : "");
+const settledLater = async (w: ReturnType<typeof world>) => { w.clock.now += 5 * 60_000; return await w.meterAsk(); };
+const estimateEntry = async (w: ReturnType<typeof world>) => (await w.entries()).find((entry) => idOf(entry).startsWith("tier-review:estimate:"));
+
+describe("a tier review call whose cost is not known is held, then settled at the gateway's figure", () => {
+  it("cut by the broker's deadline with nothing back, the gateway settling it at $0: never spend; the ledger equals the gateway's meter (nothing), and the hold is taken out", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["hang"], charges: charges([{ micros: 0, status: "final" }]) });
+    await expect(w.call()).rejects.toThrow();
+    expect(w.posts(), "one request, never repeated").toBe(1);
+    const held = await w.cost();
+    expect(held.micros, "the page's spent figure: no worst case as spend").toBe(0);
+    expect(held.estimateMicros, "the worst case is held as a pending estimate").toBeGreaterThan(30_000);
+    expect(await estimateEntry(w)).toMatchObject({ provider: "rovara-unflushed-estimate", estimatePending: true });
+    expect(await settledLater(w)).toBe(true);
+    expect(w.reads, "the gateway's record of the run the token was bound to").toEqual([`${COMPANY}|${TASK_ID}|${OPERATION}`]);
+    const after = await w.cost();
+    expect(after.micros, "ledger = meter: $0").toBe(0);
+    expect(after.estimateMicros ?? 0, "the hold is taken out").toBe(0);
+    expect((await w.entries()).some((entry) => idOf(entry).startsWith("tier-review:settled:")), "$0 books nothing").toBe(false);
+    expect(await estimateEntry(w)).toMatchObject({ estimatePending: false, estimateResolution: "gateway_actual" });
+    expect(w.lines).toContainEqual(expect.objectContaining({ event: "tier_review.estimate_settled", settledMicros: 0, final: true }));
+  });
+
+  it("a partial settle (the call produced something before it was cut) books exactly the gateway's figure for that call, not the worst case and not the run's other calls", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["hang"], charges: charges([{ micros: 1_234, status: "final" }]) });
+    await expect(w.call()).rejects.toThrow();
+    expect(await settledLater(w)).toBe(true);
+    const after = await w.cost();
+    expect(after.micros).toBe(1_234);
+    expect(after.estimateMicros ?? 0).toBe(0);
+    const settled = (await w.entries()).find((entry) => idOf(entry).startsWith("tier-review:settled:"));
+    expect(settled).toMatchObject({ provider: "rovara-tier-review-settle", modelId: "gateway-actual", micros: 1_234, currency: "USD" });
+    expect(w.lines, "one final receipt: the actual figure").toContainEqual(expect.objectContaining({ event: "tier_review.estimate_settled", settledMicros: 1_234, final: true }));
+  });
+
+  it("a normal call is unchanged: booked once at once, as spend, at the reply's figure; nothing is held or read from the gateway", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["answer"], charges: charges([]) });
+    expect(await w.call()).toBe("{\"findings\":[]}");
+    const after = await w.cost();
+    expect(after.micros).toBe(2_100);
+    expect(after.estimateMicros ?? 0).toBe(0);
+    const ids = (await w.entries()).map((entry) => idOf(entry));
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toMatch(/^tier-review:[0-9a-f-]{36}$/u);
+    expect(await w.meterAsk()).toBe(true);
+    expect(w.reads).toEqual([]);
+  });
+
+  it("while the figure is not known the worst case is held against the task's limit: the room shrinks by it and a call it no longer fits is refused; settling gives the room back", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const gateway: { answer?: RunCharges } = {};
+    const w = world({ store, replies: ["hang"], charges: async () => gateway.answer });
+    const before = await w.room();
+    await expect(w.call()).rejects.toThrow();
+    const worst = (await w.cost()).estimateMicros!;
+    expect(Math.round((before - await w.room()) * 1_000_000), "the pending worst case is out of the room").toBe(worst);
+    // A task whose room is now below one more call's worst case: the meter refuses it (the hold counts), while the page still shows nothing spent.
+    await store.put({ item: { ...(await store.get({ pk: costPartition(COMPANY, TASK_ID), sk: "TOTAL" }))!, micros: CAP_MICROS - worst - 10 } });
+    expect(await settledLater(w), "not settled yet (no answer): the hold stays and the call does not fit").not.toBe(true);
+    expect(w.lines).toContainEqual(expect.objectContaining({ event: "tier_review.meter_refused" }));
+    gateway.answer = await charges([{ micros: 0, status: "final" }])();
+    expect(await w.meterAsk(), "settled at $0: the hold is given back and the call fits again").toBe(true);
+  });
+
+  it("idempotent: settled once whatever repeats it (a second pass, a restarted adapter over the same store, a duplicate answer)", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const answer = charges([{ micros: 900, status: "final" }]);
+    const w = world({ store, replies: ["hang"], charges: answer });
+    await expect(w.call()).rejects.toThrow();
+    // Two passes at once (two processes reading the same held row), then a restart over the same store, then another pass.
+    w.clock.now += 5 * 60_000;
+    const restarted = world({ store, charges: answer });
+    restarted.clock.now = w.clock.now;
+    await Promise.all([w.meterAsk(), restarted.meterAsk()]);
+    await restarted.meterAsk();
+    await w.meterAsk();
+    const after = await w.cost();
+    expect(after.micros, "booked once").toBe(900);
+    expect(after.estimateMicros ?? 0, "taken out once (never below zero)").toBe(0);
+    expect((await w.entries()).filter((entry) => idOf(entry).startsWith("tier-review:settled:"))).toHaveLength(1);
+    expect((await store.query({ pk: `TIER_REVIEW_HELD#${COMPANY}#${TASK_ID}`, sk: { op: "beginsWith", prefix: "CALL#" } })).items, "nothing left to settle").toEqual([]);
+  });
+
+  it("waits, held and never spend, while the figure cannot be had: no route, a failed read, a call in the window still open, a run indexed after the call, or a window not closed yet", async () => {
+    for (const answer of [
+      async () => "not_served" as const,
+      async () => undefined,
+      charges([{ micros: 4_525, status: "awaiting_usage" }]),
+      charges([{ micros: 0, status: "final" }], { indexedSinceMs: START + 1 }),
+    ]) {
+      const store = new MemoryDocumentStore(); await seed(store);
+      const w = world({ store, replies: ["hang"], charges: answer });
+      await expect(w.call()).rejects.toThrow();
+      await settledLater(w);
+      const cost = await w.cost();
+      expect(cost.micros).toBe(0);
+      expect(cost.estimateMicros).toBeGreaterThan(0);
+      expect((await estimateEntry(w))?.["estimatePending"]).toBe(true);
+    }
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["hang"], charges: charges([{ micros: 0, status: "final" }]) });
+    await expect(w.call()).rejects.toThrow();
+    expect(await w.meterAsk(), "right after the cut the window is still open: held").toBe(true);
+    expect((await w.cost()).estimateMicros).toBeGreaterThan(0);
+  });
+
+  it("a reply with no figure at all (a 502 with no cost, a 2xx with no usage) is held the same way; a 502 with the gateway's figure is booked at it", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: [{ status: 502 }, { status: 502, cost: "0.0031" }], charges: charges([{ micros: 0, status: "final" }]) });
+    await expect(w.call()).rejects.toThrow();
+    expect((await w.cost()).micros).toBe(0);
+    expect((await w.cost()).estimateMicros).toBeGreaterThan(0);
+    await expect(w.call()).rejects.toThrow();
+    expect((await w.cost()).micros, "the gateway's own figure is spend at once").toBe(3_100);
+    const ids = (await w.entries()).map((entry) => idOf(entry));
+    expect(ids.filter((id) => /^tier-review:[0-9a-f-]{36}$/u.test(id)), "a known figure is never labelled an estimate").toHaveLength(1);
+  });
+
+  it("a hold that cannot be written is kept, and the task's next call is refused until it is held", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["hang"] });
+    const transact = store.transact.bind(store);
+    let failing = true;
+    store.transact = (async (items: Parameters<typeof transact>[0]) => { if (failing) throw new Error("ledger down"); return await transact(items); });
+    await expect(w.call()).rejects.toThrow();
+    expect(await w.meterAsk()).toBe("unavailable");
+    failing = false;
+    expect(await w.meterAsk()).toBe(true);
+    expect((await w.cost()).estimateMicros).toBeGreaterThan(0);
+  });
+});
+
+describe("which receipts are the call (callFigure)", () => {
+  const call = { sentAt: new Date(START).toISOString(), endedAt: new Date(START + 60_000).toISOString(), worstMicros: 40_000 };
+  const read = (receipts: Receipt[], indexedSinceMs = 0): RunCharges => ({ complete: true, actualMicros: 0, final: true, calls: receipts.length, indexedSinceMs, receipts });
+  const later = START + 60_000 + RECEIPT_CLOCK_SKEW_MS;
+  it("only the receipts taken between the send and the end, with the skew either side, count; never above the worst case", () => {
+    expect(callFigure(call, read([{ occurredAtMs: START - RECEIPT_CLOCK_SKEW_MS - 1, micros: 7, status: "final" }, { occurredAtMs: START + 60_000 + RECEIPT_CLOCK_SKEW_MS + 1, micros: 11, status: "final" }]), later)).toEqual({ micros: 0, final: true });
+    expect(callFigure(call, read([{ occurredAtMs: START - RECEIPT_CLOCK_SKEW_MS, micros: 7, status: "final" }]), later)).toEqual({ micros: 7, final: true });
+    expect(callFigure(call, read([{ occurredAtMs: START + 60_000 + RECEIPT_CLOCK_SKEW_MS, micros: 11, status: "final" }]), later)).toEqual({ micros: 11, final: true });
+    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 99_000, status: "final" }]), later)).toEqual({ micros: 40_000, final: true });
+  });
+  it("more than one receipt, or one the gateway still estimates, is an estimate; an open one, an index begun after the send, or a window not closed is unknown", () => {
+    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 5, status: "final" }, { occurredAtMs: START + 2, micros: 6, status: "final" }]), later)).toEqual({ micros: 11, final: false });
+    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 5, status: "estimated" }]), later)).toEqual({ micros: 5, final: false });
+    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 5, status: "awaiting_usage" }]), later)).toBeUndefined();
+    expect(callFigure(call, read([], START - RECEIPT_CLOCK_SKEW_MS + 1), later)).toBeUndefined();
+    expect(callFigure(call, read([], START - RECEIPT_CLOCK_SKEW_MS), later)).toEqual({ micros: 0, final: true });
+    expect(callFigure(call, read([]), later - 1)).toBeUndefined();
+    const older: RunCharges = { complete: true, actualMicros: 0, final: true, calls: 0, indexedSinceMs: 0 };
+    expect(callFigure(call, older, later), "an older reader with no receipts: unknown").toBeUndefined();
+  });
+  it("names the entries by the call", () => {
+    expect(tierReviewEstimateEntryId("c1")).toBe("tier-review:estimate:c1");
+    expect(tierReviewSettledEntryId("c1")).toBe("tier-review:settled:c1");
+  });
+});

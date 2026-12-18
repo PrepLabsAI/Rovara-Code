@@ -317,7 +317,9 @@ describe("the gateway's record of a run", () => {
     const read = readRunCharges(body([a], { extra: "ignored" }), ids);
     expect(read).toMatchObject({ complete: true, calls: 1 });
     expect(read?.actualMicros).toBe(80);
-    expect(readRunCharges(body([]), ids)).toEqual({ complete: true, actualMicros: 0, final: true, byModel: new Map(), calls: 0, indexedSinceMs: Date.parse("2026-11-25T11:00:00.000Z") });
+    // E2E-C-R7: each receipt's own time, amount and status, so one call of the run can be found by its time (tier-review-estimate.ts).
+    expect(read?.receipts).toEqual([{ occurredAtMs: Date.parse(a.occurredAt), micros: 80, status: "final" }]);
+    expect(readRunCharges(body([]), ids)).toEqual({ complete: true, actualMicros: 0, final: true, byModel: new Map(), receipts: [], calls: 0, indexedSinceMs: Date.parse("2026-11-25T11:00:00.000Z") });
     expect(readRunCharges(body([], { indexedSince: "2026-11-25T12:00:00.000Z" }), ids)?.indexedSinceMs).toBe(Date.parse("2026-11-25T12:00:00.000Z"));
     expect(readRunCharges({ ...body([]), indexedSince: undefined }, ids), "no indexedSince: the read does not read").toBeUndefined();
     expect(readRunCharges(body([], { seen: false }), ids), "an empty record of a run the gateway never saw is unknown, not a final $0").toBeUndefined();
@@ -353,7 +355,7 @@ describe("the gateway's record of a run", () => {
       expect((init.headers as Record<string, string>)["authorization"]).toMatch(/^Bearer /u);
       return answer();
     }) as never });
-    expect(await read(ids.companyId, ids.taskId, ids.operationId)).toEqual({ complete: true, actualMicros: 0, final: true, byModel: new Map(), calls: 0, indexedSinceMs: Date.parse("2026-11-25T11:00:00.000Z") });
+    expect(await read(ids.companyId, ids.taskId, ids.operationId)).toEqual({ complete: true, actualMicros: 0, final: true, byModel: new Map(), receipts: [], calls: 0, indexedSinceMs: Date.parse("2026-11-25T11:00:00.000Z") });
     expect(urls).toEqual([`https://gateway.example/v1/service/companies/${ids.companyId}/runs/op-1/charges?task=task-1`]);
     answer = () => new Response("nope", { status: 404 });
     expect(await read(ids.companyId, ids.taskId, ids.operationId), "the route does not know the run / is not served").toBe("not_served");

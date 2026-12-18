@@ -40,6 +40,8 @@ export interface RunCharges {
   calls: number;
   /** The sum and finality of the receipts of each model (by `usageModelKey` of the receipt's model): the gateway's actual figure per model, for the usage booking. */
   byModel?: ReadonlyMap<string, { micros: number; final: boolean }>;
+  /** Each receipt's own time (when the gateway took the call: `occurredAt`), amount and status, in the record's order: what one call of the run came to (`tier-review-estimate.ts` finds a call by its time). */
+  receipts?: ReadonlyArray<{ occurredAtMs: number; micros: number; status: "final" | "estimated" | "awaiting_usage" }>;
   /** When the gateway began indexing calls by run (ms since the epoch); a run created before it is unknown. */
   indexedSinceMs: number;
 }
@@ -49,10 +51,11 @@ export type GatewayRunChargesReader = (companyId: string, taskId: string, operat
 export const usageModelKey = (modelId: string): string => canonicalModelName({ provider: "amazon-bedrock", modelId });
 
 /** The sum of the receipts' amounts and whether every one is final, in all and per model; undefined when any receipt does not read, names another company, task or run, is not USD or has no amount. */
-function sumReceipts(receipts: readonly unknown[], expected: { companyId: string; taskId: string; operationId: string }): { actualMicros: number; final: boolean; byModel: ReadonlyMap<string, { micros: number; final: boolean }> } | undefined {
+function sumReceipts(receipts: readonly unknown[], expected: { companyId: string; taskId: string; operationId: string }): { actualMicros: number; final: boolean; byModel: ReadonlyMap<string, { micros: number; final: boolean }>; receipts: NonNullable<RunCharges["receipts"]> } | undefined {
   let actualMicros = 0;
   let final = true;
   const byModel = new Map<string, { micros: number; final: boolean }>();
+  const calls: Array<NonNullable<RunCharges["receipts"]>[number]> = [];
   for (const raw of receipts) {
     const receipt = parseChargeReceiptV1(raw);
     if (receipt === undefined || receipt.companyId !== expected.companyId || receipt.taskId !== expected.taskId || receipt.operationId !== expected.operationId || receipt.currency !== "USD") return undefined;
@@ -64,8 +67,9 @@ function sumReceipts(receipts: readonly unknown[], expected: { companyId: string
     const key = usageModelKey(receipt.model.modelId);
     const kept = byModel.get(key) ?? { micros: 0, final: true };
     byModel.set(key, { micros: kept.micros + amount, final: kept.final && receipt.status === "final" });
+    calls.push({ occurredAtMs: Date.parse(receipt.occurredAt), micros: amount, status: receipt.status });
   }
-  return { actualMicros, final, byModel };
+  return { actualMicros, final, byModel, receipts: calls };
 }
 
 /** The figure of a body, or undefined when any part of it does not read (see the file comment). Pure. */
