@@ -1,6 +1,6 @@
 // Top-level Lambda event & HTTP route dispatchers for the AWS broker (extracted and decomposed from aws/broker.ts).
 import { routeNotServed, errorBody,
-  ActorRefSchema, AgentXError, CORE_OFFERED_MODELS_ADMIN_PATH, IMPLICIT_COMPANY_ID, OrgIdSchema, SLACK_CHANNEL, WEB_API_RUNTIME_PROFILE_ID, agentXError, companyLog, isAdminChangePressEvent, type OfferedAgentModels,
+  ActorRefSchema, BROKER_HTTP_DEADLINE_MS, AgentXError, CORE_OFFERED_MODELS_ADMIN_PATH, IMPLICIT_COMPANY_ID, OrgIdSchema, SLACK_CHANNEL, WEB_API_RUNTIME_PROFILE_ID, agentXError, companyLog, isAdminChangePressEvent, type OfferedAgentModels,
 } from "@agentx/contracts";
 import { z } from "zod";
 import type { AuthenticatedIdentity } from "../auth.js";
@@ -98,6 +98,47 @@ export interface AdminHttpHooks {
   putSlackBinding: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, teamId: string, channelId: string, body: unknown) => Promise<unknown>;
   deleteSlackBinding: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, teamId: string, channelId: string) => Promise<unknown>;
   cancelWorkspaceTask: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, workspaceId: string) => Promise<unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// 0. The HTTP request path's deadline
+// ---------------------------------------------------------------------------
+
+/** What an HTTP request needs left in the function to write its answer after the deadline fires. */
+const HTTP_DEADLINE_ANSWER_MARGIN_MS = 1_000;
+
+/**
+ * Batch TR2 (P2): the time an HTTP request may run. The broker function has 60 s (the test-review pass needs it), but API Gateway answers the client 503 at 30 s, so the HTTP path
+ * keeps its own deadline: BROKER_HTTP_DEADLINE_MS, or less when the function has less left (less the margin to answer). Scheduled jobs never come here: they keep their own budgets.
+ */
+export function httpRequestDeadlineMs(remainingMs: number | undefined): number {
+  if (remainingMs === undefined || !Number.isFinite(remainingMs)) return BROKER_HTTP_DEADLINE_MS;
+  return Math.max(0, Math.min(BROKER_HTTP_DEADLINE_MS, remainingMs - HTTP_DEADLINE_ANSWER_MARGIN_MS));
+}
+
+/**
+ * Serves one HTTP request within its deadline. A request that is not done by then is answered 503 RUNTIME_UNAVAILABLE (the client may try again) and logged; its handler gets no
+ * more of this invocation, because the function returns (Lambda freezes it), so it never runs on for the 30 s after the gateway gave up. The timer is always cleared.
+ */
+export async function answerWithinHttpDeadline(
+  serve: () => Promise<BrokerHttpResponse>,
+  remainingMs: number | undefined,
+  requestId: string,
+  log: (entry: Record<string, unknown>) => void,
+): Promise<BrokerHttpResponse> {
+  const deadlineMs = httpRequestDeadlineMs(remainingMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<BrokerHttpResponse>((answer) => {
+    timer = setTimeout(() => {
+      log({ component: "broker", event: "http.deadline_reached", requestId, deadlineMs });
+      answer(json(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "Rovara could not finish this request in time. Try again." }), requestId, 503));
+    }, deadlineMs);
+  });
+  try {
+    return await Promise.race([serve(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------------------

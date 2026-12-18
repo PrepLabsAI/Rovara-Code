@@ -354,6 +354,16 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
   return Object.assign(empties, ...answered) as TestReviewAnswers;
 }
 
+/**
+ * Batch TR: the size in bytes of the longest prompt `reviewRovaraTest` would send for this input (its calls run side by side, so the longest one is the review's time), or undefined when it would send none (nothing to read, too
+ * much to read, a refused model: answered without a call). The same prompt the call sends, so its size is what the gateway reads.
+ */
+export function reviewCallPromptBytes(input: Omit<TestReviewInput, "call" | "meter">): number | undefined {
+  const requirements = input.requirements.filter((requirement) => requirement.text.trim() !== "");
+  if (requirements.length === 0 || input.model.refused !== undefined || input.testDiff.trim() === "" || input.testDiff.length > REVIEW_PATCH_MAX_CHARS) return undefined;
+  return Math.max(...requirementChunksOf(requirements).map((chunk) => Buffer.byteLength(testReviewPrompt({ ...input, requirements: chunk }))));
+}
+
 /** One call of a review: the requirements it shows, answered by id. */
 async function reviewChunk(input: TestReviewInput, requirements: readonly ReviewedRequirement[]): Promise<TestReviewAnswers> {
   let text: string;

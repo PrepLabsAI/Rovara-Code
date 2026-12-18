@@ -11,7 +11,7 @@ import { change, companyScoped, hostRateLimitRetryAt, queryAll, when, type Docum
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { readTask } from "../task-flow/reads.js";
 import { reviewOwedTestsOfTask, type TaskReviewsOutcome } from "./changed-files.js";
-import { TEST_REVIEW_START_MIN_MS } from "./test-review-run.js";
+import { reviewCallEstimateMs, TEST_REVIEW_CALL_ESTIMATE_MAX_MS, TEST_REVIEW_COMMIT_MARGIN_MS } from "./test-review-run.js";
 
 /** The entity of one task's row on its company's due list. */
 export const TEST_REVIEWS_DUE = "TEST_REVIEWS_DUE";
@@ -23,11 +23,25 @@ export const testReviewDueKey = (companyId: string, taskId: string): { pk: strin
 /** How many due tasks one pass looks at the same time: a review is a model call of several seconds (waiting on the network), so one task at a time asked two or three reviews a minute for the whole company. */
 export const TEST_REVIEW_TASKS_AT_ONCE = 6;
 /**
- * The time a task's look takes before its first review can start: the task, its verified code, its kept reviews, the proof's inputs and the diff. A task is taken only while this and a review's own least time
- * (`TEST_REVIEW_START_MIN_MS`) are left, so a task taken is never read only to find its review cannot start.
+ * Batch TR (E2E-C r16c7): the pass's own length. A review is a non-streaming model call of 9 to 25 s (longer for a large prompt); in the 20 s every other core pass has, a review that needed more than the 13 to 15 s left at the
+ * gateway was started and cut every minute and never kept (X11's 26 KB prompt, cut three passes running). The `test-reviews` job alone is sized for the whole 60 s broker function (core-host/jobs.ts `runMs`): less its 10 s exit
+ * margin, a 50 s pass inside its one-minute schedule.
+ */
+export const TEST_REVIEW_PASS_MAX_MS = 50_000;
+/**
+ * The time a task's look takes before its first review can start: the task, its verified code, its kept reviews, the proof's inputs and the diff. A task is taken only while this, the commit margin and the least any review call is
+ * expected to take (the estimate of the smallest prompt a review sends, `TEST_REVIEW_PROMPT_LEAST_BYTES`) are left, so a task taken is never read only to find that no review of it could start.
  */
 export const TEST_REVIEW_READS_MS = 3_000;
-export const TEST_REVIEW_TASK_MIN_MS = TEST_REVIEW_START_MIN_MS + TEST_REVIEW_READS_MS;
+/** Batch TR: no review prompt is smaller than this: the reviewer's fixed instructions alone are about 11.3 KB (held as a lower bound by tests/unit/test-review-time-1217.test.ts). */
+export const TEST_REVIEW_PROMPT_LEAST_BYTES = 11_000;
+export const TEST_REVIEW_TASK_MIN_MS = TEST_REVIEW_READS_MS + TEST_REVIEW_COMMIT_MARGIN_MS + reviewCallEstimateMs(TEST_REVIEW_PROMPT_LEAST_BYTES);
+/**
+ * Batch TR: the least share of a run a company is given (core-host/jobs.ts `companyShareMinMs`): room, at its start, for a look's reads, the commit margin and the largest estimate of a review call
+ * (`TEST_REVIEW_CALL_ESTIMATE_MAX_MS`). A smaller share would leave a company whose reviews have large prompts unable to start any of them whenever other companies share the run, every run. A company is still run with less (down to
+ * `TEST_REVIEW_TASK_MIN_MS`, `companyStartMinMs`): its smaller reviews start, its larger ones wait for its next turn.
+ */
+export const TEST_REVIEW_COMPANY_SHARE_MIN_MS = TEST_REVIEW_READS_MS + TEST_REVIEW_COMMIT_MARGIN_MS + TEST_REVIEW_CALL_ESTIMATE_MAX_MS;
 /** The longest one task's allowance lasts in a pass with no end known (a test, a host that gives none); a deployed pass's own end is always sooner. */
 export const TEST_REVIEW_TASK_MAX_MS = 4 * 60_000;
 /** One task's code host requests in one pass (the diff when none was kept, the files the reviewer reads at the head, the descriptions rewritten): its own, never another task's. */
@@ -76,16 +90,30 @@ export interface TestReviewPassPorts {
   log: (entry: Record<string, unknown>) => void;
 }
 
-export interface TestReviewPassReport { due: number; looked: number; reviewed: number; waiting: number; left: number; paused?: true }
+/** `needTime`: looks whose review was not started because the time left could not cover its call (each such task has the first claim at the start of the next pass). */
+export interface TestReviewPassReport { due: number; looked: number; reviewed: number; waiting: number; needTime: number; left: number; paused?: true }
 
 interface DueTask { taskId: string; row: Record<string, unknown> }
 
-/** The company's due tasks, oldest look first (a new row has none), then oldest due, then by task: the same order on any instance. Rows not of this company are passed over. */
+const numberIn = (row: Record<string, unknown>, field: string): number => (typeof row[field] === "number" ? row[field] : 0);
+/** Batch TR: the row of a task whose review the last look could not start for want of time (`startFirst`): it has the first claim at the start of the next pass. */
+const startsFirst = (row: Record<string, unknown>): boolean => row["startFirst"] === true;
+
+/**
+ * The order the pass takes its due tasks in, the same on any instance: first every task whose review needed more time than a look late in a pass had (`startFirst`), oldest due first, so the first lanes of the pass, with the most
+ * time, take them; then oldest look first (a new row has none), then oldest due, then by task.
+ */
+function dueOrder(left: DueTask, right: DueTask): number {
+  const first = Number(startsFirst(right.row)) - Number(startsFirst(left.row));
+  if (first !== 0) return first;
+  const looked = startsFirst(left.row) ? 0 : numberIn(left.row, "lastRunAt") - numberIn(right.row, "lastRunAt");
+  return looked || numberIn(left.row, "dueAt") - numberIn(right.row, "dueAt") || left.taskId.localeCompare(right.taskId);
+}
+
+/** The company's due tasks, in the pass's order (`dueOrder`). Rows not of this company are passed over. */
 async function dueTasks(ports: TestReviewPassPorts): Promise<DueTask[]> {
   const rows = await queryAll(ports.flow.store, { pk: companyScoped(ports.companyId, TEST_REVIEWS_DUE), sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.eq("companyId", ports.companyId) }).catch(() => []);
-  const number = (row: Record<string, unknown>, field: string): number => (typeof row[field] === "number" ? row[field] : 0);
-  return rows.flatMap((row) => (row["companyId"] === ports.companyId && typeof row["taskId"] === "string" && row["taskId"] !== "" ? [{ taskId: row["taskId"], row }] : []))
-    .sort((left, right) => number(left.row, "lastRunAt") - number(right.row, "lastRunAt") || number(left.row, "dueAt") - number(right.row, "dueAt") || left.taskId.localeCompare(right.taskId));
+  return rows.flatMap((row) => (row["companyId"] === ports.companyId && typeof row["taskId"] === "string" && row["taskId"] !== "" ? [{ taskId: row["taskId"], row }] : [])).sort(dueOrder);
 }
 
 /** What a look did with the task's row. `gone`: nothing more is owed (or the task is not at a verified code: the merge job puts it back when it is). `front`: it keeps its place (it made progress, or its review waits for time and has its priority). `back`: its next look is after every other task's. */
@@ -101,7 +129,7 @@ function rowMoveOf(outcome: TaskReviewsOutcome | undefined, waitedWithPriority: 
  * reviews were ended, has its merge row woken. Never throws.
  */
 export async function runTestReviewPass(ports: TestReviewPassPorts): Promise<TestReviewPassReport> {
-  const report: TestReviewPassReport = { due: 0, looked: 0, reviewed: 0, waiting: 0, left: 0 };
+  const report: TestReviewPassReport = { due: 0, looked: 0, reviewed: 0, waiting: 0, needTime: 0, left: 0 };
   const paused = await ports.pausedUntil().catch(() => undefined);
   if (paused !== undefined && ports.now() < paused) return { ...report, paused: true };
   const due = await dueTasks(ports);
@@ -116,41 +144,45 @@ export async function runTestReviewPass(ports: TestReviewPassPorts): Promise<Tes
       report.looked += 1;
       if (looked.outcome === "reviewed" || looked.outcome === "ended") report.reviewed += 1;
       if (looked.outcome === "waiting") report.waiting += 1;
+      if (looked.neededTime) report.needTime += 1;
       if (looked.pauseUntil !== undefined) { stopped = true; await ports.pause(looked.pauseUntil).catch(() => undefined); }
     }
   };
   await Promise.all(Array.from({ length: Math.min(TEST_REVIEW_TASKS_AT_ONCE, due.length) }, lane));
   report.left = due.length - report.looked;
-  ports.log({ component: "test_review_pass", event: "test_review.pass", due: report.due, looked: report.looked, reviewed: report.reviewed, waiting: report.waiting, left: report.left });
+  ports.log({ component: "test_review_pass", event: "test_review.pass", due: report.due, looked: report.looked, reviewed: report.reviewed, waiting: report.waiting, needTime: report.needTime, left: report.left });
   return stopped ? { ...report, paused: true } : report;
 }
 
 /** One task's look: read it (this company's, open), ask its owed reviews in its own allowance, then move its row and wake its merge row when an answer was kept. */
-async function lookAt(ports: TestReviewPassPorts, due: DueTask): Promise<{ outcome?: TaskReviewsOutcome; pauseUntil?: number }> {
+async function lookAt(ports: TestReviewPassPorts, due: DueTask): Promise<{ outcome?: TaskReviewsOutcome; pauseUntil?: number; neededTime: boolean }> {
   const { taskId } = due;
   // A read that fails (the pass's store allowance used up, a store that did not answer) says nothing about the task: the row stays (`failed`, after the others), never let go as if the task were not this company's.
   const record = await readTask(ports.flow, taskId).then((read) => ({ read }), () => undefined);
   const task = record?.read?.companyId === ports.companyId && record.read.closedAt === undefined ? record.read : undefined;
   const first: TaskReviewsOutcome | undefined = record === undefined ? "failed" : task === undefined ? "not_verified" : undefined;
-  const asked = task === undefined ? { outcome: first, waitedWithPriority: false } : await askTask(ports, task);
-  const { outcome, waitedWithPriority, pauseUntil } = asked;
-  await settleRow(ports, due, rowMoveOf(outcome, waitedWithPriority));
+  const asked = task === undefined ? { outcome: first, waitedWithPriority: false, neededTime: false } : await askTask(ports, task);
+  const { outcome, waitedWithPriority, neededTime, pauseUntil } = asked;
+  await settleRow(ports, due, rowMoveOf(outcome, waitedWithPriority), neededTime);
   await wakeMergeRow(ports, due, outcome);
-  return { ...(outcome === undefined ? {} : { outcome }), ...(pauseUntil === undefined ? {} : { pauseUntil }) };
+  return { ...(outcome === undefined ? {} : { outcome }), ...(pauseUntil === undefined ? {} : { pauseUntil }), neededTime };
 }
 
-/** One task's owed reviews, asked in the task's own request allowance. A code host's "slow down" is the only failure that reaches the caller as a pause; every other failure is the look's own `failed`. */
-async function askTask(ports: TestReviewPassPorts, task: NonNullable<Awaited<ReturnType<typeof readTask>>>): Promise<{ outcome?: TaskReviewsOutcome | undefined; waitedWithPriority: boolean; pauseUntil?: number | undefined }> {
+/**
+ * One task's owed reviews, asked in the task's own request allowance. A code host's "slow down" is the only failure that reaches the caller as a pause; every other failure is the look's own `failed`. `neededTime`: a review was not
+ * started because the time left could not cover its call (Batch TR).
+ */
+async function askTask(ports: TestReviewPassPorts, task: NonNullable<Awaited<ReturnType<typeof readTask>>>): Promise<{ outcome?: TaskReviewsOutcome | undefined; waitedWithPriority: boolean; neededTime: boolean; pauseUntil?: number | undefined }> {
   const { beforeRequest, stop } = ports.readBudget({ requests: TEST_REVIEW_TASK_MAX_REQUESTS, ms: Math.max(1, Math.min(TEST_REVIEW_TASK_MAX_MS, ports.endsAt - ports.now())) });
-  let waitedWithPriority = false;
+  const seen = { waitedWithPriority: false, neededTime: false };
   try {
-    const outcome = await reviewOwedTestsOfTask(ports.flow, task, { paidStore: ports.paidStore, endsAt: ports.endsAt, beforeRequest, onReviewWaiting: () => { waitedWithPriority = true; } });
-    return { outcome, waitedWithPriority };
+    const outcome = await reviewOwedTestsOfTask(ports.flow, task, { paidStore: ports.paidStore, endsAt: ports.endsAt, beforeRequest, onReviewWaiting: () => { seen.waitedWithPriority = true; }, onReviewNeedsTime: () => { seen.neededTime = true; } });
+    return { outcome, ...seen };
   } catch (error) {
     // Only a code host's "slow down" reaches here (every other failure is the look's own `failed`): every task waits for it.
     const pauseUntil = hostRateLimitRetryAt(error);
     if (pauseUntil === undefined) ports.log({ component: "test_review_pass", event: "test_review.look_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
-    return { waitedWithPriority, pauseUntil };
+    return { ...seen, pauseUntil };
   } finally {
     stop();
   }
@@ -174,11 +206,16 @@ function wakesRow(due: DueTask, outcome: TaskReviewsOutcome | undefined): boolea
   return !(typeof markedAt === "number" && typeof wokeAt === "number" && wokeAt >= markedAt);
 }
 
-/** Writes a look's move on the task's row: gone, kept in place, or after every other task. Best effort: a row left as it was is looked at again by the next pass. */
-async function settleRow(ports: TestReviewPassPorts, due: DueTask, move: RowMove): Promise<void> {
+/**
+ * Writes a look's move on the task's row: gone, kept in place, or after every other task; and (Batch TR) whether it has the first claim at the start of the next pass (`startFirst`: its review was not started for want of time,
+ * `neededTime`), cleared by the next look that did not put a review off for time. Best effort: a row left as it was is looked at again by the next pass.
+ */
+async function settleRow(ports: TestReviewPassPorts, due: DueTask, move: RowMove, neededTime: boolean): Promise<void> {
   const key = testReviewDueKey(ports.companyId, due.taskId);
   // Only while no mark came since this look read the row: a task the merge job put on the list meanwhile (a new code, say) stays on it.
   const markedAt = due.row["markedAt"];
   if (move === "gone") { await ports.paidStore.delete({ key, condition: typeof markedAt === "number" ? when.eq("markedAt", markedAt) : when.notExists("markedAt") }).catch(() => undefined); return; }
-  if (move === "back") await ports.paidStore.update({ key, ops: [change.set("lastRunAt", ports.now())], condition: when.present() }).catch(() => undefined);
+  const first = neededTime === startsFirst(due.row) ? [] : [neededTime ? change.set("startFirst", true) : change.remove("startFirst")];
+  const ops = [...(move === "back" ? [change.set("lastRunAt", ports.now())] : []), ...first];
+  if (ops.length > 0) await ports.paidStore.update({ key, ops, condition: when.present() }).catch(() => undefined);
 }

@@ -67,11 +67,19 @@ export interface CoreHostApp {
 export const JOB_EXIT_MARGIN_MS = 20_000;
 
 /**
- * The budget a scheduled run gives a job: the configured budget, never more than the function's own time left (`remainingMs`) less the job's exit margin. One function, so the deployed numbers can be tested
- * (a wrapper of a job's pass that needs a floor of time, such as the "waiting on you" reconcile, never starts if this is below the floor on the deployed function's timeout).
+ * Batch TR: the run every scheduled job is sized for unless it says otherwise (`CoreJob.runMs`): the broker's 30 s function before the `test-reviews` pass needed a longer one (`CORE_BROKER_TIMEOUT_SECONDS`). A job's time left is
+ * read as at most this, so raising the function's timeout for one job never lengthens another job's pass.
  */
-export function scheduledJobBudgetMs(job: { exitMarginMs?: number | undefined }, configuredMs: number, remainingMs: number | undefined): number {
-  return Math.max(0, remainingMs === undefined ? configuredMs : Math.min(configuredMs, remainingMs - (job.exitMarginMs ?? JOB_EXIT_MARGIN_MS)));
+export const CORE_JOB_RUN_MS = 30_000;
+
+/**
+ * The budget a scheduled run gives a job: the configured budget, never more than the function's own time left (`remainingMs`, read as at most the run the job is sized for: `runMs`, default `CORE_JOB_RUN_MS`) less the job's
+ * exit margin. One function, so the deployed numbers can be tested (a wrapper of a job's pass that needs a floor of time, such as the "waiting on you" reconcile, never starts if this is below the floor on the deployed function's timeout).
+ */
+export function scheduledJobBudgetMs(job: { exitMarginMs?: number | undefined; runMs?: number | undefined }, configuredMs: number, remainingMs: number | undefined): number {
+  if (remainingMs === undefined) return Math.max(0, configuredMs);
+  const left = Math.min(remainingMs, job.runMs ?? CORE_JOB_RUN_MS);
+  return Math.max(0, Math.min(configuredMs, left - (job.exitMarginMs ?? JOB_EXIT_MARGIN_MS)));
 }
 
 /** What a change-triggered refresh leaves of its function's time for its own end (the answer to the stream reader): its budget is the time left less this. */

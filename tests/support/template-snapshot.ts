@@ -7,6 +7,7 @@ import { withoutBrokerOperatorSettings } from "./broker-operator-settings-templa
 import { withoutCoreDesignReview } from "./core-design-review-template.js";
 import { withoutCoreDispatchRedriveChange } from "./core-dispatch-redrive-template.js";
 import { withoutSlackIngressMemoryChange } from "./slack-ingress-memory-template.js";
+import { withoutBrokerTimeoutChange } from "./broker-timeout-template.js";
 
 /** Asset hashes change whenever bundled code changes; the names and shapes must not. */
 export function normalizedTemplate(stack: Stack): unknown {
@@ -14,8 +15,9 @@ export function normalizedTemplate(stack: Stack): unknown {
   // BROKER-OPERATOR-SETTINGS (Rule D): the two broker parameters are asserted and taken out, so every recorded snapshot holds (tests/support/broker-operator-settings-template.ts).
   // DISPATCH-BACKOFF-1207 (Rule D): the core dispatch queue's redrive limit is put back to the recorded 21 after asserting its new value (tests/support/core-dispatch-redrive-template.ts).
   // COLDSTART-1208 (Rule D): the Slack ingress function's memory is put back to the recorded 512 after asserting its new value (tests/support/slack-ingress-memory-template.ts).
+  // BATCH TR (Rule D): the broker function's timeout is put back to the recorded 30 after asserting its new 60 (tests/support/broker-timeout-template.ts).
   // DESIGN-REVIEW-ON (Rule D, owner 2026-12-11): the broker's packed constant `dr` is asserted and taken out innermost, so every pin and snapshot holds as recorded (tests/support/core-design-review-template.ts).
-  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutCoreDispatchRedriveChange(withoutSlackIngressMemoryChange(withoutCoreDesignReview(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>"))))))));
+  return withoutBrokerOperatorSettings(withoutTaskSafetyCap(withoutEmergencyStop(withoutCoreDispatchRedriveChange(withoutBrokerTimeoutChange(withoutSlackIngressMemoryChange(withoutCoreDesignReview(JSON.parse(text.replace(/[a-f0-9]{64}/g, "<asset-hash>")))))))));
 }
 
 /**

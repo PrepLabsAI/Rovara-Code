@@ -29,7 +29,7 @@ import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
-import { NOT_ANSWERED, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewResults } from "./test-review.js";
+import { NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
 import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, reviewContextOf, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
 
@@ -305,6 +305,8 @@ export interface TestReviewRunInput {
   endsAt?: number | undefined;
   /** W9: the sweep ends every review still owed: each is kept as `TEST_REVIEW_GAVE_UP` (final), with no call and no time needed. Absent: the reviews are asked. */
   giveUp?: true | undefined;
+  /** Batch TR: told when a review was not started because the pass's time left could not cover its call (`reviewCallFits`), so the review pass gives the task the first claim at the start of its next pass. */
+  onNeedsTime?: (() => void) | undefined;
 }
 
 /**
@@ -317,6 +319,28 @@ export const TEST_REVIEW_CALL_MIN_MS = 2_000;
 
 /** The least time a pass must have left to start a review (a model call): one started later outlasts the pass, and the host that runs it may stop before its answer is kept. */
 export const TEST_REVIEW_START_MIN_MS = 10_000;
+
+/**
+ * Batch TR (E2E-C r16c7): how long a review call is expected to take, from the size of its prompt. The call is non-streaming (no byte comes back until the whole answer, up to 4,096 tokens, is written), so its time is mostly its
+ * answer's length, plus the reading of its prompt. Measured on beta through the gateway (Haiku 5.5, no throttling): prompts of 17.2 KB and 18.6 KB answered in 14.4 s and 9.4 s, and one of 26.4 KB was cut at 13 s three passes running.
+ * The estimate sits at the slow end of that (a call likely to be cut is never started: it would hold an estimate and settle at nothing): 9 s plus 0.6 s a KB, so 17.2 KB 19.1 s and 26.4 KB 24.5 s.
+ */
+export const TEST_REVIEW_CALL_BASE_MS = 9_000;
+export const TEST_REVIEW_CALL_MS_PER_KB = 600;
+/**
+ * The most a review call is estimated at. A look that starts at the start of a pass (the first claim a review that needed more time is given, `test-review-pass.ts`) still has this much for its call (the pass's 50 s less a look's
+ * reads and the commit margin), so a review with a very large prompt is started at the start of a pass, never put off for good. Its call keeps its own cap (the time left less the margin).
+ */
+export const TEST_REVIEW_CALL_ESTIMATE_MAX_MS = 35_000;
+
+/** The time a review call with a prompt of `promptBytes` is expected to take (`TEST_REVIEW_CALL_BASE_MS`, `TEST_REVIEW_CALL_MS_PER_KB`), never under `TEST_REVIEW_CALL_MIN_MS` nor over `TEST_REVIEW_CALL_ESTIMATE_MAX_MS`. */
+export function reviewCallEstimateMs(promptBytes: number): number {
+  const estimate = TEST_REVIEW_CALL_BASE_MS + Math.ceil((Math.max(0, promptBytes) / 1024) * TEST_REVIEW_CALL_MS_PER_KB);
+  return Math.min(TEST_REVIEW_CALL_ESTIMATE_MAX_MS, Math.max(TEST_REVIEW_CALL_MIN_MS, estimate));
+}
+
+/** Whether a pass that ends at `endsAt` gives a call of `estimateMs` the time to finish: the call's own cap (the time left less `TEST_REVIEW_COMMIT_MARGIN_MS`) covers it. A pass with no end known always does. */
+export const reviewCallFits = (endsAt: number | undefined, nowMs: number, estimateMs: number): boolean => endsAt === undefined || endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS >= estimateMs;
 
 /**
  * What a run of the reviews did. `waiting`: an owed review was not asked and kept by this pass, and is asked by a later one: another asker holds its claim, the pass had too little time left to start it, or the pass's
@@ -506,6 +530,8 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
     const counted = { lost: "lost", asked: "asked", late: "deferred", settled: undefined }[result] as keyof AskedReviews | undefined;
     if (counted !== undefined) done[counted] += 1;
   }
+  // Batch TR: a review the pass's time could not cover gets the first claim at the start of the next pass.
+  if (done.deferred > 0) input.onNeedsTime?.();
   return done;
 }
 
@@ -554,11 +580,22 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   const stopped = reviewStopOf(deps, input);
   // C3a: the kept tests' own files, read only for a review that will be asked (never when it was given up on or cannot be asked).
   const keptTestFiles = owedReview.keptTests === undefined || stopped !== undefined ? [] : await keptTestFilesOf(owedReview.keptTests, input.read, input.repository);
-  const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - (deps.now?.() ?? new Date()).getTime() - TEST_REVIEW_COMMIT_MARGIN_MS);
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS);
   if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
-  return stopped !== undefined || call === undefined || checking === undefined ? Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]))
-    : await reviewRovaraTest({ call, model: checking, requirements, testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests), meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0)) })
-      .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));
+  if (stopped !== undefined || call === undefined || checking === undefined) return Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]));
+  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
+  // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
+  if (!callFitsPass(review, endsAt, nowMs)) return undefined;
+  return await reviewRovaraTest({ ...review, call, meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0)) })
+    .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));
+}
+
+/** Batch TR: whether the pass's time left covers the estimate of the call this review would make (a review that makes no call always fits). */
+function callFitsPass(review: Omit<TestReviewInput, "call" | "meter">, endsAt: number | undefined, nowMs: number): boolean {
+  if (endsAt === undefined) return true;
+  const bytes = reviewCallPromptBytes(review);
+  return bytes === undefined || reviewCallFits(endsAt, nowMs, reviewCallEstimateMs(bytes));
 }
 
 /** Whether a pass that ends at `endsAt` has the time to start a review (`TEST_REVIEW_START_MIN_MS`); a pass with no end known always has. */
