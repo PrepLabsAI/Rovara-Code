@@ -9,7 +9,7 @@
 // design review. A workflow that carries any of them is not one this install starts. The second review by another company is here (`core/second-review`): the review step asks the service
 // at its start and at its end, and without one the review is exactly what it was.
 import {
-  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, sameStopWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CheckReportSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR, candidateCaptureBlockReasonIn, isCodingSandboxBlock, rovaraWords, sameStopWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
@@ -60,7 +60,16 @@ export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: 
   const step = mode === "CHECKS" ? "verification retry" : mode === "REVIEW" ? "independent review" : "implementation";
   // Plain words (`The build step failed.`): the engine phrase it replaces (`implementation operation ended failed`) is still read from a task stored with it (`readStepEnd`).
   // A run a spending limit stopped says so and what to do (raise the limit, then Continue), never "failed": the typed stop travels beside the error and nothing reads the error's text.
-  return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? stepEndedWords(step, status, stop === undefined ? undefined : stopWords(stop));
+  return (status === "FAILED" ? failedRunReason(mode, error) : undefined) ?? stepEndedWords(step, status, stop === undefined ? undefined : stopWords(stop));
+}
+
+/**
+ * The fixed reason of a FAILED run the worker words itself: a coding run whose edits all hit Rovara's sandbox when it could not start (the worker's whole error is exactly WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR,
+ * compared whole, so no file name or tool output inside a longer error can make it), or a snapshot of the changed code the worker could not take.
+ */
+function failedRunReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", error: string | undefined): string | undefined {
+  if (mode === "IMPLEMENT" && error === WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR) return WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted;
+  return candidateCaptureBlockReasonIn(error);
 }
 
 /**
@@ -88,7 +97,7 @@ export function candidateIsOnPullRequest(workflow: WorkflowSnapshot): boolean {
 /** A blocked VERIFY or REVIEW is looked at by Rovara's own fixing right away (a row, committed with the block); anything else is for the owner. */
 export function autofixRowFor(deps: TaskFlowDeps, taskId: string, next: WorkflowSnapshot, now: string, cause?: "run-lost" | "dispatch-exhausted"): TransactItem[] {
   if (next.stage === "VERIFY" && next.e2e?.required === true && next.e2e.failedRound === undefined) return [];
-  return next.state === "BLOCKED" && (next.stage === "VERIFY" || next.stage === "REVIEW") ? [dispatchRowItem(deps, taskId, next.revision, "AUTOFIX", now, now, cause)] : [];
+  return next.state === "BLOCKED" && (next.stage === "VERIFY" || next.stage === "REVIEW" || isCodingSandboxBlock(next)) ? [dispatchRowItem(deps, taskId, next.revision, "AUTOFIX", now, now, cause)] : [];
 }
 
 /** How a run that did not finish came to end, for Rovara's own fixing: a lost run, or a start tried until its budget ran out, is the infrastructure's (one automatic retry), never the code's. */

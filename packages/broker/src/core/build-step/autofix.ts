@@ -11,7 +11,7 @@
 // three times per task per day, only where Rovara may act (the autonomy is read again; `suggest` asks), the pull request still holds the merged head, and the company's allowance of such starts per
 // ten minutes (an `Admission` decision, never a counter of the core's own) has room; otherwise the owner is asked or the row waits and is looked at again.
 import {
-  AgentXError, BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RETRY_REASON, WorkflowTransitionError, agentXError, autoFixDecision, change, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, when, workflowAutomaticRetryDecision,
+  AgentXError, BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RETRY_REASON, WORKFLOW_BLOCK_REASONS, WorkflowTransitionError, agentXError, autoFixDecision, change, isCodingSandboxBlock, returnWorkflowToImplementationAutomatically, wholeTaskSpendUsd, when, workflowAutomaticRetryDecision,
   type AutoFixAskReason, type AutoFixCode, type AutoFixDecision, type AutoFixFacts, type OriginalCodeResult, type WorkflowAutoSpend, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { codeHostForRecord } from "../../plugins/routing.js";
@@ -23,6 +23,7 @@ import { dispatchRowItem, rescheduleRowItem, resolveRowItem } from "../task-flow
 import { dispatchRowKey, taskKey } from "../task-flow/keys.js";
 import { fromDocument, type DispatchRowRecord, type TaskRecord } from "../task-flow/records.js";
 import { readTask } from "../task-flow/reads.js";
+import { retryBlockedStep } from "../task-flow/retry.js";
 import { commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { toDocument } from "../task-flow/records.js";
@@ -126,8 +127,63 @@ async function endBlockedTestsRound(deps: TaskFlowDeps, task: TaskRecord, workfl
   return committed ? "ENDED" : "STALE";
 }
 
-/** Looks at one blocked VERIFY or REVIEW once, and acts or asks. Never throws for a task that moved on. */
+/** The reason recorded with Rovara's one automatic retry of coding after its sandbox could not start (the AUTO_RETRY decision). */
+export const CODING_SANDBOX_RETRY_REASON = "Rovara retried coding by itself: its sandbox could not start, so the last coding run could not change any file.";
+/** The activity line of that retry's run. */
+export const CODING_SANDBOX_RETRY_LINE = "Rovara's sandbox could not start, so Rovara is retrying coding once by itself";
+
+/** Looks at one blocked step once, and acts or asks: a coding step its sandbox kept from changing any file (`retryCodingAfterSandbox`), else a blocked VERIFY or REVIEW. Never throws for a task that moved on. */
 export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; workflowRevision: number }): Promise<StepStart> {
+  return (await retryCodingAfterSandbox(deps, row)) ?? runBlockedStepAutofix(deps, row);
+}
+
+/** What one more automatic round is held to: the whole task's spend, the cap and the round's estimate fitted under it (the same figures `runBlockedStepAutofix` reads). */
+async function automaticRoundSpend(deps: TaskFlowDeps, task: TaskRecord, spent: number | undefined): Promise<WorkflowAutoSpend> {
+  const capUsd = await autofixCapUsd(deps, task, deps.autofix?.capUsd);
+  const spentUsd = wholeTaskSpendUsd(spent ?? Number.NaN);
+  return { spentUsd, roundEstimateUsd: fitRoundEstimateUsd(deps.autofix?.roundEstimateUsd ?? AUTOFIX_ROUND_ESTIMATE_USD, spentUsd, capUsd), capUsd };
+}
+
+/**
+ * A coding run that changed no file because Rovara's own sandbox could not start when the agent's edits ran (`WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted`, which the broker sets only from the worker's exact fixed error).
+ * It is the infrastructure's, never the code's: it is never sent back or counted as a code fault. Rovara retries coding ONCE by itself, recorded as an AUTO_RETRY decision in the same write that starts the run
+ * (`workflowAutomaticRetryDecision` holds the limit of one per stage and code, the task's automatic actions and the spend cap; the company's day room is read here). When that retry is used, or a limit or the money
+ * refuses, nothing more is done: the block's own words ask the person (Retry coding, or close the task). Undefined for any other row, which the policy for checks and reviews decides.
+ */
+async function retryCodingAfterSandbox(deps: TaskFlowDeps, row: { taskId: string; workflowRevision: number }): Promise<StepStart | undefined> {
+  if (deps.autofix?.enabled === false) return undefined;
+  const task = await readTask(deps, row.taskId);
+  const workflow = task?.workflow;
+  if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== row.workflowRevision || !isCodingSandboxBlock(workflow)) return undefined;
+  const finish = async (outcome: AutofixOutcome): Promise<StepStart> => {
+    await deps.store.transact([resolveRowItem(deps, row.taskId, row.workflowRevision)]).catch(() => undefined);
+    log(deps, { event: "autofix.decided", taskId: row.taskId, revision: row.workflowRevision, outcome, codes: ["coding-sandbox-not-started"] });
+    return outcome === "STALE" ? "STALE" : "STARTED";
+  };
+  const { spent, notYet } = await readSpend(deps, task.taskId);
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  // The coding run that just ended may not have booked its usage yet: the row waits for it (bounded), as any automatic round does.
+  if (notYet && await spendNotYetKnown(deps, task, workflow, nowMs, fromDocument<DispatchRowRecord>(await deps.store.get(dispatchRowKey(deps.companyId, row.taskId, row.workflowRevision))))) return "STARTED";
+  const spend = await automaticRoundSpend(deps, task, spent);
+  if (await autofixDayRoom(deps, task, spend.roundEstimateUsd) !== "room") return finish("ASKED");
+  let automaticDecision: ReturnType<typeof workflowAutomaticRetryDecision>;
+  try {
+    automaticDecision = workflowAutomaticRetryDecision(workflow, { expectedRevision: workflow.revision, stage: "IMPLEMENT", reason: CODING_SANDBOX_RETRY_REASON, spend, now: iso(deps) });
+  } catch (error) {
+    if (error instanceof WorkflowTransitionError) return finish("ASKED");
+    throw error;
+  }
+  try {
+    await retryBlockedStep(deps, task.taskId, workflow.revision, { expectedBlockReason: WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted, extra: [], firstEvent: CODING_SANDBOX_RETRY_LINE, automaticDecision });
+  } catch (error) {
+    // The task moved on (a person pressed Retry or Stop first): nothing to do.
+    if (error instanceof AgentXError && error.code === "CONFIG_INVALID") return finish("STALE");
+    throw error;
+  }
+  return finish("RETRIED");
+}
+
+async function runBlockedStepAutofix(deps: TaskFlowDeps, row: { taskId: string; workflowRevision: number }): Promise<StepStart> {
   const done = async (result: AutofixOutcome): Promise<StepStart> => {
     // The row goes whatever was decided, unless the move itself already took it (a send back or a retry resolves it in its own transaction).
     await deps.store.transact([resolveRowItem(deps, row.taskId, row.workflowRevision)]).catch(() => undefined);

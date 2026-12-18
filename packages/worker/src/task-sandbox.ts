@@ -405,6 +405,10 @@ export class TaskSandbox {
   private starting: Promise<void> | undefined;
   /** True from just before `docker run` until a removal of the container succeeded: a start that failed may have left a created container under this name, which a later start, `stopAllProcesses`, `quarantine` and `dispose` remove. */
   private containerMayExist = false;
+  /** True while `startWithRetry` runs (from its first line to its end): a gate that fails then never forgets a start (F2). */
+  private startInFlight = false;
+  /** A TYPED fact: the last start of this sandbox failed and none has succeeded since. Set and cleared only by `startWithRetry`; never read from any command's or tool's words. */
+  private startFailing = false;
   private disposed = false;
   private services: SandboxServices | undefined;
   private wrappedExec: ContainerExec | undefined;
@@ -427,7 +431,12 @@ export class TaskSandbox {
         if (!image) throw new Error("no trusted sandbox image");
         await isolateSandboxPort(docker, this.name, image);
       } catch {
-        await this.remove();
+        // F2: a container that vanished after its start succeeded is not kept as started, or every later command would fail here for the rest of the operation: the start is forgotten once the
+        // container is removed, so the next command does the FULL start again (name files, run, model network, this gate). Never while a start is in flight: the gate inside it (and any gate
+        // that runs meanwhile) leaves the start to fail or succeed by itself, which keeps the start single flight.
+        const cached = this.starting;
+        const removed = await this.remove();
+        if (removed && !this.startInFlight && this.starting === cached) this.starting = undefined;
         throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not set and verify sandbox bridge port isolation, so it did not run the task's commands");
       }
     };
@@ -501,7 +510,28 @@ export class TaskSandbox {
     return this.starting === undefined && !this.containerMayExist;
   }
 
+  /**
+   * Whether this sandbox's last start failed and no start has succeeded since (Rovara's own runtime refused, so nothing the agent asked for ran in it). A typed fact of the sandbox: a coding round whose every file call failed
+   * while it was true changed nothing because Rovara's sandbox could not start, not because of the code (run-task.ts `FileChangeAttempts`). Nothing an agent or a tool prints can set it.
+   */
+  startFailedSinceLastSuccess(): boolean {
+    return this.startFailing;
+  }
+
   private async startWithRetry(): Promise<void> {
+    this.startInFlight = true;
+    try {
+      await this.startAttempts();
+      this.startFailing = false;
+    } catch (error) {
+      this.startFailing = true;
+      throw error;
+    } finally {
+      this.startInFlight = false;
+    }
+  }
+
+  private async startAttempts(): Promise<void> {
     for (let attempt = 1; ; attempt += 1) {
       // A failed start may have left a created container under this sandbox's own name; only that name is removed, never another sandbox.
       if (this.containerMayExist) await this.remove();
@@ -581,12 +611,14 @@ export class TaskSandbox {
     if (this.disposed) return true;
     if (this.idle()) return true;
     if (this.services !== undefined && this.services.restartable !== true) return false;
-    await this.starting?.catch(() => undefined);
+    const awaited = this.starting;
+    await awaited?.catch(() => undefined);
     await this.docker.run(["kill", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch(() => undefined);
     const removed = await this.remove();
     const gone = removed && await containerGone(this.docker, this.name);
-    // A new container starts on the next command; one that could not be verified gone stays as it is, and the round is refused.
-    if (gone) this.starting = undefined;
+    // A new container starts on the next command; one that could not be verified gone stays as it is, and the round is refused. Only the start this call waited on is forgotten (F3): a start another
+    // command began meanwhile stays the one start, so a third command joins it instead of running a second `docker run` under the same name.
+    if (gone && this.starting === awaited) this.starting = undefined;
     return gone;
   }
 

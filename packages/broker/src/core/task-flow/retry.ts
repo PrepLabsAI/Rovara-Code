@@ -1,7 +1,7 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowDecision, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { askForSync } from "../branch-sync/human-activity.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
@@ -118,7 +118,17 @@ async function prepareAgainIfStopped(deps: TaskFlowDeps, task: TaskRecord): Prom
   await requireStartableWorkspace(deps, (await readWorkspace(deps, task.workspaceId)) ?? workspace);
 }
 
-export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string, askedLine?: string): Promise<void> {
+/**
+ * `autoResume`: Rovara's own resume of a blocked coding step (never a person's press). It runs only while the block is still `expectedBlockReason` and nobody asked to stop; `automaticDecision` (an AUTO_RETRY decision made by
+ * `workflowAutomaticRetryDecision`, which holds the limits) is appended to the workflow in the same write that starts the step, so the one automatic retry is counted where the next one is refused.
+ */
+type AutoResume = { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string; automaticDecision?: WorkflowDecision };
+
+/** The decisions the resumed workflow keeps: the automatic decision is added once (a repeat of the same call finds it already there). */
+const decisionsWith = (workflow: WorkflowSnapshot, decision: WorkflowDecision | undefined): WorkflowSnapshot["decisions"] =>
+  (decision === undefined || workflow.decisions.some((entry) => entry.requestId === decision.requestId) ? workflow.decisions : [...workflow.decisions, decision]);
+
+export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: AutoResume, by?: string, askedLine?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.state !== "BLOCKED") throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
@@ -150,7 +160,7 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
   await prepareAgainIfStopped(deps, task);
   const { blockReason: _blockReason, ...rest } = workflow;
   void _blockReason;
-  const next = WorkflowSnapshotSchema.parse({ ...rest, revision: workflow.revision + 1, state: "READY", updatedAt: now });
+  const next = WorkflowSnapshotSchema.parse({ ...rest, revision: workflow.revision + 1, state: "READY", decisions: decisionsWith(workflow, autoResume?.automaticDecision), updatedAt: now });
   // The plan check is run again (the critiques kept so far stay): Cloud's Retry plan check.
   const kind = workflow.stage === "UNDERSTAND" ? "UNDERSTAND" as const : workflow.stage === "PLAN" ? "PLAN" as const : workflow.stage === "PLAN_CRITIQUE" ? "CRITIQUE" as const : "IMPLEMENT" as const;
   // An automatic resume says its own line; a person's press says who asked (`retryActivityLine`).

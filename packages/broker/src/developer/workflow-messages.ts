@@ -830,11 +830,14 @@ function copyOf(context: WorkflowMessageContext): { text: string; buttons: Butto
   return fixing === undefined ? stageCopyOf(context) : { text: fixing, buttons: [] };
 }
 
+/** The coding blocks whose own sentence says what happened and what to do: shown as they are, never after "Coding stopped before it finished" (the sandbox one is not the coding agent's stop). */
+const WHOLE_CODING_BLOCKS: ReadonlySet<string | undefined> = new Set([WORKFLOW_BLOCK_REASONS.noCodeChanged, WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted]);
+
 /** A blocked coding step: its reason in words the owner can act on, and the buttons that fit it. */
 function implementBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof exitButtons>): { text: string; buttons: Button[] } {
   const { workflow } = context;
   if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.fixChangedNothing) return fixChangedNothing(context, exits);
-  return { text: workflow.blockReason === WORKFLOW_BLOCK_REASONS.noCodeChanged ? WORKFLOW_BLOCK_REASONS.noCodeChanged
+  return { text: WHOLE_CODING_BLOCKS.has(workflow.blockReason) ? String(workflow.blockReason)
     // A spending limit stopped the run: its own words (which limit, and to raise it, then Continue), never "Something went wrong on Rovara's side".
     // The limit's fixed words, never the stored reason: that one carries the figures ("about $X spent of $Y", "went $X over"), and a channel shows no dollars (the plan card and the Linear stop leave them out the same way).
     // A stop a task was blocked with before the one ceiling carries the old words: read by them (`legacyWorkflowStopOf`), so it says the limit too and never falls to its stored figures.

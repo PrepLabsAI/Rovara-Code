@@ -31,7 +31,7 @@ async function nameFileDirectories(base: string): Promise<string[]> {
  * successful `run` and an `rm`, and the isolation gate's `inspect` of a container that does not exist fails. That `inspect` waits until a start has made its name files first, so the old
  * ordering (gate clean-up during a start) happens every time, not by luck.
  */
-function gatewayDocker(base: string, behaviour: { failCreates?: number; createDelayMs?: number } = {}) {
+function gatewayDocker(base: string, behaviour: { failCreates?: number; createDelayMs?: number; onKill?: () => void } = {}) {
   let running = false;
   let failCreates = behaviour.failCreates ?? 0;
   const calls: string[][] = [];
@@ -59,6 +59,7 @@ function gatewayDocker(base: string, behaviour: { failCreates?: number; createDe
       if (verb === "exec" && args.includes("-e")) return running ? { exitCode: 0, stdout: "101", stderr: "" } : { exitCode: 1, stdout: "", stderr: "Error: No such container" };
       if (verb === "exec") return running ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "Error: No such container" };
       if (verb === "rm") { running = false; return { exitCode: 0, stdout: "", stderr: "" }; }
+      if (verb === "kill") { behaviour.onKill?.(); await pause(5); return { exitCode: 0, stdout: "", stderr: "" }; }
       return { exitCode: 0, stdout: "", stderr: "" };
     },
     execBytes: async (args) => {
@@ -66,7 +67,11 @@ function gatewayDocker(base: string, behaviour: { failCreates?: number; createDe
       return running ? { exitCode: 0, stdout: Buffer.from("{}\n"), stderr: "" } : { exitCode: 1, stdout: Buffer.alloc(0), stderr: "Error: No such container" };
     },
   };
-  return { docker, calls, execBytesCalls, creates: () => calls.filter((args) => args[0] === "run" && args[1] === "--detach"), isRunning: () => running };
+  return {
+    docker, calls, execBytesCalls, creates: () => calls.filter((args) => args[0] === "run" && args[1] === "--detach"), isRunning: () => running,
+    /** The container is gone without Rovara removing it (the agent stopped its init, the daemon lost it). */
+    vanish: () => { running = false; },
+  };
 }
 
 describe("a stopped task sandbox restarts safely for the shell and the file tools together", () => {
@@ -136,7 +141,7 @@ describe("a stopped task sandbox restarts safely for the shell and the file tool
 
   it("a start that fails deletes only its own name files, never the running container's", async () => {
     const { root, base } = await setup();
-    const fake = gatewayDocker(base, { failCreates: SANDBOX_START_ATTEMPTS });
+    const fake = gatewayDocker(base, { failCreates: 2 });
     const sandbox = sandboxOf(root, base, fake.docker, () => undefined);
     await expect(sandbox.start()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
     // Each failed attempt removed the directory it made, and nothing is left behind.
@@ -161,6 +166,73 @@ describe("a stopped task sandbox restarts safely for the shell and the file tool
     await expect(starting).resolves.toBeUndefined();
     expect(fake.creates()).toHaveLength(1);
     expect(await nameFileDirectories(base)).toHaveLength(1);
+    // F2 keeps single flight: a gate that failed while the start was in flight does not forget that start, so the next command joins it and makes no second docker run.
+    await expect(sandbox.exec(["true"], {})).resolves.toBeDefined();
+    expect(fake.creates()).toHaveLength(1);
+    await sandbox.dispose();
+  });
+
+  it("F2: a container that vanished after a successful start is started again in full on the next command, not kept as started", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base);
+    const sandbox = sandboxOf(root, base, fake.docker);
+    await sandbox.exec(["true"], {});
+    expect(fake.creates()).toHaveLength(1);
+    fake.vanish();
+    // The command that finds it gone is refused by the gate (nothing runs unisolated)...
+    await expect(sandbox.exec(["true"], {})).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(await nameFileDirectories(base)).toEqual([]);
+    // ...and the next one does the whole start again: a new docker run with new name files, then the gate (an endpoint inspect after the new create) before the command itself.
+    await expect(sandbox.exec(["true"], {})).resolves.toBeDefined();
+    expect(fake.creates()).toHaveLength(2);
+    const directories = await nameFileDirectories(base);
+    expect(directories).toHaveLength(1);
+    expect(await exists(join(directories[0]!, "resolv.conf"))).toBe(true);
+    const lastCreate = fake.calls.lastIndexOf(fake.creates()[1]!);
+    expect(fake.calls.slice(lastCreate).filter((args) => args[0] === "inspect" && args.includes(MAC_FORMAT)).length).toBeGreaterThanOrEqual(2);
+    // The file tools restart through the same full start.
+    fake.vanish();
+    await expect(sandbox.fileOpsTarget().docker!.execBytes!(["exec", sandbox.name, "node"], { timeoutMs: 1_000, maxStdoutBytes: 1_024 })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    const reply = await sandbox.fileOpsTarget().docker!.execBytes!(["exec", sandbox.name, "node"], { timeoutMs: 1_000, maxStdoutBytes: 1_024 });
+    expect(reply.exitCode).toBe(0);
+    expect(fake.creates()).toHaveLength(3);
+    await sandbox.dispose();
+  });
+
+  it("F3: stopAllProcesses forgets only the start it waited on, never a start another command began meanwhile", async () => {
+    const { root, base } = await setup();
+    const held: { sandbox?: TaskSandbox } = {};
+    let second: Promise<unknown> | undefined;
+    // The first start fails both its tries; as stopAllProcesses kills the container, another command begins a second start.
+    const fake = gatewayDocker(base, { failCreates: 2, onKill: () => { second ??= held.sandbox!.exec(["true"], {}); } });
+    const sandbox = sandboxOf(root, base, fake.docker, () => undefined);
+    held.sandbox = sandbox;
+    const first = sandbox.start().then(() => "started", (error: unknown) => error);
+    expect(await sandbox.stopAllProcesses()).toBe(true);
+    expect(await first).toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(second).toBeDefined();
+    // A third command joins the second start: one docker run for both, never two under the same name.
+    const third = sandbox.exec(["true"], {});
+    await expect(second).resolves.toBeDefined();
+    await expect(third).resolves.toBeDefined();
+    expect(fake.creates()).toHaveLength(3);
+    expect(fake.isRunning()).toBe(true);
+    await sandbox.dispose();
+  });
+
+  it("records a failed start as a typed fact, cleared by the next start that succeeds (never by a command's words)", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base, { failCreates: 2 });
+    const sandbox = sandboxOf(root, base, fake.docker, () => undefined);
+    expect(sandbox.startFailedSinceLastSuccess()).toBe(false);
+    await expect(sandbox.exec(["true"], {})).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(sandbox.startFailedSinceLastSuccess()).toBe(true);
+    await expect(sandbox.exec(["true"], {})).resolves.toBeDefined();
+    expect(sandbox.startFailedSinceLastSuccess()).toBe(false);
+    // A gate refusal after a successful start is not a failed start.
+    fake.vanish();
+    await expect(sandbox.exec(["true"], {})).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(sandbox.startFailedSinceLastSuccess()).toBe(false);
     await sandbox.dispose();
   });
 
@@ -179,12 +251,14 @@ describe("a stopped task sandbox restarts safely for the shell and the file tool
     await first.dispose();
 
     // Every try of a start fails: the start fails, bounded; the next command starts again and succeeds (nothing cached).
-    const twice = gatewayDocker(base, { failCreates: SANDBOX_START_ATTEMPTS });
+    const twice = gatewayDocker(base, { failCreates: 2 });
     const second = sandboxOf(root, base, twice.docker, () => undefined);
     await expect(second.exec(["true"], {})).rejects.toThrow(/could not start the task sandbox/u);
-    expect(twice.creates()).toHaveLength(SANDBOX_START_ATTEMPTS);
+    // F5: the bound itself, as a number: one start makes at most TWO docker runs (never a constant read back from the code under test).
+    expect(SANDBOX_START_ATTEMPTS).toBe(2);
+    expect(twice.creates()).toHaveLength(2);
     await expect(second.exec(["true"], {})).resolves.toBeDefined();
-    expect(twice.creates()).toHaveLength(SANDBOX_START_ATTEMPTS + 1);
+    expect(twice.creates()).toHaveLength(3);
     expect(twice.isRunning()).toBe(true);
     await second.dispose();
   });
