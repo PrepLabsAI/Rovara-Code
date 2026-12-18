@@ -13,7 +13,7 @@
 //                 pending estimate and settled at the gateway's own figure for the call (`tier-review-estimate.ts`, E2E-C-R7 INV3). After a request may have reached the model nothing is repeated (`TierReviewNoRetry`):
 //                 only a failure before anything was sent is tried once more. A booking or a hold that fails is kept, and the meter refuses the task's next call until it is booked or held.
 //   THE TOKEN     A reviewer grant of the kind `tier_review` (the Cloud gateway's kind for this): step = kind, one model, a 120 second life, a fresh jti per review (slots `tier_code`, `tier_security`), exactly the members kind, slot and
-//                 `ceilingUsd`, the signed run price, and the task's own workspace and latest operation. The ceiling is this call's priced worst case: the gateway holds it inside the task's limit and the company's cap, refuses a call
+//                 `ceilingUsd`, the signed run price, the task's own workspace, and the call's OWN billing run as its `op` (a fresh id per call, TE2: the gateway's record of that run is exactly this call). The ceiling is this call's priced worst case: the gateway holds it inside the task's limit and the company's cap, refuses a call
 //                 past it, and returns what is unused. SKEW: a gateway that does not know the kind answers 401: the review does not run, the person reads "could not run", the change cannot merge. Deploy the Cloud gateway first.
 //   WHICH TASK    The call is made inside the tier pass for one task (`tierReviewTask`, an async scope the pass opens): a call outside it names no task and is refused. The call's own input stays exactly what the model is sent.
 //   FAIL CLOSED   No gateway settings, no task-token signer or issuer, a task that is not this company's, a payer that cannot be resolved, a model the gateway has no price for, a redirect, a body over the bound, anything
@@ -36,7 +36,7 @@ import { runPriceReader } from "./run-price-http.js";
 import type { TaskKeyTokens } from "./offered-models-http.js";
 import type { UsageBooking } from "./usage-booking.js";
 import type { GatewayRunChargesReader } from "./gateway-run-charges-http.js";
-import { holdReviewCall, settleReviewCall, type HeldReviewCall } from "./tier-review-estimate.js";
+import { holdReviewCall, keepHeldReviewCall, readHeldReviewCalls, settleHeldReviewCalls, sweepHeldReviewCalls, type HeldReviewCall } from "./tier-review-estimate.js";
 
 /** The path every task step's model call takes on the gateway. */
 export const TIER_REVIEW_MESSAGES_PATH = "/v1/messages";
@@ -127,7 +127,7 @@ function usagePayload(input: { provider: string; modelId: string; usage: Record<
 type UnbookedUsage = Parameters<UsageBooking["bookUsageReport"]>[0];
 
 /** The call and the meter the tier pass takes (`deps.tierReviewCall`, `deps.tierReviewMeter`), or undefined when this install cannot make them (no gateway, no task-token key): the tier pass then says the reviews could not run. */
-export function hostedTierReview(options: HostedTierReviewOptions): { call: TierReviewCall; meter: TierReviewMeter } | undefined {
+export function hostedTierReview(options: HostedTierReviewOptions): { call: TierReviewCall; meter: TierReviewMeter; sweep: NonNullable<TaskFlowDeps["tierReviewSettleHeld"]> } | undefined {
   const { flow, companyId } = options;
   const settings = readGatewayModelAccess(options.env);
   if (settings === undefined || "problem" in settings) return undefined;
@@ -149,36 +149,25 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     await flow.store.put({ item: { pk: unbookedPk(report.taskId), sk: `ENTRY#${report.entryId}`, entityType: "TIER_REVIEW_UNBOOKED", ...JSON.parse(JSON.stringify(report)) as Record<string, unknown> } }).catch(() => undefined);
   };
   /**
-   * Calls whose cost is not known yet (`tier-review-estimate.ts`): each is kept in a row of its own (and in memory) until it is settled. Its worst case must be HELD before the task may pay for anything more (fail closed,
-   * as an unbooked usage); once held it never stops the task (admission counts the hold), and it is settled at the gateway's figure when that can be read.
+   * Calls whose cost is not known yet (`tier-review-estimate.ts`): each is kept in a row of its own (and in memory, for a row that could not be written) until it is settled. Its worst case must be HELD before the task
+   * may pay for anything more (fail closed, as an unbooked usage); once held it never stops the task (admission counts the hold), and it is settled at the gateway's figure for the call's own run when that can be read.
    */
-  const heldPk = (taskId: string) => `TIER_REVIEW_HELD#${companyId}#${taskId}`;
   type Held = HeldReviewCall & { held?: boolean };
   const heldCalls = new Map<string, Map<string, Held>>();
-  const keepHeld = async (call: HeldReviewCall): Promise<void> => {
+  const settleDeps = { store: flow.store, runCharges: options.runCharges, now: options.now, companyId, log: (entry: Record<string, unknown>) => note(entry) };
+  const keepHeld = async (call: Held): Promise<void> => {
     heldCalls.set(call.taskId, (heldCalls.get(call.taskId) ?? new Map<string, Held>()).set(call.callId, call));
-    await flow.store.put({ item: { pk: heldPk(call.taskId), sk: `CALL#${call.callId}`, entityType: "TIER_REVIEW_HELD", ...JSON.parse(JSON.stringify(call)) as Record<string, unknown> } }).catch(() => undefined);
-  };
-  /** Holds the call's worst case; true once it is held (a hold already booked is held). */
-  const holdOnce = async (call: Held): Promise<boolean> => {
-    if (call.held === true) return true;
-    try { await holdReviewCall(flow.store, call); call.held = true; return true; } catch { return false; }
+    await keepHeldReviewCall(flow.store, call).catch(() => undefined);
   };
   /** Every kept call of the task: held (or false: the task's next call is refused), then settled where the gateway's figure can be had (a call not settled yet stays held and kept). */
   const settleHeld = async (taskId: string): Promise<boolean> => {
-    const stored = (await flow.store.query({ pk: heldPk(taskId), sk: { op: "beginsWith", prefix: "CALL#" } })).items as unknown as HeldReviewCall[];
+    const stored = await readHeldReviewCalls(flow.store, companyId, taskId);
     const calls = new Map<string, Held>([...stored.map((call) => [call.callId, call] as const), ...(heldCalls.get(taskId) ?? new Map<string, Held>())]);
-    let allHeld = true;
-    for (const call of calls.values()) {
-      if (!await holdOnce(call)) { allHeld = false; continue; }
-      const settled = await settleReviewCall({ store: flow.store, runCharges: options.runCharges, now: options.now }, call).catch(() => ({ outcome: "wait" as const }));
-      if (settled.outcome === "wait") continue;
-      note({ event: "tier_review.estimate_settled", taskId, callId: call.callId, settledMicros: settled.micros, final: settled.final, worstMicros: call.worstMicros });
-      calls.delete(call.callId);
-      await flow.store.delete({ key: { pk: heldPk(taskId), sk: `CALL#${call.callId}` } }).catch(() => undefined);
-    }
-    if (calls.size === 0) heldCalls.delete(taskId); else heldCalls.set(taskId, calls);
-    return allHeld;
+    const result = await settleHeldReviewCalls(settleDeps, [...calls.values()], (call) => (call as Held).held === true);
+    const failed = new Set(result.holdFailed.map((call) => call.callId));
+    const left = new Map<string, Held>(result.left.map((call) => [call.callId, { ...call, held: !failed.has(call.callId) }]));
+    if (left.size === 0) heldCalls.delete(taskId); else heldCalls.set(taskId, left);
+    return failed.size === 0;
   };
   const bookPending = async (taskId: string): Promise<boolean> => {
     const stored = (await flow.store.query({ pk: unbookedPk(taskId), sk: { op: "beginsWith", prefix: "ENTRY#" } })).items as unknown as UnbookedUsage[];
@@ -269,9 +258,12 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     // The meter's answer is not the last word: this call's own worst case, for the prompt as it is sent, must fit in what the task has left NOW.
     if (!(priced.worst <= await options.taskRoomUsd({ taskId, companyId, project: task.project }))) throw new TierReviewCapError(await roomCapOf(task));
     const scope = await taskScopeOf(flow, task);
-    // A reviewer grant of the kind `tier_review` (step = kind, one model, a 120 second life, a fresh jti), bound to the task's own workspace and latest operation, with this call's priced worst case as its ceiling: the gateway
+    // A reviewer grant of the kind `tier_review` (step = kind, one model, a 120 second life, a fresh jti), bound to the task's own workspace and the call's own run (below), with this call's priced worst case as its ceiling: the gateway
     // holds that ceiling inside the task's limit and the company's cap, refuses a call past it, and gives back what is unused.
     const slot = SLOT_OF[purpose];
+    // TE2: the call is its own billing run: its key is bound to the call's own id, never the task's run, so the gateway's record of that run is exactly this call (`tier-review-estimate.ts`) and the task's run never
+    // holds a review call (its run-level settle cannot count one twice). The key is used for this one request only.
+    const callId = randomUUID();
     const taskLimit = await taskLimitOf(task);
     const describer: TaskTokenDescriber = {
       describe: async () => undefined,
@@ -279,8 +271,8 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
         ...(scope.origin === undefined ? {} : { origin: scope.origin }), models: [alias], reviewer: { kind: TIER_REVIEW_KIND, slot, ceilingUsd: Math.min(priced.worst, 1_000_000) }, ...taskLimit }),
       reviewerMinted: async () => undefined,
     };
-    // NO-KEY-RUN-SETTLE: the key is bound to the task's latest run, so it is recorded on that run like any key of it (key-issues.ts).
-    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price, recordKeyIssued: modelKeyIssueRecorder(flow.store, options.now) }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);
+    // RUN-KEY-RECORD: the key is recorded as issued on the run it is bound to (the call's own), before it is signed; the task's run record is not touched (no review call is on it).
+    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price, recordKeyIssued: modelKeyIssueRecorder(flow.store, options.now) }, { workspaceId: scope.workspaceId, operationId: callId, fence: scope.fence, reviewerSlot: slot }, scope.records);
     const timeout = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const guard = AbortSignal.any([signal, timeout]);
     const sentAt = options.now().toISOString();
@@ -289,12 +281,12 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     const bookUsage = async (usage: Record<string, unknown> | undefined, cost: string | null): Promise<void> => {
       const payload = usagePayload({ provider: model?.provider ?? agentModelIdentity(alias).provider, modelId: alias, usage, cost, worst: priced.worst });
       if (payload === undefined) {
-        const call: HeldReviewCall = { callId: randomUUID(), companyId, taskId, operationId: scope.operationId, modelId: alias, worstMicros: Math.ceil(priced.worst * 1_000_000), sentAt, endedAt: options.now().toISOString() };
+        const call: Held = { callId, companyId, taskId, modelId: alias, worstMicros: Math.ceil(priced.worst * 1_000_000), sentAt, endedAt: options.now().toISOString(), keyExpiresAt: new Date(minted.expiresAt).toISOString() };
         await keepHeld(call);
-        if (!await holdOnce(call)) throw new TierReviewNoRetry();
+        try { await holdReviewCall(flow.store, call); call.held = true; } catch { throw new TierReviewNoRetry(); }
         return;
       }
-      const report: UnbookedUsage = { companyId, taskId, entryId: `tier-review:${randomUUID()}`, at: options.now().toISOString(), payload };
+      const report: UnbookedUsage = { companyId, taskId, entryId: `tier-review:${callId}`, at: options.now().toISOString(), payload };
       try { await options.booking.bookUsageReport(report); } catch { await keep(report); throw new TierReviewNoRetry(); }
     };
     let response: Response;
@@ -341,11 +333,11 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       throw error;
     }
   };
-  return { call, meter };
+  return { call, meter, sweep: (maxMs: number) => sweepHeldReviewCalls(settleDeps, maxMs) };
 }
 
 /** Gives the flow's deps the hosted call and meter, where this install can make them. Without them the tier pass records that the reviews could not run, and the change cannot merge through Rovara. */
 export function wireHostedTierReview(options: HostedTierReviewOptions): void {
   const built = hostedTierReview(options);
-  if (built !== undefined) Object.assign(options.flow, { tierReviewCall: built.call, tierReviewMeter: built.meter });
+  if (built !== undefined) Object.assign(options.flow, { tierReviewCall: built.call, tierReviewMeter: built.meter, tierReviewSettleHeld: built.sweep });
 }

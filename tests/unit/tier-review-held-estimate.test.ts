@@ -1,5 +1,5 @@
-// E2E-C-R7 INV3 (Fix A): a tier review call whose cost the broker cannot know (cut by the broker's own deadline with nothing back, or a reply with no figure) is HELD at its worst case, never booked as spend, and
-// settled at the gateway's own figure for that call (`core-host/tier-review-estimate.ts`). The live case: Bedrock gave nothing for 60 s, the broker cut the call, the gateway settled it at $0, and the task page showed
+// E2E-C-R7 INV3 (Fix A), TE2: a tier review call whose cost the broker cannot know (cut by the broker's own deadline with nothing back, or a reply with no figure) is HELD at its worst case, never booked as spend, and
+// settled at the gateway's own figure for that call, read from the call's OWN billing run (its key's `op` is the call's id; `core-host/tier-review-estimate.ts`). The live case: Bedrock gave nothing for 60 s, the broker cut the call, the gateway settled it at $0, and the task page showed
 // the worst case ($0.03-0.13) the gateway never charged, which also counted against the task's limit.
 // Real in-memory store, the real ledger (pending estimates, holds), the real hosted call; the gateway is a stub `fetch` and a stub run-charges reader; the clock is a variable.
 import { describe, expect, it, vi } from "vitest";
@@ -11,8 +11,9 @@ import { tierReviewTask } from "../../packages/broker/src/core/build-step/tier-r
 import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
 import { createHostedLedger } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
-import { RECEIPT_CLOCK_SKEW_MS, callFigure, tierReviewEstimateEntryId, tierReviewSettledEntryId } from "../../packages/broker/src/core-host/tier-review-estimate.js";
-import type { GatewayRunChargesReader, RunCharges } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
+import { RECEIPT_CLOCK_SKEW_MS, callFigure, heldReviewCallsPk, settleTaskHeldReviewCalls, sweepHeldReviewCalls, tierReviewEstimateEntryId, tierReviewSettledEntryId } from "../../packages/broker/src/core-host/tier-review-estimate.js";
+import { readRunCharges, type GatewayRunChargesReader, type RunCharges } from "../../packages/broker/src/core-host/gateway-run-charges-http.js";
+import { chargeReceipt } from "./charge-receipt-fixture.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
 import { signingWorld } from "../support/model-gateway.js";
 
@@ -34,24 +35,34 @@ const meter = { async price() { return null; }, async record(entry: MeterEntry) 
 
 type Reply = "hang" | "answer" | "answer_no_usage" | { status: number; cost?: string };
 type Receipt = NonNullable<RunCharges["receipts"]>[number];
+type Purpose = "code_review" | "security_review";
+/** What the gateway saw of each request: the run its key was bound to (`op`) and the review's slot. */
+type Sent = { op: string; slot: string };
+const claimsOf = (init?: RequestInit): Sent => {
+  const token = String((init?.headers as Record<string, string> | undefined)?.["x-api-key"] ?? "");
+  const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { op: string; reviewer: { slot: string } };
+  return { op: claims.op, slot: claims.reviewer.slot };
+};
 
-function world(input: { store?: MemoryDocumentStore; replies?: Reply[]; charges?: () => Promise<RunCharges | "not_served" | undefined> } = {}) {
+function world(input: { store?: MemoryDocumentStore; replies?: Reply[]; replyFor?: (sent: Sent) => Reply; charges?: (operationId: string) => Promise<RunCharges | "not_served" | undefined> } = {}) {
   const clock = { now: START };
   const now = () => new Date(clock.now);
   const store = input.store ?? new MemoryDocumentStore();
   const replies = [...(input.replies ?? [])];
   let posts = 0;
+  const sent: Sent[] = [];
   const fetchStub = (async (url: string | URL, init?: RequestInit) => {
     if (new URL(String(url)).pathname.endsWith("/rate-quote")) return Response.json({ runPrice: { ...price, expiresAt: Date.now() + 300_000 } });
     posts += 1;
-    const reply = replies.shift() ?? "answer";
+    const seen = claimsOf(init); sent.push(seen);
+    const reply = input.replyFor?.(seen) ?? replies.shift() ?? "answer";
     if (reply === "answer") return Response.json({ content: [{ type: "text", text: "{\"findings\":[]}" }], usage: { input_tokens: 10, output_tokens: 5 } }, { headers: { "x-rovara-cost-usd": "0.0021" } });
     if (reply === "answer_no_usage") return Response.json({ content: [{ type: "text", text: "{\"findings\":[]}" }] });
     if (reply === "hang") return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => { clock.now += 60_000; reject(new Error("aborted")); }); });
     return new Response("{}", { status: reply.status, ...(reply.cost === undefined ? {} : { headers: { "x-rovara-cost-usd": reply.cost } }) });
   }) as unknown as typeof fetch;
   const reads: string[] = [];
-  const runCharges: GatewayRunChargesReader = async (companyId, taskId, operationId) => { reads.push(`${companyId}|${taskId}|${operationId}`); return input.charges === undefined ? "not_served" : await input.charges(); };
+  const runCharges: GatewayRunChargesReader = async (companyId, taskId, operationId) => { reads.push(`${companyId}|${taskId}|${operationId}`); return input.charges === undefined ? "not_served" : await input.charges(operationId); };
   const ledger = createHostedLedger({ store, metering: meter, now });
   const cost = () => ledger.taskCost(COMPANY, TASK_ID);
   /** The room the reviewers read (`reviewerRoomUsd`): the cap less the spend and the pending estimates (ADMISSION-SAFETY). */
@@ -63,22 +74,24 @@ function world(input: { store?: MemoryDocumentStore; replies?: Reply[]; charges?
     env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now,
     taskRoomUsd: async () => roomOverride.usd ?? await room(), booking: createUsageBooking({ store, metering: meter, now }), fetch: fetchStub, runCharges, timeoutMs: 20,
   })!;
-  const call = () => tierReviewTask.run({ taskId: TASK_ID }, () => built.call({ model: undefined, prompt: PROMPT, purpose: "code_review", signal: new AbortController().signal }));
+  const call = (purpose: Purpose = "code_review") => tierReviewTask.run({ taskId: TASK_ID }, () => built.call({ model: undefined, prompt: PROMPT, purpose, signal: new AbortController().signal }));
   const meterAsk = () => built.meter({ taskId: TASK_ID, purpose: "code_review", model: undefined, promptChars: 10, prompt: PROMPT });
   const entries = async () => (await store.query({ pk: costPartition(COMPANY, TASK_ID), sk: { op: "beginsWith", prefix: "ENTRY#" } })).items;
-  return { store, clock, call, meterAsk, cost, room, roomOverride, entries, reads, lines, posts: () => posts };
+  const settleDeps = { store, runCharges, now, companyId: COMPANY, log: (entry: Record<string, unknown>) => { lines.push(entry); } };
+  return { store, clock, call, meterAsk, cost, room, roomOverride, entries, reads, lines, posts: () => posts, sent, built, settleDeps };
 }
 
 async function seed(store: MemoryDocumentStore): Promise<void> {
   await store.put({ item: { ...taskKey(TASK_ID), entityType: "DEVELOPER_TASK", taskId: TASK_ID, companyId: COMPANY, project: "demo", workspaceId: "11111111-1111-4111-8111-111111111111", workflow: { stage: "WAIT_FOR_MERGE" } } });
 }
 
-/** The gateway's record of the run: one earlier worker call well before the review, and what the review call came to (taken 0.2 s after it was sent). */
-function charges(review: Array<Omit<Receipt, "occurredAtMs"> & { atMs?: number }>, extra: Partial<RunCharges> = {}): () => Promise<RunCharges> {
-  return async () => {
-    const receipts: Receipt[] = [{ occurredAtMs: START - 600_000, micros: 1_250_000, status: "final" }, ...review.map((receipt) => ({ occurredAtMs: receipt.atMs ?? START + 200, micros: receipt.micros, status: receipt.status }))];
-    return { complete: true, actualMicros: receipts.reduce((sum, receipt) => sum + receipt.micros, 0), final: true, calls: receipts.length, indexedSinceMs: START - 86_400_000, receipts, ...extra };
-  };
+/** The gateway's record of the call's own run: what the review call came to (its receipt(s), taken 0.2 s after it was sent). Only the review call is on its run. */
+const record = (review: Array<Omit<Receipt, "occurredAtMs">>, extra: Partial<RunCharges> = {}): RunCharges => {
+  const receipts: Receipt[] = review.map((receipt) => ({ occurredAtMs: START + 200, micros: receipt.micros, status: receipt.status }));
+  return { complete: true, actualMicros: receipts.reduce((sum, receipt) => sum + receipt.micros, 0), final: true, calls: receipts.length, indexedSinceMs: START - 86_400_000, receipts, ...extra };
+};
+function charges(review: Array<Omit<Receipt, "occurredAtMs">>, extra: Partial<RunCharges> = {}): (operationId: string) => Promise<RunCharges> {
+  return async () => record(review, extra);
 }
 
 const idOf = (entry: Record<string, unknown>): string => (typeof entry["entryId"] === "string" ? entry["entryId"] : "");
@@ -96,7 +109,9 @@ describe("a tier review call whose cost is not known is held, then settled at th
     expect(held.estimateMicros, "the worst case is held as a pending estimate").toBeGreaterThan(30_000);
     expect(await estimateEntry(w)).toMatchObject({ provider: "rovara-unflushed-estimate", estimatePending: true });
     expect(await settledLater(w)).toBe(true);
-    expect(w.reads, "the gateway's record of the run the token was bound to").toEqual([`${COMPANY}|${TASK_ID}|${OPERATION}`]);
+    expect(w.sent, "one request, its key bound to a run of its own, never the task's run").toHaveLength(1);
+    expect(w.sent[0]!.op).not.toBe(OPERATION);
+    expect(w.reads, "the gateway's record of the call's own run").toEqual([`${COMPANY}|${TASK_ID}|${w.sent[0]!.op}`]);
     const after = await w.cost();
     expect(after.micros, "ledger = meter: $0").toBe(0);
     expect(after.estimateMicros ?? 0, "the hold is taken out").toBe(0);
@@ -105,7 +120,7 @@ describe("a tier review call whose cost is not known is held, then settled at th
     expect(w.lines).toContainEqual(expect.objectContaining({ event: "tier_review.estimate_settled", settledMicros: 0, final: true }));
   });
 
-  it("a partial settle (the call produced something before it was cut) books exactly the gateway's figure for that call, not the worst case and not the run's other calls", async () => {
+  it("a partial settle (the call produced something before it was cut) books exactly the gateway's figure for that call, not the worst case", async () => {
     const store = new MemoryDocumentStore(); await seed(store);
     const w = world({ store, replies: ["hang"], charges: charges([{ micros: 1_234, status: "final" }]) });
     await expect(w.call()).rejects.toThrow();
@@ -127,7 +142,7 @@ describe("a tier review call whose cost is not known is held, then settled at th
     expect(after.estimateMicros ?? 0).toBe(0);
     const ids = (await w.entries()).map((entry) => idOf(entry));
     expect(ids).toHaveLength(1);
-    expect(ids[0]).toMatch(/^tier-review:[0-9a-f-]{36}$/u);
+    expect(ids[0], "the known figure's entry is the call's own id (its run)").toBe(`tier-review:${w.sent[0]!.op}`);
     expect(await w.meterAsk()).toBe(true);
     expect(w.reads).toEqual([]);
   });
@@ -164,15 +179,17 @@ describe("a tier review call whose cost is not known is held, then settled at th
     expect(after.micros, "booked once").toBe(900);
     expect(after.estimateMicros ?? 0, "taken out once (never below zero)").toBe(0);
     expect((await w.entries()).filter((entry) => idOf(entry).startsWith("tier-review:settled:"))).toHaveLength(1);
-    expect((await store.query({ pk: `TIER_REVIEW_HELD#${COMPANY}#${TASK_ID}`, sk: { op: "beginsWith", prefix: "CALL#" } })).items, "nothing left to settle").toEqual([]);
+    expect((await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#" } })).items, "nothing left to settle").toEqual([]);
   });
 
-  it("waits, held and never spend, while the figure cannot be had: no route, a failed read, a call in the window still open, a run indexed after the call, or a window not closed yet", async () => {
+  it("waits, held and never spend, while the figure cannot be had: no route or a run it does not know (404), a failed read, an open call, a run not complete, a run indexed after the call, no receipts, or a key still usable", async () => {
     for (const answer of [
       async () => "not_served" as const,
       async () => undefined,
       charges([{ micros: 4_525, status: "awaiting_usage" }]),
+      charges([{ micros: 900, status: "final" }], { complete: false }),
       charges([{ micros: 0, status: "final" }], { indexedSinceMs: START + 1 }),
+      charges([]),
     ]) {
       const store = new MemoryDocumentStore(); await seed(store);
       const w = world({ store, replies: ["hang"], charges: answer });
@@ -186,7 +203,7 @@ describe("a tier review call whose cost is not known is held, then settled at th
     const store = new MemoryDocumentStore(); await seed(store);
     const w = world({ store, replies: ["hang"], charges: charges([{ micros: 0, status: "final" }]) });
     await expect(w.call()).rejects.toThrow();
-    expect(await w.meterAsk(), "right after the cut the window is still open: held").toBe(true);
+    expect(await w.meterAsk(), "right after the cut the call's key can still be used (a call could still join its run): held").toBe(true);
     expect((await w.cost()).estimateMicros).toBeGreaterThan(0);
   });
 
@@ -230,23 +247,114 @@ describe("a tier review call whose cost is not known is held, then settled at th
   });
 });
 
-describe("which receipts are the call (callFigure)", () => {
-  const call = { sentAt: new Date(START).toISOString(), endedAt: new Date(START + 60_000).toISOString(), worstMicros: 40_000 };
-  const read = (receipts: Receipt[], indexedSinceMs = 0): RunCharges => ({ complete: true, actualMicros: 0, final: true, calls: receipts.length, indexedSinceMs, receipts });
-  const later = START + 60_000 + RECEIPT_CLOCK_SKEW_MS;
-  it("only the receipts taken between the send and the end, with the skew either side, count; never above the worst case", () => {
-    expect(callFigure(call, read([{ occurredAtMs: START - RECEIPT_CLOCK_SKEW_MS - 1, micros: 7, status: "final" }, { occurredAtMs: START + 60_000 + RECEIPT_CLOCK_SKEW_MS + 1, micros: 11, status: "final" }]), later)).toEqual({ micros: 0, final: true });
-    expect(callFigure(call, read([{ occurredAtMs: START - RECEIPT_CLOCK_SKEW_MS, micros: 7, status: "final" }]), later)).toEqual({ micros: 7, final: true });
-    expect(callFigure(call, read([{ occurredAtMs: START + 60_000 + RECEIPT_CLOCK_SKEW_MS, micros: 11, status: "final" }]), later)).toEqual({ micros: 11, final: true });
-    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 99_000, status: "final" }]), later)).toEqual({ micros: 40_000, final: true });
+describe("TE2 F1: each call is settled against its OWN receipts only", () => {
+  it("a code review and a security review at once, the code review held: each is booked at exactly its own figure, nothing twice (ledger = the gateway's two receipts, 4,100)", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    // The gateway: each review's key names its own run, and each run holds only that review's receipt.
+    const byRun = new Map<string, number>();
+    const w = world({ store, replyFor: (sent) => { byRun.set(sent.op, sent.slot === "tier_code" ? 2_000 : 2_100); return sent.slot === "tier_code" ? "answer_no_usage" : "answer"; },
+      charges: async (operationId) => (byRun.has(operationId) ? record([{ micros: byRun.get(operationId)!, status: "final" }]) : "not_served") });
+    await Promise.all([w.call("code_review"), w.call("security_review")]);
+    expect(w.sent.map((sent) => sent.slot).sort()).toEqual(["tier_code", "tier_security"]);
+    const [first, second] = w.sent.map((sent) => sent.op);
+    expect(first, "two runs, one per call").not.toBe(second);
+    expect(w.sent.map((sent) => sent.op), "neither is the task's run").not.toContain(OPERATION);
+    expect((await w.cost()).micros, "the security review's own figure, at once").toBe(2_100);
+    expect(await settledLater(w)).toBe(true);
+    const after = await w.cost();
+    expect(after.micros, "2,000 + 2,100: the held call took only its own receipt").toBe(4_100);
+    expect(after.estimateMicros ?? 0).toBe(0);
+    const codeRun = w.sent.find((sent) => sent.slot === "tier_code")!.op;
+    expect(w.reads, "only the held call's own run was read").toEqual([`${COMPANY}|${TASK_ID}|${codeRun}`]);
+    expect((await w.entries()).find((entry) => idOf(entry) === tierReviewSettledEntryId(codeRun))).toMatchObject({ micros: 2_000 });
   });
-  it("more than one receipt, or one the gateway still estimates, is an estimate; an open one, an index begun after the send, or a window not closed is unknown", () => {
-    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 5, status: "final" }, { occurredAtMs: START + 2, micros: 6, status: "final" }]), later)).toEqual({ micros: 11, final: false });
-    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 5, status: "estimated" }]), later)).toEqual({ micros: 5, final: false });
-    expect(callFigure(call, read([{ occurredAtMs: START + 1, micros: 5, status: "awaiting_usage" }]), later)).toBeUndefined();
-    expect(callFigure(call, read([], START - RECEIPT_CLOCK_SKEW_MS + 1), later)).toBeUndefined();
-    expect(callFigure(call, read([], START - RECEIPT_CLOCK_SKEW_MS), later)).toEqual({ micros: 0, final: true });
-    expect(callFigure(call, read([]), later - 1)).toBeUndefined();
+
+  it("a receipt the gateway cannot attribute to the call's run (it names another run) makes the read unreadable: the call stays held, never guessed", async () => {
+    const ids = { companyId: COMPANY, taskId: TASK_ID };
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["hang"], charges: async (operationId) => readRunCharges({ version: 1, operationId, seen: true, complete: true, indexedSince: new Date(START - 86_400_000).toISOString(),
+      receipts: [chargeReceipt({ ...ids, operationId: "33333333-3333-4333-8333-333333333333", callId: "c1", amountMicros: { state: "available", value: 500 } })] }, { ...ids, operationId }) });
+    await expect(w.call()).rejects.toThrow();
+    await settledLater(w);
+    await settledLater(w);
+    const cost = await w.cost();
+    expect(cost.micros, "nothing booked").toBe(0);
+    expect(cost.estimateMicros, "still held at the worst case").toBeGreaterThan(30_000);
+    expect((await estimateEntry(w))?.["estimatePending"]).toBe(true);
+  });
+});
+
+describe("TE2 F2: a held call is settled after its task closed, merged or ended", () => {
+  it("the last review of a task is held and the task closes: the periodic sweep settles it at its receipt, and the admission hold is given back", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["answer_no_usage"], charges: charges([{ micros: 1_777, status: "final" }]) });
+    expect(await w.call()).toBe("{\"findings\":[]}");
+    const worst = (await w.cost()).estimateMicros!;
+    expect(admittedTaskSpend(await w.cost()).micros, "admission counts the hold").toBe(worst);
+    // The task merges: no further review meter call will ever come for it.
+    await store.put({ item: { ...(await store.get(taskKey(TASK_ID)))!, workflow: { stage: "MERGED" }, closedAt: new Date(START).toISOString() } });
+    expect(await w.built.sweep(5_000), "the key can still be used: nothing settles yet").toMatchObject({ settled: 0, waiting: 1 });
+    w.clock.now += 5 * 60_000;
+    expect(await w.built.sweep(5_000)).toMatchObject({ settled: 1, waiting: 0, complete: true });
+    const after = await w.cost();
+    expect(after.micros, "the gateway's figure for the call").toBe(1_777);
+    expect(after.estimateMicros ?? 0, "the hold is taken out").toBe(0);
+    expect(admittedTaskSpend(after).micros, "admission counts only what was spent").toBe(1_777);
+    expect(await w.built.sweep(5_000), "nothing left: a second pass books nothing more").toMatchObject({ settled: 0, waiting: 0 });
+    expect((await w.cost()).micros).toBe(1_777);
+  });
+
+  it("the task's spend read (the lost-run settler's hook) settles the task's held calls too; another task's and another company's rows are never touched", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["hang"], charges: charges([{ micros: 640, status: "final" }]) });
+    await expect(w.call()).rejects.toThrow();
+    const kept = (await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#" } })).items[0]!;
+    await store.put({ item: { ...kept, sk: `TASK#t2#CALL#${String(kept["callId"])}`, taskId: "t2" } });
+    const other = "org_otherco0000000000a" as OrgId;
+    await store.put({ item: { ...kept, pk: heldReviewCallsPk(other), companyId: other } });
+    w.clock.now += 5 * 60_000;
+    expect(await settleTaskHeldReviewCalls(w.settleDeps, TASK_ID)).toBe(1);
+    expect((await w.cost()).micros).toBe(640);
+    expect((await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#t2#" } })).items, "another task's row is not this task's").toHaveLength(1);
+    expect((await store.query({ pk: heldReviewCallsPk(other), sk: { op: "beginsWith", prefix: "TASK#" } })).items, "another company's partition is never read").toHaveLength(1);
+    // A row in this company's partition that names another company is never settled by the sweep.
+    await store.put({ item: { ...kept, sk: `TASK#t3#CALL#${String(kept["callId"])}`, taskId: "t3", companyId: other } });
+    expect((await sweepHeldReviewCalls(w.settleDeps)).settled).toBe(1);
+    expect((await store.query({ pk: heldReviewCallsPk(COMPANY), sk: { op: "beginsWith", prefix: "TASK#t3#" } })).items).toHaveLength(1);
+  });
+});
+
+describe("TE2 F3: the task's run never holds a review call", () => {
+  it("every review call's key is bound to a run of its own, so the task run's gateway total (what the run-level settle books, less the worker's reports) has no review receipt to count again", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["answer", "answer", "hang"], charges: charges([{ micros: 10, status: "final" }]) });
+    await w.call("code_review"); await w.call("security_review"); await expect(w.call("code_review")).rejects.toThrow();
+    expect(new Set(w.sent.map((sent) => sent.op)).size, "three calls, three runs").toBe(3);
+    expect(w.sent.map((sent) => sent.op)).not.toContain(OPERATION);
+    await settledLater(w);
+    expect(w.reads.every((read) => !read.endsWith(OPERATION)), "the task's run is never read for a review").toBe(true);
+  });
+});
+
+describe("which receipts are the call (callFigure)", () => {
+  const call = { sentAt: new Date(START).toISOString(), keyExpiresAt: new Date(START + 120_000).toISOString(), worstMicros: 40_000 };
+  const read = (receipts: Receipt[], extra: Partial<RunCharges> = {}): RunCharges => ({ complete: true, actualMicros: 0, final: true, calls: receipts.length, indexedSinceMs: 0, receipts, ...extra });
+  const later = START + 120_000 + RECEIPT_CLOCK_SKEW_MS;
+  const at = START + 200;
+  it("the call's own run, whole: its receipts summed, never above the worst case", () => {
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 7, status: "final" }]), later)).toEqual({ micros: 7, final: true });
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 0, status: "final" }]), later)).toEqual({ micros: 0, final: true });
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 99_000, status: "final" }]), later)).toEqual({ micros: 40_000, final: true });
+  });
+  it("more than one receipt, or one the gateway still estimates, is an estimate; an open one, a run not complete, an index begun after the send, no receipts or a key still usable is unknown", () => {
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "final" }, { occurredAtMs: at, micros: 6, status: "final" }]), later)).toEqual({ micros: 11, final: false });
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "estimated" }]), later)).toEqual({ micros: 5, final: false });
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "awaiting_usage" }]), later)).toBeUndefined();
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "final" }], { complete: false }), later)).toBeUndefined();
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "final" }], { indexedSinceMs: START - RECEIPT_CLOCK_SKEW_MS + 1 }), later)).toBeUndefined();
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "final" }], { indexedSinceMs: START - RECEIPT_CLOCK_SKEW_MS }), later)).toEqual({ micros: 5, final: true });
+    expect(callFigure(call, read([]), later)).toBeUndefined();
+    expect(callFigure(call, read([{ occurredAtMs: at, micros: 5, status: "final" }]), later - 1)).toBeUndefined();
     const older: RunCharges = { complete: true, actualMicros: 0, final: true, calls: 0, indexedSinceMs: 0 };
     expect(callFigure(call, older, later), "an older reader with no receipts: unknown").toBeUndefined();
   });

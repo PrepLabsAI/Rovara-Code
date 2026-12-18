@@ -121,6 +121,47 @@ describe.each(["dynamo", "memory"] as const)("the answer (%s meter)", (kind) => 
     expect(after.complete).toBe(true);
     expect(after.receipts.map(amountOf).sort((a, b) => a - b)).toEqual([100, 300]);
   });
+  it("TE2: a review session's hold (no charge receipt) shows its run receipt: as taken (awaiting usage, the whole ceiling) while open, and at what the hold settled at once closed (an estimate); the run is readable either way", async () => {
+    const w = world(kind); const op = randomUUID(), jti = randomUUID();
+    const scope: MeterScope = { iss: ISS, cid: A, pid: "web", tid: "task_1" };
+    const template = initialCharge({ ...claims, cid: A, tid: "task_1", op } as never, { provider: "anthropic", modelId: "claude-sonnet-4-5" }, SOURCE, 4_000, now, PRICE);
+    await w.call({ op: randomUUID(), reported: 77 });
+    const held = await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review: { jti }, runReceipt: template });
+    if (!held.ok) throw new Error("not held");
+    expect(held.reservation.id, "the hold is the receipt's call").toBe(template.callId);
+    const during = (await get(w.opts, pathOf(A, op))).body as Body;
+    expect(during).toMatchObject({ seen: true, complete: false });
+    expect(during.receipts).toHaveLength(1);
+    expect(during.receipts[0]).toMatchObject({ callId: template.callId, status: "awaiting_usage", operationId: op });
+    expect(amountOf(during.receipts[0]!)).toBe(4_000);
+    // The session closes at what it debited (closeReviewSession settles the hold so): the receipt carries that, marked an estimate, and reads by the strict contract reader.
+    await w.meter.settle(held.reservation, 1_234);
+    const after = await get(w.opts, pathOf(A, op));
+    expect(after.status).toBe(200);
+    const body = after.body as Body;
+    expect(body.complete).toBe(true);
+    expect(body.receipts).toHaveLength(1);
+    expect(body.receipts[0]).toMatchObject({ callId: template.callId, status: "estimated", reason: "legacy_unknown" });
+    expect(amountOf(body.receipts[0]!)).toBe(1_234);
+    expect(parseChargeReceiptV1(JSON.parse(JSON.stringify(body.receipts[0])))).toBeDefined();
+    // The hold itself settled as before: the meter's task spend is the session's figure plus the other run's call.
+    expect((await w.meter.read(scope)).find((r) => r.item === "task")!.spentMicros).toBe(77 + 1_234);
+  });
+  it("TE2: a run receipt that is not the hold's own (another amount, a charge beside it, no review session, another run) is refused before anything is held; a review hold without one still makes its run unreadable (503)", async () => {
+    const w = world(kind); const op = randomUUID();
+    const scope: MeterScope = { iss: ISS, cid: A, pid: "web", tid: "task_1" };
+    const template = (amount: number, run = op) => initialCharge({ ...claims, cid: A, tid: "task_1", op: run } as never, { provider: "anthropic", modelId: "claude-sonnet-4-5" }, SOURCE, amount, now, PRICE);
+    const review = { jti: randomUUID() };
+    expect((await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review, runReceipt: template(3_999) })).ok).toBe(false);
+    expect((await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, runReceipt: template(4_000) })).ok).toBe(false);
+    expect((await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review, runReceipt: template(4_000, randomUUID()) })).ok).toBe(false);
+    const both = template(4_000);
+    expect((await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review, runReceipt: both, charge: { receipt: both, kind: "chat", requestFingerprint: "a".repeat(64) } })).ok).toBe(false);
+    expect(await get(w.opts, pathOf(A, op)), "nothing was held for the run").toEqual(NOT_FOUND);
+    const bare = await w.meter.reserve({ scope, caps: CAPS, estimateMicros: 4_000, run: { operationId: op }, review });
+    if (!bare.ok) throw new Error("not held");
+    expect(await get(w.opts, pathOf(A, op))).toEqual(UNAVAILABLE);
+  });
   it("a revised receipt (a later revision of a call) is what the run answers, never the first one", async () => {
     const w = world(kind); const op = randomUUID();
     const first = await w.call({ op, settle: "estimated", reservation: 800 });

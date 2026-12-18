@@ -666,6 +666,11 @@ export interface TaskFlowDeps {
   tierReviewCall?: TierReviewCall;
   /** Counts each lighter-flow reviewer call against the task's spend (Cloud's S3 wiring). A refusal makes the reviewer unavailable (the change fails closed). Absent: not metered. */
   tierReviewMeter?: TierReviewMeter;
+  /**
+   * TE2 (E2E-C-R7 INV3): settles the company's held tier review calls (cost not known when they ended) at the gateway's figure for each call's own run, whatever their task's state, within the pass's time
+   * (core-host/tier-review-estimate.ts `sweepHeldReviewCalls`). The tier-checks pass runs it every minute, so the last held call of a task that closed, merged or ended is settled too. Never throws. Absent: nothing to settle.
+   */
+  tierReviewSettleHeld?: (maxMs: number) => Promise<{ settled: number; waiting: number; complete: boolean }>;
 }
 
 export const DEFAULT_DISPATCH_QUEUE = "task-dispatch";

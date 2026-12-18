@@ -70,13 +70,16 @@ describe("the hosted tier review call", () => {
     expect(w.booked).toHaveLength(0);
   });
 
-  it("mints a tier_review reviewer grant: step = kind, three members, the call's priced worst case as the ceiling, one model, 120 seconds, a fresh jti, the task's own workspace and operation, the signed price; the token is in the header only", async () => {
+  it("mints a tier_review reviewer grant: step = kind, three members, the call's priced worst case as the ceiling, one model, 120 seconds, a fresh jti, the task's own workspace, the call's OWN run (TE2), the signed price; the token is in the header only", async () => {
     const w = world();
     expect(await w.run()).toBe("{\"findings\":[]}");
     await w.run();
     const sent = w.posts[0]!;
     const claims = claimsOf(sent.headers.get("x-api-key")!);
-    expect(claims).toMatchObject({ stp: "tier_review", mdl: [MODEL], tid: "t1", ws: "11111111-1111-4111-8111-111111111111", op: "22222222-2222-4222-8222-222222222222", reviewer: { kind: "tier_review", slot: "tier_code" } });
+    expect(claims).toMatchObject({ stp: "tier_review", mdl: [MODEL], tid: "t1", ws: "11111111-1111-4111-8111-111111111111", reviewer: { kind: "tier_review", slot: "tier_code" } });
+    expect(claims.op, "a run of its own (a fresh UUID), never the task's run").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+    expect(claims.op).not.toBe("22222222-2222-4222-8222-222222222222");
+    expect(claimsOf(w.posts[1]!.headers.get("x-api-key")!).op, "one run per call").not.toBe(claims.op);
     expect(Object.keys(claims.reviewer!).sort(), "exactly kind, slot and ceilingUsd").toEqual(["ceilingUsd", "kind", "slot"]);
     expect(claims.reviewer!.ceilingUsd, "the ceiling is the worst case of the request as sent").toBe(gatewayCallUsd(price, { system: "", user: PROMPT, maxOutputTokens: 4096 }));
     expect(claims.exp - claims.iat).toBe(120);
@@ -88,16 +91,19 @@ describe("the hosted tier review call", () => {
     expect(w.booked).toHaveLength(2);
   });
 
-  // RUN-KEY-RECORD (L2): the run's key record says `no_key` until the broker mints a key, flips to `issued` before signing, and a flip that fails refuses the key.
-  it("flips the run's key record to issued before the key goes out, and refuses the key (nothing sent) when the flip fails", async () => {
+  // RUN-KEY-RECORD (L2): a key is recorded as issued on the run it is bound to before it is signed, and a flip that fails refuses the key. TE2: that run is the call's own, so the task's run keeps its record.
+  it("records the key as issued on the call's own run before the key goes out (the task's run record is untouched), and refuses the key (nothing sent) when the flip fails", async () => {
     const operationId = "22222222-2222-4222-8222-222222222222";
     const at = runKeyRecordKey(COMPANY, operationId);
     const seeded = rowsStore();
     seeded.rows.set(`${at.pk}|${at.sk}`, { ...at, entityType: "RUN_KEY_RECORD", companyId: COMPANY, operationId, state: "no_key", createdWithRun: true, at: "2026-12-16T00:00:00.000Z" });
     const flipped = world({ store: seeded.store });
     expect(await flipped.run()).toBe("{\"findings\":[]}");
-    expect(seeded.rows.get(`${at.pk}|${at.sk}`), "issued, and still the run's own record").toMatchObject({ state: "issued", createdWithRun: true, taskId: "t1" });
+    expect(seeded.rows.get(`${at.pk}|${at.sk}`), "the task's run: no review key is on it").toMatchObject({ state: "no_key", createdWithRun: true });
     expect(flipped.posts).toHaveLength(1);
+    const own = claimsOf(flipped.posts[0]!.headers.get("x-api-key")!).op;
+    const ownKey = runKeyRecordKey(COMPANY, own);
+    expect(seeded.rows.get(`${ownKey.pk}|${ownKey.sk}`), "the call's own run: issued").toMatchObject({ state: "issued", operationId: own, taskId: "t1" });
     const broken = rowsStore();
     const refusing = world({ store: { ...broken.store, update: async () => { throw new Error("store down"); } } });
     await expect(refusing.run()).rejects.toThrow();
@@ -148,7 +154,8 @@ describe("the hosted tier review call", () => {
     expect(w.booked, "no spend booked at the worst case").toHaveLength(0);
     const kept = [...shared.rows.values()].filter((row) => row["entityType"] === "TIER_REVIEW_HELD");
     expect(kept, "the call is kept to be held and settled").toHaveLength(1);
-    expect(kept[0]).toMatchObject({ taskId: "t1", operationId: "22222222-2222-4222-8222-222222222222", modelId: MODEL });
+    expect(kept[0]).toMatchObject({ taskId: "t1", callId: claimsOf(w.posts[0]!.headers.get("x-api-key")!).op, modelId: MODEL });
+    expect(kept[0]!["keyExpiresAt"], "when the call's key stops being accepted").toEqual(expect.any(String));
     expect(kept[0]!["worstMicros"]).toBeGreaterThan(0);
   });
 

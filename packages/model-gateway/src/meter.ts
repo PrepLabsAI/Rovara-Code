@@ -110,6 +110,11 @@ export interface ReserveInput {
    * of one run's charges (`runCharges`) can never miss a call that holds money. Absent: the hold is not part of any run's record (an eval stage's, the checks').
    */
   run?: { operationId: string };
+  /**
+   * TE2: a review session's hold (`review`) has no charge receipt (its money is the session's, settled when the session closes). This is the receipt its run's record shows for it: as taken (`awaiting_usage`, the
+   * whole ceiling) while the hold is open, and at what the hold settled at once it is closed (`sessionRunReceipt`). It never changes how the hold is held or settled. Only with `review` and `run`, never with `charge`.
+   */
+  runReceipt?: ChargeReceiptV1;
 }
 /**
  * One billable line (DEC 240b). `charge` "customer": on the company's bill; "exempt": the operator-named founders' test company
@@ -206,7 +211,7 @@ export function correctionCapOf(target: { item: MeterItem | SplitItem; cap?: num
 }
 /** `combined`: the partner (agent) meter's company row, the one combined company monthly cap (DEC 228c). */
 interface Target { key: string; item: MeterItem; cap: number | undefined; combined?: true }
-interface Open { fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; ceiling: number | undefined; provisional?: ProvisionalContext; charge?: ReserveInput["charge"]; month: string; appliedMaxOutputTokens?: number; scope: MeterScope; estimate: number; targets: Target[]; line?: BillLine }
+interface Open { fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; ceiling: number | undefined; provisional?: ProvisionalContext; charge?: ReserveInput["charge"]; runReceipt?: ChargeReceiptV1; month: string; appliedMaxOutputTokens?: number; scope: MeterScope; estimate: number; targets: Target[]; line?: BillLine }
 function validScope(value: unknown): value is MeterScope {
   const s = record(value);
   return s !== undefined && typeof s.iss === "string" && s.iss.length > 0 && s.iss.length <= 2048 && typeof s.cid === "string" && COMPANY.test(s.cid) && typeof s.pid === "string" && PROJECT.test(s.pid) && typeof s.tid === "string" && TASK.test(s.tid) && (s.per === undefined || (typeof s.per === "string" && PERSON.test(s.per)));
@@ -249,7 +254,22 @@ export function validReserveParts(input: ReserveInput): boolean {
   if (input.line !== undefined && !validLine(input.line)) return false;
   if (input.step !== undefined && !STEP_NAME.test(input.step)) return false;
   if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return false;
+  if (input.runReceipt !== undefined && (input.charge !== undefined || input.review === undefined || input.run === undefined || record(input.runReceipt)?.operationId !== input.run.operationId)) return false;
   return input.run === undefined || (validRunScope(input.scope, input.run.operationId) && (input.charge === undefined || input.charge.receipt.operationId === input.run.operationId));
+}
+/** TE2: a review session hold's run receipt as taken: this hold's own (scope, id, the hold's amount, this month), awaiting its usage. Throws otherwise. */
+export function checkRunReceiptTemplate(input: unknown, scope: MeterScope, id: string, estimate: number, month: string): ChargeReceiptV1 {
+  const r = readSettlementReceipt(input);
+  checkReceiptScope(r, scope, id, estimate, month);
+  if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(id)) throw new Error("charge receipt scope mismatch");
+  return r;
+}
+/**
+ * TE2: what the run's record shows for a CLOSED review session hold: its receipt at what the gateway settled the hold at (what the session debited, never above its ceiling), marked an estimate (`legacy_unknown`: no usage
+ * is kept for a session). The ledger's own row for the call is the same figure.
+ */
+export function sessionRunReceipt(template: ChargeReceiptV1, settledMicros: number, settledAt: number): ChargeReceiptV1 {
+  return { ...structuredClone(template), status: "estimated", reason: "legacy_unknown", amountMicros: { state: "available", value: settledMicros }, recordedAt: new Date(settledAt).toISOString() };
 }
 export const STEP_NAME = /^[a-z][a-z0-9_-]{0,63}$/u;
 /** A month counter row's sort key (`ROW#[dim, month, name]`) and the prefix that lists every name of one dimension in one month (names are made of characters below "~"). */
@@ -321,6 +341,8 @@ export class InMemoryMeter implements Meter {
   readonly #billed = new Map<string, BilledCall>();
   /** GATEWAY-RUN-CHARGES-ROUTE: the calls held for each run, by JSON [iss, cid, task, run] (the Dynamo meter's `RUN#` items). */
   readonly #runs = new Map<string, { ids: string[]; first: number }>();
+  /** TE2: the run receipts of closed review session holds (`sessionRunReceipt`), by call key. */
+  readonly #sessionReceipts = new Map<string, ChargeReceiptV1>();
   readonly #runIndexSince: number;
   constructor(private readonly now: () => number = Date.now, private readonly conflict: () => boolean = () => false, private readonly beforeWrite: (operation: "settle" | "correct" | "expire", rows?: MeterRow[]) => void | Promise<void> = () => undefined, options: InMemoryMeterOptions = {}) {
     if (options.combineCompanyWith !== undefined && (options.combineCompanyWith === this || options.combineCompanyWith.#partner !== undefined)) throw new Error("meter unavailable");
@@ -365,6 +387,9 @@ export class InMemoryMeter implements Meter {
     if (input.charge !== undefined) {
       try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, r.callId, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(r.callId) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint) || this.#open.has(r.callId)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
     }
+    if (input.runReceipt !== undefined) {
+      try { const r = checkRunReceiptTemplate(input.runReceipt, scope, input.runReceipt.callId, estimateMicros, month); if (this.#open.has(r.callId)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
+    }
     const items = targets(scope, caps, month, this.combinedCompanyRow, this.combinedCompany);
     // Existing spend-row kind, reserved non-task key: source quarantine survives month/task changes.
     // Review clears this row's sticky overrun explicitly; key rotation does not clear it.
@@ -392,12 +417,12 @@ export class InMemoryMeter implements Meter {
       // Expiry frees ONLY the concurrency marker. Open reservations and their rows stay.
       if (marker !== undefined && marker.expiresSeconds <= clock) this.#inFlight.delete(companyKey);
       if (expiresSeconds !== undefined && this.#inFlight.has(companyKey)) return { ok: false, reason: "busy", overrunInFlight: true };
-      const reservation = Object.freeze({ id: input.charge?.receipt.callId ?? randomUUID(), ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }) });
+      const reservation = Object.freeze({ id: input.charge?.receipt.callId ?? input.runReceipt?.callId ?? randomUUID(), ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }) });
       for (const target of items) { const row = this.#row(target, scope); this.#store(target).set(target.key, { ...row, reservedMicros: row.reservedMicros + estimateMicros, committed: row.committed + estimateMicros }); }
       if (expiresSeconds !== undefined) this.#inFlight.set(companyKey, { owner: reservation.id, expiresSeconds });
       if (input.run !== undefined) { const runKey = JSON.stringify([scope.iss, scope.cid, scope.tid, input.run.operationId]); const at = this.#runs.get(runKey); this.#runs.set(runKey, { ids: [...(at?.ids ?? []), reservation.id], first: at?.first ?? this.now() }); }
       if (customerSource !== undefined && sourceKey !== undefined) this.#stops.set(sourceKey, { source: customerSource, ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), pid: scope.pid, stopped: false, ...sourceStop, slots: slotsAfter(sourceStop, 1) });
-      this.#open.set(reservation.id, { ceiling: keptCeiling(input.ceilingMicros, estimateMicros), ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), ...(customerSource === undefined ? {} : { customerSource }), ...(input.provisional === undefined ? {} : { provisional: structuredClone(input.provisional) }), ...(input.charge === undefined ? {} : { charge: structuredClone(input.charge) }), month, ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }), scope: { ...scope }, estimate: estimateMicros, targets: items, ...(input.line === undefined ? {} : { line: { ...input.line } }) });
+      this.#open.set(reservation.id, { ceiling: keptCeiling(input.ceilingMicros, estimateMicros), ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }), ...(customerSource === undefined ? {} : { customerSource }), ...(input.provisional === undefined ? {} : { provisional: structuredClone(input.provisional) }), ...(input.charge === undefined ? {} : { charge: structuredClone(input.charge) }), ...(input.runReceipt === undefined ? {} : { runReceipt: structuredClone(input.runReceipt) }), month, ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }), scope: { ...scope }, estimate: estimateMicros, targets: items, ...(input.line === undefined ? {} : { line: { ...input.line } }) });
       return { ok: true, reservation };
     }
     return { ok: false, reason: "busy" };
@@ -426,6 +451,7 @@ export class InMemoryMeter implements Meter {
       const latched = latches(open.fit, latchableCap(target.item, target.cap), row.spentMicros, spentMicros, row.overrun);
       this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latched, ...(latched ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
     }
+    if (open.runReceipt !== undefined && receipt === undefined) this.#sessionReceipts.set(JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]), sessionRunReceipt(open.runReceipt, actualMicros, this.now()));
     if (open.line !== undefined) {
       const callKey = JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]);
       this.#billed.set(callKey, { ...open.scope, callKey, month: open.month, line: { ...open.line }, settledMicros: actualMicros, estimated: estimated !== undefined });
@@ -456,10 +482,10 @@ export class InMemoryMeter implements Meter {
     let complete = true;
     const receipts = ids.map((id) => {
       const open = this.#open.get(id);
-      if (open !== undefined) { complete = false; if (open.charge === undefined) throw new Error("run charges unavailable"); return checkRunReceipt(structuredClone(open.charge.receipt), scope, operationId, id); }
-      const stored = this.#receipts.get(JSON.stringify([scope.iss, scope.cid, id]));
+      if (open !== undefined) { complete = false; const taken = open.charge?.receipt ?? open.runReceipt; if (taken === undefined) throw new Error("run charges unavailable"); return checkRunReceipt(structuredClone(taken), scope, operationId, id); }
+      const stored = this.#receipts.get(JSON.stringify([scope.iss, scope.cid, id]))?.receipt ?? this.#sessionReceipts.get(JSON.stringify([scope.iss, scope.cid, id]));
       if (stored === undefined) throw new Error("run charges unavailable");
-      return checkRunReceipt(structuredClone(stored.receipt), scope, operationId, id);
+      return checkRunReceipt(structuredClone(stored), scope, operationId, id);
     });
     return { found: true, complete, receipts, indexedSince: this.#runIndexSince, startedBeforeIndex: startedBeforeIndex(run.first, this.#runIndexSince) };
   }

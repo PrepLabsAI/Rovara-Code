@@ -40,7 +40,7 @@ export interface RunCharges {
   calls: number;
   /** The sum and finality of the receipts of each model (by `usageModelKey` of the receipt's model): the gateway's actual figure per model, for the usage booking. */
   byModel?: ReadonlyMap<string, { micros: number; final: boolean }>;
-  /** Each receipt's own time (when the gateway took the call: `occurredAt`), amount and status, in the record's order: what one call of the run came to (`tier-review-estimate.ts` finds a call by its time). */
+  /** Each receipt's own time (when the gateway took the call: `occurredAt`), amount and status, in the record's order (`tier-review-estimate.ts` reads a tier review call's own run: every receipt in it is that call's). */
   receipts?: ReadonlyArray<{ occurredAtMs: number; micros: number; status: "final" | "estimated" | "awaiting_usage" }>;
   /** When the gateway began indexing calls by run (ms since the epoch); a run created before it is unknown. */
   indexedSinceMs: number;
