@@ -6,6 +6,7 @@ import { BROKER_HTTP_DEADLINE_MS, CORE_BROKER_TIMEOUT_SECONDS, HTTP_API_INTEGRAT
 import { answerWithinHttpDeadline, httpRequestDeadlineMs } from "../../packages/broker/src/aws/broker-router.js";
 import { CORE_SCHEDULE_SOURCE } from "../../packages/broker/src/core-host/jobs.js";
 import { createBroker, loadSlackBroker } from "../support/slack-broker.js";
+import { githubDelivery } from "../support/ports/github-deliveries.js";
 
 beforeAll(loadSlackBroker);
 afterEach(() => { vi.useRealTimers(); });
@@ -17,9 +18,10 @@ type Answer = { statusCode: number; body: string };
 function hangingWebhook() {
   let secretReads = 0;
   const { handler } = createBroker({ extra: { githubWebhookSecret: () => { secretReads += 1; return new Promise<string>(() => undefined); } } });
+  // The shared signed delivery port: the route passes its shape checks and then waits on the secret read.
+  const delivery = githubDelivery("ping", {}, { deliveryId: "550e8400-e29b-41d4-a716-000000000001" });
   const invoke = (context: Context) => handler({
-    rawPath: "/v1/github/webhooks", body: "{}",
-    headers: { "x-github-delivery": "550e8400-e29b-41d4-a716-000000000001", "x-github-event": "ping", "x-hub-signature-256": `sha256=${"0".repeat(64)}` },
+    rawPath: "/v1/github/webhooks", body: delivery.rawBody, headers: delivery.headers,
     requestContext: { requestId: "slow-request", http: { method: "POST" } },
   }, context);
   return { invoke, secretReads: () => secretReads };
