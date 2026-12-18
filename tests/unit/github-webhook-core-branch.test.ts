@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, prHeadKey, projectRevisionKey } from "@agentx/contracts";
 import { adaptHttpApiEvent } from "../../packages/broker/src/aws/lambda.js";
 import { handleGithubWebhookRoute, ownAppIdOf, GITHUB_WEBHOOK_MAX_BYTES } from "../../packages/broker/src/aws/github-webhook-route.js";
-import { GITHUB_DELIVERY_TTL_SECONDS, GITHUB_WEBHOOK_PER_MINUTE, ROVARA_MENTION_NAMES, hintTrackingRow, liveMentionNames, resetGithubWebhookWindows } from "../../packages/broker/src/aws/github-core-webhooks.js";
+import { GITHUB_DELIVERY_TTL_SECONDS, GITHUB_WEBHOOK_PER_MINUTE, ROVARA_MENTION_NAMES, hintTrackingRow, liveBotLogin, liveMentionNames, resetGithubWebhookWindows } from "../../packages/broker/src/aws/github-core-webhooks.js";
 import type { ReviewCommentEvent, ReviewRequestResult } from "../../packages/broker/src/core/sources/github-review-request.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { coreTaskMarkItem } from "../../packages/broker/src/core-host/core-task-mark.js";
@@ -48,7 +48,7 @@ function seed(db: FakeDynamoDb, input: Seed): void {
   if (input.tracking !== null) db.set({ ...recoveryRowKey(input.taskId), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: input.taskId, nextAttemptAt: NOW + 240_000, attempts: 0, quiet: 3, ...input.tracking });
 }
 
-async function world(options: { perMinute?: number; rescuePerMinute?: number; mentionNames?: () => Promise<readonly string[]>; onReviewRequest?: (companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined> } = {}) {
+async function world(options: { perMinute?: number; rescuePerMinute?: number; mentionNames?: () => Promise<readonly string[]>; ownBotLogin?: () => Promise<string | undefined>; onReviewRequest?: (companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined> } = {}) {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
   await bindings.claimOperator(ORG_A, { installationId: 77, accountLogin: "acct-a" });
@@ -65,7 +65,7 @@ async function world(options: { perMinute?: number; rescuePerMinute?: number; me
     const headers = { "x-github-event": event, "x-github-delivery": extra.deliveryId ?? `550e8400-e29b-41d4-a716-${String(state.sequence).padStart(12, "0")}`,
       "x-hub-signature-256": `sha256=${createHmac("sha256", extra.signWith ?? extra.secret ?? SECRET).update(raw).digest("hex")}`, ...extra.headers };
     return handleGithubWebhookRoute({ headers, body: raw, secret, isSecretMissing: () => false, now: () => state.now, log: (entry) => logs.push(entry), installation: legacy,
-      ...(extra.core === false ? {} : { core: { documentClient: db, tableName: "state", bindings, ...(options.perMinute === undefined ? {} : { perMinute: options.perMinute }), ...(options.rescuePerMinute === undefined ? {} : { rescuePerMinute: options.rescuePerMinute }), ...(options.mentionNames === undefined ? {} : { mentionNames: options.mentionNames }), ...(options.onReviewRequest === undefined ? {} : { onReviewRequest: options.onReviewRequest }) } }) });
+      ...(extra.core === false ? {} : { core: { documentClient: db, tableName: "state", bindings, ...(options.perMinute === undefined ? {} : { perMinute: options.perMinute }), ...(options.rescuePerMinute === undefined ? {} : { rescuePerMinute: options.rescuePerMinute }), ...(options.mentionNames === undefined ? {} : { mentionNames: options.mentionNames }), ...(options.ownBotLogin === undefined ? {} : { ownBotLogin: options.ownBotLogin }), ...(options.onReviewRequest === undefined ? {} : { onReviewRequest: options.onReviewRequest }) } }) });
   };
   const row = (taskId = TASK_A) => db.get(recoveryRowKey(taskId).pk, recoveryRowKey(taskId).sk)!;
   const snapshot = () => JSON.stringify(db.find(() => true).sort((x, y) => `${String(x.pk)}|${String(x.sk)}`.localeCompare(`${String(y.pk)}|${String(y.sk)}`)));
@@ -582,10 +582,25 @@ describe("what each event does to the tracking row", () => {
     expect(row).toMatchObject({ nextAttemptAt: NOW, quiet: 0, lastHintKind: kind, attempts: 0 });
     for (const field of ["feedbackDueAt", "checksDueAt"]) expect(row[field] !== undefined, field).toBe((due as readonly string[]).includes(field));
     // Nothing of the delivery is stored but numbers and one fixed word.
-    // C2: and the row names its one entry of its company's due index, in the woken band, due now (the company's next job cycle runs it among the first).
+    // C2: and the row names its one entry of its company's due index, due now (the company's next job cycle runs it among the first). Batch GH: the seeded row has never been read (no `lastAttemptAt`), so its entry is a
+    // first read (`F`), read before the woken band.
     expect(Object.keys(row).sort()).toEqual(["attempts", "companyId", "dueSk", "entityType", "kind", "lastHintAt", "lastHintKind", "nextAttemptAt", "pk", "quiet", "sk", "taskId", ...due].sort());
-    expect(mergeDueEntryOf(row["dueSk"])).toMatchObject({ band: "W", atMs: NOW });
-    expect(w.db.find((item) => String(item.pk) === mergeDuePk(String(row["companyId"])))).toEqual([expect.objectContaining({ sk: row["dueSk"], band: "W", atMs: NOW })]);
+    expect(mergeDueEntryOf(row["dueSk"])).toMatchObject({ band: "F", atMs: NOW });
+    expect(w.db.find((item) => String(item.pk) === mergeDuePk(String(row["companyId"])))).toEqual([expect.objectContaining({ sk: row["dueSk"], band: "F", atMs: NOW, firstRead: true })]);
+  });
+
+  it("Batch GH: a row that has been read before is woken into the woken band; one never read into the first-read band", async () => {
+    const w = await world();
+    w.db.set({ ...w.row(), lastAttemptAt: NOW - 60_000 });
+    expect(await w.post("pull_request", pullRequest("synchronize"))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    expect(mergeDueEntryOf(w.row()["dueSk"])).toMatchObject({ band: "W", atMs: NOW });
+    const fresh = await world();
+    expect(await fresh.post("pull_request", pullRequest("opened"))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    expect(mergeDueEntryOf(fresh.row()["dueSk"])).toMatchObject({ band: "F", atMs: NOW });
+    // A later wake keeps the first-read entry where it is (it is due already, and moving it would lose its place).
+    fresh.state.now += 5_000;
+    expect(await fresh.post("pull_request", pullRequest("synchronize"))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    expect(mergeDueEntryOf(fresh.row()["dueSk"])).toMatchObject({ band: "F", atMs: NOW });
   });
 
   it("makes no GitHub call: the receiver has none to make", async () => {
@@ -593,6 +608,54 @@ describe("what each event does to the tracking row", () => {
     const w = await world();
     await w.post("issue_comment", comment());
     expect(w.legacy).not.toHaveBeenCalled();
+  });
+});
+
+describe("Batch GH: Rovara's own pull request edits are not news", () => {
+  const bot = (login: string, type = "Bot") => ({ sender: { login, id: 9001, type } });
+  it("an `edited` delivery sent by Rovara's App bot is ignored with no write; a person's edit, another bot's, and any edit with no known bot login still wake", async () => {
+    let lookups = 0;
+    const w = await world({ ownBotLogin: async () => { lookups += 1; return "rovara-beta[bot]"; } });
+    const before = w.snapshot();
+    expect(await w.post("pull_request", pullRequest("edited", bot("Rovara-Beta[bot]")))).toMatchObject({ status: 202, body: { delivery: "IGNORED" } });
+    expect(w.logs.at(-1)).toMatchObject({ reason: "own_edit" });
+    expect(w.snapshot()).toBe(before);
+    expect(w.writesSince()).toEqual([]);
+    // Who sent it decides: the same login as a person (type User) is a person's edit; another App's bot is not Rovara.
+    for (const sender of [bot("rovara-beta[bot]", "User"), bot("dependabot[bot]"), {}]) {
+      expect(await w.post("pull_request", pullRequest("edited", sender)), JSON.stringify(sender)).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    }
+    // Only an edit: Rovara's bot opening or pushing to the pull request still wakes (a first read, a new head).
+    expect(await w.post("pull_request", pullRequest("synchronize", bot("rovara-beta[bot]")))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    // The login is asked only for an edit sent by a bot.
+    expect(lookups).toBe(2);
+    const unknown = await world({ ownBotLogin: async () => undefined });
+    expect(await unknown.post("pull_request", pullRequest("edited", bot("rovara-beta[bot]")))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    const failing = await world({ ownBotLogin: async () => { throw new Error("down"); } });
+    expect(await failing.post("pull_request", pullRequest("edited", bot("rovara-beta[bot]")))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    const none = await world();
+    expect(await none.post("pull_request", pullRequest("edited", bot("rovara-beta[bot]")))).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+  });
+
+  it("the bot login comes from the live App slug, remembered for ten minutes (a failed lookup for one), and is never made from a slug that is not one", async () => {
+    let at = 0;
+    let calls = 0;
+    let answer: () => Promise<string> = async () => "Rovara-Beta";
+    const login = liveBotLogin(() => { calls += 1; return answer(); }, () => at);
+    expect(await login()).toBe("rovara-beta[bot]");
+    at += 9 * 60_000;
+    expect(await login()).toBe("rovara-beta[bot]");
+    expect(calls).toBe(1);
+    at += 2 * 60_000;
+    answer = async () => { throw new Error("down"); };
+    expect(await login()).toBeUndefined();
+    at += 30_000;
+    expect(await login()).toBeUndefined();
+    expect(calls).toBe(2);
+    at += 31_000;
+    answer = async () => "not a slug!";
+    expect(await login()).toBeUndefined();
+    expect(calls).toBe(3);
   });
 });
 

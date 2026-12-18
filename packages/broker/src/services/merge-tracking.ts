@@ -45,7 +45,7 @@ import type { CodeMilestones, CodeSettingsReader, HumanEditSink, MergeTask, Sess
 import { readMergeTracking, recoveryRowKey, workflowUpdateItem } from "../core/merge/store.js";
 import { inRowRead } from "../core/merge/row-task-read.js";
 import { mergeStandingPk } from "../core/merge/merge-standing.js";
-import { mergeDueEndItems, mergeDueEntryOf, mergeDueMoveItems, mergeDuePk, mergeDueUpTo, type MergeDueBand, type MergeDueEntry } from "../core/merge/merge-due.js";
+import { isWokenBand, mergeDueEndItems, mergeDueEntryOf, mergeDueMoveItems, mergeDuePk, mergeDueUpTo, type MergeDueBand, type MergeDueEntry } from "../core/merge/merge-due.js";
 import { PassBudgetExhausted } from "../core/sessions/sweep.js";
 import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { sessionBindingsOf } from "../core/sessions/bindings.js";
@@ -91,8 +91,15 @@ export const quietCapOf = (row: { hookWoken: boolean }, quietMaxMs: number, safe
 export const TRACKING_IDLE_TIERS: ReadonlyArray<{ idleMs: number; waitMs: number }> = [{ idleMs: 7 * 24 * 3_600_000, waitMs: 6 * 3_600_000 }, { idleMs: 24 * 3_600_000, waitMs: 3_600_000 }];
 /** The wait of a row that read quiet: its quiet backoff, or the idle tier's when that is longer (a row of unknown age, `idleSince` 0, has none). */
 const waitAfterQuiet = (quietWait: number, idleWait: number, idleSince: number): number => Math.max(quietWait, idleSince <= 0 ? 0 : idleWait);
-/** The slowest wait the idle tiers give a row that has been idle this long (0: none: the quiet backoff alone). */
-export const idleWaitMs = (idleMs: number): number => TRACKING_IDLE_TIERS.find((tier) => idleMs >= tier.idleMs)?.waitMs ?? 0;
+/**
+ * Batch GH (E2E-C r7: about 190 open pull requests of earlier runs, each read every ten minutes by the safety net, spent about 100 of GitHub's requests a minute before anything new happened): a row whose webhooks wake it
+ * (`hookWoken`) is told of every change, so once it has been quiet for half an hour its safety-net read comes every half hour, and after two hours every hour. A row whose install never delivered a webhook keeps the
+ * five-minute poll and the tiers above, which are its only way to see a change.
+ */
+export const TRACKING_HOOKED_IDLE_TIERS: ReadonlyArray<{ idleMs: number; waitMs: number }> = [{ idleMs: 2 * 3_600_000, waitMs: 3_600_000 }, { idleMs: 30 * 60_000, waitMs: 30 * 60_000 }];
+const tierWait = (tiers: ReadonlyArray<{ idleMs: number; waitMs: number }>, idleMs: number): number => tiers.find((tier) => idleMs >= tier.idleMs)?.waitMs ?? 0;
+/** The slowest wait the idle tiers give a row that has been idle this long (0: none: the quiet backoff alone); a row its webhooks wake has the hooked tiers too. */
+export const idleWaitMs = (idleMs: number, hookWoken = false): number => Math.max(tierWait(TRACKING_IDLE_TIERS, idleMs), hookWoken ? tierWait(TRACKING_HOOKED_IDLE_TIERS, idleMs) : 0);
 /**
  * A row's feedback is collected again only after this long when nothing woke it since the last collection that found nothing to do (a comment, a review and a thread's change each wake the row through a webhook, which moves
  * `lastHintAt`). The collection is nine requests and about two seconds of a row's time, repeated every pass of a busy row for nothing. A row woken since, or never collected in this process, collects at once.
@@ -119,13 +126,37 @@ export const SWEEP_MAX_MS = 20_000;
  */
 export const MERGE_JOBS_AT_ONCE = 8;
 /**
- * While less than this share of GitHub's rate limit is left (and the window has not reset), a pass runs one job at a time again, long before the reserve (`RATE_RESERVE_SHARE`) stops it altogether: more jobs at once never
- * spend the quota people's own actions need. The mark is kept in the process, by company, so the next pass of a warm host starts with one job too.
+ * While less than this share of GitHub's rate limit is left (and the window has not reset), the sweep PACES its jobs by what is left (`pacedJobsPerMinute`), long before the reserve (`RATE_RESERVE_SHARE`) stops it altogether.
+ * Batch GH (E2E-C r7, beta 2026-12-17: an installation of 8,450 requests an hour): it used to drop straight to one job at a time until the window reset, 2 to 4 jobs a minute for 11 minutes, while the requests left would
+ * have paid for 15 or more; new pull requests waited 5 to 6 minutes for their first Check and cards 7 minutes and more for their next read.
  */
 export const RATE_THROTTLE_SHARE = 0.25;
-const rateThrottledUntil = new Map<string, number>();
-/** Forgets the rate-limit mark (a test, or a host that starts again with a new installation token). */
-export const forgetRateThrottle = (): void => { rateThrottledUntil.clear(); };
+/**
+ * What pacing keeps of the limit at the window's reset: the jobs a minute are what the requests left above this, spread over the minutes to the reset, pay for. It is above the reserve that stops the sweep (`RATE_RESERVE_SHARE`,
+ * `RATE_RESERVE_MIN`), so a paced sweep does not reach that stop, and what a person's own actions spend in the meantime comes out of the gap between them.
+ */
+export const RATE_PACE_KEEP_SHARE = 0.1;
+/** What one job is taken to cost before any job of the company has been measured: a cold row's requests (a warm row is about 17). */
+export const JOB_REQUESTS_DEFAULT = 35;
+/** How much the latest job counts in the measured cost of a job (a running average, so one odd job does not swing the pace). */
+export const JOB_REQUESTS_WEIGHT = 0.2;
+/** GitHub's rate limit as the sweep's requests last saw it, the measured cost of a job, and the jobs the pace still allows (`credits`, refilled at the paced rate, at most one minute of them). */
+interface RatePace { remaining: number; limit: number; resetAt: number; credits: number; creditsAt: number }
+/** By company, in the process (and kept on the store while pacing, so a fresh host of the same company paces from its first job: `RATE_PACE_KEY`). */
+const ratePaces = new Map<string, RatePace>();
+const jobRequestCosts = new Map<string, number>();
+/** Forgets the rate-limit state and the measured job cost (a test, or a host that starts again with a new installation token). */
+export const forgetRateThrottle = (): void => { ratePaces.clear(); jobRequestCosts.clear(); };
+/**
+ * How many jobs a minute the requests left pay for, or undefined when the sweep is not short of them (more than `RATE_THROTTLE_SHARE` left, or the window has reset): the requests above `RATE_PACE_KEEP_SHARE` of the limit,
+ * spread evenly over the minutes until the window resets, at the measured requests of a job. Never under one a minute while above the reserve (the reserve's own stop still ends the pass). Pure.
+ */
+export function pacedJobsPerMinute(state: { remaining: number; limit: number; resetAt: number }, perJob: number, at: number): number | undefined {
+  if (state.resetAt <= at || state.remaining >= Math.ceil(state.limit * RATE_THROTTLE_SHARE)) return undefined;
+  const keep = Math.max(RATE_RESERVE_MIN, Math.ceil(state.limit * RATE_PACE_KEEP_SHARE));
+  const minutes = Math.max(1, (state.resetAt - at) / 60_000);
+  return Math.max(1, Math.floor((state.remaining - keep) / (minutes * Math.max(1, perJob))));
+}
 /**
  * The least time one job needs to read its pull request (changed files, feedback, checks and reviews are three phases of GitHub calls). A job is started only while this much of the pass's window is left: one that began on
  * less could only time out (beta 2026-12-08: rows of 3.4 s all failed, for days; rows with 6 s or more finished). It stays due and is read first by the next pass.
@@ -143,6 +174,23 @@ export const COMMIT_RESERVE_REQUESTS = 8;
 export const ENROL_RESCAN_MS = 60 * 60_000;
 /** The most due entries a pass reads of each band (one page of its company's due index). */
 export const DUE_PAGE_MAX = 100;
+/** Batch GH: while the sweep is short of GitHub's requests, the woken band takes this many turns for each turn of the timed band (`dueEntries`). */
+export const WOKEN_TURNS_WHEN_SHORT = 3;
+/** Batch GH: while short of GitHub's requests, the rows whose last read found nothing new (the quiet band) take one turn for each this many of the news and the retries. */
+export const QUIET_TURNS_WHEN_SHORT = 7;
+/** Two due-ordered lists as one, oldest due first. Pure. */
+const byDue = (left: readonly MergeDueEntry[], right: readonly MergeDueEntry[]): MergeDueEntry[] => [...left, ...right].sort((a, b) => a.atMs - b.atMs || (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0));
+/** `woken` and `timed` in turns: `wokenTurns` of the woken for each of the timed; what is left of either once the other runs out follows in order. Pure. */
+export function inTurns<T>(woken: readonly T[], timed: readonly T[], wokenTurns: number): T[] {
+  const order: T[] = [];
+  let w = 0;
+  let t = 0;
+  while (w < woken.length || t < timed.length) {
+    for (let turn = 0; turn < Math.max(1, wokenTurns) && w < woken.length; turn += 1) order.push(woken[w++]!);
+    if (t < timed.length) order.push(timed[t++]!);
+  }
+  return order;
+}
 export const COMMIT_RESERVE_MS = 3_000;
 /** One job's time is split in phases that never take each other's time: verify takes this share of it, feedback takes `FEEDBACK_SHARE` of what is left, reconcile takes the rest. */
 export const VERIFY_SHARE = 0.45;
@@ -308,8 +356,8 @@ async function wakeOnce(store: Pick<TaskFlowDeps["store"], "get" | "update" | "t
   const companyId = await rowCompanyOf(store, row, taskId);
   const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
   const from = mergeDueEntryOf(fromSk);
-  // Never later than the entry it has: an entry already woken and due sooner stays where it is.
-  if (companyId === undefined || (from?.band === "W" && from.atMs <= dueAt)) { await store.update({ key, ops, condition }); return true; }
+  // Never later than the entry it has: an entry already woken (or a first read) and due sooner stays where it is.
+  if (companyId === undefined || (isWokenBand(from?.band) && from!.atMs <= dueAt)) { await store.update({ key, ops, condition }); return true; }
   // Batch MR: a row no job has read yet (a new pull request's webhook) keeps its first-read mark: its first job is taken before the pass's other rows.
   const move = mergeDueMoveItems({ companyId, taskId, fromSk, to: { band: "W", atMs: dueAt }, ops, condition, firstRead: typeof row["lastAttemptAt"] !== "number" });
   return (await store.transact(move.items)).applied;
@@ -912,8 +960,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (result.kind === "OBSERVED") {
       // Quiet rows wait longer (60 s, doubling to the cap); anything that changed, or a hint of the job that says when the answer will, starts again.
       const quiet = changed ? 0 : row.quiet + 1;
-      // A row nothing has happened to for a day or more waits an hour or more (`TRACKING_IDLE_TIERS`), whatever its quiet count.
-      const wait = waitAfterQuiet(Math.min(quietCapOf(row, quietMaxMs, safetyNetMs), pollMs * 2 ** Math.min(quiet, 10)), changed ? 0 : idleWaitMs(at - row.idleSince), row.idleSince);
+      // A row nothing has happened to for a day or more waits an hour or more (`TRACKING_IDLE_TIERS`), whatever its quiet count; a row its webhooks wake, from half an hour (`TRACKING_HOOKED_IDLE_TIERS`).
+      const wait = waitAfterQuiet(Math.min(quietCapOf(row, quietMaxMs, safetyNetMs), pollMs * 2 ** Math.min(quiet, 10)), changed ? 0 : idleWaitMs(at - row.idleSince, row.hookWoken), row.idleSince);
       const hinted = result.nextAt === undefined ? at + wait : Math.min(at + wait, Math.max(at + pollMs, result.nextAt));
       // The read named when the answer changes by itself, and that time is kept, so the row is due in the woken band then. Kept too when it is later than the row's own next poll (web 2026-12-14: a new pull request's
       // "is there CI here" wait was dropped by its first read's change, and the row was not read at the end of the wait for 22 minutes).
@@ -940,7 +988,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const nextDueOf = (fields: Record<string, number | string>): { band: MergeDueBand; atMs: number } => {
     const next = Number(fields["nextAttemptAt"]);
     const recheck = typeof fields["recheckAt"] === "number" ? fields["recheckAt"] : undefined;
-    return recheck !== undefined ? { band: "W", atMs: Math.min(next, recheck) } : { band: "T", atMs: next };
+    if (recheck !== undefined) return { band: "W", atMs: Math.min(next, recheck) };
+    // Batch GH: a read that found nothing new (observed, quiet) is the slow safety net: the quiet band, which a pass short of GitHub's requests reads last.
+    return { band: fields["attempts"] === 0 && Number(fields["quiet"]) > 0 ? "Q" : "T", atMs: next };
   };
 
   /**
@@ -1008,7 +1058,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     const current = await bookStore.get(recoveryRowKey(taskId)).catch(() => undefined);
     const fromSk = typeof current?.["dueSk"] === "string" ? current["dueSk"] : undefined;
     const woken = mergeDueEntryOf(fromSk);
-    if (observed && fromSk !== undefined && !(woken?.band === "W" && woken.atMs <= at)) {
+    if (observed && fromSk !== undefined && !(isWokenBand(woken?.band) && woken!.atMs <= at)) {
       await writeRow(taskId, mergeDueMoveItems({ companyId, taskId, fromSk, to: { band: "W", atMs: at }, ops: ops({ ...fields, nextAttemptAt: at, quiet: 0 }) }).items);
       return;
     }
@@ -1130,11 +1180,70 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const rateWatch = { resetAt: undefined as number | undefined };
   const onRateLimit = (state: { remaining: number; limit: number; resetAt: number }): void => {
     if (state.remaining < Math.max(RATE_RESERVE_MIN, Math.ceil(state.limit * RATE_RESERVE_SHARE)) && state.resetAt > now()) rateWatch.resetAt = Math.max(rateWatch.resetAt ?? 0, state.resetAt);
-    // Well before the reserve: a quarter of the limit left is the sweep's cue to read one row at a time until the window resets.
-    if (state.remaining < Math.ceil(state.limit * RATE_THROTTLE_SHARE) && state.resetAt > now()) rateThrottledUntil.set(companyId, Math.max(rateThrottledUntil.get(companyId) ?? 0, state.resetAt));
+    notePace(state);
   };
-  /** The jobs a pass may run at once: the host's number, one while the rate limit is low. */
-  const jobsAtOnceNow = (): number => ((rateThrottledUntil.get(companyId) ?? 0) > now() ? 1 : Math.max(1, Math.floor(options.jobsAtOnce ?? 1)));
+  /**
+   * Batch GH: keeps the latest of GitHub's rate-limit answers. A later window (a later reset) replaces what was kept, with a fresh minute of jobs; within the same window the fewest requests left wins (answers of jobs that run at
+   * once arrive out of order); an answer of a window already replaced is ignored.
+   */
+  const notePace = (state: { remaining: number; limit: number; resetAt: number }): void => {
+    const kept = ratePaces.get(companyId);
+    if (kept !== undefined && state.resetAt < kept.resetAt) return;
+    if (kept === undefined || state.resetAt > kept.resetAt) { ratePaces.set(companyId, { ...state, credits: Number.POSITIVE_INFINITY, creditsAt: now() }); return; }
+    kept.remaining = Math.min(kept.remaining, state.remaining);
+    kept.limit = state.limit;
+  };
+  /** The measured requests of one of this company's jobs (`JOB_REQUESTS_DEFAULT` until one is measured). */
+  const perJob = (): number => jobRequestCosts.get(companyId) ?? JOB_REQUESTS_DEFAULT;
+  /** A finished job's requests move the measured cost (a job that made none, a stray entry, is not a measure). */
+  const noteJobCost = (made: number): void => {
+    if (made <= 0) return;
+    const kept = jobRequestCosts.get(companyId);
+    jobRequestCosts.set(companyId, kept === undefined ? made : kept + (made - kept) * JOB_REQUESTS_WEIGHT);
+  };
+  /** The jobs a minute the requests left pay for now, or undefined when the sweep is not short of requests (`pacedJobsPerMinute`). */
+  const pacedNow = (): number | undefined => { const pace = ratePaces.get(companyId); return pace === undefined ? undefined : pacedJobsPerMinute(pace, perJob(), now()); };
+  /** The jobs the pace allows to start now: unbounded while not short; else the credits, refilled at the paced rate since they were last counted, at most one minute of them. */
+  const startable = (): number => {
+    const pace = ratePaces.get(companyId);
+    const perMinute = pacedNow();
+    if (pace === undefined || perMinute === undefined) return Number.POSITIVE_INFINITY;
+    const at = now();
+    pace.credits = Math.min(perMinute, pace.credits + (perMinute * Math.max(0, at - pace.creditsAt)) / 60_000);
+    pace.creditsAt = at;
+    return Math.floor(pace.credits);
+  };
+  /** Takes one job's credit, when the pace has one (always while not short). */
+  const takeStart = (): boolean => {
+    if (startable() < 1) return false;
+    const pace = ratePaces.get(companyId);
+    if (pace !== undefined && Number.isFinite(pace.credits)) pace.credits -= 1;
+    return true;
+  };
+  /** A job that was not run after all (a stray entry) gives its credit back. */
+  const giveBackStart = (): void => { const pace = ratePaces.get(companyId); if (pace !== undefined && Number.isFinite(pace.credits)) pace.credits += 1; };
+  /** The jobs a pass may run at once: the host's number, fewer while the requests left pay for fewer jobs a minute. */
+  const jobsAtOnceNow = (): number => Math.max(1, Math.min(Math.floor(options.jobsAtOnce ?? 1), pacedNow() ?? Number.POSITIVE_INFINITY));
+  /** The pace kept on the store while the sweep is short of requests: a fresh host of this company (a new function instance) paces from its first job, never with every slot at once. */
+  const RATE_PACE_KEY = { pk: companyScoped(companyId, "WORKFLOW_MERGE_SWEEP"), sk: "RATE_PACE" };
+  let paceRead = false;
+  /** Reads the kept pace once per service, when this process has none of its own. Best effort. */
+  const readPace = async (): Promise<void> => {
+    if (paceRead || ratePaces.has(companyId)) return;
+    paceRead = true;
+    const kept = await store.get(RATE_PACE_KEY).catch(() => undefined);
+    const field = (name: string): number | undefined => (typeof kept?.[name] === "number" && Number.isFinite(kept[name]) ? kept[name] : undefined);
+    const [remaining, limit, resetAt, credits, creditsAt, cost] = ["remaining", "limit", "resetAt", "credits", "creditsAt", "perJob"].map(field);
+    if (remaining === undefined || limit === undefined || resetAt === undefined || resetAt <= now() || ratePaces.has(companyId)) return;
+    ratePaces.set(companyId, { remaining, limit, resetAt, credits: credits ?? 0, creditsAt: creditsAt ?? now() });
+    if (cost !== undefined && !jobRequestCosts.has(companyId)) jobRequestCosts.set(companyId, cost);
+  };
+  /** Keeps the pace on the store, only while short of requests (an old one is read as nothing once its window has reset). Best effort. */
+  const keepPace = async (): Promise<void> => {
+    const pace = ratePaces.get(companyId);
+    if (pace === undefined || pacedNow() === undefined) return;
+    await store.put({ item: { ...RATE_PACE_KEY, entityType: "WORKFLOW_MERGE_SWEEP", remaining: pace.remaining, limit: pace.limit, resetAt: pace.resetAt, credits: Number.isFinite(pace.credits) ? pace.credits : 0, creditsAt: pace.creditsAt, perJob: perJob(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(pace.resetAt / 1000) + 3_600 } }).catch(() => undefined);
+  };
   /** Names the running job's phase (its store calls are counted under it). Nothing outside a job. */
   const jobPhase = (name: MergeJobPhase): void => { runningJobs.getStore()?.control.phase(name); };
 
@@ -1225,26 +1334,27 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (typeof kept?.["until"] === "number") cooldownUntil = Math.max(cooldownUntil ?? 0, kept["until"]);
   };
 
-  /** The company's due jobs at `at`: the oldest due of each band, at most `most` of each, taken in turn (woken, timed, woken, ...), so neither band starves the other. Two queries of this company's partition only. */
-  const dueEntries = async (at: number, most: number): Promise<MergeDueEntry[]> => {
+  /**
+   * The company's due jobs at `at`: first the rows no job has read yet (the first-read band, its own page: Batch GH), then the woken and timed bands, the oldest due of each, at most `most` of each, taken in turn (woken, timed,
+   * woken, ...), so neither starves the other. While the sweep is short of GitHub's requests (`short`), news comes first: the woken band takes `WOKEN_TURNS_WHEN_SHORT` turns for each turn of the timed band (the slow safety net
+   * of quiet rows), which still gets one in so many, so no timed row waits for ever; and the quiet band (rows whose last read found nothing new) one turn for each `QUIET_TURNS_WHEN_SHORT` of the rest. Not short, the quiet band
+   * is read with the timed band in due order, as one band. Four queries of this company's partition only.
+   */
+  const dueEntries = async (at: number, most: number, short: boolean): Promise<MergeDueEntry[]> => {
     const firstReads: MergeDueEntry[] = [];
     const band = async (name: MergeDueBand): Promise<MergeDueEntry[]> => {
       const page = await bookStore.query({ pk: mergeDuePk(companyId), sk: { op: "between", low: `${name}#`, high: mergeDueUpTo(name, at) }, limit: most });
       return page.items.flatMap((item) => {
         const entry = mergeDueEntryOf(item["sk"]);
         if (entry === undefined || entry.band !== name || item["companyId"] !== companyId) return [];
-        // Batch MR: a row no job has read yet goes first (`firstRead`, merge-due.ts).
+        // Batch MR: a woken entry an older release marked as a first read (`firstRead`) still goes first when this page finds it.
         if (name === "W" && item["firstRead"] === true) { firstReads.push(entry); return []; }
         return [entry];
       });
     };
-    const [woken, timed] = await Promise.all([band("W"), band("T")]);
-    const order: MergeDueEntry[] = [...firstReads];
-    for (let index = 0; index < Math.max(woken.length, timed.length); index += 1) {
-      if (index < woken.length) order.push(woken[index]!);
-      if (index < timed.length) order.push(timed[index]!);
-    }
-    return order.slice(0, most);
+    const [first, woken, timed, quiet] = await Promise.all([band("F"), band("W"), band("T"), band("Q")]);
+    const rest = short ? inTurns(inTurns(woken, timed, WOKEN_TURNS_WHEN_SHORT), quiet, QUIET_TURNS_WHEN_SHORT) : inTurns(woken, byDue(timed, quiet), 1);
+    return [...first, ...firstReads, ...rest].slice(0, most);
   };
 
   /**
@@ -1263,7 +1373,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     if (!(await enrolsHere(row.taskId, mark))) return "skipped";
     const recheck = numberOf(item, "recheckAt");
     const woken = row.lastAttemptAt === 0 || row.lastHintAt > row.lastAttemptAt || recheck > row.lastAttemptAt;
-    const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: undefined, to: { band: woken ? "W" : "T", atMs: row.nextAttemptAt }, condition: when.eq("kind", "tracking") });
+    const move = mergeDueMoveItems({ companyId, taskId: row.taskId, fromSk: undefined, to: { band: woken ? "W" : "T", atMs: row.nextAttemptAt }, condition: when.eq("kind", "tracking"), firstRead: row.lastAttemptAt === 0 });
     // A refused condition is a row another writer enrolled (a wake) or ended; a store call that THREW enrolled nothing, so the page is read again next pass (its enrolled rows are skipped then), never passed over.
     const applied = await bookStore.transact(move.items).then((result) => result.applied, () => undefined);
     if (applied === undefined) return "failed";
@@ -1400,6 +1510,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       return value;
     } finally {
       requests.stop();
+      noteJobCost(requests.used());
     }
   };
 
@@ -1422,13 +1533,14 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       log({ component: "merge_tracking", event: "sweep.read_failed", step: "enrol", error: error instanceof Error ? error.name : "unknown" });
       return { attempted: 0, complete: false };
     }
+    await readPace();
     const atOnce = jobsAtOnceNow();
-    // The most jobs the pass plans: each of its job slots, one after another, a whole job's least time each (at least one).
-    const most = Math.min(DUE_PAGE_MAX, atOnce * Math.max(1, Math.floor((jobsEnd - now()) / Math.max(1, rowMinMs))));
+    // The most jobs the pass plans: each of its job slots, one after another, a whole job's least time each (at least one), and no more than the pace allows to start (Batch GH).
+    const most = Math.max(1, Math.min(DUE_PAGE_MAX, atOnce * Math.max(1, Math.floor((jobsEnd - now()) / Math.max(1, rowMinMs))), startable()));
     let due: MergeDueEntry[];
     const passAt = now();
     try {
-      due = await dueEntries(passAt, most);
+      due = await dueEntries(passAt, most, pacedNow() !== undefined);
     } catch (error) {
       log({ component: "merge_tracking", event: "sweep.read_failed", error: error instanceof Error ? error.name : "unknown" });
       return { attempted: 0, complete: false };
@@ -1438,32 +1550,36 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     let halted = false;
     const slot = async (index: number): Promise<void> => {
       for (;;) {
-        // The rate limit ran low while the jobs were running: every slot but the first starts no further job.
-        if (index > 0 && (rateThrottledUntil.get(companyId) ?? 0) > now()) return;
+        // Batch GH: the requests left pay for fewer jobs at once than this pass began with (an answer told it during the pass): the slots past that start no further job.
+        if (index >= jobsAtOnceNow()) return;
         // The pass's first job always starts (a short pass still reads one row); a later one only while a whole job's least time is left.
         if (halted || next >= due.length || cooldownUntil !== undefined || now() >= jobsEnd || (next > 0 && jobsEnd - now() < rowMinMs)) return;
+        // And only while the pace has a job for it (always, while the sweep is not short of GitHub's requests).
+        if (!takeStart()) return;
         const entry = due[next]!;
         next += 1;
         const ran = await runJob(entry, deadline);
-        if (ran !== "skipped") attempted += 1;
+        if (ran !== "skipped") attempted += 1; else giveBackStart();
         if (ran === "halt") halted = true;
       }
     };
     // `allSettled`: a slot never leaves the others running after the pass has ended (`runJob` catches its own failures).
     await Promise.allSettled(Array.from({ length: Math.min(atOnce, due.length) }, (_, index) => slot(index)));
+    await keepPace();
     const deferred = due.length - next;
     if (deferred > 0) log({ component: "merge_tracking", event: "sweep.rows_deferred", deferred });
     // What the pass had and what it ran, in counts only.
-    log({ component: "merge_tracking", event: "sweep.pass", candidates: due.length, fresh: due.filter((entry) => entry.band === "W").length, slots: atOnce, attempted, deferred });
+    const paced = pacedNow();
+    log({ component: "merge_tracking", event: "sweep.pass", candidates: due.length, fresh: due.filter((entry) => isWokenBand(entry.band)).length, slots: atOnce, attempted, deferred, ...(paced === undefined ? {} : { pacedPerMinute: paced, requestsLeft: ratePaces.get(companyId)?.remaining, perJob: Math.round(perJob()) }) });
     return { attempted, complete: !halted && deferred === 0 && due.length < most, ...(passLeftRows({ halted, attempted, deferred, read: due.length, most }) ? { moreDue: true } : {}) };
   };
 
   /**
    * Batch MR: whether a pass stopped with rows still due (its planned page was full, or rows were left for want of time) after running jobs: another batch in this run would find work. Never after a code host's pause or the
-   * rate reserve (`halted`, `cooldownUntil`).
+   * rate reserve (`halted`, `cooldownUntil`), nor while the pace has no job left to start (Batch GH).
    */
   const passLeftRows = (pass: { halted: boolean; attempted: number; deferred: number; read: number; most: number }): boolean =>
-    !pass.halted && cooldownUntil === undefined && pass.attempted > 0 && (pass.deferred > 0 || pass.read >= pass.most);
+    !pass.halted && cooldownUntil === undefined && pass.attempted > 0 && (pass.deferred > 0 || pass.read >= pass.most) && startable() >= 1;
 
   /** The host is told a row's tracking changed (never a failed row: a throw is logged). */
   const tellChanged = async (taskId: string, changed: boolean, readsEnd: number): Promise<void> => {

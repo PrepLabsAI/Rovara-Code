@@ -19,7 +19,7 @@ import { reviewCommentIdOf, type ReviewCommentEvent, type ReviewRequestResult } 
 import { findLinkedChangeRequest } from "../core/proof/revert/linked-change-requests.js";
 import { codeHostRepositoryKey } from "../core/proof/revert/repository-key.js";
 import { recoveryRowKey, taskRecordKey } from "../core/merge/store.js";
-import { MERGE_DUE_ENTITY, mergeDueEntryOf, mergeDuePk, mergeDueSk } from "../core/merge/merge-due.js";
+import { MERGE_DUE_ENTITY, isWokenBand, mergeDueEntryOf, mergeDuePk, mergeDueSk } from "../core/merge/merge-due.js";
 import { TRACKING_FAILURE_MAX_MS, TRACKING_POLL_MS } from "../services/merge-tracking.js";
 import { isCoreTask } from "./engine-boundary.js";
 import { isConditional } from "./broker-shared.js";
@@ -41,7 +41,7 @@ export type GithubCoreEvent = typeof GITHUB_CORE_EVENTS[number];
 export const isGithubCoreEvent = (name: string): name is GithubCoreEvent => (GITHUB_CORE_EVENTS as readonly string[]).includes(name);
 
 /** Why a signed delivery did nothing (fixed words; the answer to GitHub carries none of them, only the metric does). */
-export type GithubIgnoredReason = "malformed" | "unsupported_action" | "own_check" | "unknown_installation" | "installation_inactive" | "no_link" | "no_head" | "company_mismatch" | "task_ended"
+export type GithubIgnoredReason = "malformed" | "unsupported_action" | "own_check" | "own_edit" | "unknown_installation" | "installation_inactive" | "no_link" | "no_head" | "company_mismatch" | "task_ended"
   | "workflow_mismatch" | "repository_mismatch" | "no_row" | "not_core_task" | "installation_unbound";
 
 export type GithubCoreOutcome =
@@ -83,6 +83,12 @@ export interface GithubCoreWebhookInput {
    * slot of a pass that reads two rows). Absent: every completed check wakes, as before.
    */
   ownAppId?: number | undefined;
+  /**
+   * Batch GH (E2E-C r7: 59 `pull_request edited` deliveries woke rows in 30 minutes, most of them Rovara's own writes of the pull request's description): the login of Rovara's App bot (`<slug>[bot]`, see `liveBotLogin`). An
+   * `edited` delivery whose sender is that bot (GitHub's `sender`, type `Bot`) is Rovara's own write, never news for the sweep, and is ignored with no read or write. Who sent it decides, never what the description says.
+   * Absent, or a lookup that gives nothing: every `edited` delivery wakes, as before.
+   */
+  ownBotLogin?: (() => Promise<string | undefined>) | undefined;
 }
 
 const Positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -159,6 +165,39 @@ function ownCheck(input: Pick<GithubCoreWebhookInput, "eventName" | "ownAppId">,
   if (input.ownAppId === undefined || (input.eventName !== "check_run" && input.eventName !== "check_suite")) return false;
   const run = (input.eventName === "check_run" ? payload.check_run : payload.check_suite) as { app?: { id?: unknown } | null } | undefined;
   return run?.app?.id === input.ownAppId;
+}
+
+/** Batch GH: a pull request `edited` delivery sent by Rovara's own App bot (`ownBotLogin`): Rovara wrote the description or title itself. Never throws (a failed lookup wakes as before). */
+async function ownEdit(input: Pick<GithubCoreWebhookInput, "eventName" | "ownBotLogin">, payload: ParsedPayload): Promise<boolean> {
+  if (input.ownBotLogin === undefined || input.eventName !== "pull_request" || payload.action !== "edited") return false;
+  const sender = Author.safeParse(payload.sender);
+  if (!sender.success || sender.data.type !== "Bot") return false;
+  const own = await input.ownBotLogin().catch(() => undefined);
+  return own !== undefined && own !== "" && sender.data.login.toLowerCase() === own.toLowerCase();
+}
+
+/** Rovara's own write, never news for the sweep: its own Check completing (`own_check`) or its own edit of the pull request (`own_edit`). */
+async function ownWrite(input: Pick<GithubCoreWebhookInput, "eventName" | "ownAppId" | "ownBotLogin">, payload: ParsedPayload): Promise<"own_check" | "own_edit" | undefined> {
+  if (ownCheck(input, payload)) return "own_check";
+  return await ownEdit(input, payload) ? "own_edit" : undefined;
+}
+
+/**
+ * The login of the App's bot (`<slug>[bot]`) from the LIVE App slug, remembered for ten minutes (a failure for one), so a flood of deliveries asks GitHub at most that often. Undefined while the slug cannot be read. Never throws.
+ */
+export function liveBotLogin(appSlug: () => Promise<string>, now: () => number = Date.now): () => Promise<string | undefined> {
+  let cached: { login: string | undefined; until: number } | undefined;
+  return async () => {
+    const at = now();
+    if (cached !== undefined && cached.until > at) return cached.login;
+    let login: string | undefined;
+    try {
+      const slug = (await appSlug()).trim().toLowerCase();
+      if (/^[a-z0-9][a-z0-9-]{0,99}$/u.test(slug)) login = `${slug}[bot]`;
+    } catch { /* unknown: every edit wakes */ }
+    cached = { login, until: at + (login === undefined ? 60_000 : 600_000) };
+    return login;
+  };
 }
 
 /** PR-SYNC-1: whether a person (a GitHub user, never a bot or an app) did it. Checks and statuses are machines' events; every other delivery counts when a user sent it. */
@@ -363,7 +402,7 @@ async function writeHint(input: Pick<GithubCoreWebhookInput, "documentClient" | 
   const fromSk = typeof row["dueSk"] === "string" ? row["dueSk"] : undefined;
   const from = mergeDueEntryOf(fromSk);
   const dueAt = update.values[":next"] as number;
-  if (companyId === undefined || (from?.band === "W" && from.atMs <= dueAt)) {
+  if (companyId === undefined || (isWokenBand(from?.band) && from!.atMs <= dueAt)) {
     await input.documentClient.send(new UpdateCommand({ TableName: input.tableName, Key: key, UpdateExpression: `SET ${update.sets.join(", ")}`, ConditionExpression: update.condition,
       ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: update.values }));
     return;
@@ -371,17 +410,21 @@ async function writeHint(input: Pick<GithubCoreWebhookInput, "documentClient" | 
   await input.documentClient.send(new TransactWriteCommand({ TransactItems: dueMoveItems(input.tableName, write, { companyId, fromSk, dueAt }) }));
 }
 
-/** The transaction that wakes a row and moves its due entry (if any) to the woken band, due at `dueAt`, conditional on the row still naming the entry it was read with. */
+/**
+ * The transaction that wakes a row and moves its due entry (if any) to the woken band, due at `dueAt`, conditional on the row still naming the entry it was read with. Batch GH: a row no job has read yet (no `lastAttemptAt`)
+ * goes to the first-read band instead, so its first job is not hidden behind the older woken rows (`merge-due.ts`).
+ */
 function dueMoveItems(tableName: string, write: HintWrite, move: { companyId: string; fromSk: string | undefined; dueAt: number }) {
-  const { key, taskId, update } = write;
+  const { key, taskId, update, row } = write;
   const { companyId, fromSk, dueAt } = move;
-  const toSk = mergeDueSk("W", dueAt, taskId);
+  const band = typeof row["lastAttemptAt"] === "number" ? "W" : "F";
+  const toSk = mergeDueSk(band, dueAt, taskId);
   const names = fromSk === undefined ? "attribute_not_exists(dueSk)" : "dueSk = :fromSk";
   return [
     { Update: { TableName: tableName, Key: key, UpdateExpression: `SET ${[...update.sets, "dueSk = :toSk", "companyId = :company"].join(", ")}`, ConditionExpression: `${update.condition} AND ${names}`,
       ExpressionAttributeNames: { "#kind": "kind" }, ExpressionAttributeValues: { ...update.values, ":toSk": toSk, ":company": companyId, ...(fromSk === undefined ? {} : { ":fromSk": fromSk }) } } },
     ...(fromSk === undefined ? [] : [{ Delete: { TableName: tableName, Key: { pk: mergeDuePk(companyId), sk: fromSk } } }]),
-    { Put: { TableName: tableName, Item: { pk: mergeDuePk(companyId), sk: toSk, entityType: MERGE_DUE_ENTITY, companyId, taskId, band: "W", atMs: dueAt } } },
+    { Put: { TableName: tableName, Item: { pk: mergeDuePk(companyId), sk: toSk, entityType: MERGE_DUE_ENTITY, companyId, taskId, band, atMs: dueAt, ...(band === "F" ? { firstRead: true } : {}) } } },
   ];
 }
 
@@ -611,7 +654,8 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
   const hit = hitOf(input.eventName, parsed.data);
   if (hit === "malformed") return refuse(input.log, "malformed", input.eventName);
   if (hit === undefined) return refuse(input.log, "unsupported_action", input.eventName);
-  if (ownCheck(input, parsed.data)) return refuse(input.log, "own_check", input.eventName);
+  const own = await ownWrite(input, parsed.data);
+  if (own !== undefined) return refuse(input.log, own, input.eventName);
   const limit = input.perMinute ?? GITHUB_WEBHOOK_PER_MINUTE;
   if (overMemoryLimit(parsed.data.installation.id, input.now(), limit)) { input.log({ event: "github_webhook.rate_limited", where: "memory" }); await rescueRequest(input, parsed.data, hit); return { kind: "throttled" }; }
   const mapped = await map(input, parsed.data, hit);

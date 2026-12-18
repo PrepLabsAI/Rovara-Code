@@ -56,7 +56,7 @@ import { linearCompanyWiring } from "./linear-wiring.js";
 import { boundedCompanyReads, ownPartitionRow, recordInCompany } from "./company-check.js"; import { grantKeyFor, noCompanyRefusal, requireNamedCompany, revisionKeyFor } from "./company-layout.js";
 
 import { handleGithubWebhookRoute } from "./github-webhook-route.js";
-import { liveMentionNames } from "./github-core-webhooks.js";
+import { liveBotLogin, liveMentionNames } from "./github-core-webhooks.js";
 
 import { CredentialUnavailable } from "@agentx/gateway";
 import { unsupportedThinkingLevels } from "@agentx/model-runtime/thinking-levels";
@@ -697,6 +697,13 @@ function webhookGithubBindings(dependencies: AwsBrokerDependencies): GithubInsta
 }
 
 const mentionNameReaders = new WeakMap<object, () => Promise<readonly string[]>>();
+const botLoginReaders = new WeakMap<object, () => Promise<string | undefined>>();
+/** Batch GH: one reader of the App bot's login per App client (remembered across deliveries), so Rovara's own pull request edits are told apart by who sent them. */
+function botLoginFor(github: { appSlug(): Promise<string> }): () => Promise<string | undefined> {
+  let reader = botLoginReaders.get(github);
+  if (reader === undefined) { reader = liveBotLogin(() => github.appSlug()); botLoginReaders.set(github, reader); }
+  return reader;
+}
 /** One reader per App client, so the live slug is remembered across deliveries (a flood of deliveries does not ask GitHub per delivery). */
 function mentionNamesFor(github: { appSlug(): Promise<string> }): () => Promise<readonly string[]> {
   let reader = mentionNameReaders.get(github);
@@ -713,7 +720,7 @@ async function routeGithubWebhook(dependencies: AwsBrokerDependencies, request: 
     headers: request.headers, body: request.body, secret: dependencies.githubWebhookSecret, isSecretMissing: isWebhookSecretMissing, now: Date.now, log: brokerLogLine,
     ...(bindings === undefined ? {} : { core: { documentClient: dependencies.documentClient, tableName: dependencies.tableName, bindings, onReviewRequest: async (companyId, event) => await builtCoreRoot?.reviewRequest?.(companyId, event),
       // A comment is a request only when it mentions the App: its LIVE slug and bot login (read lazily, remembered), the product's names as the fallback.
-      ...(appSlugReader === undefined ? {} : { mentionNames: mentionNamesFor(appSlugReader) }) } }),
+      ...(appSlugReader === undefined ? {} : { mentionNames: mentionNamesFor(appSlugReader), ownBotLogin: botLoginFor(appSlugReader) }) } }),
     // Guided onboarding PR 3: an `installation` event (uninstalled, suspended, unsuspended) marks the binding; it is verified by the same signature check first. D1: the old workflow engine's
     // pull request handler is gone: every other delivery that maps to no core task is answered 202 IGNORED by the route.
     installation: bindings === undefined ? undefined : (webhookSecret) => handleGithubInstallationWebhook({ rawBody: request.body ?? "", headers: request.headers, secret: webhookSecret, bindings, log: brokerLogLine }),

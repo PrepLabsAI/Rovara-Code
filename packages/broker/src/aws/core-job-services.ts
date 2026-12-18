@@ -200,7 +200,9 @@ export const MERGE_JOB_COST_EVENT = "merge job cost";
 const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", MERGE_JOB_COST_EVENT, "merge_due.enrolled", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS, ...TEST_REVIEW_PASS_LOG_EVENTS]);
 const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "lanes", "attempted",
   "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied",
-  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed", "due", "looked", "reviewed", "waiting", "left"] as const;
+  "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed", "due", "looked", "reviewed", "waiting", "left",
+  // Batch GH: a paced pass says how many jobs a minute the requests left pay for, how many were left and what a job measured.
+  "pacedPerMinute", "requestsLeft", "perJob"] as const;
 /** A job's costs per phase, kept only as numbers under fixed phase names (`MERGE_JOB_PHASES`). */
 function phasesOf(value: unknown): Record<string, { operations: number; items: number; bytes: number }> | undefined {
   if (value === null || typeof value !== "object") return undefined;
