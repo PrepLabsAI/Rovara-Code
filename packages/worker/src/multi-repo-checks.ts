@@ -62,15 +62,22 @@ function inside(root: string, path: string): string {
   return target;
 }
 
+/**
+ * The old-code selection of each running `withMultiRepoChecks` call, keyed by the call's own token. ONE storage for the process, never one per call: Node keeps an AsyncLocalStorage that has run once in its list for
+ * good, and every async step then walks that list (see the supplier's `originalPhases`).
+ */
+const originalCodeSelection = new AsyncLocalStorage<ReadonlyMap<object, readonly OriginalCodeRepository[]>>();
+
 /** Every round is fresh. The AsyncLocalStorage carries only the old-code selection, never a wired tree or a candidate identity. */
 export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, options?: { fallBack?: boolean }): CheckRunners {
   const fallBack = options?.fallBack === true;
-  const phase = new AsyncLocalStorage<readonly OriginalCodeRepository[]>();
+  // This call's own key in `originalCodeSelection`: it finds only a selection made through its own runners.
+  const phase = {};
   let reports = join(resolve(typeof input?.rootPath === "string" ? input.rootPath : "."), ".agentx", "multi-repo-reports", randomUUID());
   return {
     ...base,
     reportRoot: () => reports,
-    originalCode: (repositories) => ({ run: async (work) => { const candidateReports = reports; try { return await phase.run(repositories, work); } finally { reports = candidateReports; } } }),
+    originalCode: (repositories) => ({ run: async (work) => { const candidateReports = reports; try { return await originalCodeSelection.run(new Map(originalCodeSelection.getStore()).set(phase, repositories), work); } finally { reports = candidateReports; } } }),
     async scopeRound(plan, signal, run, remainingMs) {
       const checkTime = () => { if (signal.aborted || remainingMs() <= 0) throw new Error("aborted"); };
       validateInput(input);
@@ -150,7 +157,7 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
           await finishMirror(mirror);
         }
         checkTime();
-        const old = phase.getStore();
+        const old = originalCodeSelection.getStore()?.get(phase);
         // Coverage overrides index the full candidate plan. Old-code test/SARIF subsets only carry their own command-declared reports.
         const coveragePaths = old === undefined ? input.coveragePaths : undefined;
         const execute = async () => {

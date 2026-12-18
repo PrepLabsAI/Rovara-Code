@@ -17,6 +17,12 @@ import { gitOriginalCode } from "./verification/original-code.js";
  */
 export const MULTI_REPO_CHECKS_LIVE: boolean = true;
 
+/**
+ * The suppliers whose original-code phase is running, keyed by supplier token. ONE storage for the process, never one per `scope()`: Node keeps an AsyncLocalStorage that has run once in its list for good, and every
+ * async step (each promise, timer and immediate) then walks that list, so a storage made per scope (3 to 4 per multi-repository task) made every later async step of a warm worker slower without end.
+ */
+const originalPhases = new AsyncLocalStorage<ReadonlySet<object>>();
+
 /** The runner kinds whose commands see the worker's check root exactly as a local command does (see MULTI_REPO_CHECKS_LIVE). */
 const checkRootRunner = (kind: CheckRunners["kind"]): boolean => kind === "local" || kind === "sandbox";
 
@@ -79,7 +85,8 @@ export function createRepositoryCheckSupplier(input: {
       let reports: string | undefined;
       // Original-code phases (TESTPROOF, SARIF baselines, measured befores) always run on today's path: the workspace itself shows the original code. MR1's check
       // root cannot show it faithfully when installed code outside the workspace (a Poetry or pyenv venv's editable install) points at the live candidate.
-      const original = new AsyncLocalStorage<true>();
+      // This supplier's own key in `originalPhases`: a phase of another supplier (even one running around this one) is never this supplier's original-code phase.
+      const original = {};
       const ordinaryOriginalCode = base.originalCode ?? gitOriginalCode;
       // A round on today's path while the report root is worker-owned: forward that round's own fresh reports, so no reader takes an earlier round's for it.
       const today = async (plan: CheckPlan, run: (runners: CheckRunners) => Promise<CheckRound>): Promise<CheckRound> => {
@@ -94,10 +101,10 @@ export function createRepositoryCheckSupplier(input: {
         originalCode: repositories => ({ run: work => ordinaryOriginalCode(repositories).run(async () => {
           // The phase's report root is restored when it ends: later readers see the candidate's reports again.
           const candidateReports = reports;
-          try { return await original.run(true, work); } finally { reports = candidateReports; }
+          try { return await originalPhases.run(new Set([...(originalPhases.getStore() ?? []), original]), work); } finally { reports = candidateReports; }
         }) }),
         async scopeRound(plan, signal, run, remainingMs) {
-          if (original.getStore() === true) return today(plan, run);
+          if (originalPhases.getStore()?.has(original) === true) return today(plan, run);
           recorded = undefined;
           derivation ??= derive(signal, remainingMs);
           // Only a finished derivation is kept: one that ran out of this round's budget is derived again by the next round, under its own budget.
