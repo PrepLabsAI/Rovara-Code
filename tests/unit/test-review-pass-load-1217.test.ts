@@ -9,13 +9,17 @@
 //      committed after the last of its reviews was kept) in under 20 minutes of simulated time from the pull request's open. The merge job never starts a review (`verifyPublishedChanges` is given no `endsAt`, only `reviewsOwed`).
 //   2. The pass is fair across companies: with several companies owing reviews at once, under the real per-company runner (`runPerCompany`, the job's own share floor), every company's reviews are asked and none waits behind another for good.
 //
-// The review itself is simulated where the real one is called (`reviewOwedTestsOfTask`, the pass's one entry): its owed reviews are asked one after another, each starting only under the real rules (`TEST_REVIEW_START_MIN_MS` before
+// TR2 (review of TR, P3): 3. "a review that needs more time than a late look has" runs on the REAL review path (the real `reviewOwedTestsOfTask`, so the real start and call gates, claim, meter, call cap and kept row); only the
+// model call is simulated, on the simulated clock, and the review's own deadline runs on that clock too. Turning the real call gate off (`callFitsPass`) fails it. Sections 1 and 2 test the merge job's hand-off, the pass's
+// ordering and the per-company share floors; for them (only) the review is a stand-in that applies the same rules, so they are not proof of the gate.
+//
+// In sections 1 and 2 the review is simulated where the real one is called (`reviewOwedTestsOfTask`, the pass's one entry): its owed reviews are asked one after another, each starting only under the real rules (`TEST_REVIEW_START_MIN_MS` before
 // the pass's `endsAt`, and Batch TR's: the call's cap, the time left less the commit margin, covers the estimate from its prompt, `reviewCallFits`), each cut at that cap when it is slower. Batch TR: each takes the time measured on beta
 // (E2E-C r16c7): 9 to 15 s for a 14 to 20 KB prompt, 18 to 25 s for a 26 KB one, in the deployed pass (`test-reviews` on the 60 s function: 50 s). Time is simulated by a discrete-event clock: a review sleeps until its end, so the
 // pass's tasks run at the same time as on the deployed function.
 import { appendFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { companyScoped } from "@agentx/contracts";
+import { companyScoped, CORE_BROKER_TIMEOUT_SECONDS, PROOF_RULES_VERSION, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
@@ -25,13 +29,18 @@ import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/re
 import { mergeDueMoveItems } from "../../packages/broker/src/core/merge/merge-due.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { forgetFeedbackCollections, forgetRateThrottle, wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
-import { CORE_BROKER_TIMEOUT_SECONDS } from "@agentx/contracts";
-import { TEST_REVIEW_CALL_ESTIMATE_MAX_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS, reviewCallEstimateMs, reviewCallFits } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { TEST_REVIEW_CALL_ESTIMATE_MAX_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS, readKeptTestRules, reviewCallEstimateMs, reviewCallFits, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { markTestReviewDue, runTestReviewPass, testReviewDueKey, TEST_REVIEW_COMPANY_SHARE_MIN_MS, TEST_REVIEW_READS_MS, TEST_REVIEW_TASK_MIN_MS } from "../../packages/broker/src/core/build-step/test-review-pass.js";
 import { CORE_JOBS, companyShareMinMs, companyStartMinMs, rotationAt, runPerCompany } from "../../packages/broker/src/core-host/jobs.js";
 import { scheduledJobBudgetMs } from "../../packages/broker/src/core-host/app.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { publishedDiffKey, verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
+import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
+import type { ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
+import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { replyForEach } from "../support/test-review-replies.js";
 
 /** The simulated reviews: per task, the reviews still owed and how long each takes; when the last was kept; what the merge job did. */
 const sim = vi.hoisted(() => ({
@@ -44,11 +53,39 @@ const sim = vi.hoisted(() => ({
   inJob: [] as Array<{ taskId: string; endsAt: unknown; waiting: boolean; asked: boolean }>,
   /** Every call started: the task, the call's cap (the time left less the commit margin) and its estimate. */
   starts: [] as Array<{ taskId: string; capMs: number; estimateMs: number; at: number }>,
+  /** TR2: the review pass's one entry is the REAL one (`reviewOwedTestsOfTask`: the real gate, claim, meter, call cap and kept row); only the model call is simulated. */
+  real: false,
+  /** The end of the pass that runs now (the call's cap is the time left to it less the commit margin). */
+  passEndsAt: 0,
+  /** Per task: the bytes of the prompt its review sent. */
+  prompts: new Map<string, number>(),
 }));
 
 /** Sleeps `ms` of simulated time: the clock moves to the earliest sleeper's end only once every runnable task has reached its own sleep (one macrotask turn with nothing else to run). */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => { sim.pending.push({ t: sim.clock.ms + ms, resolve }); pump(); });
+}
+/** Sleeps `ms` of simulated time, or rejects when `signal` aborts first (the review's own deadline cancelled the call): the sleeper is then taken off the clock. */
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const entry = { t: sim.clock.ms + ms, resolve: () => { signal.removeEventListener("abort", onAbort); resolve(); } };
+    const onAbort = () => { const index = sim.pending.indexOf(entry); if (index >= 0) sim.pending.splice(index, 1); reject(new Error("aborted")); };
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    sim.pending.push(entry);
+    pump();
+  });
+}
+/** The code's own timers (a review's deadline, a retry's wait) on the simulated clock, while a real-path pass runs: a deadline fires at its simulated time, before any sleeper that ends later. */
+function simSetTimeout(callback: (...args: unknown[]) => void, ms = 0, ...args: unknown[]): unknown {
+  const entry = { t: sim.clock.ms + Math.max(0, ms), resolve: () => callback(...args) };
+  sim.pending.push(entry);
+  pump();
+  return entry;
+}
+function simClearTimeout(handle: unknown): void {
+  const index = sim.pending.indexOf(handle as (typeof sim.pending)[number]);
+  if (index >= 0) sim.pending.splice(index, 1);
 }
 function pump(): void {
   if (sim.pumping) return;
@@ -77,7 +114,8 @@ vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (imp
     },
     // The review pass's one entry: the owed reviews one after another, each started only under the real rules (`TEST_REVIEW_START_MIN_MS` before `endsAt`, and a call cap that covers the estimate from its prompt), each kept when
     // answered, or cut at its cap (the time left less the commit margin) when slower: then kept as cut short and asked again by a later pass, as `runTestReviews` does.
-    reviewOwedTestsOfTask: async (_deps: unknown, task: { taskId: string }, pass: ChangedFilesModule.VerifyPassOptions) => {
+    reviewOwedTestsOfTask: async (deps: Parameters<typeof real.reviewOwedTestsOfTask>[0], task: { taskId: string }, pass: ChangedFilesModule.VerifyPassOptions) => {
+      if (sim.real) return await real.reviewOwedTestsOfTask(deps, task as never, pass);
       const owed = sim.tasks.get(task.taskId);
       if (owed === undefined || owed.owed === 0) return "settled";
       let asked = 0;
@@ -98,7 +136,7 @@ vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (imp
   };
 });
 
-beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); Object.assign(sim, { on: false, pending: [], pumping: false, inJob: [], starts: [] }); sim.tasks.clear(); });
+beforeEach(() => { forgetFeedbackCollections(); forgetRateThrottle(); Object.assign(sim, { on: false, pending: [], pumping: false, inJob: [], starts: [], real: false, passEndsAt: 0 }); sim.tasks.clear(); sim.prompts.clear(); });
 
 const MINUTE = 60_000;
 /** Batch TR: the deployed review pass's budget: the `test-reviews` job on the 60 s broker function, less its exit margin. */
@@ -289,69 +327,149 @@ describe("Lane R: the review pass is fair across companies", () => {
   }
 });
 
-describe("Batch TR: a review that needs more time than a late look has, under a 40-task load", () => {
+describe("Batch TR: a review that needs more time than a late look has, under a 40-task load, on the REAL review path", () => {
+  // TR2 (review of TR, P3): these runs ask every review through the real pass entry (`reviewOwedTestsOfTask`: the real `askOwedReviews`, its start gate `TEST_REVIEW_START_MIN_MS`, the call gate `callFitsPass` on the exact
+  // prompt it sends, the claim, the meter, the call's own cap and the kept row). Only the model call is simulated: it answers after the time measured on beta for its task, on the simulated clock, and is cancelled when the
+  // review's own deadline (the real `callWithDeadline` timer, run on the same clock) fires first. So turning the real gate off fails them: a review started late is cut, and a call starts whose cap does not cover its estimate.
   const job = CORE_JOBS.find((entry) => entry.name === "test-reviews")!;
-  /** One company with 40 due tasks of one review each (9 to 15 s, 14 to 20 KB) and X11 (a 26.4 KB prompt, `x11Ms`), due at `x11At` in the due order. Store calls take simulated time. */
+  const HEAD = "e".repeat(40);
+  const CODE = createCandidateManifest([{ repositoryId: "fx-node", commitSha: HEAD, treeSha: "9".repeat(40), baseCommitSha: "6".repeat(40) }]);
+  const SUITE = { id: "proposed-1", label: "The new route test passes", command: { cwd: "fx-node", executable: "npx", args: ["vitest", "run", "test/route.test.ts"], timeoutSeconds: 120 } };
+  const PLAN: PlanDocument = {
+    schemaVersion: 1, title: "Route", why: [{ text: "Clients need the route.", author: "Owner" }], notChanging: [], risks: [], decisions: [],
+    claims: [{ id: "1", text: "GET /status answers 200" }, { id: "2", text: "GET /status names the service" }],
+    checks: { proposed: [SUITE], proves: { "proposed-1": ["1", "2"] }, expectOnBase: { "proposed-1": "fail" } },
+  };
+  const testProof = {
+    schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
+    items: [{ checkId: "readiness:0", label: SUITE.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }],
+  } as never;
+  const proofContext: ProofContext = { plan: PLAN, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed" } };
+  const pullRequest = { repositoryId: "fx-node", number: 49, url: "https://github.com/acme/fx-node/pull/49", headSha: HEAD, candidateDigest: CODE.digest, required: true, state: "OPEN" };
+  const at = "2026-12-17T10:00:00.000Z";
+  const workflowOf = (taskId: string): WorkflowSnapshot => {
+    const review = (role: "CRITIC" | "SECURITY") => ({ operationId: `${taskId.slice(0, 8)}-0000-4000-8000-${role === "CRITIC" ? "000000000001" : "000000000002"}`, candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: at });
+    return WorkflowSnapshotSchema.parse({
+      ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now: at, definitionVersion: "1.1.0" }),
+      stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: CODE,
+      checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [SUITE] },
+      verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: at, results: [{ checkId: "proposed-1", status: "PASS" }] },
+      reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at } },
+      pullRequests: [pullRequest],
+    });
+  };
+  /** A task's test patch: the route test, a line naming the task (how the simulated model knows whose call it is), and `padBytes` more lines of assertions (the prompt's size). */
+  const patchOf = (marker: string, padBytes: number): string => [
+    "@@ -0,0 +1,5 @@", "+import { app } from '../src/app';", `+// ${marker}`, "+test('status', async () => {", "+  const response = await app.inject('/status');", "+  expect(response.statusCode).toBe(200);",
+    ...Array.from({ length: Math.ceil(padBytes / 64) }, (_, n) => `+  expect(response.headers['x-check-${String(n).padStart(4, "0")}']).toBe('value ${String(n).padStart(4, "0")}');`), "+});",
+  ].join("\n");
+
+  /** One company with 41 due tasks of one review each (a normal one: 9 to 15 s, a 14 to 20 KB prompt) and X11 (a 26 KB-plus prompt, `x11Ms`), due at `x11At` in the due order. Store calls take simulated time. */
   async function load(x11At: number, x11Ms: number) {
     const store = new MemoryDocumentStore();
+    const ids = Array.from({ length: 41 }, (_, n) => `${String(n + 10).padStart(4, "0")}aaaa-0000-4000-8000-000000000000`);
+    const x11 = ids[x11At]!;
+    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+    const durations = new Map(ids.map((id, n) => [id, id === x11 ? x11Ms : normalReview(n).ms]));
+    const registry = createAdapterRegistry();
+    registry.register("code-host", "fake", { kind: "fake", getChangeRequest: async () => ({ state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: pullRequest.url } }), changedFiles: async () => ({ files: [] }), updateChangeRequest: async () => undefined } as never);
+    const definition = { repositories: [{ name: "fx-node", url: "https://github.com/acme/fx-node", host: { kind: "fake" } }] };
+    const deps: Record<string, unknown> = {
+      store, companyId: ORG, now: () => new Date(sim.clock.ms), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }),
+      codeHosts: registry, projects: { revision: async () => ({ definition }) }, designReview: { proofContext: async () => proofContext },
+      tierReviewMeter: async () => true,
+      // The model call: the task's measured time on the simulated clock, unless the review's own deadline cancels it first (then nothing is answered, as on the gateway).
+      tierReviewCall: async ({ prompt, signal }: { prompt: string; signal: AbortSignal }) => {
+        const taskId = ids.find((id) => prompt.includes(`// task ${id}`))!;
+        sim.starts.push({ taskId, capMs: sim.passEndsAt - sim.clock.ms - TEST_REVIEW_COMMIT_MARGIN_MS, estimateMs: reviewCallEstimateMs(Buffer.byteLength(prompt)), at: sim.clock.ms });
+        sim.prompts.set(taskId, Buffer.byteLength(prompt));
+        await sleepUnlessAborted(durations.get(taskId)!, signal);
+        return reply(prompt);
+      },
+    };
+    for (const [n, id] of ids.entries()) {
+      const task = { taskId: id, companyId: ORG, workspaceId: `ws-${String(n)}`, project: "fx-node", startingRevision: 1, title: "Add a status route", workflow: workflowOf(id) };
+      await store.put({ item: { ...taskKey(id), ...task } as never });
+      const workspace = (await workspaceKeys(deps as never, task.workspaceId)).workspaceKey;
+      const patched = [{ path: "test/route.test.ts", status: "added", patch: patchOf(`task ${id}`, id === x11 ? 14_500 : 2_000 + (n % 7) * 1_000) }, { path: "src/app.ts", status: "modified", patch: "@@ -1 +1,2 @@\n+app.get('/status', () => ({ service: 'fx' }))" }];
+      const read = { files: [{ repository: "fx-node", path: "src/app.ts", added: 1, removed: 0 }, { repository: "fx-node", path: "test/route.test.ts", added: 5, removed: 0 }], complete: true };
+      await store.put({ item: { ...publishedDiffKey(workspace, CODE.digest, "fx-node"), entityType: "PUBLISHED_DIFF", candidateDigest: CODE.digest, repositoryId: "fx-node", number: 49, headSha: HEAD, complete: true, files: patched.map((file) => ({ ...file, additions: 1, deletions: 0 })), facts: { documents: [], instructionImports: [], links: [], submodules: [], unchecked: [] } } });
+      await store.put({ item: { ...verifiedFilesKey(workspace, CODE.digest), entityType: "VERIFIED_FILES", candidateDigest: CODE.digest, complete: true, verifiedAt: new Date(sim.clock.ms).toISOString(), files: read.files, testReviewsByPass: true } });
+      // The merge job's verify noted the review owed and asked none (no time given).
+      expect(await runTestReviews(deps as never, task as never, { workflow: task.workflow, proof: proofContext, read, files: patched, endsAt: sim.clock.ms })).toBe("waiting");
+      await markTestReviewDue(store, ORG, id, sim.clock.ms + n);
+    }
     for (const method of ["get", "getMany", "query", "put", "update", "delete", "transact"] as const) {
       const original = (store[method] as (...args: unknown[]) => Promise<unknown>).bind(store);
       (store as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => { if (sim.on) await sleep(STORE_OP_MS); return await original(...args); };
     }
-    const ids = Array.from({ length: 41 }, (_, n) => `${String(n + 10).padStart(4, "0")}aaaa-0000-4000-8000-000000000000`);
-    const x11 = ids[x11At]!;
-    for (const [n, id] of ids.entries()) {
-      await store.put({ item: { ...taskKey(id), taskId: id, companyId: ORG, workspaceId: "ws-1" } });
-      await markTestReviewDue(store, ORG, id, sim.clock.ms + n);
-      sim.tasks.set(id, { owed: 1, ...(id === x11 ? { ms: x11Ms, promptBytes: 26_433 } : normalReview(n)), asked: 0, marks: 1 });
-    }
-    const lines: Array<Record<string, unknown>> = [];
     const pass = (budgetMs: number) => runTestReviewPass({
-      flow: { store, companyId: ORG, now: () => new Date(sim.clock.ms) } as never, paidStore: store, companyId: ORG, now: () => sim.clock.ms, endsAt: sim.clock.ms + budgetMs, log: (entry) => { lines.push(entry); },
+      flow: deps as never, paidStore: store, companyId: ORG, now: () => sim.clock.ms, endsAt: sim.clock.ms + budgetMs, log: () => undefined,
       readBudget: () => ({ beforeRequest: () => undefined, stop: () => undefined }), wake: async () => undefined, pausedUntil: async () => undefined, pause: async () => undefined,
     });
-    return { store, ids, x11, lines, pass };
+    /** The kept outcome of the task's two requirements, or undefined while one is still owed. */
+    const kept = async (id: string) => {
+      const rules = await readKeptTestRules(deps as never, (await workspaceKeys(deps as never, `ws-${String(ids.indexOf(id))}`)).workspaceKey, CODE.digest);
+      return ["1", "2"].map((requirement) => rules?.reviews[testReviewKeyForRequirement("proposed-1", requirement)]);
+    };
+    return { store, ids, x11, pass, kept, deps };
   }
-  /** Runs one minute's pass under the real per-company runner with `budgetMs`; returns the pass's report. */
+  /** Runs one minute's pass under the real per-company runner with `budgetMs`, with the code's timers on the simulated clock; returns the pass's report. */
   async function minuteOf(l: Awaited<ReturnType<typeof load>>, start: number, minute: number, budgetMs: number): Promise<Record<string, unknown>> {
     sim.clock.ms = Math.max(sim.clock.ms, start + minute * MINUTE);
     sim.on = true;
-    const [ran] = await runPerCompany([ORG], async (_companyId, leftMs) => ({ ...(await l.pass(leftMs)) }), { rotation: rotationAt(job.trigger, sim.clock.ms), budgetMs, nowMs: () => sim.clock.ms, minShareMs: companyShareMinMs(job), minStartMs: companyStartMinMs(job) });
-    sim.on = false;
-    return ran!.report!;
+    vi.stubGlobal("setTimeout", simSetTimeout);
+    vi.stubGlobal("clearTimeout", simClearTimeout);
+    try {
+      const [ran] = await runPerCompany([ORG], async (_companyId, leftMs) => { sim.passEndsAt = sim.clock.ms + leftMs; return { ...(await l.pass(leftMs)) }; }, { rotation: rotationAt(job.trigger, sim.clock.ms), budgetMs, nowMs: () => sim.clock.ms, minShareMs: companyShareMinMs(job), minStartMs: companyStartMinMs(job) });
+      return ran!.report!;
+    } finally {
+      vi.unstubAllGlobals();
+      sim.on = false;
+    }
   }
 
   for (const [x11At, x11Ms] of [[12, 18_000], [17, 18_000], [17, 25_000], [25, 18_000], [40, 25_000]] as const) {
-    it(`X11 (26.4 KB, ${String(x11Ms / 1_000)} s), 13th to 41st due: kept within 2 passes of the first that looked at it; no call is started that its time left cannot cover; every task is reviewed`, async () => {
-      sim.clock.ms = Date.parse("2026-12-17T10:00:00.000Z");
+    it(`X11 (26 KB-plus, ${String(x11Ms / 1_000)} s), due ${String(x11At + 1)} of 41: kept within 2 passes of the first that looked at it; no call is started that its time left cannot cover; every task is reviewed`, async () => {
+      sim.clock.ms = Date.parse(at);
+      sim.real = true;
       const start = sim.clock.ms;
       const l = await load(x11At, x11Ms);
-      const x11 = sim.tasks.get(l.x11)!;
+      const x11Starts = () => sim.starts.filter((call) => call.taskId === l.x11).length;
       let firstLook: number | undefined;
       let keptIn: number | undefined;
       const reports: Array<Record<string, unknown>> = [];
-      for (let minute = 0; minute < 20 && [...sim.tasks.values()].some((entry) => entry.owed > 0); minute += 1) {
-        const before = { putOff: x11.putOff ?? 0, starts: sim.starts.filter((call) => call.taskId === l.x11).length };
-        reports.push(await minuteOf(l, start, minute, REVIEW_BUDGET_MS));
-        const looked = (x11.putOff ?? 0) > before.putOff || sim.starts.filter((call) => call.taskId === l.x11).length > before.starts;
-        if (firstLook === undefined && looked) firstLook = minute;
-        if (keptIn === undefined && x11.owed === 0) keptIn = minute;
+      const owedLeft = async () => (await Promise.all(l.ids.map(async (id) => (await l.kept(id)).some((outcome) => outcome === undefined)))).filter(Boolean).length;
+      for (let minute = 0; minute < 20 && await owedLeft() > 0; minute += 1) {
+        const before = x11Starts();
+        const report = await minuteOf(l, start, minute, REVIEW_BUDGET_MS);
+        reports.push(report);
+        const keptNow = (await l.kept(l.x11)).every((outcome) => outcome !== undefined);
+        // Looked at: its call was started, or its review was put off for want of time (its row then has the first claim at the next pass's start).
+        const putOff = (await l.store.get(testReviewDueKey(ORG, l.x11)))?.["startFirst"] === true;
+        if (firstLook === undefined && (x11Starts() > before || putOff)) firstLook = minute;
+        if (keptIn === undefined && keptNow) keptIn = minute;
       }
-      // One more pass: the rows whose last review was kept are let go.
-      await minuteOf(l, start, reports.length, REVIEW_BUDGET_MS);
-      proof({ x11At, x11Ms, firstLook, keptIn, x11PutOff: x11.putOff ?? 0, x11Cuts: x11.cuts ?? 0 });
-      console.log(JSON.stringify({ x11At, x11Ms, firstLook, keptIn, x11PutOff: x11.putOff ?? 0, x11Cuts: x11.cuts ?? 0, passes: reports.map((report) => ({ looked: report["looked"], reviewed: report["reviewed"], needTime: report["needTime"], left: report["left"] })) }));
+      const x11Bytes = sim.prompts.get(l.x11);
+      const x11Kept = await l.kept(l.x11);
+      proof({ realPath: true, x11At, x11Ms, x11Bytes, firstLook, keptIn, x11Calls: x11Starts() });
+      console.log(JSON.stringify({ realPath: true, x11At, x11Ms, x11Bytes, firstLook, keptIn, x11Calls: x11Starts(), passes: reports.map((report) => ({ looked: report["looked"], reviewed: report["reviewed"], needTime: report["needTime"], left: report["left"] })) }));
+      // As large as X11's prompt on beta, and the normal ones in the 14 to 20 KB range measured there.
+      expect(x11Bytes).toBeGreaterThan(25_000);
+      for (const [id, bytes] of sim.prompts) if (id !== l.x11) expect(bytes, id).toBeGreaterThan(12_000);
       expect(firstLook).toBeDefined();
       expect(keptIn).toBeDefined();
       expect(keptIn! - firstLook!).toBeLessThanOrEqual(1);
-      // Never started and cut: its first call is its kept one.
-      expect(x11.cuts ?? 0).toBe(0);
-      expect(sim.starts.filter((call) => call.taskId === l.x11)).toHaveLength(1);
+      // Never started and cut: its one call is the one whose answer was kept (a review that ran).
+      expect(x11Starts()).toBe(1);
+      expect(x11Kept).toEqual([expect.objectContaining({ ran: true }), expect.objectContaining({ ran: true })]);
+      // No call was started whose cap (the time left less the commit margin) did not cover its estimate from the exact prompt it sent: the real gate decided every start.
+      expect(sim.starts.length).toBeGreaterThanOrEqual(l.ids.length);
       for (const call of sim.starts) expect(call.capMs, JSON.stringify(call)).toBeGreaterThanOrEqual(call.estimateMs);
-      expect([...sim.tasks.values()].filter((entry) => entry.owed > 0)).toEqual([]);
-      // Put off for time: the pass said so in its own line, and the row had the first claim at the next pass's start (it was the first task that pass looked at).
-      if ((x11.putOff ?? 0) > 0) expect(reports.some((report) => (report["needTime"] as number) > 0)).toBe(true);
-      expect(await l.store.get(testReviewDueKey(ORG, l.x11))).toBeUndefined();
+      // Every task's review was asked and kept as a review that ran (none cut three times into a final "couldn't check").
+      for (const id of l.ids) expect(await l.kept(id), id).toEqual([expect.objectContaining({ ran: true }), expect.objectContaining({ ran: true })]);
+      // Put off for time: the pass said so in its own line, and the row had the first claim at the next pass's start.
+      if (firstLook !== keptIn) expect(reports.some((report) => (report["needTime"] as number) > 0)).toBe(true);
     }, 300_000);
   }
 });

@@ -17,6 +17,7 @@ import { markTestReviewDue, runTestReviewPass, testReviewDueKey, TEST_REVIEW_PAS
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { kindReviewKeyFor } from "../../packages/broker/src/core/proof/row-kind.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { ROVARA_CHECK_STALE_MS } from "../../packages/contracts/src/index.js";
 import { ORG } from "../support/service-host.js";
@@ -580,6 +581,45 @@ describe("Batch TR: a review is started only when its call can finish", () => {
     // With it, it is taken first; with two, the older due first.
     expect((await order({ 7: Date.parse(now) + 7 }))[0]).toBe("7");
     expect((await order({ 7: Date.parse(now) + 1, 6: Date.parse(now) + 5 })).slice(0, 2)).toEqual(["7", "6"]);
+  });
+
+  // TR2 (review of TR, P3): a review whose reads are slow on every pass is put off for time on every pass. D2's two hours end it too, test reviews and the kind review alike: before, the kind review was still put off for
+  // time (and would have been asked, and paid) when the sweep ended the reviews, so the row stayed unsettled, the end was tried again every pass, and the card read "Checking" for good.
+  // Kills: the kind review not given up (still put off for time, or asked) when the sweep ends the reviews; the give-up not applied to a row that defers for time.
+  it("TR2: reads slow on every pass put the test and kind reviews off every pass; at TEST_REVIEW_GIVE_UP_MS both are ended as a final 'couldn't check', with no call, and the row goes", async () => {
+    const claims = [...PLAN.claims, { id: "3", text: "The route handler lives in src/app.ts", kind: "detail" as const }];
+    const kindProof: ProofContext = { ...proof, plan: { ...PLAN, claims } };
+    for (const host of [true, false]) {
+      const w = world({ host, testPatch: BIG_PATCH });
+      await w.verified({ byPass: true, diff: host });
+      // Every look's reads take 45 s of a 50 s pass (a slow code host): no review has time to start after them.
+      (w.deps as unknown as { designReview: unknown }).designReview = { proofContext: async () => { w.advance(45_000); return kindProof; } };
+      await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
+      const keptSources = (await readKeptTestRules(w.deps, await w.workspace(), CODE.digest))!.testSources;
+      expect(keptSources.length, String(host)).toBeGreaterThan(0);
+      for (let index = 0; index < 20; index += 1) {
+        w.advance(60_000);
+        // With no diff to read (no host), the look finds nothing to show a reviewer: no try, and only the time bound ends it.
+        expect(await runTestReviewPass(w.ports()), String(host)).toMatchObject({ looked: 1, reviewed: 0, waiting: host ? 1 : 0 });
+      }
+      expect(w.prompts, String(host)).toHaveLength(0);
+      expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest), String(host)).toBe("unsettled");
+      if (host) expect(await dueRow(w)).toMatchObject({ startFirst: true });
+      w.advance(TEST_REVIEW_GIVE_UP_MS);
+      await runTestReviewPass(w.ports());
+      expect(w.prompts, String(host)).toHaveLength(0);
+      expect(w.metered, String(host)).toHaveLength(0);
+      const kept = await readKeptTestRules(w.deps, await w.workspace(), CODE.digest);
+      for (const id of IDS) expect(kept!.reviews[testReviewKeyForRequirement("proposed-1", id)], String(host)).toEqual({ ran: false, failure: TEST_REVIEW_GAVE_UP });
+      expect(kept!.reviews[kindReviewKeyFor("3")], String(host)).toEqual({ ran: false, failure: TEST_REVIEW_GAVE_UP });
+      // Ended with no diff to read, the row keeps the test text it had for this code.
+      expect(kept!.testSources, String(host)).toEqual(keptSources);
+      expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest), String(host)).toBe("settled");
+      expect((await verifiedRow(w))?.["testReviewGaveUp"], String(host)).toBe(true);
+      expect(w.wakes, String(host)).toEqual([w.ids[0]]);
+      await runTestReviewPass(w.ports());
+      expect(await dueRow(w), String(host)).toBeUndefined();
+    }
   });
 
   it("the kind review is not started when its estimate is not covered, says it needs time, and is started with exactly its estimate left", async () => {
