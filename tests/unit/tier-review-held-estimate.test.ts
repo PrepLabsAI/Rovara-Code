@@ -32,7 +32,7 @@ const PROMPT = "review this ".repeat(50);
 /** The usage booking's meter: tokens at a fixed price, else the figure the report carries. */
 const meter = { async price() { return null; }, async record(entry: MeterEntry) { return { cost: { micros: entry.reportedCost?.micros ?? entry.usage.tokens.input * 10 + entry.usage.tokens.output * 50, currency: "USD" }, source: "price-table" as const }; } };
 
-type Reply = "hang" | "answer" | { status: number; cost?: string };
+type Reply = "hang" | "answer" | "answer_no_usage" | { status: number; cost?: string };
 type Receipt = NonNullable<RunCharges["receipts"]>[number];
 
 function world(input: { store?: MemoryDocumentStore; replies?: Reply[]; charges?: () => Promise<RunCharges | "not_served" | undefined> } = {}) {
@@ -46,6 +46,7 @@ function world(input: { store?: MemoryDocumentStore; replies?: Reply[]; charges?
     posts += 1;
     const reply = replies.shift() ?? "answer";
     if (reply === "answer") return Response.json({ content: [{ type: "text", text: "{\"findings\":[]}" }], usage: { input_tokens: 10, output_tokens: 5 } }, { headers: { "x-rovara-cost-usd": "0.0021" } });
+    if (reply === "answer_no_usage") return Response.json({ content: [{ type: "text", text: "{\"findings\":[]}" }] });
     if (reply === "hang") return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => { clock.now += 60_000; reject(new Error("aborted")); }); });
     return new Response("{}", { status: reply.status, ...(reply.cost === undefined ? {} : { headers: { "x-rovara-cost-usd": reply.cost } }) });
   }) as unknown as typeof fetch;
@@ -199,6 +200,20 @@ describe("a tier review call whose cost is not known is held, then settled at th
     expect((await w.cost()).micros, "the gateway's own figure is spend at once").toBe(3_100);
     const ids = (await w.entries()).map((entry) => idOf(entry));
     expect(ids.filter((id) => /^tier-review:[0-9a-f-]{36}$/u.test(id)), "a known figure is never labelled an estimate").toHaveLength(1);
+  });
+
+  it("a 2xx with a readable answer but neither usage nor the gateway's figure: the answer is used, the worst case is held (never spend, never $0), and the call is settled at its receipt", async () => {
+    const store = new MemoryDocumentStore(); await seed(store);
+    const w = world({ store, replies: ["answer_no_usage"], charges: charges([{ micros: 2_345, status: "final" }]) });
+    expect(await w.call()).toBe("{\"findings\":[]}");
+    expect(w.posts(), "one request").toBe(1);
+    const held = await w.cost();
+    expect(held.micros, "not booked as spend at the worst case, nor at $0 tokens").toBe(0);
+    expect(held.estimateMicros).toBeGreaterThan(30_000);
+    expect(await settledLater(w)).toBe(true);
+    const after = await w.cost();
+    expect(after.micros, "the gateway's figure for the call").toBe(2_345);
+    expect(after.estimateMicros ?? 0).toBe(0);
   });
 
   it("a hold that cannot be written is kept, and the task's next call is refused until it is held", async () => {
