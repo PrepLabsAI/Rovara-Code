@@ -1,7 +1,9 @@
 // TE-B4: the one "Rovara" Check on each pull request head, kept by the tracking pass (testing plan O48).
 //
 // Batch A L1: the Check is a projection of the head's stored merge standing (`merge-standing.ts`, computed once by the pass). After a tracking pass has read a pull request, `syncSummaryCheck` stores the standing on
-// the head's record and writes the Check when GitHub does not show it (compared with what GitHub showed, and read back after a write) or its words changed. A new head gets a new run; the old head's run is left as it is. The write uses the host's own narrow Check permission: an install that has not granted it answers
+// the head's record and writes the Check when GitHub does not show it (compared with what GitHub showed, and read back after a write) or its words changed. A new head gets a new run, and the old head's run, if it is still in progress, is finished as
+// neutral ("A newer commit replaced this one") before the record is replaced, once (`supersedeOpenRun`): the record is one per pull request, so the old run's id would otherwise be lost and its yellow dot would stay on that commit for good. It is
+// never a merge decision (a neutral run on a commit that is no longer the head), and a failed finish is logged and not retried. The write uses the host's own narrow Check permission: an install that has not granted it answers
 // `no_permission`, and the pull request body stays the only summary (asked again after an hour). When Rovara stops following a task, `stopSummaryChecks` sets any run still in progress, and
 // any failure it still holds open, to neutral once, so a required Check never hangs or blocks for good; the same happens to a pull request's open run when
 // the gate is switched off. A standing whose facts could not be read is no answer: the Check stays as it was (owner decision 3). Everything here is best effort: a failure is logged and never fails the pass.
@@ -263,7 +265,8 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
     // Whether a Check is kept for this head at all: the notice waits for GitHub only where there is a Check to wait for (`checkOff` on the record says there is none).
     const enabled = pass.codeHost.upsertSummaryCheck !== undefined && (await deps.source.enabled(pass.task));
     const checkOn = enabled && (await ownCheckSourceOf(pass.codeHost, pass.scope)) !== undefined;
-    const kept = await storeStanding(deps, pass, { key, stored: summaryCheckRecordOf(await deps.store.get(key), pass.task.orgId, pass.task.taskId), head, now, checkOff: !checkOn });
+    const stored = await supersedeOpenRun(deps, pass, summaryCheckRecordOf(await deps.store.get(key), pass.task.orgId, pass.task.taskId), head);
+    const kept = await storeStanding(deps, pass, { key, stored, head, now, checkOff: !checkOn });
     if (kept.refused === true) {
       deps.log?.("summary_check.failed", { taskId: pass.task.taskId, number: pass.pullRequest.number, headSha: head, error: "standing_not_stored" });
       return "failed";
@@ -279,6 +282,27 @@ export async function syncSummaryCheck(deps: SummaryCheckDependencies, pass: Sum
   } catch (error) {
     deps.log?.("summary_check.failed", { taskId: pass.task.taskId, number: pass.pullRequest.number, headSha: pass.status.headRevision, error: errorName(error) });
     return "failed";
+  }
+}
+
+/**
+ * A new head replaces the pull request's one record, and with it the id of the old head's run. So before that, a run of the old head still in progress is finished as neutral, once ("A newer commit replaced this one"; it is no merge decision: the
+ * branch rule reads only the head). The finished state is recorded first, so a pass that comes again before the record is replaced does not finish it twice. Best effort: a refused or failed write is logged and the pass goes on (the run is not
+ * finished then, as before). Returns the record as it now stands.
+ */
+async function supersedeOpenRun(deps: SummaryCheckDependencies, pass: SummaryCheckPass, stored: SummaryCheckRecord | undefined, head: string): Promise<SummaryCheckRecord | undefined> {
+  if (stored === undefined || stored.headSha === head || stored.status !== "in_progress" || stored.runId === undefined || pass.codeHost.upsertSummaryCheck === undefined) return stored;
+  const fields = { ...fieldsOf(pass, head), supersededHeadSha: stored.headSha };
+  try {
+    if (!(await finishOpen(deps, { url: pass.repositoryUrl, codeHost: pass.codeHost }, pass.scope, stored, pass.budget, true))) {
+      deps.log?.("summary_check.supersede_refused", fields);
+      return stored;
+    }
+    deps.log?.("summary_check.superseded", fields);
+    return { ...stored, status: "completed", conclusion: "neutral" };
+  } catch (error) {
+    deps.log?.("summary_check.supersede_failed", { ...fields, error: errorName(error) });
+    return stored;
   }
 }
 
@@ -361,10 +385,10 @@ export interface StopDependencies extends SummaryCheckDependencies {
 /** A run that may still hold a required Check: in progress, or a failure. */
 const stillOpen = (record: SummaryCheckRecord): boolean => record.runId !== undefined && (record.status === "in_progress" || record.conclusion === "failure");
 
-/** Finishes one open run as neutral ("Rovara stopped following this pull request") and records it. False when the host refused the write. */
-async function finishOpen(deps: SummaryCheckDependencies, home: { url: string; codeHost: CodeHost }, scope: HostScope, record: SummaryCheckRecord, budget?: ReadBudget): Promise<boolean> {
+/** Finishes one open run as neutral ("Rovara stopped following this pull request", or with `superseded`, "A newer commit replaced this one") and records it. False when the host refused the write. */
+async function finishOpen(deps: SummaryCheckDependencies, home: { url: string; codeHost: CodeHost }, scope: HostScope, record: SummaryCheckRecord, budget?: ReadBudget, superseded = false): Promise<boolean> {
   if (home.codeHost.upsertSummaryCheck === undefined || record.runId === undefined) return false;
-  const payload = rovaraCheckOf({ proof: { kind: "not_judged" }, ci: "pending", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: record.firstSeenAtMs, nowMs: deps.now(), stopped: true });
+  const payload = rovaraCheckOf({ proof: { kind: "not_judged" }, ci: "pending", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: record.firstSeenAtMs, nowMs: deps.now(), ...(superseded ? { superseded: true } : { stopped: true }) });
   const written = await home.codeHost.upsertSummaryCheck({ url: home.url }, { headRevision: record.headSha, payload, runId: record.runId }, scope, budget);
   if (written === "no_permission") return false;
   await deps.store.put({ item: plain({ ...summaryCheckKey(record.orgId, record.taskId, record.repositoryId, record.number), entityType: SUMMARY_CHECK_ENTITY, ...record, digest: digestOf(payload, undefined), status: payload.status, conclusion: payload.conclusion, writtenAtMs: deps.now() }) });
