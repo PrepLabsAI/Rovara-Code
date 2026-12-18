@@ -25,7 +25,7 @@ import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-f
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
 import { githubRequestContext, withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
 
-const hooks = vi.hoisted((): { reconcile?: (taskId: string, budget: ReadBudget) => Promise<{ kind: "OBSERVED" }> } => ({}));
+const hooks = vi.hoisted((): { reconcile: ((taskId: string, budget: ReadBudget) => Promise<{ kind: "OBSERVED" }>) | undefined } => ({ reconcile: undefined }));
 vi.mock("../../packages/broker/src/core/build-step/changed-files.js", async (importOriginal) => ({ ...await importOriginal<typeof ChangedFilesModule>(), verifyPublishedChanges: () => Promise.resolve("verified" as const) }));
 vi.mock("../../packages/broker/src/core/pr-feedback/service.js", async (importOriginal) => ({ ...await importOriginal<typeof FeedbackServiceModule>(), collectTrackedFeedback: () => Promise.resolve("unchanged" as const) }));
 vi.mock("../../packages/broker/src/core/merge/merge-tracking.js", async (importOriginal) => ({
@@ -77,7 +77,7 @@ function githubBucket(state: { remaining: number; resetAt: number }, perJob: num
   return async (_taskId: string, budget: ReadBudget): Promise<{ kind: "OBSERVED" }> => {
     for (let n = 0; n < perJob; n += 1) budget.beforeRequest();
     state.remaining -= perJob;
-    githubRequestContext()?.onRateLimit({ remaining: state.remaining, limit: LIMIT, resetAt: state.resetAt });
+    githubRequestContext()?.onRateLimit?.({ remaining: state.remaining, limit: LIMIT, resetAt: state.resetAt });
     return { kind: "OBSERVED" };
   };
 }
