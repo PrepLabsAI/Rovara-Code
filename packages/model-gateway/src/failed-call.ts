@@ -6,8 +6,18 @@
 // A call WE cut short (`cause: "aborted"`: the client left, the deadline passed, the task ended) is settled the same way on EVERY route,
 // including the company's own provider keys (DEC 254zzz521: "count only what was actually spent" covers the company's cap meter too).
 // `cutCallMicros` is the one function for that. Usage the provider DID report (a complete usage read, or OpenRouter's final reported
-// cost) is settled as measured by the caller before this module is asked; a stream the PROVIDER broke on the company's own key keeps
-// the hold as before (only Rovara's own Bedrock settles those at use).
+// cost) is settled as measured by the caller before this module is asked.
+//
+// BC-1218 (owner 2026-12-18, "charge what was used"): a stream the PROVIDER broke AFTER output began settles at use on the company's own
+// key too (input plus the output seen), not at the whole hold. Bedrock bills the tokens it processed and generated, not a worst case, so
+// the cut cost is the estimate of the provider's real charge on either payer. Rovara bills a company key $0: there it changes the caps and
+// the Spending page only. A provider break BEFORE output on the company's key keeps the hold as before, and so does any provider break on
+// OpenRouter (its request and cache fees are not in a token count; its own reported-cost rules settle it).
+//
+// Reasoning the stream never shows (Claude 5.x thinks with no `thinking` field, and its thinking is streamed EMPTY by default: billed, not
+// visible) is unknowable from the stream: no output count arrives before the final usage event. It is bounded by TIME instead: no model
+// generates faster than UNSEEN_REASONING_TOKENS_PER_SECOND, so a call that may reason unseen is charged as output the larger of the output
+// seen and that rate times the time since the request was sent (never above the hold). Without a known send time the hold stands.
 //
 // Bedrock reports usage only at the END of a stream (ConverseStream: the last `metadata` event; InvokeModel: the last message_delta), so a
 // stream that breaks first reports none. What the gateway CAN see is how far the stream got (counted where it is read, so reasoning the
@@ -31,6 +41,18 @@ import type { ResolvedPrice } from "./price.js";
 export const FAILED_CALL_INPUT_BYTES_PER_TOKEN = 4;
 /** Answer bytes per output token seen on a stream that broke. Every token is at least a byte; real text is 3 to 4, so this charges about double the visible text. */
 export const FAILED_CALL_OUTPUT_BYTES_PER_TOKEN = 2;
+/**
+ * BC-1218: the most output tokens a model is taken to generate per second while it reasons unseen. A conservative UPPER bound, not an
+ * average: chosen several times above the usual output speed of the Claude models the gateway routes (fast mode included), so time x
+ * this rate does not under-count a call's hidden reasoning; the hold still caps it. An assumed bound, not a measured one: raise it
+ * (never lower it) if a faster model is routed.
+ */
+export const UNSEEN_REASONING_TOKENS_PER_SECOND = 400;
+/** BC-1218: the output tokens a call that may reason unseen is charged at least, from the milliseconds since it was sent (rounded up). */
+export function unseenReasoningTokens(elapsedMs: number): number {
+  return Math.ceil((Math.max(0, elapsedMs) * UNSEEN_REASONING_TOKENS_PER_SECOND) / 1000);
+}
+const knownElapsed = (ms: number | undefined): ms is number => typeof ms === "number" && Number.isFinite(ms) && ms >= 0;
 /** Bytes per output token when the answer is counted from the RAW bytes received (a reader that counts no progress): framing and escapes are in the bytes, and a token is at least a byte, so this never under-counts. */
 export const FAILED_CALL_RECEIVED_BYTES_PER_TOKEN = 1;
 
@@ -81,6 +103,10 @@ export interface FailedCallInput {
   /** Bytes per output token for `outputBytes`; absent: FAILED_CALL_OUTPUT_BYTES_PER_TOKEN. */
   outputBytesPerToken?: number;
   price: ResolvedPrice; plainInput: boolean; reservationMicros: number;
+  /** The call can bill reasoning that is never streamed (`mayReasonUnseen`): output is charged at least `unseenReasoningTokens(elapsedMs)`. */
+  reasoningUnseen?: boolean;
+  /** Milliseconds from the send to the settle (the time bound on unseen reasoning). */
+  elapsedMs?: number | undefined;
 }
 
 /**
@@ -92,7 +118,10 @@ export function failedCallMicros(input: FailedCallInput): number | undefined {
   if (input.phase === "before_events" && input.cause === "provider") return 0;
   const measured = input.inputTokens !== undefined && Number.isSafeInteger(input.inputTokens) && input.inputTokens > 0;
   const inputTokens = measured ? input.inputTokens! : Math.ceil(input.inputBytes / FAILED_CALL_INPUT_BYTES_PER_TOKEN) + (input.fixedInputTokens ?? 0);
-  const outputTokens = input.phase === "after_output" ? Math.ceil(input.outputBytes / (input.outputBytesPerToken ?? FAILED_CALL_OUTPUT_BYTES_PER_TOKEN)) : 0;
+  const seenTokens = input.phase === "after_output" ? Math.ceil(input.outputBytes / (input.outputBytesPerToken ?? FAILED_CALL_OUTPUT_BYTES_PER_TOKEN)) : 0;
+  // Unseen reasoning: no time bound known, the hold stands (fail safe).
+  if (input.reasoningUnseen === true && !knownElapsed(input.elapsedMs)) return input.reservationMicros;
+  const outputTokens = input.reasoningUnseen === true ? Math.max(seenTokens, unseenReasoningTokens(input.elapsedMs!)) : seenTokens;
   let micros: number;
   // The hold's own arithmetic (dearest applicable input rate; tiers by size), over the estimated counts.
   try { micros = estimateCall(inputTokens, outputTokens, input.price, 0, input.plainInput, measured ? undefined : input.media); } catch { return input.reservationMicros; }
@@ -101,16 +130,24 @@ export function failedCallMicros(input: FailedCallInput): number | undefined {
 
 /**
  * The ONE rule for a call that ended without a complete answer (a call cut at a task end, a client disconnect or the deadline on any
- * route; any failure after the send on Rovara's own Bedrock): what it is charged, in micro-dollars, as an ESTIMATE of use: the input
- * tokens sent (the provider's own count when it reported one, else the request's bytes) priced, plus the output streamed so far priced,
- * never above the hold and at least 1. Callers settle MEASURED usage (a complete usage read, a final reported cost) before asking.
- * `undefined`: this rule does not settle the call (a provider-broken stream on a company's own key, a gateway fault, a whole non-streaming
- * answer whose head arrived): the caller keeps the hold, marked estimated, as before.
+ * route; a stream the provider broke after output began on any route; any failure after the send on Rovara's own Bedrock): what it is
+ * charged, in micro-dollars, as an ESTIMATE of use: the input tokens sent (the provider's own count when it reported one, else the
+ * request's bytes) priced, plus the output streamed so far priced (at least the time bound when it may reason unseen), never above the
+ * hold and at least 1. Callers settle MEASURED usage (a complete usage read, a final reported cost) before asking.
+ * `undefined`: this rule does not settle the call (on a company's own key: a provider break before any output, or a call WE cut that may
+ * reason unseen; a gateway fault; a whole non-streaming answer whose head arrived; unseen reasoning with no send time): the caller keeps
+ * the hold, marked estimated, as before.
  */
-export function cutCallMicros(input: FailedCallInput & { /** The route is Bedrock on Rovara's own account (`GatewayRoute.settlesFailedCalls`). */ ownBedrock: boolean; /** The call can bill reasoning that is never streamed (`mayReasonUnseen`): not knowable, the hold stands. */ reasoningUnseen?: boolean }): number | undefined {
+export function cutCallMicros(input: FailedCallInput & { /** The route is Bedrock on Rovara's own account (`GatewayRoute.settlesFailedCalls`). */ ownBedrock: boolean; /** The route's provider word (`GatewayRoute.provider`). */ provider?: string }): number | undefined {
   // The company's own key, and no response head came: nothing was produced to bill (not even hidden reasoning): free. Rovara's own Bedrock keeps the input estimate (failedCallMicros).
   if (!input.ownBedrock && input.cause === "aborted" && input.phase === "before_events" && input.wholeAnswer !== true) return 0;
-  if (!input.ownBedrock && (input.cause !== "aborted" || input.reasoningUnseen === true)) return undefined;
+  if (input.reasoningUnseen === true && !knownElapsed(input.elapsedMs)) return undefined;
+  if (!input.ownBedrock) {
+    // BC-1218: the provider broke the stream after output began: what was used. Before any output, the hold as before. Not OpenRouter: it
+    // bills request and cache fees no token count can estimate, and a broken stream without its complete final cost keeps the hold (server.ts).
+    const providerAfterOutput = input.cause === "provider" && input.phase === "after_output" && input.provider !== "openrouter";
+    if (!providerAfterOutput && (input.cause !== "aborted" || input.reasoningUnseen === true)) return undefined;
+  }
   return failedCallMicros(input);
 }
 

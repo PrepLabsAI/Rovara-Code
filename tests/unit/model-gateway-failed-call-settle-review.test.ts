@@ -139,7 +139,7 @@ function token(model: string) { return mint({ mdl: [model] }); }
 
 const sse = (type: string, data: Record<string, unknown>) => Buffer.from(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 describe("review: who stopped it, and only Rovara's AI on Bedrock", () => {
-  it("R8 a company's own key (anthropic_key) whose stream breaks after output keeps the hold: the rule is Rovara-AI-on-Bedrock only", async () => {
+  it("R8 (BC-1218) a company's own key (anthropic_key) whose stream breaks after output settles at input + output seen, estimated (no longer the hold)", async () => {
     const choices = new Choices();
     const g = setup({
       agentKeys: { connected: async () => true, keyFor: async () => "company-key-0123456789" },
@@ -148,9 +148,12 @@ describe("review: who stopped it, and only Rovara's AI on Bedrock", () => {
     });
     choices.saved.set(cid, "anthropic_key");
     await call(g.deps, { model: claims.mdl[0], max_tokens: 8_192, stream: true, messages: [{ role: "user", content: "hi" }] }, mint());
-    // The company-key call is not a billed line; the settle log carries what the meter was settled at (the hold: 8,192 output tokens at $2 a million plus the input).
-    const settle = g.logs.find((l) => (l as { event: string }).event === "settled") as { costMicros: number; estimated: boolean };
-    expect(settle.costMicros).toBeGreaterThan(8_192 * 2);
+    // The company-key call is not a billed line; the settle log carries what the meter was settled at: the input estimate plus the output seen, far below the 8,192-token hold.
+    const settles = g.logs.filter((l) => (l as { event: string }).event === "settled") as Array<{ costMicros: number; estimated: boolean }>;
+    expect(settles).toHaveLength(1);
+    expect(settles[0]!.estimated).toBe(true);
+    expect(settles[0]!.costMicros).toBeGreaterThan(0);
+    expect(settles[0]!.costMicros).toBeLessThan(8_192 * 2);
     expect(g.logs.filter((l) => (l as { event: string }).event === "provider_error")).toEqual([{ event: "provider_error", reason: "provider_after_output" }]);
   });
 

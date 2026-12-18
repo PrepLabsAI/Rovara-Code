@@ -1,13 +1,14 @@
 // DEC 254zzz521 (count only what was actually spent, DEC 254zzz493, covers the company's cap meter): a call WE cut short (the client left, the
 // deadline passed, the task ended: cause "aborted") on the company's OWN provider key settles at the ACTUAL usage when the provider reported it,
 // else at an ESTIMATE OF USE (failed-call.ts, the rule Rovara's own Bedrock uses), marked estimated; NEVER the whole hold unless the estimate itself
-// reaches it. The hold is closed once. A stream the PROVIDER broke on a company key, and Rovara's own Bedrock, are unchanged.
+// reaches it. The hold is closed once. Rovara's own Bedrock is unchanged. BC-1218 (owner 2026-12-18, "charge what was used"): a stream the
+// PROVIDER broke after output began settles at use on the company's key too; before any output it keeps the hold.
 import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { call, claims, MemorySink, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { translatedAnswer } from "../../packages/model-gateway/src/agent-openai.js";
-import { mayReasonUnseen, cutCallMicros, FAILED_CALL_INPUT_BYTES_PER_TOKEN, FAILED_CALL_OUTPUT_BYTES_PER_TOKEN, failedCallMicros } from "../../packages/model-gateway/src/failed-call.js";
+import { mayReasonUnseen, cutCallMicros, FAILED_CALL_INPUT_BYTES_PER_TOKEN, FAILED_CALL_OUTPUT_BYTES_PER_TOKEN, failedCallMicros, UNSEEN_REASONING_TOKENS_PER_SECOND, unseenReasoningTokens } from "../../packages/model-gateway/src/failed-call.js";
 import { serializeEndpointConnection } from "../../packages/model-gateway/src/endpoint-source.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
@@ -58,6 +59,9 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
   let failStatus: number | undefined;
   // PROVIDER-RETRY-1208: when set, the error answer's own bytes, passed on raw as the live chat and endpoint transports do for a non-2xx head.
   let failBody: string | undefined;
+  // BC-1218: when set, the stream breaks (the provider's fault) after `frames`, this many milliseconds after the send.
+  let breakAfterMs: number | undefined;
+  let clock = now;
   const transport: ProviderTransport = async (request) => {
     forwarded.push(request);
     if (failStatus !== undefined) {
@@ -65,7 +69,8 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
       const empty = (async function* () { /* an error answer: no output */ })();
       return family === "openrouter" || family === "endpoint" ? translatedAnswer(family === "endpoint" ? "endpoint" : "openrouter", { model: MODEL[family], streaming: true }, failStatus, empty, () => undefined) : { status: failStatus, body: empty };
     }
-    const body = (async function* () { for (const f of frames) yield f; reached.done = true; await hang(); })();
+    const breaks = breakAfterMs;
+    const body = (async function* () { for (const f of frames) yield f; reached.done = true; if (breaks !== undefined) { clock += breaks; throw new Error("socket hang up"); } await hang(); })();
     if (family === "openrouter" || family === "endpoint") return translatedAnswer(family === "endpoint" ? "endpoint" : "openrouter", { model: MODEL[family], streaming: true }, 200, body, () => undefined);
     return { status: 200, body };
   };
@@ -103,6 +108,7 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
     const wire = new WireDynamo(Object.values(tables));
     w.deps.meter = new DynamoMeter({ db: new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "fixture", secretAccessKey: "fixture" }), transport: wire.transport }), tables, now: () => now });
   }
+  w.deps.now = () => clock;
   const meter = w.deps.meter as InMemoryMeter | DynamoMeter;
   const reserve = vi.spyOn(meter, "reserve"); const settleV2 = vi.spyOn(meter, "settleV2"); const settle = vi.spyOn(meter, "settle");
   const lines = (family === "anthropic_key" || family === "bedrock_byo") ? anthropicFrames : (s: Sent) => chatFrames(s, family);
@@ -122,6 +128,15 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
     const receipt = settleV2.mock.calls.at(-1)?.[0].receipt;
     return { sink, held, receipt, bytes: forwarded.at(-1)!.body.length, rows: await meter.read(scope), reasons: (w.logs as Array<{ event: string; reason?: string }>).filter((l) => l.event === "provider_error").map((l) => l.reason) };
   }
+  /** BC-1218: the provider sends `sent`, then its stream breaks `elapsedMs` after the send (no usage). */
+  async function broke(sent: Sent, elapsedMs = 0, max = 4_096) {
+    const thinking = reasoning && (family === "anthropic_key" || family === "bedrock_byo") ? { thinking: { type: "enabled", budget_tokens: 1_024 } } : {};
+    frames = lines(sent); breakAfterMs = elapsedMs;
+    const sink = await call(w.deps, { ...requestBody, ...thinking, model, max_tokens: max, stream: true, messages: [{ role: "user", content: "Please read a.ts and tell me what it exports. ".repeat(20) }] }, token);
+    breakAfterMs = undefined;
+    const held = reserve.mock.calls.at(-1)![0].estimateMicros;
+    return { sink, held, receipt: settleV2.mock.calls.at(-1)?.[0].receipt, bytes: forwarded.at(-1)!.body.length, rows: await meter.read(scope), settled: (w.logs as Array<{ event: string }>).filter((l) => l.event === "settled"), reasons: (w.logs as Array<{ event: string; reason?: string }>).filter((l) => l.event === "provider_error").map((l) => l.reason) };
+  }
   /** RETRY-PARITY-1204: the provider answers `status` with no output; the call settles. */
   async function fail(status: number, body?: string) {
     failStatus = status; failBody = body;
@@ -129,7 +144,7 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
     failStatus = undefined; failBody = undefined;
     return { sink, rows: await meter.read(scope), receipt: settleV2.mock.calls.at(-1)?.[0].receipt };
   }
-  return { ...w, meter, cut, fail, reserve, settle, settleV2, forwarded };
+  return { ...w, meter, cut, broke, fail, reserve, settle, settleV2, forwarded };
 }
 const spent = (rows: readonly { spentMicros: number }[]) => rows.map((r) => r.spentMicros);
 const estimatedOf = (rows: readonly { estimatedMicros: number }[]) => rows.map((r) => r.estimatedMicros);
@@ -296,14 +311,16 @@ describe("a custom endpoint's 429 is marked for the runtime", () => {
 });
 
 describe("what does not change", () => {
-  it("a stream the PROVIDER broke on the company's own key still keeps the hold, marked estimated (only a call WE cut settles at use)", async () => {
+  it("BC-1218: a stream the PROVIDER broke after output on the company's own key settles at input + output seen, marked estimated (no longer the hold)", async () => {
     const w = setup({ transport: async () => ({ status: 200, body: (async function* () { yield sse("message_start", { message: { usage: { input_tokens: 0, output_tokens: 0 } } }); yield sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } }); yield sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "partial" } }); throw new Error("socket hang up"); })() }) });
     const reserve = vi.spyOn(w.meter, "reserve");
     const out = await call(w.deps, { ...requestBody, max_tokens: 4_096, stream: true }, mint());
     expect(out.destroyed).toBe(true);
     const held = reserve.mock.calls[0]![0].estimateMicros;
-    expect((await w.meter.read(scope)).every((r) => r.spentMicros === held && r.estimatedMicros === held)).toBe(true);
+    const rows = await w.meter.read(scope);
+    expect(rows.every((r) => r.spentMicros > 0 && r.spentMicros < held / 2 && r.estimatedMicros === r.spentMicros && r.reservedMicros === 0)).toBe(true);
     expect((w.logs as Array<{ event: string; reason?: string }>).filter((l) => l.event === "provider_error").map((l) => l.reason)).toEqual(["provider_after_output"]);
+    expect((w.logs as Array<{ event: string; estimated?: boolean }>).filter((l) => l.event === "settled").map((l) => l.estimated)).toEqual([true]);
   });
 
   it("a call that completed with its usage settles as before (final, measured)", async () => {
@@ -312,7 +329,7 @@ describe("what does not change", () => {
     expect((await w.meter.read(scope)).every((r) => r.estimatedMicros === 0 && r.spentMicros > 0)).toBe(true);
   });
 
-  it("cutCallMicros: Rovara's own Bedrock settles every failure after the send at use; any other route only a call WE cut", () => {
+  it("cutCallMicros: Rovara's own Bedrock settles every failure after the send at use; any other route a call WE cut, or a provider break after output (BC-1218)", () => {
     const price = { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 4_000_000, estimated: false };
     const base = { inputBytes: 4_000, outputBytes: 400, price, plainInput: true, reservationMicros: 100_000, phase: "after_output" as const };
     const own = failedCallMicros({ ...base, cause: "provider" });
@@ -320,7 +337,13 @@ describe("what does not change", () => {
     expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: true })).toBe(own);
     expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: true })).toBe(own);
     expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: false })).toBe(own);
-    expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: false })).toBeUndefined();
+    expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: false })).toBe(own);
+    // Not OpenRouter: its fees are not in a token count (its reported-cost rules keep the hold for a broken stream).
+    expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: false, provider: "openrouter" })).toBeUndefined();
+    expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: false, provider: "openrouter" })).toBe(own);
+    // A provider break before any output on the company's own key: the existing rule, the hold.
+    expect(cutCallMicros({ ...base, phase: "before_output", cause: "provider", ownBedrock: false })).toBeUndefined();
+    expect(cutCallMicros({ ...base, phase: "before_events", cause: "provider", ownBedrock: false })).toBeUndefined();
     expect(cutCallMicros({ ...base, cause: "gateway", ownBedrock: false })).toBeUndefined();
     expect(cutCallMicros({ ...base, cause: "gateway", ownBedrock: true })).toBeUndefined();
     // Never above the hold; a whole answer that already came is billed in full (the hold stands).
@@ -330,6 +353,46 @@ describe("what does not change", () => {
     expect(cutCallMicros({ ...base, phase: "before_events", cause: "aborted", ownBedrock: false })).toBe(0);
     expect(cutCallMicros({ ...base, phase: "before_events", cause: "aborted", ownBedrock: false, reasoningUnseen: true })).toBe(0);
     expect(cutCallMicros({ ...base, phase: "before_events", cause: "aborted", ownBedrock: true })).toBe(1_000);
+  });
+
+  it("BC-1218 unseen reasoning: output is at least the time bound (send to settle x the rate), never above the hold; no send time keeps the hold", () => {
+    const price = { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 4_000_000, estimated: false };
+    const base = { inputBytes: 4_000, outputBytes: 400, price, plainInput: true, reservationMicros: 10_000_000, phase: "after_output" as const };
+    expect(UNSEEN_REASONING_TOKENS_PER_SECOND).toBe(400);
+    expect(unseenReasoningTokens(1_000)).toBe(400);
+    expect(unseenReasoningTokens(1)).toBe(1);
+    expect(unseenReasoningTokens(0)).toBe(0);
+    expect(unseenReasoningTokens(-5)).toBe(0);
+    // 10 s: 4,000 tokens of possible reasoning beat the 200 seen; 0.1 s: 40 do not.
+    for (const own of [true, false]) {
+      expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: own, reasoningUnseen: true, elapsedMs: 10_000 }), String(own)).toBe(1_000 + 4_000 * 4);
+      expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: own, reasoningUnseen: true, elapsedMs: 100 }), String(own)).toBe(1_000 + 200 * 4);
+      expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: own, reasoningUnseen: true }), String(own)).toBeUndefined();
+      expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: own, reasoningUnseen: true, elapsedMs: Number.NaN }), String(own)).toBeUndefined();
+      // Never above the hold.
+      expect(cutCallMicros({ ...base, cause: "provider", ownBedrock: own, reasoningUnseen: true, elapsedMs: 3_600_000, reservationMicros: 50_000 }), String(own)).toBe(50_000);
+    }
+    // Rovara's own Bedrock, no output seen yet: hidden reasoning is still charged by the time bound (never input only).
+    expect(cutCallMicros({ ...base, phase: "before_output", cause: "provider", ownBedrock: true, reasoningUnseen: true, elapsedMs: 10_000 })).toBe(1_000 + 4_000 * 4);
+    expect(failedCallMicros({ ...base, cause: "provider", reasoningUnseen: true })).toBe(base.reservationMicros);
+    // A call WE cut on the company's key that may reason unseen: unchanged, the hold.
+    expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: false, reasoningUnseen: true, elapsedMs: 10_000 })).toBeUndefined();
+  });
+
+  it("BC-1218 TW-06: a company-key Opus stream that broke after ~15 output tokens, 34.2 s after the send, settles far below its $3.18 hold", () => {
+    // Bedrock list rates for the model ($5 input, $25 output a million; cache write 1.25x/2x, read 0.1x) and the broken call's hold. The prompt is the
+    // same request's retry as measured (7,745 cache read + 1,062 cache write = 8,807 tokens); the SDK saw about 15 output tokens (E2E-C-R8-TW06-SPEND.md).
+    const price = { inputMicrosPerMTok: 5_000_000, outputMicrosPerMTok: 25_000_000, cacheReadMicrosPerMTok: 500_000, cacheWrite5mMicrosPerMTok: 6_250_000, cacheWrite1hMicrosPerMTok: 10_000_000, estimated: false };
+    const hold = 3_184_973;
+    const tw06 = { cause: "provider" as const, phase: "after_output" as const, ownBedrock: false, inputBytes: 23_014, inputTokens: 8_807, outputBytes: 60, price, plainInput: false, reservationMicros: hold };
+    // A model that does not reason unseen: input at the dearest input rate (1h cache write) + 30 output tokens.
+    expect(cutCallMicros(tw06)).toBe(8_807 * 10 + 30 * 25);
+    // Claude 5.x (reasons unseen): the time bound, 34.2 s x 400 = 13,680 output tokens.
+    const micros = cutCallMicros({ ...tw06, reasoningUnseen: true, elapsedMs: 34_200 })!;
+    expect(micros).toBe(8_807 * 10 + 13_680 * 25);
+    expect(micros).toBeLessThan(hold / 7);
+    // Before this change the company key kept the whole hold.
+    expect(cutCallMicros({ ...tw06, phase: "before_output", reasoningUnseen: true, elapsedMs: 34_200 })).toBeUndefined();
   });
 });
 
@@ -466,5 +529,48 @@ describe("a cut Claude 5.x call (it thinks with no `thinking` field)", () => {
     expect(estimatedOf(out.rows).every((v) => v === out.held)).toBe(true);
     const old = await (await world("anthropic_key", false, false, "claude-sonnet-4-5-20250929")).cut({ kind: "text", text: TEXT });
     expect(spent(old.rows)[0]).toBeLessThan(old.held / 2);
+  });
+});
+
+// BC-1218 (owner 2026-12-18, "charge what was used"): a stream the PROVIDER broke after output began, on the company's own key, settles at the
+// input plus the output seen (Bedrock bills what it processed and generated, never the worst case), marked estimated, once, on either meter.
+describe.each(["bedrock_byo", "anthropic_key"] as const)("BC-1218 a provider-broken stream on the company's own key (%s)", (family) => {
+  const receiptOn = family === "bedrock_byo";
+  for (const durable of [false, true]) {
+    it(`breaks after N output tokens: settles at input + N, estimated, once, below the hold (${durable ? "durable" : "in-memory"} meter)`, async () => {
+      const w = await world(family, durable);
+      const N = 37;
+      const out = await w.broke({ kind: "text", text: "q".repeat(2 * N), inputTokens: 1_000 });
+      expect(out.reasons).toEqual(["provider_after_output"]);
+      const [micros] = spent(out.rows) as [number];
+      // $1 and $2 a million: the provider's own 1,000 input tokens, plus N (+1 for the counted framing byte) output tokens at two micro-dollars.
+      expect(micros).toBeGreaterThanOrEqual(1_000 + 2 * N); expect(micros).toBeLessThanOrEqual(1_000 + 2 * (N + 1));
+      expect(micros).toBeLessThan(out.held / 4);
+      expect(spent(out.rows).every((m) => m === micros)).toBe(true);
+      expect(estimatedOf(out.rows).every((m) => m === micros)).toBe(true);
+      expect(out.rows.every((r) => r.reservedMicros === 0)).toBe(true);
+      expect(out.settled).toHaveLength(1);
+      expect(out.settled[0]).toMatchObject({ costMicros: micros, estimated: true });
+      if (receiptOn) expect(out.receipt).toMatchObject({ status: "estimated", reason: "missing_usage", neverConfirmed: true, billing: "external_provider", billableMicros: { state: "available", value: 0 }, amountMicros: { state: "available", value: micros }, originalReservationMicros: { state: "available", value: out.held }, usageComplete: false });
+    });
+  }
+
+  it("breaks before any output: the existing rule, the whole hold, estimated", async () => {
+    const w = await world(family);
+    const out = await w.broke({ kind: "nothing" });
+    expect(out.reasons).toEqual(["provider_before_output"]);
+    expect(spent(out.rows).every((m) => m === out.held)).toBe(true);
+    expect(estimatedOf(out.rows).every((m) => m === out.held)).toBe(true);
+    if (receiptOn) expect(out.receipt).toMatchObject({ status: "awaiting_usage", reason: "missing_usage", amountMicros: { state: "available", value: out.held } });
+  });
+
+  it("a call that may reason unseen: output charged at least send-to-break x the rate, still below the hold", async () => {
+    const w = await world(family, false, true);
+    const out = await w.broke({ kind: "text", text: "q".repeat(20), inputTokens: 1_000 }, 2_000, 16_000);
+    expect(out.reasons).toEqual(["provider_after_output"]);
+    const [micros] = spent(out.rows) as [number];
+    expect(micros).toBe(1_000 + unseenReasoningTokens(2_000) * 2);
+    expect(micros).toBeLessThan(out.held);
+    expect(estimatedOf(out.rows).every((m) => m === micros)).toBe(true);
   });
 });
