@@ -7,7 +7,7 @@ import {
   CheckEntrySchema, WORKFLOW_BLOCK_REASONS, agentXError, autoFixDecision, change, createCandidateManifest, reportStatus, wholeTaskSpendUsd,
   type AutoFixBudget, type CheckEntry, type ProjectCommand,
 } from "@agentx/contracts";
-import { CheckNotRunError, runChecks, type CheckRunners } from "../../packages/worker/src/verification/checks.js";
+import { CheckNotRunError, runChecks, withoutRootError, type CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { RUNTIME_UNAVAILABLE_CHECK_REASON, reportsOnlyUnavailableRuntime, verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
 import { recordBuilt } from "../../packages/broker/src/core/build-step/results.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
@@ -49,6 +49,19 @@ describe("the worker marks a check its own runtime could not run", () => {
     const refused = await roundWith(() => Promise.reject(new CheckNotRunError("the round could not be made on a clean copy")));
     expect(refused.entries[0]).toMatchObject({ after: "not_run" });
     expect(refused.entries[0]).not.toHaveProperty("runtimeUnavailable");
+  });
+
+  it("keeps the mark when the runner rewrites the refusal's words to hide the workspace path (the code travels with the rewrite)", async () => {
+    const root = "/mnt/workspace";
+    const rewritten = withoutRootError(agentXError("RUNTIME_UNAVAILABLE", `Rovara could not start the task sandbox: bind source path does not exist: ${root}/repo`), root) as Error;
+    expect(rewritten.message).not.toContain(root);
+    const round = await roundWith(() => Promise.reject(rewritten));
+    expect(round.entries[0]).toMatchObject({ after: "not_run", runtimeUnavailable: true });
+    // A plain error with the same rewrite gains no mark.
+    const plainRewrite = withoutRootError(new Error(`RUNTIME_UNAVAILABLE: in ${root}`), root) as Error;
+    const plain = await roundWith(() => Promise.reject(plainRewrite));
+    expect(plain.entries[0]).toMatchObject({ after: "failed" });
+    expect(plain.entries[0]).not.toHaveProperty("runtimeUnavailable");
   });
 
   it("the schema takes the mark only as true", () => {

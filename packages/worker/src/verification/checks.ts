@@ -638,5 +638,11 @@ function withoutRoot(text: string, root: string): string {
 
 export function withoutRootError(error: unknown, root: string): unknown {
   if (!(error instanceof Error) || error instanceof CheckNotRunError || error instanceof RunnerKillUnconfirmedError || !error.message.includes(root)) return error;
-  return new Error(withoutRoot(error.message, root), { cause: error });
+  return withErrorCode(new Error(withoutRoot(error.message, root), { cause: error }), error);
+}
+
+/** A rewrite of `original`'s words keeps its typed code (a RUNTIME_UNAVAILABLE refusal stays typed, so `thrownCheckOutcome` still reads it as "couldn't run"). */
+export function withErrorCode(rewritten: Error, original: Error): Error {
+  const code = (original as { code?: unknown }).code;
+  return typeof code === "string" ? Object.assign(rewritten, { code }) : rewritten;
 }
