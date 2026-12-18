@@ -8,11 +8,12 @@
 //   THE METER     `tierReviewMeter` runs before EVERY call and answers by reason: `true` (go), `false` (the task's spending limit: admission refused a run, no room above zero, or the call's worst-case price does not fit in the room),
 //                 or "unavailable" (the task, the model, the price or the ledger could not be read: nothing is sent, and the person is not told the limit stopped it). The worst case is priced on the request body AS SENT (the
 //                 prompt the tier pass gives it, JSON-escaped; without it, the patch's characters at their widest plus the framing), and `call` compares its own worst case to the room again before it sends anything.
-//   BOOKING       A reply with a 2xx status is a paid call: it is booked on the task's ledger whether or not its answer can be read (the gateway's figure, else the reply's token counts, else the worst case, never $0), and a call
-//                 that was sent and aborted is booked at its worst case. After a request may have reached the model nothing is repeated (`TierReviewNoRetry`): only a failure before anything was sent is tried once more. A booking
-//                 that fails is kept, and the meter refuses the task's next call until it is booked.
+//   BOOKING       A reply with a 2xx status is a paid call: it is booked on the task's ledger whether or not its answer can be read (the gateway's figure, else the reply's token counts). A call whose figure is not known (sent
+//                 and aborted with nothing back, the broker's own deadline included, or a reply with neither the gateway's figure nor token counts) is never booked as spend at its worst case: the worst case is HELD as a
+//                 pending estimate and settled at the gateway's own figure for the call (`tier-review-estimate.ts`, E2E-C-R7 INV3). After a request may have reached the model nothing is repeated (`TierReviewNoRetry`):
+//                 only a failure before anything was sent is tried once more. A booking or a hold that fails is kept, and the meter refuses the task's next call until it is booked or held.
 //   THE TOKEN     A reviewer grant of the kind `tier_review` (the Cloud gateway's kind for this): step = kind, one model, a 120 second life, a fresh jti per review (slots `tier_code`, `tier_security`), exactly the members kind, slot and
-//                 `ceilingUsd`, the signed run price, and the task's own workspace and latest operation. The ceiling is this call's priced worst case: the gateway holds it inside the task's limit and the company's cap, refuses a call
+//                 `ceilingUsd`, the signed run price, the task's own workspace, and the call's OWN billing run as its `op` (a fresh id per call, TE2: the gateway's record of that run is exactly this call). The ceiling is this call's priced worst case: the gateway holds it inside the task's limit and the company's cap, refuses a call
 //                 past it, and returns what is unused. SKEW: a gateway that does not know the kind answers 401: the review does not run, the person reads "could not run", the change cannot merge. Deploy the Cloud gateway first.
 //   WHICH TASK    The call is made inside the tier pass for one task (`tierReviewTask`, an async scope the pass opens): a call outside it names no task and is refused. The call's own input stays exactly what the model is sent.
 //   FAIL CLOSED   No gateway settings, no task-token signer or issuer, a task that is not this company's, a payer that cannot be resolved, a model the gateway has no price for, a redirect, a body over the bound, anything
@@ -34,6 +35,8 @@ import { boundedText } from "./offered-models-http.js";
 import { runPriceReader } from "./run-price-http.js";
 import type { TaskKeyTokens } from "./offered-models-http.js";
 import type { UsageBooking } from "./usage-booking.js";
+import type { GatewayRunReader } from "./gateway-run-charges-http.js";
+import { holdReviewCall, keepHeldReviewCall, readHeldReviewCalls, settleHeldReviewCalls, sweepHeldReviewCalls, type HeldReviewCall } from "./tier-review-estimate.js";
 
 /** The path every task step's model call takes on the gateway. */
 export const TIER_REVIEW_MESSAGES_PATH = "/v1/messages";
@@ -62,6 +65,8 @@ export interface HostedTierReviewOptions {
   booking: Pick<UsageBooking, "bookUsageReport">;
   /** Whether the live gateway enforces a task's own limit from its token (`gateway-capabilities.ts`): only then is the limit signed into the review's grant (an older gateway refuses a claim it does not know). Absent: none is signed (the meter above still holds it). */
   taskLimitSupported?: () => Promise<boolean>;
+  /** The gateway's record of a run's calls: where a held call's real figure comes from (`tier-review-estimate.ts`). Absent: a held call stays held (never spend). */
+  runCharges?: GatewayRunReader;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
@@ -84,8 +89,17 @@ async function taskScopeOf(flow: TaskFlowDeps, task: NonNullable<Awaited<ReturnT
 /** The text of the model's answer. */
 const textOf = (blocks: ReadonlyArray<{ type?: unknown; text?: unknown }>): string => blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("");
 
-/** The gateway's refusals that come before any provider is called. A status that is none of them returns, and the caller books it as a call that may have been paid for. */
-const GATEWAY_REFUSALS = new Set([401, 403, 409, 422, 429, 503]);
+/**
+ * The answers that prove nothing was charged. A status that is none of them returns, and the caller books it as a call that may have been paid for.
+ *   - 401, 403, 409, 422, 429, 503: the gateway's refusals before any provider is called.
+ *   - TE3: 400, 404, 413: a request the gateway (or the load balancer in front of it) refused before it was held (a body that does not parse or is too large, a path or model it does not serve), or a provider's error
+ *     answer the gateway releases at $0 (it answers a charged provider failure as a 502, never a 4xx: model-gateway server.ts `providerFailure`, ANTHROPIC-FREE-ERRORS-1208).
+ *   - TE3: any 5xx carrying the gateway's released mark (`x-rovara-call-released: 1`, model-gateway server.ts RELEASED_FAULT_HEADER): the gateway's positive word that the call was never sent or its hold was released. A 5xx
+ *     without it (a load balancer's 502, a call that broke after the send) may have been charged and is held as before.
+ */
+const GATEWAY_REFUSALS = new Set([400, 401, 403, 404, 409, 413, 422, 429, 503]);
+const RELEASED_HEADER = "x-rovara-call-released";
+const provablyUncharged = (response: Response): boolean => GATEWAY_REFUSALS.has(response.status) || (response.status >= 500 && response.status <= 599 && response.headers.get(RELEASED_HEADER) === "1");
 /** What a failed connection says when it never reached the gateway. */
 const PRE_SEND = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 
@@ -93,7 +107,7 @@ const PRE_SEND = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const provablyNotSent = (error: unknown, aborted: boolean): boolean => !aborted && PRE_SEND.has(String((error as { cause?: { code?: unknown } } | undefined)?.cause?.code));
 
 async function refuseBeforeSend(response: Response): Promise<void> {
-  if (!GATEWAY_REFUSALS.has(response.status)) return;
+  if (!provablyUncharged(response)) return;
   // The status rides on the error's cause, so the log can tell a gateway that does not know the reviewer kind (401) from a limit or an outage; it is never shown to a person.
   if (response.status !== 422) throw new Error(TIER_REVIEW_CALL_FAILED, { cause: { gatewayStatus: response.status } });
   // A 422 with the code `budget_exceeded` is the limit of the task, the person, the project or the company, unless it is about the grant itself ("Key=reviewer": a source or an estimate the grant cannot serve, for example an
@@ -107,21 +121,22 @@ async function refuseBeforeSend(response: Response): Promise<void> {
 const numberOf = (value: unknown): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
 /**
- * What a call cost, as the usage report the ledger books: the gateway's own figure when it gives a readable one (never above the call's worst case), else the reply's token counts; a reply with neither is booked at
- * the worst case, never at nothing.
+ * What a call cost, as the usage report the ledger books: the gateway's own figure when it gives a readable one (never above the call's worst case), else the reply's token counts; a reply with neither is undefined
+ * (not known: held at the worst case, never booked at nothing and never booked as spend at the worst case).
  */
-function usagePayload(input: { provider: string; modelId: string; usage: Record<string, unknown> | undefined; cost: string | null; worst: number }) {
+function usagePayload(input: { provider: string; modelId: string; usage: Record<string, unknown> | undefined; cost: string | null; worst: number }): { provider: string; modelId: string; tokens: Record<"input" | "output" | "cacheRead" | "cacheWrite", number>; costUsd?: number } | undefined {
   const { usage } = input;
   const tokens = { input: numberOf(usage?.["input_tokens"]), output: numberOf(usage?.["output_tokens"]), cacheRead: numberOf(usage?.["cache_read_input_tokens"]), cacheWrite: numberOf(usage?.["cache_creation_input_tokens"]) };
   const reported = input.cost === null ? Number.NaN : Number(input.cost);
-  const costUsd = Number.isFinite(reported) && reported >= 0 ? Math.min(reported, input.worst) : Object.values(tokens).some((count) => count > 0) ? undefined : input.worst;
-  return { provider: input.provider, modelId: input.modelId, tokens, ...(costUsd === undefined ? {} : { costUsd }) };
+  if (Number.isFinite(reported) && reported >= 0) return { provider: input.provider, modelId: input.modelId, tokens, costUsd: Math.min(reported, input.worst) };
+  // Neither the gateway's figure nor token counts: the cost is not known (undefined), and the caller holds the worst case until the gateway's figure is read.
+  return Object.values(tokens).some((count) => count > 0) ? { provider: input.provider, modelId: input.modelId, tokens } : undefined;
 }
 
 type UnbookedUsage = Parameters<UsageBooking["bookUsageReport"]>[0];
 
 /** The call and the meter the tier pass takes (`deps.tierReviewCall`, `deps.tierReviewMeter`), or undefined when this install cannot make them (no gateway, no task-token key): the tier pass then says the reviews could not run. */
-export function hostedTierReview(options: HostedTierReviewOptions): { call: TierReviewCall; meter: TierReviewMeter } | undefined {
+export function hostedTierReview(options: HostedTierReviewOptions): { call: TierReviewCall; meter: TierReviewMeter; sweep: NonNullable<TaskFlowDeps["tierReviewSettleHeld"]> } | undefined {
   const { flow, companyId } = options;
   const settings = readGatewayModelAccess(options.env);
   if (settings === undefined || "problem" in settings) return undefined;
@@ -142,6 +157,27 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     unbooked.set(report.taskId, [...(unbooked.get(report.taskId) ?? []), report]);
     await flow.store.put({ item: { pk: unbookedPk(report.taskId), sk: `ENTRY#${report.entryId}`, entityType: "TIER_REVIEW_UNBOOKED", ...JSON.parse(JSON.stringify(report)) as Record<string, unknown> } }).catch(() => undefined);
   };
+  /**
+   * Calls whose cost is not known yet (`tier-review-estimate.ts`): each is kept in a row of its own (and in memory, for a row that could not be written) until it is settled. Its worst case must be HELD before the task
+   * may pay for anything more (fail closed, as an unbooked usage); once held it never stops the task (admission counts the hold), and it is settled at the gateway's figure for the call's own run when that can be read.
+   */
+  type Held = HeldReviewCall & { held?: boolean };
+  const heldCalls = new Map<string, Map<string, Held>>();
+  const settleDeps = { store: flow.store, runCharges: options.runCharges, now: options.now, companyId, log: (entry: Record<string, unknown>) => note(entry) };
+  const keepHeld = async (call: Held): Promise<void> => {
+    heldCalls.set(call.taskId, (heldCalls.get(call.taskId) ?? new Map<string, Held>()).set(call.callId, call));
+    await keepHeldReviewCall(flow.store, call).catch(() => undefined);
+  };
+  /** Every kept call of the task: held (or false: the task's next call is refused), then settled where the gateway's figure can be had (a call not settled yet stays held and kept). */
+  const settleHeld = async (taskId: string): Promise<boolean> => {
+    const stored = await readHeldReviewCalls(flow.store, companyId, taskId);
+    const calls = new Map<string, Held>([...stored.map((call) => [call.callId, call] as const), ...(heldCalls.get(taskId) ?? new Map<string, Held>())]);
+    const result = await settleHeldReviewCalls(settleDeps, [...calls.values()], (call) => (call as Held).held === true);
+    const failed = new Set(result.holdFailed.map((call) => call.callId));
+    const left = new Map<string, Held>(result.left.map((call) => [call.callId, { ...call, held: !failed.has(call.callId) }]));
+    if (left.size === 0) heldCalls.delete(taskId); else heldCalls.set(taskId, left);
+    return failed.size === 0;
+  };
   const bookPending = async (taskId: string): Promise<boolean> => {
     const stored = (await flow.store.query({ pk: unbookedPk(taskId), sk: { op: "beginsWith", prefix: "ENTRY#" } })).items as unknown as UnbookedUsage[];
     const pending = new Map([...(unbooked.get(taskId) ?? []), ...stored].map((report) => [report.entryId, report]));
@@ -152,9 +188,8 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
         await flow.store.delete({ key: { pk: unbookedPk(taskId), sk: `ENTRY#${report.entryId}` } }).catch(() => undefined);
       } catch { /* kept: the next call is refused */ }
     }
-    if (pending.size === 0) { unbooked.delete(taskId); return true; }
-    unbooked.set(taskId, [...pending.values()]);
-    return false;
+    if (pending.size === 0) unbooked.delete(taskId); else unbooked.set(taskId, [...pending.values()]);
+    return await settleHeld(taskId) && pending.size === 0;
   };
 
   /** The task, only when it is this company's, still open and at a stage where a model call for it makes sense. */
@@ -232,9 +267,12 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     // The meter's answer is not the last word: this call's own worst case, for the prompt as it is sent, must fit in what the task has left NOW.
     if (!(priced.worst <= await options.taskRoomUsd({ taskId, companyId, project: task.project }))) throw new TierReviewCapError(await roomCapOf(task));
     const scope = await taskScopeOf(flow, task);
-    // A reviewer grant of the kind `tier_review` (step = kind, one model, a 120 second life, a fresh jti), bound to the task's own workspace and latest operation, with this call's priced worst case as its ceiling: the gateway
+    // A reviewer grant of the kind `tier_review` (step = kind, one model, a 120 second life, a fresh jti), bound to the task's own workspace and the call's own run (below), with this call's priced worst case as its ceiling: the gateway
     // holds that ceiling inside the task's limit and the company's cap, refuses a call past it, and gives back what is unused.
     const slot = SLOT_OF[purpose];
+    // TE2: the call is its own billing run: its key is bound to the call's own id, never the task's run, so the gateway's record of that run is exactly this call (`tier-review-estimate.ts`) and the task's run never
+    // holds a review call (its run-level settle cannot count one twice). The key is used for this one request only.
+    const callId = randomUUID();
     const taskLimit = await taskLimitOf(task);
     const describer: TaskTokenDescriber = {
       describe: async () => undefined,
@@ -242,13 +280,22 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
         ...(scope.origin === undefined ? {} : { origin: scope.origin }), models: [alias], reviewer: { kind: TIER_REVIEW_KIND, slot, ceilingUsd: Math.min(priced.worst, 1_000_000) }, ...taskLimit }),
       reviewerMinted: async () => undefined,
     };
-    // NO-KEY-RUN-SETTLE: the key is bound to the task's latest run, so it is recorded on that run like any key of it (key-issues.ts).
-    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price, recordKeyIssued: modelKeyIssueRecorder(flow.store, options.now) }, { workspaceId: scope.workspaceId, operationId: scope.operationId, fence: scope.fence, reviewerSlot: slot }, scope.records);
+    // RUN-KEY-RECORD: the key is recorded as issued on the run it is bound to (the call's own), before it is signed; the task's run record is not touched (no review call is on it).
+    const minted = await mintTaskToken({ signer, issuer, sourcePin, describer, now: nowMs, runPrice: async () => priced.price, recordKeyIssued: modelKeyIssueRecorder(flow.store, options.now) }, { workspaceId: scope.workspaceId, operationId: callId, fence: scope.fence, reviewerSlot: slot }, scope.records);
     const timeout = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const guard = AbortSignal.any([signal, timeout]);
-    // `estimate`: the amount is the call's worst case, not a figure the gateway gave (a send that was cut off, or a failure after the model may have been called).
-    const bookUsage = async (usage: Record<string, unknown> | undefined, cost: string | null, estimate = false): Promise<void> => {
-      const report: UnbookedUsage = { companyId, taskId, entryId: `tier-review:${estimate ? "estimate:" : ""}${randomUUID()}`, at: options.now().toISOString(), payload: usagePayload({ provider: model?.provider ?? agentModelIdentity(alias).provider, modelId: alias, usage, cost, worst: priced.worst }) };
+    const sentAt = options.now().toISOString();
+    // A figure that is known (the gateway's, or the reply's token counts) is booked as spend. One that is not (a send that was cut off, a failure after the model may have been called, a reply with no figure) is HELD at
+    // the worst case and settled at the gateway's own figure for this call later (`tier-review-estimate.ts`): never booked as spend at the worst case.
+    const bookUsage = async (usage: Record<string, unknown> | undefined, cost: string | null): Promise<void> => {
+      const payload = usagePayload({ provider: model?.provider ?? agentModelIdentity(alias).provider, modelId: alias, usage, cost, worst: priced.worst });
+      if (payload === undefined) {
+        const call: Held = { callId, companyId, taskId, modelId: alias, worstMicros: Math.ceil(priced.worst * 1_000_000), sentAt, endedAt: options.now().toISOString(), keyExpiresAt: new Date(minted.expiresAt).toISOString() };
+        await keepHeld(call);
+        try { await holdReviewCall(flow.store, call); call.held = true; } catch { throw new TierReviewNoRetry(); }
+        return;
+      }
+      const report: UnbookedUsage = { companyId, taskId, entryId: `tier-review:${callId}`, at: options.now().toISOString(), payload };
       try { await options.booking.bookUsageReport(report); } catch { await keep(report); throw new TierReviewNoRetry(); }
     };
     let response: Response;
@@ -263,16 +310,17 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       });
     } catch (error) {
       // Only a failure that proves nothing was sent (the name did not resolve, the connection was refused) may be tried once more. Anything else (aborted, or a socket cut after the request was written) may have reached the model:
-      // it is booked at its worst case (an estimate) and never repeated.
+      // its worst case is held until the gateway's figure for it is read, and it is never repeated.
       if (provablyNotSent(error, guard.aborted)) throw new Error(TIER_REVIEW_CALL_FAILED, { cause: error });
-      await bookUsage(undefined, null, true);
+      await bookUsage(undefined, null);
       throw new TierReviewNoRetry();
     }
-    // Not 2xx. The gateway's own refusals come before any provider is called (401 a kind it does not know, 403, 409, 422 a limit or an unsupported source, 429, 503 unavailable): nothing was spent. Any other status may come AFTER
-    // the model was called (an upstream failure): booked at the gateway's figure when it gives one, else the worst case, and never repeated.
+    // Not 2xx. The gateway's own refusals come before any provider is called (401 a kind it does not know, 403, 409, 422 a limit or an unsupported source, 429, 503 unavailable), a 400, 404 or 413 is never charged, nor a 5xx
+    // the gateway marks released (`provablyUncharged`): nothing was spent. Any other status may come AFTER the model was called (an upstream failure): booked at the gateway's figure when it gives one, else held at the worst
+    // case until that figure is read, and never repeated.
     if (response.status < 200 || response.status >= 300) {
       await refuseBeforeSend(response);
-      await bookUsage(undefined, response.headers.get("x-rovara-cost-usd"), true);
+      await bookUsage(undefined, response.headers.get("x-rovara-cost-usd"));
       throw new TierReviewNoRetry();
     }
     // A 2xx is a call that was paid for: it is booked whether or not its answer can be read, and never repeated.
@@ -295,11 +343,11 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       throw error;
     }
   };
-  return { call, meter };
+  return { call, meter, sweep: (maxMs: number) => sweepHeldReviewCalls(settleDeps, maxMs) };
 }
 
 /** Gives the flow's deps the hosted call and meter, where this install can make them. Without them the tier pass records that the reviews could not run, and the change cannot merge through Rovara. */
 export function wireHostedTierReview(options: HostedTierReviewOptions): void {
   const built = hostedTierReview(options);
-  if (built !== undefined) Object.assign(options.flow, { tierReviewCall: built.call, tierReviewMeter: built.meter });
+  if (built !== undefined) Object.assign(options.flow, { tierReviewCall: built.call, tierReviewMeter: built.meter, tierReviewSettleHeld: built.sweep });
 }
