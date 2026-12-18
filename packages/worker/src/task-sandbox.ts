@@ -183,6 +183,15 @@ export const TASK_SHELL_ENVIRONMENT = "AGENTX_TASK_SHELL";
 /** The image's init (environments/base/Dockerfile): PID 1 that reaps what a command leaves behind. */
 export const SANDBOX_INIT = "/usr/bin/tini";
 const SANDBOX_START_TIMEOUT_MS = 5 * 60_000;
+/**
+ * How many times one `start()` tries to create the container when `docker run` itself failed (not when it timed out, and never for a refusal made before `docker run`: no image, an install token, a gateway rule). A failed start is
+ * NOT kept: the next command calls `start()` again and gets the same small, bounded number of tries.
+ */
+export const SANDBOX_START_ATTEMPTS = 2;
+/** The `docker run` failures one start may try again (see SANDBOX_START_ATTEMPTS): a typed mark, never read from the daemon's words. */
+const retryableStartFailures = new WeakSet<object>();
+/** The hosts file every gateway-mode sandbox starts from, before the model block's names. */
+const GATEWAY_BASE_HOSTS = "127.0.0.1 localhost\n::1 localhost ip6-localhost\n";
 const DOCKER_CALL_TIMEOUT_MS = 60_000;
 /** What hides a folder of the workspace volume that is not the project's. */
 export const MASK_OPTIONS = "ro,noexec,nosuid,size=4k";
@@ -392,13 +401,19 @@ export class TaskSandbox {
   readonly name: string;
   readonly exec: ContainerExec;
   private readonly docker: DockerCli;
+  /** The ONE start in flight or done (single flight: every caller that asks while it runs shares it). Cleared when it fails, so the next command starts again; cleared by `stopAllProcesses` once the container is verified gone. */
   private starting: Promise<void> | undefined;
+  /** True from just before `docker run` until a removal of the container succeeded: a start that failed may have left a created container under this name, which a later start, `stopAllProcesses`, `quarantine` and `dispose` remove. */
+  private containerMayExist = false;
   private disposed = false;
   private services: SandboxServices | undefined;
   private wrappedExec: ContainerExec | undefined;
+  /** The name-file directory of the container that STARTED (set only when its start succeeded). `remove()` deletes this one and no other; a start attempt deletes only its own on failure. */
   private gatewayResolverDirectory: string | undefined;
   private gatewayHostsPath: string | undefined;
-  private gatewayBaseHosts = "127.0.0.1 localhost\n::1 localhost ip6-localhost\n";
+  private gatewayBaseHosts = GATEWAY_BASE_HOSTS;
+  /** The gated Docker the file tools use, which starts the sandbox first (a stopped sandbox restarts for a file tool as it does for the shell). */
+  private readonly fileDocker: DockerCli;
 
   constructor(private readonly options: TaskSandboxOptions) {
     if (options.modelBlock?.role !== undefined && options.modelBlock.role !== "working") throw agentXError("CONFIG_INVALID", "a task sandbox is the working sandbox: it cannot take a model block made for a round's check sandbox");
@@ -420,6 +435,13 @@ export class TaskSandbox {
     this.docker = {
       run: async (args, runOptions) => { if (args[0] === "exec") await gate(); return docker.run(args, runOptions); },
       ...(docker.execBytes === undefined ? {} : { execBytes: async (args, execOptions) => { await gate(); return docker.execBytes!(args, execOptions); } }),
+    };
+    // The file tools reach the container through this channel only: the sandbox is started (or joins the start in flight) BEFORE the gate, as the shell's `exec` does. Without it a file tool after `stopAllProcesses` ran the
+    // gate against a container that did not exist yet, and the gate's clean-up removed the container and name files a concurrent shell start had just made (beta 12-18). The gate still runs on every call.
+    const gated = this.docker;
+    this.fileDocker = {
+      run: async (args, runOptions) => { if (args[0] === "exec") await this.start(); return gated.run(args, runOptions); },
+      ...(gated.execBytes === undefined ? {} : { execBytes: async (args, execOptions) => { await this.start(); return gated.execBytes!(args, execOptions); } }),
     };
     this.name = `agentx-task-${options.taskId.replace(/[^a-zA-Z0-9_.-]/gu, "-")}-${randomUUID().slice(0, 8)}`;
     const exec = taskContainerExec(this.docker, this.name);
@@ -460,11 +482,37 @@ export class TaskSandbox {
     await truncate(this.gatewayHostsPath, Buffer.byteLength(this.gatewayBaseHosts + lines.join("")));
   }
 
-  /** Starts the container, once; a failed start stays failed. */
+  /**
+   * Starts the container, once: every caller while a start runs shares that one start (single flight). A start that failed is not kept: the next call starts again, with the same bounded tries (SANDBOX_START_ATTEMPTS).
+   */
   start(): Promise<void> {
     if (this.disposed) return Promise.reject(agentXError("RUNTIME_UNAVAILABLE", "the task sandbox was already removed"));
-    this.starting ??= this.startContainer();
+    if (this.starting === undefined) {
+      const attempt = this.startWithRetry();
+      this.starting = attempt;
+      // Only this start is forgotten: a later one that replaced it stays.
+      attempt.catch(() => { if (this.starting === attempt) this.starting = undefined; });
+    }
     return this.starting;
+  }
+
+  /** Nothing to stop or remove: no start in flight or done, and no container a failed start may have left. */
+  private idle(): boolean {
+    return this.starting === undefined && !this.containerMayExist;
+  }
+
+  private async startWithRetry(): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      // A failed start may have left a created container under this sandbox's own name; only that name is removed, never another sandbox.
+      if (this.containerMayExist) await this.remove();
+      try {
+        await this.startContainer();
+        return;
+      } catch (error) {
+        if (attempt >= SANDBOX_START_ATTEMPTS || this.disposed || !retryableStartFailures.has(error as object)) throw error;
+        (this.options.log ?? logEvent)({ event: "task-sandbox.start.retry", container: this.name, taskId: this.options.taskId, attempt });
+      }
+    }
   }
 
   /** What every customer command in the sandbox starts without (NODE_ENV, Bug F) and with (the Python user site, Bug K), unless the command sets it itself. */
@@ -481,7 +529,7 @@ export class TaskSandbox {
   fileOpsTarget(): FileOpsTarget {
     return {
       container: this.name, user: TASK_SANDBOX_USER, node: SANDBOX_FILE_OPS_NODE, helper: SANDBOX_FILE_OPS_HELPER,
-      root: resolve(this.options.rootPath), docker: this.docker,
+      root: resolve(this.options.rootPath), docker: this.fileDocker,
     };
   }
 
@@ -497,13 +545,13 @@ export class TaskSandbox {
     this.disposed = true;
     // Test services (TS-RUN-4): the run goes first (the sandbox leaves the services network, the helpers, the network and the run's directory go), whatever happens to the container after.
     if (this.services !== undefined) await this.services.teardown().catch(() => undefined);
-    if (this.starting === undefined) {
+    if (this.idle()) {
       // The model helper was started before the sandbox, so it goes even when the sandbox never started.
       await this.options.modelBlock?.teardown?.().catch(() => undefined);
       return true;
     }
     // A start still in flight finishes first, so the removal sees the container it creates.
-    await this.starting.catch(() => undefined);
+    await this.starting?.catch(() => undefined);
     this.removedCleanly = await this.remove();
     // The model helper's network cannot go while the sandbox is on it: after the removal.
     await this.options.modelBlock?.teardown?.().catch(() => undefined);
@@ -515,8 +563,8 @@ export class TaskSandbox {
    * it mounts. Safe to call again. True when that is verified; false means it may still run, and the workspace stays marked unsafe.
    */
   async quarantine(): Promise<QuarantinedSandbox> {
-    if (this.starting === undefined) return { name: this.name, verified: true };
-    await this.starting.catch(() => undefined);
+    if (this.idle()) return { name: this.name, verified: true };
+    await this.starting?.catch(() => undefined);
     await this.docker.run(["kill", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch(() => undefined);
     await this.remove();
     return { name: this.name, verified: await containerGone(this.docker, this.name) };
@@ -531,9 +579,9 @@ export class TaskSandbox {
    */
   async stopAllProcesses(): Promise<boolean> {
     if (this.disposed) return true;
-    if (this.starting === undefined) return true;
+    if (this.idle()) return true;
     if (this.services !== undefined && this.services.restartable !== true) return false;
-    await this.starting.catch(() => undefined);
+    await this.starting?.catch(() => undefined);
     await this.docker.run(["kill", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch(() => undefined);
     const removed = await this.remove();
     const gone = removed && await containerGone(this.docker, this.name);
@@ -552,7 +600,9 @@ export class TaskSandbox {
       const result = await this.docker.run(["rm", "--force", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS })
         .catch((error: unknown) => ({ exitCode: -1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }));
       if (result.exitCode === 0 || /no such container/iu.test(result.stderr)) {
-        await this.removeGatewayResolverFile();
+        this.containerMayExist = false;
+        // The started container's own name files; a start in flight keeps its own (it deletes them itself if it fails).
+        await this.removeGatewayResolverFile(this.gatewayResolverDirectory);
         return true;
       }
       failure = (result.stderr || result.stdout).trim().split("\n").slice(-3).join(" ").slice(0, 400) || `exit ${String(result.exitCode)}`;
@@ -579,56 +629,68 @@ export class TaskSandbox {
     if (this.options.network === undefined && sharedNetwork === undefined) await this.ensureNetwork();
     const dns = gateway === undefined ? this.options.dns : [gateway.dns];
     const maskedPaths = await hiddenWorkspaceDirectories(root);
-    let resolvConfPath: string | undefined;
-    if (gateway !== undefined) {
-      try {
-        const files = await createGatewayNameFiles(root, gateway.dns, this.options.gatewayResolverDirectory ?? GATEWAY_RESOLVER_DIRECTORY);
-        this.gatewayResolverDirectory = files.directory;
-        this.gatewayHostsPath = files.hostsPath;
-        resolvConfPath = files.resolvConfPath;
-        // Preserve the existing model-host block (worker-selected dropped/helper addresses), never a project's external names.
-        const modelArgs = this.options.modelBlock === undefined ? [] : modelHostAddHostArgs(this.options.modelBlock.block);
-        this.gatewayBaseHosts += modelArgs.filter((_, index) => index % 2 === 1).map(pair => { const at = pair.lastIndexOf(":"); return `${pair.slice(at + 1)} ${pair.slice(0, at)}\n`; }).join("");
-        await this.setServiceHosts([]);
-      } catch (error) {
-        await this.removeGatewayResolverFile();
-        throw agentXError("RUNTIME_UNAVAILABLE", `this worker could not write the gateway resolver file, so Rovara did not start the sandbox: ${error instanceof Error ? error.message : String(error)}`);
+    // The name files of THIS attempt: on any failure below, this attempt deletes these and nothing else (never a directory another start or the running container uses).
+    let ownDirectory: string | undefined;
+    try {
+      let resolvConfPath: string | undefined;
+      if (gateway !== undefined) {
+        try {
+          const files = await createGatewayNameFiles(root, gateway.dns, this.options.gatewayResolverDirectory ?? GATEWAY_RESOLVER_DIRECTORY);
+          ownDirectory = files.directory;
+          this.gatewayHostsPath = files.hostsPath;
+          resolvConfPath = files.resolvConfPath;
+          // Preserve the existing model-host block (worker-selected dropped/helper addresses), never a project's external names.
+          const modelArgs = this.options.modelBlock === undefined ? [] : modelHostAddHostArgs(this.options.modelBlock.block);
+          this.gatewayBaseHosts = GATEWAY_BASE_HOSTS + modelArgs.filter((_, index) => index % 2 === 1).map(pair => { const at = pair.lastIndexOf(":"); return `${pair.slice(at + 1)} ${pair.slice(0, at)}\n`; }).join("");
+          await this.setServiceHosts([]);
+        } catch (error) {
+          throw agentXError("RUNTIME_UNAVAILABLE", `this worker could not write the gateway resolver file, so Rovara did not start the sandbox: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
+      await this.runContainer({ name: this.name, taskId: this.options.taskId, image, rootPath: root, maskedPaths, ...(gateway === undefined && dns !== undefined ? { dns } : {}), ...(resolvConfPath === undefined ? {} : { resolvConfPath, hostsPath: this.gatewayHostsPath! }), ...(this.options.network === undefined ? {} : { network: this.options.network }), ...(sharedNetwork === undefined ? {} : { sharedNetwork }), ...(this.options.modelBlock === undefined ? {} : { modelBlock: this.options.modelBlock.block }), reportsPath: this.options.reportsPath, toolStore });
+      // TE-F1b: dual-homed. The sandbox joins its model helper's network at its fixed address; a sandbox that cannot is removed, never left running with a block that points nowhere.
+      if (this.options.modelBlock?.attach !== undefined) {
+        try {
+          await this.options.modelBlock.attach(this.name);
+        } catch {
+          await this.remove();
+          throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not start the task sandbox: it could not join the model helper's network");
+        }
+      }
+      await this.isolatePort();
+    } catch (error) {
+      await this.removeGatewayResolverFile(ownDirectory);
+      throw error;
     }
-    const result = await this.docker.run(
-      taskSandboxRunArgs({ name: this.name, taskId: this.options.taskId, image, rootPath: root, maskedPaths, ...(gateway === undefined && dns !== undefined ? { dns } : {}), ...(resolvConfPath === undefined ? {} : { resolvConfPath, hostsPath: this.gatewayHostsPath! }), ...(this.options.network === undefined ? {} : { network: this.options.network }), ...(sharedNetwork === undefined ? {} : { sharedNetwork }), ...(this.options.modelBlock === undefined ? {} : { modelBlock: this.options.modelBlock.block }), reportsPath: this.options.reportsPath, toolStore }),
-      { timeoutMs: SANDBOX_START_TIMEOUT_MS },
-    ).catch(async (error: unknown) => {
-      await this.removeGatewayResolverFile();
+    // Started: these name files are the running container's now, and go with it (`remove()`).
+    this.gatewayResolverDirectory = ownDirectory;
+    await this.prepareUserBase(root, SANDBOX_PYTHON_USER_BASE_DIRECTORY);
+    await this.prepareUserBase(root, SANDBOX_CACHE_DIRECTORY);
+    // A write the file tools' helper was killed in leaves a `.agentx-file-ops-*` file; an earlier task's must not reach this one's snapshots. Inside the start, so through the gated channel without a start of its own.
+    await fileOpsExec({ ...this.fileOpsTarget(), docker: this.docker }, { root, op: "sweep", path: root }).catch(() => undefined);
+  }
+
+  /** `docker run` of the sandbox. A failure the daemon reported (not a timeout) may be tried again by the same start (SANDBOX_START_ATTEMPTS); the container it may have created is removed first. */
+  private async runContainer(input: TaskSandboxRunInput): Promise<void> {
+    this.containerMayExist = true;
+    const result = await this.docker.run(taskSandboxRunArgs(input), { timeoutMs: SANDBOX_START_TIMEOUT_MS }).catch((error: unknown) => {
+      if (error instanceof Error) retryableStartFailures.add(error);
       throw error;
     });
     if (result.exitCode !== 0) {
-      await this.removeGatewayResolverFile();
       const detail = (result.stderr || result.stdout).trim().split("\n").slice(-5).join(" ").slice(0, 800);
-      throw agentXError("RUNTIME_UNAVAILABLE", `Rovara could not start the task sandbox${result.timedOut === true ? " (timed out)" : ""}: ${detail || `exit ${String(result.exitCode)}`}`);
+      const failure = agentXError("RUNTIME_UNAVAILABLE", `Rovara could not start the task sandbox${result.timedOut === true ? " (timed out)" : ""}: ${detail || `exit ${String(result.exitCode)}`}`);
+      if (result.timedOut !== true) retryableStartFailures.add(failure);
+      throw failure;
     }
-    // TE-F1b: dual-homed. The sandbox joins its model helper's network at its fixed address; a sandbox that cannot is removed, never left running with a block that points nowhere.
-    if (this.options.modelBlock?.attach !== undefined) {
-      try {
-        await this.options.modelBlock.attach(this.name);
-      } catch {
-        await this.remove();
-        await this.removeGatewayResolverFile();
-        throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not start the task sandbox: it could not join the model helper's network");
-      }
-    }
-    await this.isolatePort();
-    await this.prepareUserBase(root, SANDBOX_PYTHON_USER_BASE_DIRECTORY);
-    await this.prepareUserBase(root, SANDBOX_CACHE_DIRECTORY);
-    // A write the file tools' helper was killed in leaves a `.agentx-file-ops-*` file; an earlier task's must not reach this one's snapshots.
-    await fileOpsExec(this.fileOpsTarget(), { root, op: "sweep", path: root }).catch(() => undefined);
   }
 
-  private async removeGatewayResolverFile(): Promise<void> {
-    const directory = this.gatewayResolverDirectory;
-    this.gatewayResolverDirectory = undefined;
-    this.gatewayHostsPath = undefined;
-    if (directory !== undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  /** Deletes the given name-file directory (the caller's own) and forgets it where this sandbox holds it; never any other directory. */
+  private async removeGatewayResolverFile(directory: string | undefined): Promise<void> {
+    if (directory === undefined) return;
+    if (this.gatewayResolverDirectory === directory) this.gatewayResolverDirectory = undefined;
+    if (this.gatewayHostsPath !== undefined && this.gatewayHostsPath.startsWith(`${directory}/`)) this.gatewayHostsPath = undefined;
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
 
   /**

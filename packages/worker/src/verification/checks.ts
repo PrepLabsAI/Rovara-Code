@@ -331,7 +331,7 @@ async function runChecksRoundIn(
   let resetFailed = false;
   let first = true;
   for (const check of plannedChecks(plan, runners, session)) {
-    const entry = (after: CheckOutcome, output: string, durationMs = 0, exitCode?: number | null, refused?: string): CheckEntry => ({
+    const entry = (after: CheckOutcome, output: string, durationMs = 0, exitCode?: number | null, refused?: string, runtimeUnavailable?: true): CheckEntry => ({
       id: check.id,
       label: check.label,
       source: check.source,
@@ -343,6 +343,8 @@ async function runChecksRoundIn(
       ...(exitCode === undefined ? {} : { exitCode }),
       // The worker's own decision not to start the command (a tool version no machine here offers): typed, so the broker never reads it from output a project could print.
       ...(refused === undefined || after !== "failed" ? {} : { toolchainRefused: refused.slice(0, 200) }),
+      // Rovara's own runtime (the task sandbox) could not run the command: typed from the error the worker raised, so the broker reads "couldn't run", never the change's failure.
+      ...(runtimeUnavailable === true && after === "not_run" ? { runtimeUnavailable } : {}),
     });
     if (signal.aborted) {
       entries.push(entry("not_run", "Rovara stopped before this check ran."));
@@ -383,12 +385,8 @@ async function runChecksRoundIn(
     } catch (error) {
       // A stop that could not be confirmed is no "stopped check": the command may still be running, and the caller must not touch the tree.
       if (error instanceof RunnerKillUnconfirmedError) throw error;
-      const duration = now() - began;
-      const message = error instanceof Error ? error.message : String(error);
-      if (signal.aborted) entries.push(entry("not_run", "Rovara stopped this check.", duration));
-      else if (error instanceof CheckNotRunError) entries.push(entry("not_run", message, duration));
-      // It could not run (its directory is gone, the container has no bash): a failure, as readiness counts it.
-      else entries.push(entry("failed", message, duration));
+      const thrown = thrownCheckOutcome(error, signal.aborted);
+      entries.push(entry(thrown.after, thrown.output, now() - began, undefined, undefined, thrown.runtimeUnavailable));
     }
   }
   return { entries, stopped: signal.aborted };
@@ -430,6 +428,22 @@ function plannedChecks(plan: CheckPlan, runners: CheckRunners, session?: ShellSe
 }
 
 /** For a step whose failure only means "not done": a stop that could not be confirmed is rethrown, anything else is `false`. */
+/** The worker's own runtime refused or failed (an AgentXError with RUNTIME_UNAVAILABLE, e.g. the task sandbox could not start): typed by its code, never by its words. */
+function isRuntimeUnavailable(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "RUNTIME_UNAVAILABLE";
+}
+
+/** How a check whose command threw (other than an unconfirmed stop) is recorded. */
+function thrownCheckOutcome(error: unknown, aborted: boolean): { after: "not_run" | "failed"; output: string; runtimeUnavailable?: true } {
+  const message = error instanceof Error ? error.message : String(error);
+  if (aborted) return { after: "not_run", output: "Rovara stopped this check." };
+  if (error instanceof CheckNotRunError) return { after: "not_run", output: message };
+  // Rovara's own runtime refused or failed (RUNTIME_UNAVAILABLE: the task sandbox could not start): the command never ran. Not run, and typed so, never a failure (a regression the agent is told to fix).
+  if (isRuntimeUnavailable(error)) return { after: "not_run", output: message, runtimeUnavailable: true };
+  // It could not run (its directory is gone, the container has no bash): a failure, as readiness counts it.
+  return { after: "failed", output: message };
+}
+
 function unlessUnconfirmed(error: unknown): false {
   if (error instanceof RunnerKillUnconfirmedError) throw error;
   return false;

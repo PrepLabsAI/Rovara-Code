@@ -1,0 +1,211 @@
+// Beta 12-18 (X3): after the proof round stopped the agent's sandbox, the agent ran a file tool and a shell command at once. The file tool skipped the start, its
+// isolation gate found no container and removed "the sandbox": the container and the name files a concurrent shell start had just made. `docker run` then failed
+// ("bind source path does not exist: .../resolv.conf") and that failed start was kept for the rest of the operation. These tests hold the fix: file tools start the
+// sandbox first, concurrent starts share one, a start deletes only its own name files, and a failed start is tried again (bounded), never kept.
+import { access, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { SANDBOX_START_ATTEMPTS, TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
+import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
+
+const IMAGE = `registry.example.test/agentx/worker@sha256:${"c".repeat(64)}`;
+const TASK = "5c1d1f4e-0a3b-4d6e-9f21-7b8c9d0e1f2a";
+const GATEWAY = { AGENTX_RUNTIME: "ec2", AGENTX_SANDBOX_EGRESS: "gateway", AGENTX_SANDBOX_NETWORK: "rovara-snet", AGENTX_SANDBOX_DNS: "172.28.250.2" };
+const MAC_FORMAT = '{{(index .NetworkSettings.Networks "rovara-snet").MacAddress}}';
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const exists = (path: string) => access(path).then(() => true, () => false);
+
+/** The run-* name-file directories under the gateway base (one level below the workspace's hash folder). */
+async function nameFileDirectories(base: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const hash of await readdir(base).catch(() => [] as string[])) {
+    for (const entry of await readdir(join(base, hash)).catch(() => [] as string[])) if (entry.startsWith("run-")) found.push(join(base, hash, entry));
+  }
+  return found;
+}
+
+/**
+ * A fake daemon that behaves like Docker where the race lives: `docker run` checks its bind sources a moment after it is called (as the daemon does), a container exists only between a
+ * successful `run` and an `rm`, and the isolation gate's `inspect` of a container that does not exist fails. That `inspect` waits until a start has made its name files first, so the old
+ * ordering (gate clean-up during a start) happens every time, not by luck.
+ */
+function gatewayDocker(base: string, behaviour: { failCreates?: number; createDelayMs?: number } = {}) {
+  let running = false;
+  let failCreates = behaviour.failCreates ?? 0;
+  const calls: string[][] = [];
+  const execBytesCalls: string[][] = [];
+  const docker: DockerCli = {
+    run: async (args) => {
+      calls.push([...args]);
+      const [verb] = args;
+      if (verb === "run" && args[1] === "--detach") {
+        await pause(behaviour.createDelayMs ?? 30);
+        const mount = args.find((arg) => arg.includes("dst=/etc/resolv.conf"));
+        const source = mount?.split(",src=")[1]?.split(",dst=")[0];
+        if (source !== undefined && !(await exists(source))) return { exitCode: 125, stdout: "", stderr: `docker: Error response from daemon: invalid mount config for type "bind": bind source path does not exist: ${source}` };
+        if (failCreates > 0) { failCreates -= 1; return { exitCode: 125, stdout: "", stderr: "docker: Error response from daemon: failed to create task" }; }
+        running = true;
+        return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+      }
+      if (verb === "run") return { exitCode: 0, stdout: "", stderr: "" }; // the isolation helper (`run --rm`)
+      if (verb === "inspect" && args.includes(MAC_FORMAT)) {
+        if (running) return { exitCode: 0, stdout: "02:42:ac:1c:fa:03\n", stderr: "" };
+        for (let waited = 0; waited < 500 && (await nameFileDirectories(base)).length === 0; waited += 5) await pause(5);
+        return { exitCode: 1, stdout: "", stderr: "Error: No such object" };
+      }
+      if (verb === "inspect" && args.includes("{{.State.Running}}")) return running ? { exitCode: 0, stdout: "true\n", stderr: "" } : { exitCode: 1, stdout: "", stderr: "Error: No such object" };
+      if (verb === "exec" && args.includes("-e")) return running ? { exitCode: 0, stdout: "101", stderr: "" } : { exitCode: 1, stdout: "", stderr: "Error: No such container" };
+      if (verb === "exec") return running ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "Error: No such container" };
+      if (verb === "rm") { running = false; return { exitCode: 0, stdout: "", stderr: "" }; }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    execBytes: async (args) => {
+      execBytesCalls.push([...args]);
+      return running ? { exitCode: 0, stdout: Buffer.from("{}\n"), stderr: "" } : { exitCode: 1, stdout: Buffer.alloc(0), stderr: "Error: No such container" };
+    },
+  };
+  return { docker, calls, execBytesCalls, creates: () => calls.filter((args) => args[0] === "run" && args[1] === "--detach"), isRunning: () => running };
+}
+
+describe("a stopped task sandbox restarts safely for the shell and the file tools together", () => {
+  const cleanup: string[] = [];
+  afterEach(async () => {
+    await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  });
+  const setup = async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "sb-race-")));
+    cleanup.push(root);
+    return { root, base: join(root, "name-files") };
+  };
+  const sandboxOf = (root: string, base: string, docker: DockerCli, log?: (event: Record<string, unknown>) => void) =>
+    new TaskSandbox({ rootPath: root, taskId: TASK, docker, image: IMAGE, gatewayResolverDirectory: base, environment: GATEWAY, ...(log === undefined ? {} : { log }) });
+
+  it("runs a shell command and a file tool issued at the same moment right after stopAllProcesses: both succeed, with one docker run", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base);
+    const sandbox = sandboxOf(root, base, fake.docker);
+    await sandbox.exec(["true"], {});
+    expect(await sandbox.stopAllProcesses()).toBe(true);
+    expect(await nameFileDirectories(base)).toEqual([]);
+    const before = fake.creates().length;
+    const fileTools = sandbox.fileOpsTarget().docker!;
+    const [shell, file] = await Promise.allSettled([
+      sandbox.exec(["bash", "-c", "cargo test"], {}),
+      fileTools.execBytes!(["exec", "-i", "--user", "1000:1000", sandbox.name, "node", "helper.js", "e30"], { timeoutMs: 1_000, maxStdoutBytes: 1_024 }),
+    ]);
+    expect(shell.status).toBe("fulfilled");
+    expect(file.status).toBe("fulfilled");
+    expect(fake.creates().length - before).toBe(1);
+    // The running container's name files are there, and only one set of them.
+    const directories = await nameFileDirectories(base);
+    expect(directories).toHaveLength(1);
+    expect(await exists(join(directories[0]!, "resolv.conf"))).toBe(true);
+    await sandbox.dispose();
+    expect(await nameFileDirectories(base)).toEqual([]);
+  });
+
+  it("restarts a stopped sandbox for a file tool alone (the file tools start it, then gate it)", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base);
+    const sandbox = sandboxOf(root, base, fake.docker);
+    await sandbox.start();
+    expect(await sandbox.stopAllProcesses()).toBe(true);
+    const reply = await sandbox.fileOpsTarget().docker!.execBytes!(["exec", sandbox.name, "node"], { timeoutMs: 1_000, maxStdoutBytes: 1_024 });
+    expect(reply.exitCode).toBe(0);
+    expect(fake.creates()).toHaveLength(2);
+    // The gate still ran for the file tool's own call: an inspect of the endpoint after the second create.
+    const lastCreate = fake.calls.lastIndexOf(fake.creates()[1]!);
+    expect(fake.calls.slice(lastCreate).filter((args) => args[0] === "inspect" && args.includes(MAC_FORMAT)).length).toBeGreaterThanOrEqual(2);
+    await sandbox.dispose();
+  });
+
+  it("shares one start between every caller while it runs (single flight)", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base);
+    const sandbox = sandboxOf(root, base, fake.docker);
+    const fileTools = sandbox.fileOpsTarget().docker!;
+    const starts = [sandbox.start(), sandbox.start(), sandbox.exec(["true"], {}), fileTools.execBytes!(["exec", sandbox.name, "node"], { timeoutMs: 1_000, maxStdoutBytes: 1_024 }), fileTools.run(["exec", sandbox.name, "true"], { timeoutMs: 1_000 })];
+    expect(sandbox.start()).toBe(sandbox.start());
+    await Promise.all(starts);
+    expect(fake.creates()).toHaveLength(1);
+    expect(await nameFileDirectories(base)).toHaveLength(1);
+    await sandbox.dispose();
+  });
+
+  it("a start that fails deletes only its own name files, never the running container's", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base, { failCreates: SANDBOX_START_ATTEMPTS });
+    const sandbox = sandboxOf(root, base, fake.docker, () => undefined);
+    await expect(sandbox.start()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    // Each failed attempt removed the directory it made, and nothing is left behind.
+    expect(await nameFileDirectories(base)).toEqual([]);
+    await sandbox.start();
+    const running = await nameFileDirectories(base);
+    expect(running).toHaveLength(1);
+    await sandbox.dispose();
+    expect(await nameFileDirectories(base)).toEqual([]);
+  });
+
+  it("the gate's clean-up during another start never deletes that start's name files", async () => {
+    const { root, base } = await setup();
+    const fake = gatewayDocker(base, { createDelayMs: 60 });
+    const sandbox = sandboxOf(root, base, fake.docker);
+    const starting = sandbox.start();
+    // Something gated (not a file tool: those start first now) asks while the start is between its name files and `docker run`.
+    while ((await nameFileDirectories(base)).length === 0) await pause(2);
+    const gated = await (sandbox as unknown as { docker: DockerCli }).docker.run(["exec", sandbox.name, "true"], { timeoutMs: 1_000 }).then(() => "ran", (error: unknown) => error);
+    expect(gated).toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    // The start in flight still finds its own resolv.conf, so its docker run does not fail with "bind source path does not exist" (and needs no second try).
+    await expect(starting).resolves.toBeUndefined();
+    expect(fake.creates()).toHaveLength(1);
+    expect(await nameFileDirectories(base)).toHaveLength(1);
+    await sandbox.dispose();
+  });
+
+  it("does not keep a failed start: the same start tries again once, and the next command starts again", async () => {
+    const { root, base } = await setup();
+    const events: Array<Record<string, unknown>> = [];
+    // One failure: the start's own second try succeeds.
+    const once = gatewayDocker(base, { failCreates: 1 });
+    const first = sandboxOf(root, base, once.docker, (event) => events.push(event));
+    await expect(first.exec(["true"], {})).resolves.toBeDefined();
+    expect(once.creates()).toHaveLength(2);
+    expect(events).toContainEqual({ event: "task-sandbox.start.retry", container: first.name, taskId: TASK, attempt: 1 });
+    // The created container a failed attempt may have left is removed by its own name before the next try.
+    const retryAt = once.calls.indexOf(once.creates()[1]!);
+    expect(once.calls.slice(once.calls.indexOf(once.creates()[0]!), retryAt)).toContainEqual(["rm", "--force", first.name]);
+    await first.dispose();
+
+    // Every try of a start fails: the start fails, bounded; the next command starts again and succeeds (nothing cached).
+    const twice = gatewayDocker(base, { failCreates: SANDBOX_START_ATTEMPTS });
+    const second = sandboxOf(root, base, twice.docker, () => undefined);
+    await expect(second.exec(["true"], {})).rejects.toThrow(/could not start the task sandbox/u);
+    expect(twice.creates()).toHaveLength(SANDBOX_START_ATTEMPTS);
+    await expect(second.exec(["true"], {})).resolves.toBeDefined();
+    expect(twice.creates()).toHaveLength(SANDBOX_START_ATTEMPTS + 1);
+    expect(twice.isRunning()).toBe(true);
+    await second.dispose();
+  });
+
+  it("does not try a timed-out docker run again inside the same start, and never retries a refusal made before docker run", async () => {
+    const { root } = await setup();
+    const calls: string[][] = [];
+    const docker: DockerCli = {
+      run: async (args) => {
+        calls.push([...args]);
+        return args[0] === "run" && args[1] === "--detach" ? { exitCode: 125, stdout: "", stderr: "", timedOut: true } : { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const sandbox = new TaskSandbox({ rootPath: root, taskId: TASK, docker, image: IMAGE });
+    await expect(sandbox.start()).rejects.toThrow(/\(timed out\)/u);
+    expect(calls.filter((args) => args[0] === "run")).toHaveLength(1);
+
+    const none: string[][] = [];
+    const noImage = new TaskSandbox({ rootPath: root, taskId: TASK, docker: { run: async (args) => { none.push([...args]); return { exitCode: 0, stdout: "", stderr: "" }; } }, environment: {} });
+    await expect(noImage.start()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    await expect(noImage.start()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(none).toEqual([]);
+  });
+});

@@ -36,7 +36,7 @@ import { approvedCodingPlan, planBaseRunsOf } from "./plan-input.js";
 import { browserNotRunPart } from "./browser-evidence-part.js";
 import { ledgerPartOf } from "./ledger-part.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
-import { excusableProposedIds, regressedCheckLabels, reportsOnlyToolStartupFailures, reportsOnlyUnstartedServices, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
+import { excusableProposedIds, regressedCheckLabels, reportsOnlyToolStartupFailures, reportsOnlyUnavailableRuntime, reportsOnlyUnstartedServices, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
 import { testsRoundEndedItems, testsRoundEndedWorkflow, type TEST_STRENGTH_ENDED_WORDS } from "./test-strengthening.js";
 import { enforceLoginBypass, withLoginBypass, type BuiltLoginBypass } from "./login-bypass-gate.js";
@@ -288,8 +288,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       failure = WORKFLOW_BLOCK_REASONS.regressionFound; detail = checks.data.status; regressedChecks = regressedCheckLabels(checks.data.checks);
       throw new Error("a rerun test regressed");
     }
-    // A report whose every check could not run for want of services Rovara could not start is not a runner that failed: each check reads "couldn't run" with the reason (recordedResultOf), and the step goes on.
-    if (checks.data.status === "not_verified" && !reviewOnly && !reportsOnlyUnstartedServices(checks.data.checks) && !reportsOnlyToolStartupFailures(checks.data.checks)) {
+    // A report whose every check could not run for want of services Rovara could not start (or because Rovara's own sandbox could not start) is not a runner that failed: each check reads "couldn't run" with the reason (recordedResultOf), and the step goes on.
+    if (checks.data.status === "not_verified" && !reviewOnly && !reportsOnlyUnstartedServices(checks.data.checks) && !reportsOnlyToolStartupFailures(checks.data.checks) && !reportsOnlyUnavailableRuntime(checks.data.checks)) {
       failure = checks.data.notVerifiedReason === "no_checks" ? WORKFLOW_BLOCK_REASONS.noChecksConfigured : WORKFLOW_BLOCK_REASONS.checkRunnerFailed;
       detail = checks.data.notVerifiedReason ?? checks.data.status;
       throw new Error("checks were not verified");
