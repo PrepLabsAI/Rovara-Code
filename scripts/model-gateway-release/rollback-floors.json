@@ -20,6 +20,10 @@
       {
         "sha": "5e6c41b127a3be962f8e9790f98dc6420b0f3c1e",
         "reason": "older readers reject the stored Bedrock model state no_answer and read the whole company product-AI document as unavailable"
+      },
+      {
+        "sha": "782ddd15b407c57244ec3a73c56b01c7f3fdf299",
+        "reason": "first Code commit whose gateway returns runReceipt, run_unknown and run_unreadable, which the broker held-review settle depends on; an older gateway leaves held reviews unsettled"
       }
     ]
   },
