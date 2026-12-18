@@ -134,6 +134,17 @@ describe("F1: a sweep short of GitHub's requests paces its jobs", () => {
     expect(bucket.remaining).toBeGreaterThan(Math.ceil(LIMIT * RATE_PACE_KEEP_SHARE));
   });
 
+  it("a pass follows the requests left as its jobs see them: when GitHub's answers say far fewer are left than the pass began with, it stops starting jobs at the new pace", async () => {
+    const w = await world(1);
+    await w.addTasks(20, 0, "T", w.clock.ms - 10 * MINUTE);
+    // The pass begins with a pace of 6 this minute; the first job's answer says another caller has spent most of what was left (1,000 left: 1 a minute).
+    await keptPace(w, 2_100, 11, 17);
+    hooks.reconcile = githubBucket({ remaining: 1_000, resetAt: w.clock.ms + 11 * MINUTE }, 17);
+    const report = await w.tracking.sweep({ budgetMs: 20_000 });
+    expect(pacedJobsPerMinute({ remaining: 1_000 - 17, limit: LIMIT, resetAt: w.clock.ms + 11 * MINUTE }, 17, w.clock.ms)).toBe(1);
+    expect(report.attempted).toBe(2);
+  });
+
   it("the pace is kept on the store, so a fresh host (a new function instance) paces from its first job instead of starting every slot at once", async () => {
     const w = await world(8);
     await w.addTasks(20, 0, "T", w.clock.ms - 10 * MINUTE);
