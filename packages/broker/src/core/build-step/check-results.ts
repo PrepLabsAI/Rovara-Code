@@ -175,6 +175,14 @@ export function outputTailOf(output: string): string | undefined {
   return characters.length <= WORKFLOW_CHECK_OUTPUT_TAIL_MAX ? clean : `…${characters.slice(-(WORKFLOW_CHECK_OUTPUT_TAIL_MAX - 1)).join("")}`;
 }
 
+/** The reason a check carries when Rovara's own runtime could not run it (the worker's typed `runtimeUnavailable`): Rovara's side, never the change's. */
+export const RUNTIME_UNAVAILABLE_CHECK_REASON = "Rovara's sandbox could not start, so this check did not run";
+
+/** Whether every check of the report was left unrun because Rovara's own runtime could not run it (each entry `not_run` with the worker's typed `runtimeUnavailable`): "couldn't run" per check, never a runner that failed. */
+export function reportsOnlyUnavailableRuntime(entries: readonly CheckEntry[]): boolean {
+  return entries.length > 0 && entries.every((entry) => entry.after === "not_run" && entry.runtimeUnavailable === true);
+}
+
 /** Whether the worker ran nothing because it could not open the round (every entry unrun and marked `servicesNotStarted`): a report that reads "couldn't run" per check, not a runner that failed. */
 export function reportsOnlyUnstartedServices(entries: readonly CheckEntry[]): boolean {
   return entries.length > 0 && entries.every((entry) => entry.after === "not_run" && entry.servicesNotStarted !== undefined);
@@ -195,6 +203,8 @@ export function reportsOnlyToolStartupFailures(entries: readonly CheckEntry[]): 
  */
 function unstartedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): RecordedCheckResult | undefined {
   if (entry === undefined) return undefined;
+  // Rovara's own runtime (the task sandbox) could not run the command, as the worker says in its typed mark: the check never started. One automatic retry (`check-not-started`), never a send back to coding.
+  if (entry.after === "not_run" && entry.runtimeUnavailable === true) return { checkId: check.id, status: "FAILED", neverStarted: true, broken: true, reason: RUNTIME_UNAVAILABLE_CHECK_REASON };
   const startup = (entry.after === "not_run" || entry.after === "unknown") && isGradleProgram(check.command.executable) ? gradleDaemonBrokenReason(entry.output) : undefined;
   if (startup !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: startup };
   if (entry.after === "not_run" && entry.servicesNotStarted !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: servicesNotStartedReason(entry.servicesNotStarted) };

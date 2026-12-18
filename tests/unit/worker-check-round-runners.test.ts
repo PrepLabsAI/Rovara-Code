@@ -522,7 +522,8 @@ describe("the sealed exec: the run's variables are a file, last, and never on th
     await withSealedCheckRound(roundInput(docker, p), (runners) => { kept = runners; return Promise.resolve(); });
     const before = calls.length;
     const result = await runChecks(planChecks([command("true")], { firstRuns: () => [] }), kept!, { budgetMs: 30 * MINUTE, signal: new AbortController().signal });
-    expect(result.entries[0]).toMatchObject({ after: "failed" });
+    // The refusal is Rovara's own (RUNTIME_UNAVAILABLE): the check is recorded as not run, typed so ("couldn't run"), never as a failure of the change.
+    expect(result.entries[0]).toMatchObject({ after: "not_run", runtimeUnavailable: true });
     expect(result.entries[0]!.output).toMatch(/not running/u);
     expect(calls.length).toBe(before);
   });

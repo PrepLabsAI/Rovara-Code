@@ -332,8 +332,10 @@ describe("starting and stopping a sandbox", () => {
     const fake = fakeDocker({ failRun: "Error response from daemon: pull access denied" });
     const sandbox = new TaskSandbox({ rootPath: root, taskId: TASK, docker: fake.docker, image: IMAGE });
     await expect(sandbox.start()).rejects.toThrow(/could not start the task sandbox.*pull access denied/su);
+    expect(fake.verbs("run")).toHaveLength(2);
+    // A failed start is not kept: the next command tries again (with the same bounded tries), and fails the same way here.
     await expect(sandbox.exec(["true"], {})).rejects.toThrow(/could not start the task sandbox/u);
-    expect(fake.verbs("run")).toHaveLength(1);
+    expect(fake.verbs("run")).toHaveLength(4);
     await sandbox.dispose();
     expect(fake.verbs("rm").at(-1)).toEqual(["rm", "--force", sandbox.name]);
   });

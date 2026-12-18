@@ -47,6 +47,14 @@ export const WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE = "couldn't verify the base 
  */
 export const WORKFLOW_LEFTOVER_PROCESSES_MESSAGE = "couldn't stop the programs left running from earlier work";
 
+/**
+ * The worker's one fixed error message when a coding run changed no file and every edit or write it tried failed while Rovara's sandbox could not start (a typed fact of the sandbox,
+ * `TaskSandbox.startFailedSinceLastSuccess`, never read from a tool's words). The worker throws it as RUNTIME_UNAVAILABLE and nothing else: no path, no count, no tool text.
+ */
+export const WORKFLOW_CODING_SANDBOX_NOT_STARTED_MESSAGE = "no file changed: Rovara's sandbox could not start, so the agent's file changes did not run";
+/** The whole error a run ends with for it (`<code>: <message>`, as every worker error reads). The broker matches it exactly, never by a part of the text: a file name or a tool's output cannot make it. */
+export const WORKFLOW_CODING_SANDBOX_NOT_STARTED_ERROR = `RUNTIME_UNAVAILABLE: ${WORKFLOW_CODING_SANDBOX_NOT_STARTED_MESSAGE}`;
+
 /** The worker's one fixed reason when the checks' fresh dev container ran its setup and that changed the project's files: the checks are not run on code nobody wrote or reviewed. */
 export const WORKFLOW_SETUP_CHANGED_FILES_MESSAGE = "the dev container's setup changed the project's files";
 
@@ -94,6 +102,11 @@ export function isCandidateCaptureBlockReason(reason: string | undefined): boole
 export function candidateCaptureBlockReasonIn(text: string | undefined): string | undefined {
   const phrase = candidateCaptureReasonIn(text);
   return phrase === undefined ? undefined : candidateCaptureBlockReason(phrase);
+}
+
+/** Whether a workflow is blocked at coding because Rovara's sandbox could not start for the agent's edits (`WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted`, the exact stored sentence): retried once by Rovara itself. */
+export function isCodingSandboxBlock(workflow: { stage: string; state: string; blockReason?: string | undefined }): boolean {
+  return workflow.stage === "IMPLEMENT" && workflow.state === "BLOCKED" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.codingSandboxNotStarted;
 }
 
 /** Shown to the owner when the code no longer descends from the commit the task started from. */

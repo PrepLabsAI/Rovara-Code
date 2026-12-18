@@ -27,7 +27,7 @@ import { matchTestCommand } from "@agentx/contracts";
 import { tailCollector } from "./collected-process.js";
 import { AGENTX_GIT_IDENTITY_ENVIRONMENT } from "./git.js";
 import { sandboxCommandOptions } from "./task-sandbox.js";
-import { CheckNotRunError, containedDirectory, runChecks, withoutRootError, type CheckPlan, type CheckRound, type CheckRunners } from "./verification/checks.js";
+import { CheckNotRunError, containedDirectory, runChecks, withErrorCode, withoutRootError, type CheckPlan, type CheckRound, type CheckRunners } from "./verification/checks.js";
 
 /**
  * Test services (TS17, TS-SEAL-3): what a sealed round's runners need: `docker exec` into the live sealed check sandbox (with the run's env file on every exec; it rejects once the round is over), and the run's redactor,
@@ -85,7 +85,7 @@ function createSealedCheckRunners(rootPath: string, seam: SealedSeam): CheckRunn
 function redactedError(error: unknown, redact: (text: string) => string): unknown {
   if (!(error instanceof Error) || error instanceof CheckNotRunError) return error;
   const message = redact(error.message);
-  return message === error.message ? error : new Error(message);
+  return message === error.message ? error : withErrorCode(new Error(message), error);
 }
 
 
