@@ -816,7 +816,7 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
     // RUN-TRUEUP: an ended run's spend, brought to the gateway's own figure once per run and model (the callback layer asks after the run's result).
     trueUpRun: async (operation) => {
       if (operation.companyId !== companyId) throw new Error("operation belongs to another company");
-      return await booking.trueUpRun({ id: operation.id, workspaceId: operation.workspaceId, companyId, createdAt: operation.createdAt });
+      return await booking.trueUpRun({ id: operation.id, workspaceId: operation.workspaceId, companyId, createdAt: operation.createdAt, usageUnflushed: operation.usageUnflushed });
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
   };

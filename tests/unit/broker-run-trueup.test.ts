@@ -302,3 +302,62 @@ describe("the callback layer asks for the true-up once the run has ended", () =>
     expect(trueUpRun).toHaveBeenCalledOnce();
   });
 });
+
+describe("a late report racing the true-up (review of #2289)", () => {
+  it("a report whose check found no true-up, written after the true-up landed, is not booked on top of it (the true-up's entry is the report's condition)", async () => {
+    const w = await world(() => [[HAIKU, 9_000]]);
+    await w.booking.bookOperationEvents(w.operation, [usage(4_000)]);
+    // The late report (a sibling session's 3,000, which the gateway's 9,000 holds) is read and checked, and its write is held until the run's true-up has landed.
+    let hook: (() => Promise<unknown>) | undefined = () => w.booking.trueUpRun(w.operation);
+    const racing = new Proxy(w.store, {
+      get(target, name, receiver) {
+        if (name !== "transact") { const value = Reflect.get(target, name, receiver) as unknown; return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value; }
+        return async (items: Parameters<MemoryDocumentStore["transact"]>[0]) => {
+          const late = items.some((item) => item.kind === "put" && String(item.item.sk).startsWith(`ENTRY#usage:${w.operation.id}:`) && item.item["trueUp"] !== true);
+          if (late && hook !== undefined) { const run = hook; hook = undefined; await run(); }
+          return await target.transact(items);
+        };
+      },
+    });
+    const lateBooking = createUsageBooking({ store: racing, metering: meter(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(async () => ({ complete: true, actualMicros: 9_000, final: true, calls: 2, indexedSinceMs: 0, byModel: new Map([[usageModelKey(HAIKU), { micros: 9_000, final: true }]]) })) });
+    expect(await lateBooking.bookOperationEvents(w.operation, [usage(3_000, {}, HAIKU, new Date(NOW.getTime() + 1))])).toEqual({ booked: 0, unreadable: 0 });
+    expect(hook).toBeUndefined();
+    expect(await w.trueUps()).toHaveLength(1);
+    expect(await w.spent()).toBe(9_000);
+    expect(await w.store.get(companyDayKey(COMPANY, "2026-12-18"))).toMatchObject({ usdMicros: 9_000 });
+  });
+});
+
+describe("a credit across a day boundary (review of #2289)", () => {
+  it("a run booked yesterday and trued up below its sessions today leaves today's row as it is (yesterday keeps its high figure); the task's total still takes the credit", async () => {
+    const store = new MemoryDocumentStore();
+    const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY, createdAt: "2026-12-17T23:50:00.000Z" };
+    const taskId = randomUUID();
+    await store.put({ item: { ...taskPointerKey(COMPANY, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
+    let clock = new Date("2026-12-17T23:55:00.000Z");
+    const reader: GatewayRunChargesReader = async () => ({ complete: true, actualMicros: 6_000, final: true, calls: 1, indexedSinceMs: 0, byModel: new Map([[usageModelKey(HAIKU), { micros: 6_000, final: true }]]) });
+    const booking = createUsageBooking({ store, metering: meter(), now: () => clock, gatewayActuals: gatewayRunActualsFrom(reader) });
+    await booking.bookOperationEvents(operation, [usage(10_000, {}, HAIKU, clock)]);
+    clock = new Date("2026-12-18T00:05:00.000Z");
+    // Another task's spend today.
+    const other = { ...operation, id: randomUUID(), workspaceId: randomUUID() };
+    await store.put({ item: { ...taskPointerKey(COMPANY, other.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId: randomUUID() } });
+    await booking.bookOperationEvents(other, [usage(8_000, {}, PRICED, clock)]);
+    expect(await booking.trueUpRun(operation)).toEqual({ trued: [usageModelKey(HAIKU)] });
+    expect((await store.get({ pk: costPartition(COMPANY, taskId), sk: "TOTAL" }))).toMatchObject({ micros: 6_000 });
+    expect(await store.get(companyDayKey(COMPANY, "2026-12-18"))).toMatchObject({ usdMicros: 8_000 });
+    expect(await store.get(companyDayKey(COMPANY, "2026-12-17"))).toMatchObject({ usdMicros: 10_000 });
+  });
+});
+
+describe("a run marked unflushed is the lost-run settle's (review of #2289)", () => {
+  it("is never trued up, so the settle's own sum cannot race a true-up", async () => {
+    const w = await world(() => [[HAIKU, 9_000]]);
+    await w.booking.bookOperationEvents(w.operation, [usage(4_000)]);
+    expect(await w.booking.trueUpRun({ ...w.operation, usageUnflushed: true })).toEqual({ trued: [] });
+    expect(w.reads.count).toBe(0);
+    const stop = createHostedMoneyStop({ store: w.store, companyId: COMPANY, now: () => NOW });
+    await stop.settleFromGateway!(undefined, { operationId: w.operation.id, taskId: w.taskId }, { actualMicros: 9_000, final: true });
+    expect(await w.spent()).toBe(9_000);
+  });
+});

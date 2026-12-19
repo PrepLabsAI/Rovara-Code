@@ -7,7 +7,7 @@ import { RunUsageCallSchema, type RunUsageCallV1, type JsonValue } from "@agentx
 //   `ORG#<c>#COST#<taskId>` / `TOTAL`             the running total, changed in the same transaction as the entry that changed it
 //   `ORG#<c>#COST_DAY` / `DAY#<yyyy-mm-dd>`        the company's spend on one UTC day (the day the usage was recorded), changed in the same transaction: dollars in `usdMicros`, and a count of
 //                                                  the entries it could not add (`uncountedEntries`: no price, or another currency), so a reader holding a daily cap knows the figure is a floor
-import { INDEX_EXPIRY_ATTRIBUTE, companyScoped, when, type ApplyChargeResult, type Cost, type DocumentStore, type MeterEntry, type MeterResult, type Metering, type ModelUsage, type StoredDocument, type TransactItem, type UpdateOp } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, companyScoped, when, type ApplyChargeResult, type Cost, type DocumentKey, type DocumentStore, type MeterEntry, type MeterResult, type Metering, type ModelUsage, type StoredDocument, type TransactItem, type UpdateOp } from "@agentx/contracts";
 
 import { applyChargeReceipt } from "./charge-ledger.js";
 
@@ -79,7 +79,11 @@ export interface UsageAccounting {
 }
 
 /** Internal learning extension; the pinned metering policy port stays unchanged. */
-export type LearningMeterEntry = MeterEntry & { runUsage?: RunUsageCallV1; usageGranularity?: "call" | "session"; runUsageCalls?: RunUsageCallV1[] };
+export type LearningMeterEntry = MeterEntry & {
+  runUsage?: RunUsageCallV1; usageGranularity?: "call" | "session"; runUsageCalls?: RunUsageCallV1[];
+  /** RUN-TRUEUP: an entry (in the task's partition, `ENTRY#<id>`) whose presence closes this usage: it is then not booked, in the same write (a run's true-up already holds the calls a late report describes). */
+  closedBy?: string;
+};
 export interface CostLedger {
   /** Applies an authenticated charge receipt, replacing the earlier revision atomically. */
   applyChargeReceipt(receipt: unknown): Promise<ApplyChargeResult>;
@@ -193,6 +197,13 @@ function heldDayChanges(drawn: Awaited<ReturnType<LedgerHolds["drawdown"]>> | un
   return { loadOps, otherDay };
 }
 
+/** RUN-TRUEUP: the write's condition that the entry closing a usage (`LearningMeterEntry.closedBy`) is still absent; none without one. */
+const closedByChecks = (partition: string, closedBy: string | undefined): TransactItem[] =>
+  closedBy === undefined ? [] : [{ kind: "check", key: { pk: partition, sk: `ENTRY#${closedBy}` }, condition: when.absent() }];
+/** After a write that did not apply: whether the usage was counted already (its once-guard is there) or is closed (the entry of `closedByChecks` is there). */
+const countedOrClosed = async (store: DocumentStore, onceKey: DocumentKey, partition: string, closedBy: string | undefined): Promise<boolean> =>
+  await store.get(onceKey) !== undefined || (closedBy !== undefined && await store.get({ pk: partition, sk: `ENTRY#${closedBy}` }) !== undefined);
+
 export function createCostLedger(deps: { store: DocumentStore; metering: Metering; now?: () => Date; holds?: LedgerHolds }): CostLedger {
   const now = deps.now ?? (() => new Date());
 
@@ -246,6 +257,8 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
     const committed = await deps.store.transact([
       ...(drawn?.items ?? []),
       ...otherDay,
+      // RUN-TRUEUP: a usage the run's true-up already holds is not booked (the caller leaves such a report out; this condition holds when the true-up lands while it is being written).
+      ...closedByChecks(partition, entry.closedBy),
       { kind: "put", item: entryDoc, condition: when.absent() },
       { kind: "put", item: { ...onceKey, entityType: "COST_ENTRY_ONCE", taskId: entry.taskId, source: result.source, ...(result.cost === null ? {} : { micros: result.cost.micros, currency: result.cost.currency }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(at.getTime() / 1000) + ENTRY_KEPT_SECONDS }, condition: when.absent() },
       {
@@ -277,7 +290,7 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
     if (committed.applied) return { ...result, counted: true };
     // Lost to the same usage told at the same time (its entry is there now), to the first usage that fixed the currency, or to another booking that drew the same hold: tell the first case as
     // already counted, and ask again for the others.
-    if (await deps.store.get(onceKey) !== undefined) return { ...result, counted: false };
+    if (await countedOrClosed(deps.store, onceKey, partition, entry.closedBy)) return { ...result, counted: false };
     if (attempt >= 3) throw new Error("the cost of this usage could not be recorded");
     return recordUsage(entry, accounting, attempt + 1);
   }
@@ -306,10 +319,15 @@ export function createCostLedger(deps: { store: DocumentStore; metering: Meterin
 export const TRUE_UP_PROVIDER = "rovara-gateway-trueup";
 /** Whether a stored entry is a run's true-up (its `micros` may then be below zero). */
 export const isTrueUpEntry = (entry: StoredDocument): boolean => entry["trueUp"] === true && entry["provider"] === TRUE_UP_PROVIDER;
-export interface RunTrueUp { companyId: string; taskId: string; entryId: string; at: string; modelId: string; micros: number; /** The task total's `revision` the figure was worked out against. */ revision: number }
+export interface RunTrueUp {
+  companyId: string; taskId: string; entryId: string; at: string; modelId: string; micros: number; /** The task total's `revision` the figure was worked out against. */ revision: number;
+  /** The UTC days (`yyyy-mm-dd`) of the session entries the figure corrects: a credit goes back to today's company-day row only when every one of them is today (spend booked on an earlier day stays on that day, on the high side). */
+  sessionDays?: readonly string[];
+}
 
-/** A credit's change to today's company-day row: only when the row holds that much (sessions booked on an earlier day keep that day's figure, on the high side, as a cap wants). */
-async function creditDayItems(store: DocumentStore, companyId: string, today: string, credit: number): Promise<TransactItem[]> {
+/** A credit's change to today's company-day row: only when every session entry it corrects is of today and the row holds that much (sessions booked on an earlier day keep that day's figure, on the high side, as a cap wants). */
+async function creditDayItems(store: DocumentStore, companyId: string, today: string, credit: number, sessionDays: readonly string[] | undefined): Promise<TransactItem[]> {
+  if (sessionDays === undefined || sessionDays.length === 0 || sessionDays.some((sessionDay) => sessionDay !== today)) return [];
   const key = companyDayKey(companyId, today);
   const row = await store.get(key);
   const holds = (name: string): boolean => typeof row?.[name] === "number" && row[name] >= credit;
@@ -340,7 +358,7 @@ export async function recordRunTrueUp(deps: { store: DocumentStore; holds?: Ledg
   const credit = input.micros < 0;
   const drawn = credit || deps.holds === undefined ? undefined : await deps.holds.drawdown({ companyId: input.companyId, taskId: input.taskId, total, usdMicros: input.micros });
   const { loadOps, otherDay } = heldDayChanges(drawn, input.micros, today, input.companyId);
-  const day: TransactItem[] = credit ? await creditDayItems(deps.store, input.companyId, today, -input.micros) : [{
+  const day: TransactItem[] = credit ? await creditDayItems(deps.store, input.companyId, today, -input.micros, input.sessionDays) : [{
     kind: "update", key: companyDayKey(input.companyId, today),
     ops: [{ op: "setIfAbsent", path: ["entityType"], value: "COST_DAY" }, { op: "setIfAbsent", path: ["companyId"], value: input.companyId }, { op: "setIfAbsent", path: ["day"], value: today }, { op: "add", path: ["usdMicros"], amount: input.micros }, ...loadOps],
   }];

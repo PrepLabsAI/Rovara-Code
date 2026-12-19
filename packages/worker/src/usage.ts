@@ -49,9 +49,11 @@ export type UsageBaseline = Omit<UsageStats, "calls"> & { calls?: ReadonlyArray<
 export function statsSince<T extends UsageStats>(stats: T, baseline: UsageBaseline | undefined): T {
   if (baseline === undefined) return stats;
   const tokens = (now: number, before: number) => Math.max(0, now - before);
+  // A set: a kept figure may hold up to REPORTED_CALL_IDS_MAX ids, and this runs on every checkpoint (a list scan per call would be 20,000 x 20,000 comparisons).
+  const earlier = new Set(baseline.calls?.map((previous) => previous.callId));
   return {
     ...stats,
-    ...(stats.calls === undefined ? {} : { calls: stats.calls.filter((call) => !baseline.calls?.some((previous) => previous.callId === call.callId)) }),
+    ...(stats.calls === undefined ? {} : { calls: stats.calls.filter((call) => !earlier.has(call.callId)) }),
     tokens: {
       input: tokens(stats.tokens.input, baseline.tokens.input), output: tokens(stats.tokens.output, baseline.tokens.output),
       cacheRead: tokens(stats.tokens.cacheRead, baseline.tokens.cacheRead), cacheWrite: tokens(stats.tokens.cacheWrite, baseline.tokens.cacheWrite),
