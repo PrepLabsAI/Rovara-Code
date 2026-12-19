@@ -155,6 +155,14 @@ describe("package cache callback: checks on the way in", () => {
     expect(await w.call(task(), { stage: "download-urls", entries: [{ ecosystem: "npm", key: KEY }] })).toEqual({ entries: [] });
   });
 
+  it("never serves an entry the broker has not read back: an upload that was PUT but not finalized is not answered", async () => {
+    const w = world();
+    await w.call(getReady(), { stage: "upload-url", ecosystem: "npm", key: KEY, bytes: 4, sha256: sha("good") });
+    w.bucket.objects.set(packageCacheObjectKey(ORG, "shop", "npm", KEY), { bytes: 4, sha256: sha("good") });
+    expect(await w.call(task(), { stage: "download-urls", entries: [{ ecosystem: "npm", key: KEY }] })).toEqual({ entries: [] });
+    expect(w.bucket.gets).toEqual([]);
+  });
+
   it("drops an object of the wrong length", async () => {
     const w = world();
     await w.call(getReady(), { stage: "upload-url", ecosystem: "npm", key: KEY, bytes: 4, sha256: sha("good") });
