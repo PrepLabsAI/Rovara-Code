@@ -1,7 +1,7 @@
 // Rung 2: the digest of a plan's page checks. The verdicts of a browser evidence run are kept with the digest of the checks that run was sent (the broker's own dispatch record, never the worker's word), and are read only
 // for a plan whose checks have the same digest: a plan approved again with other checks on the same code must not be answered by the verdicts of the old ones (the ids `pc1.1`... are the same in both).
 import { createHash } from "node:crypto";
-import { BrowserEvidencePageChecksPayloadSchema, BrowserEvidenceSignedInPayloadSchema, SignedInUnitRowSchema, canonicalJson, type BrowserEvidenceCaptured, type PageCheck, type SignedInCheck } from "@agentx/contracts";
+import { BrowserEvidencePageChecksPayloadSchema, BrowserEvidenceSignedInPayloadSchema, PageMeasureChecksSchema, SignedInUnitRowSchema, canonicalJson, readPageMeasureRun, type BrowserEvidenceCaptured, type PageCheck, type PageMeasureCheck, type SignedInCheck } from "@agentx/contracts";
 
 /** The digest of these page checks (their own words, whatever the order of their keys), or undefined when there are none. */
 export function pageChecksDigestOf(checks: readonly PageCheck[] | undefined): string | undefined {
@@ -51,4 +51,30 @@ export function withSignedInDigest(captured: BrowserEvidenceCaptured, digest: st
   if (signedIn === undefined || digest === undefined) return rest;
   const rows = signedIn.filter((row) => SignedInUnitRowSchema.safeParse(row).success);
   return rows.length === 0 ? rest : { ...rest, signedIn: rows, signedInFor: digest };
+}
+
+// BV5: the same binding for the plan's measure checks (`pageMeasures`). Their digest is their own, taken over the checks only.
+
+/** The digest of these measure checks (their own words, whatever the order of their keys), or undefined when there are none. */
+export function pageMeasuresDigestOf(checks: readonly PageMeasureCheck[] | undefined): string | undefined {
+  return checks === undefined || checks.length === 0 ? undefined : createHash("sha256").update(canonicalJson({ pageMeasures: checks }), "utf8").digest("hex");
+}
+
+/** The digest of the measure checks a run's dispatch carried (`payload.browserEvidencePageMeasures`), or undefined when it carried none or they do not read as measure checks. */
+export function pageMeasuresDigestOfDispatch(payload: unknown): string | undefined {
+  const sent = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["browserEvidencePageMeasures"] : undefined;
+  if (sent === undefined) return undefined;
+  const parsed = PageMeasureChecksSchema.safeParse(sent);
+  return parsed.success ? pageMeasuresDigestOf(parsed.data) : undefined;
+}
+
+/**
+ * A run's capture with its measure run tied to the measure checks the broker sent: `measureRunFor` is set from `digest` (anything the worker put there is replaced), the run is kept only when it reads strictly as BV1's run, and a run whose
+ * dispatch carried no readable measure checks keeps none (it answers nothing the broker asked).
+ */
+export function withPageMeasuresDigest(captured: BrowserEvidenceCaptured, digest: string | undefined): BrowserEvidenceCaptured {
+  const { measureRun, measureRunFor: _claimed, ...rest } = captured;
+  void _claimed;
+  const run = readPageMeasureRun(measureRun);
+  return run === undefined || digest === undefined ? rest : { ...rest, measureRun: run, measureRunFor: digest };
 }

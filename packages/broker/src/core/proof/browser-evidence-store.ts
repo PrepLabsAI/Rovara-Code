@@ -4,7 +4,7 @@
 // A screenshot the store does not keep turns its route into "Not run: it could not be stored": the pack never names an object that is not there.
 // Slice 4: a failed page's video is stored the same way, as `webm` (the store's own kind: short retention, 20 MiB ceiling that this feature holds to 2 MiB, magic bytes checked, the company's partition and the task's key). One the
 // store does not keep (an adapter that holds only what fits a document, a failing disk) is "Video not kept: it could not be stored", never a reference to nothing.
-import { assertionRowsField, browserEvidenceCheck, checkedBrowserEvidenceCaptured, traceField, type ArtifactRef, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, type BrowserEvidenceRouteResult, type BrowserEvidenceVideoNotKeptReason } from "@agentx/contracts";
+import { assertionRowsField, browserEvidenceCheck, checkedBrowserEvidenceCaptured, readPageMeasureRun, traceField, type ArtifactRef, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, type BrowserEvidenceRouteResult, type BrowserEvidenceVideoNotKeptReason } from "@agentx/contracts";
 import { deleteEvidenceArtifacts, storeEvidenceArtifacts, type EvidenceArtifactStore, type EvidenceOwner } from "./evidence-artifacts.js";
 
 /** Stores one screenshot; its ref, or undefined when the store did not keep it (not a JPEG, the wrong digest, over the cap, the store failing). Never throws for one screenshot. */
@@ -58,6 +58,12 @@ async function storeRoute(store: EvidenceArtifactStore, owner: EvidenceOwner, ro
  * write (its shape, every shot within the screenshot cap, all of them within the run's budget): a run it refuses stores nothing. When only one side of a pair is stored, that side is deleted
  * again (`onDeleteFailed` gets what could not be, for the caller's retry queue), so no object is left that no pack names.
  */
+/** The outcome's measure members: the run read strictly, with the digest the broker bound it to; nothing otherwise. */
+function measureRunField(captured: BrowserEvidenceCaptured): Pick<BrowserEvidenceOutcome, "measureRun" | "measureRunFor"> {
+  const run = readPageMeasureRun(captured.measureRun);
+  return run === undefined || captured.measureRunFor === undefined ? {} : { measureRun: run, measureRunFor: captured.measureRunFor };
+}
+
 export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: EvidenceOwner, input: BrowserEvidenceCaptured, onDeleteFailed?: (failure: { key: string; sha256: string }) => void): Promise<BrowserEvidenceOutcome> {
   const captured = checkedBrowserEvidenceCaptured(input);
   const routes: Array<BrowserEvidenceRouteResult<ArtifactRef>> = [];
@@ -75,6 +81,8 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
     ...(captured.assertions === undefined || captured.assertionsFor === undefined ? {} : { assertionsFor: captured.assertionsFor }),
     // Rung 3: the signed-in units' rows (verdicts only) and the digest of the signed-in checks they answer, kept beside the page assertions for the signed-in rule.
     ...(captured.signedIn === undefined || captured.signedInFor === undefined ? {} : { signedIn: captured.signedIn.map((row) => ({ ...row })), signedInFor: captured.signedInFor }),
+    // BV5: the measure checks' run (typed sides only) and the digest of the checks it answers, kept beside the page assertions for BV1's proof rule. Kept only when it reads strictly as BV1's run.
+    ...measureRunField(captured),
   };
   browserEvidenceCheck(outcome);
   return outcome;

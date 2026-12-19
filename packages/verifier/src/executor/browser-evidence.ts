@@ -4,14 +4,17 @@
 // is bounded too). A page that cannot be shown is "Not run" with a fixed reason. The masking itself is the driver's (scrub, freeze, scrub again, verify, then the picture); the
 // credential scan of the JPEG bytes here is defence in depth only: rendered text becomes compressed pixels, so it rarely sees one.
 // Nothing here decides whether a change is proven: the result is visual evidence only (contracts/browser-evidence.ts).
+// BV5: when the run is sent measure checks (BV1's `pageMeasures`, flat), each page's capture carries its own, the driver reads them in visits of their own (BV2), and the run keeps their typed sides from both sides as one
+// `measureRun` (BV1's `PageMeasureRun`). A side the driver did not answer, or answered in any shape but BV1's, is "couldn't check" (`not_run`), never a pass. The proof rule reads the run later; nothing here judges it.
 import { createHash } from "node:crypto";
 import {
   BROWSER_EVIDENCE_ISOLATIONS, BROWSER_EVIDENCE_MASK_SELECTORS_MAX, BROWSER_EVIDENCE_NOT_SHOWN_MAX, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_PAGE_MS, BROWSER_EVIDENCE_ROUTES_MAX, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_TOTAL_MAX_BYTES,
   BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
-  BrowserTraceSchema, browserEvidenceVideoEligible, isBrowserEvidenceRoute, isWebm, withDefaultMasks,
+  BrowserTraceSchema, browserEvidenceVideoEligible, isBrowserEvidenceRoute, isWebm, withDefaultMasks, DEFAULT_PAGE_MEASURE_POLICY, PAGE_MEASURE_CANARY_RESULTS, PageMeasureSideSchema, PageViewportSizeSchema, type PageMeasureAssertion, type PageMeasurePolicy,
   type BrowserEvidenceAssertionResult, type PageAssertion, type BrowserTrace, type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShown, type BrowserEvidenceRouteResult, type BrowserEvidenceShot, type BrowserEvidenceVideoNotKeptReason,
 } from "@agentx/contracts";
 import { CAPTURE_SCREENSHOT_MAX_BYTES } from "./capture.js";
+import { pageMeasureRunOf, type CanaryResult, type MeasureSideAnswer } from "./page-measure.js";
 import { createAssertionLedger } from "./browser-evidence-ledger.js";
 
 export type BrowserEvidenceSide = "before" | "after";
@@ -23,12 +26,14 @@ export type { BrowserEvidenceCaptured };
 export type BrowserEvidenceVideoAnswer = { video?: Uint8Array; videoNotKept?: "over_size_cap" | "not_recorded" | "withheld" };
 /** Rung 2: the verdicts of the page's assertions on this side, whatever became of its picture. */
 export type BrowserEvidenceAssertionAnswer = { assertions?: Array<{ id: string; result: BrowserEvidenceAssertionResult }> };
-export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer & BrowserEvidenceAssertionAnswer;
+/** BV5: the sides of the page's measure assertions on this side (BV2's `MeasureSideAnswer`), whatever became of its picture. */
+export type BrowserEvidenceMeasureAnswer = { measures?: MeasureSideAnswer[] };
+export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer & BrowserEvidenceAssertionAnswer & BrowserEvidenceMeasureAnswer;
 export type BrowserEvidenceDriver = Readonly<{
   /** Starts the project's app for this side (the base checkout or the candidate) and waits until it answers. Anything but "ready" means it did not start. */
   startApp(side: BrowserEvidenceSide, options: { timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit" | "sign_in_failed">;
   /** Opens one route of the app, masks it and takes one JPEG. */
-  capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer>;
+  capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[]; measures?: readonly PageMeasureAssertion[] }): Promise<BrowserEvidenceCaptureAnswer>;
   /** Stops what `startApp` started for this side. Called once after every `startApp`, whatever it answered. */
   stopApp(side: BrowserEvidenceSide): Promise<void>;
 }>;
@@ -45,6 +50,10 @@ export type BrowserEvidenceRunInput = Readonly<{
   video?: boolean;
   /** Rung 2: the approved plan's page assertions. Every page they name must be one of `routes`. Absent: none are asked, and the result has no `assertions`. */
   assertions?: readonly PageAssertion[];
+  /** BV5: the approved plan's measure assertions (`pageMeasureAssertionsOf`). Every page they name must be one of `routes`. Absent: none are asked, and the result has no `measureRun`. */
+  measures?: readonly PageMeasureAssertion[];
+  /** BV5: the policy the measure checks are read and judged under; the proposed default when absent. */
+  measurePolicy?: PageMeasurePolicy;
   driver: BrowserEvidenceDriver;
   /** The run's credential scan (the executor's `CredentialRedactor`) over the JPEG bytes (and a video's): defence in depth only (see the file header). */
   redactor?: Readonly<{ contains(bytes: Uint8Array): boolean }>;
@@ -124,6 +133,41 @@ function keepVideo(answer: unknown, shown: Kept | BrowserEvidenceNotRunReason, r
   return { video: { bytes: copy, sha256: sha256Of(copy) } };
 }
 
+/** BV5: one row of a driver's measure answer in BV1's shape, or undefined; the canary only on the change's side. */
+function measureRowOf(row: unknown, side: BrowserEvidenceSide): MeasureSideAnswer | undefined {
+  const { id, viewport, side: read, canary } = (typeof row === "object" && row !== null ? row : {}) as Record<string, unknown>;
+  const parsedSide = PageMeasureSideSchema.safeParse(read);
+  const parsedViewport = PageViewportSizeSchema.safeParse(viewport);
+  if (typeof id !== "string" || !parsedSide.success || !parsedViewport.success) return undefined;
+  const caught = side === "after" && (PAGE_MEASURE_CANARY_RESULTS as readonly unknown[]).includes(canary) ? { canary: canary as CanaryResult } : {};
+  return { id, viewport: parsedViewport.data, side: parsedSide.data, ...caught };
+}
+
+/** BV5: the book of a run's measure assertions: what each page's capture is sent, and each side's answers kept only for an asked id of that page, once, in BV1's shape. */
+function createMeasureBook(measures: readonly PageMeasureAssertion[] | undefined, routes: readonly string[], invalid: string) {
+  const asked = measures ?? [];
+  if (asked.length > 20 || new Set(asked.map((measure) => measure.id)).size !== asked.length || asked.some((measure) => !routes.includes(measure.route))) throw new Error(invalid);
+  const kept: Record<BrowserEvidenceSide, Map<string, MeasureSideAnswer>> = { before: new Map(), after: new Map() };
+  return {
+    asks: (route: string) => asked.some((measure) => measure.route === route),
+    optionsFor: (route: string): { measures?: readonly PageMeasureAssertion[] } => { const mine = asked.filter((measure) => measure.route === route); return mine.length === 0 ? {} : { measures: mine }; },
+    keep(side: BrowserEvidenceSide, route: string, answer: unknown) {
+      const given: unknown = typeof answer === "object" && answer !== null ? (answer as { measures?: unknown }).measures : undefined;
+      if (!Array.isArray(given)) return;
+      const wanted = new Set(asked.filter((measure) => measure.route === route).map((measure) => measure.id));
+      for (const row of given as unknown[]) {
+        const kept1 = measureRowOf(row, side);
+        if (kept1 !== undefined && wanted.has(kept1.id) && !kept[side].has(kept1.id)) kept[side].set(kept1.id, kept1);
+      }
+    },
+    run(given: PageMeasurePolicy | undefined) {
+      if (asked.length === 0) return {};
+      const policy = given ?? DEFAULT_PAGE_MEASURE_POLICY;
+      return { measureRun: pageMeasureRunOf({ assertions: asked, policy, before: [{ measures: [...kept.before.values()] }], after: [{ measures: [...kept.after.values()] }] }) };
+    },
+  };
+}
+
 /**
  * Runs the before and after screenshots. The base code's app is started, every route photographed and the app stopped; then the same for the candidate. Bounded: at most five routes, one
  * time limit for the whole run (a route reached after it is "Not run: time limit"), each page at most `BROWSER_EVIDENCE_PAGE_MS` and never more than what is left, and one byte budget
@@ -142,6 +186,7 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
     || !Array.isArray(input.maskSelectors) || input.maskSelectors.length > BROWSER_EVIDENCE_MASK_SELECTORS_MAX) throw new Error(INVALID);
   // Rung 2: the assertions are the plan's (checked again by the schema before they get here); each one is on a page of the run, once. A verdict nobody gave reads `not_run`.
   const ledger = createAssertionLedger(input.assertions, routes, INVALID);
+  const measureBook = createMeasureBook(input.measures, routes, INVALID);
   const now = input.now ?? Date.now;
   const started = now();
   const deadline = started + lower(input.limits?.runMs, BROWSER_EVIDENCE_RUN_MS);
@@ -159,7 +204,7 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
 
   for (const side of SIDES) {
     // A page whose picture failed on the base code is still visited on the candidate when assertions are asked of it: a page that does not exist on the base code is exactly what the change adds.
-    const pending = routes.filter((route) => !failed.has(route) || ledger.asks(route));
+    const pending = routes.filter((route) => !failed.has(route) || ledger.asks(route) || measureBook.asks(route));
     if (pending.length === 0) break;
     if (deadline - now() <= 0) { for (const route of pending) fail(route, "time_limit"); break; }
     try {
@@ -170,13 +215,14 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
       if (answer === TIMED_OUT && starting !== undefined) void starting.then(() => within(() => driver.stopApp(side), BROWSER_EVIDENCE_STOP_MS), () => undefined);
       const ready = answer === "ready";
       // A sign-in that did not work is said as such (the recipe's own fault to fix); every other answer is an app that did not start.
-      if (!ready) return { ...base, durationMs: Math.max(0, now() - started), routes: [], notRun: answer === "sign_in_failed" ? "sign_in_failed" : "app_did_not_start", ...ledger.rows() };
+      if (!ready) return { ...base, durationMs: Math.max(0, now() - started), routes: [], notRun: answer === "sign_in_failed" ? "sign_in_failed" : "app_did_not_start", ...ledger.rows(), ...measureBook.run(input.measurePolicy) };
       for (const route of pending) {
         const left = deadline - now();
         const recording = wantVideo && side === "after";
         if (left <= 0) { fail(route, "time_limit"); continue; }
-        const answer = await within(() => driver.capture(side, route, { maskSelectors, timeoutMs: Math.min(pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route) }), Math.min(pageMs, left));
+        const answer = await within(() => driver.capture(side, route, { maskSelectors, timeoutMs: Math.min(pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route), ...measureBook.optionsFor(route) }), Math.min(pageMs, left));
         ledger.keep(side, route, answer);
+        measureBook.keep(side, route, answer);
         const shot = answer === TIMED_OUT ? "time_limit" : keepShot(answer, input.redactor);
         if (shot === "masked_content") leaked = true;
         if (typeof shot === "string") fail(route, shot);
@@ -222,5 +268,5 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
     }
     return { ...result, videoNotKept: found.notKept };
   });
-  return { ...base, durationMs: Math.max(0, now() - started), routes: results, ...ledger.rows() };
+  return { ...base, durationMs: Math.max(0, now() - started), routes: results, ...ledger.rows(), ...measureBook.run(input.measurePolicy) };
 }

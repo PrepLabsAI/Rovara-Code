@@ -355,6 +355,8 @@ export type ChromiumEvidenceDriverInput = Readonly<{
   signIn?: Readonly<{ form: BrowserEvidenceExecutorSignIn; values: BrowserEvidenceSignInValues }>;
   /** The strictness knobs of measure checks (screen sizes, stable reads, canary kinds); the proposed default when absent. */
   measurePolicy?: PageMeasurePolicy;
+  /** BV5: the base side's first reads, when the base side was read by another process (the capture program runs once per side): the change's canary plants them first. */
+  measureBase?: ReadonlyMap<string, PageMeasuredValue>;
 }>;
 
 /** A capture's options with the page's measure checks (BV1's `pageMeasures`, flat), and its answer with their sides (`MeasureAnswer`). */
@@ -402,7 +404,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
   const secretMasks = input.signIn === undefined ? [] : browserEvidenceSecretMasks(input.signIn.values);
   const policy = input.measurePolicy ?? DEFAULT_PAGE_MEASURE_POLICY;
   /** The base side's first read of each measure check: the change's canary plants it first. */
-  const baseReads = new Map<string, PageMeasuredValue>();
+  const baseReads = new Map<string, PageMeasuredValue>(input.measureBase ?? []);
   /** Only the app's own origin is loaded: anything else (a font, an analytics call, a redirect away, a third-party frame) is aborted. */
   const onlyOwnOrigin = (context: BrowserContext, ms: () => number) => bounded(context.route("**/*", (routed) => (originOf(routed.request().url()) === origin ? routed.continue() : routed.abort("blockedbyclient"))), ms());
   return Object.freeze({
