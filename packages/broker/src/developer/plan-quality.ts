@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  DEFAULT_PAGE_MEASURE_POLICY, isPositivePageMeasureKind, pageMeasureCheckPolicyIssues, pageMeasureChecksWithUnnamedWidth, pageViewportSizeOf, pageWidthsNamedIn, type PageMeasureCheck,
+  DEFAULT_PAGE_MEASURE_POLICY, isPositivePageExpectation, isPositivePageMeasureKind, pageMeasureCheckPolicyIssues, pageMeasureChecksWithUnnamedWidth, pageViewportSizeOf, pageWidthsNamedIn, type PageMeasureCheck,
   E2E_MODEL_ROUTE_DEFAULT_BUDGETS, REQUIREMENT_KINDS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type RequirementKind, type WorkflowCheck,
 } from "@agentx/contracts";
@@ -666,6 +666,21 @@ function pageMeasureFindings(plan: PlanDocument): PlanQualityFinding[] {
   return [planQualityFinding({ code: "page-measure-invalid", kinds, ...(checkIds.length === 0 ? {} : { checkIds }), ...(unchecked.length === 0 ? {} : { claimIds: unchecked.slice(0, CLAIM_FINDING_IDS_MAX) }) })];
 }
 
+/**
+ * `role-contrast-mismatch` (the role-check rule, BV6 review finding 3): for each requirement with signed-in checks, a member's `hidden` expectation must sit on a page where the admin's positive for that requirement is. One that does
+ * not contrasts nothing. Read from the plan's own routes and roles only. Shown on the card; the planner revises once.
+ */
+function roleContrastFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const checks = plan.signedInChecks ?? [];
+  const claimIds = [...new Set(checks.flatMap((check) => check.proves))].filter((claimId) => {
+    const linked = checks.filter((check) => check.proves.includes(claimId));
+    const adminRoutes = new Set(linked.filter((check) => check.role === "admin" && check.expect.some((entry) => isPositivePageExpectation(entry.kind))).map((check) => check.route));
+    const memberHidden = linked.filter((check) => check.role !== "admin" && check.expect.some((entry) => !isPositivePageExpectation(entry.kind)));
+    return adminRoutes.size > 0 && memberHidden.some((check) => !adminRoutes.has(check.route));
+  });
+  return claimIds.length === 0 ? [] : [planQualityFinding({ code: "role-contrast-mismatch", claimIds: claimIds.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
 /** `page-check-not-naming`: a page check that names nothing the requirements it proves name. Shown on the card; the planner revises the plan once for it. */
 function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   const ids = pageChecksNotNamingTheirClaims(plan.pageChecks ?? [], allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })));
@@ -790,6 +805,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...pageCheckFindings(plan, needs),
     ...pageCheckNamingFindings(plan),
     ...pageMeasureFindings(plan),
+    ...roleContrastFindings(plan),
     ...signUpSetupFindings(plan, needs),
     ...promptCheckFindings(plan),
     ...claimNamesPathFindings(plan, needs),

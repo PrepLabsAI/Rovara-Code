@@ -13,7 +13,7 @@ import {
   DEFAULT_PAGE_MEASURE_POLICY, PAGE_AXE_RULES, PAGE_STYLE_PROPERTY_NAMES, canonicalPlanJson, pageMeasureProofOf, parsePlanDocument, planBlockFromWire, planDocumentMarkdown, readCanonicalPlan,
   type OrgId, type PageMeasureCheck, type PlanDocument, type ProjectProfile,
 } from "@agentx/contracts";
-import { PAGE_CHECKS_GUIDANCE, PAGE_CHECKS_LOOK_SENTENCE, PAGE_CHECKS_STYLING_SENTENCE, PAGE_CHECKS_WITH_MEASURES, PAGE_MEASURES_GUIDANCE, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
+import { ROLE_CONTRAST_RULE, SIGNED_IN_CHECKS_GUIDANCE, PAGE_CHECKS_GUIDANCE, PAGE_CHECKS_LOOK_SENTENCE, PAGE_CHECKS_STYLING_SENTENCE, PAGE_CHECKS_WITH_MEASURES, PAGE_MEASURES_GUIDANCE, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { structuredPlanRules } from "../../packages/broker/src/core/plan/prompts.js";
@@ -213,6 +213,27 @@ describe("the plan check", () => {
     const line = (needs: object) => findings(plan, needs).find((finding) => finding.code === "page-check-missing")?.plannerLine ?? "";
     expect(line({ appStarts: true })).toContain('give it `noCheck` with kind "appearance" instead.');
     expect(line({ appStarts: true, pageMeasures: true })).toContain("add a `pageMeasures` entry instead");
+  });
+});
+
+describe("the role-check rule (BV6 review finding 3)", () => {
+  const admin = (route: string) => ({ id: "sc1", proves: ["1"], role: "admin" as const, route, expect: [{ kind: "visible" as const, by: { role: "button" as const, name: "Void invoice" } }, { kind: "hidden" as const, by: { text: "Access denied" } }] });
+  const member = (route: string) => ({ id: "sc2", proves: ["1"], role: "member" as const, route, expect: [{ kind: "visible" as const, by: { role: "heading" as const, name: "Invoices" } }, { kind: "hidden" as const, by: { role: "button" as const, name: "Void invoice" } }] });
+  const plan = (memberRoute: string) => invoicePlan({ claims: [{ id: "1", text: "Only an admin sees the Void invoice button on the invoices page" }], signedInChecks: [admin("/invoices"), member(memberRoute)] });
+  const flagged = (memberRoute: string) => planQualityFindings(plan(memberRoute), { kind: "plan" }).find((finding) => finding.code === "role-contrast-mismatch");
+
+  it("is in the signed-in guidance: same route, same steps, the member's own positive apart with no steps", () => {
+    expect(SIGNED_IN_CHECKS_GUIDANCE).toContain(ROLE_CONTRAST_RULE);
+    expect(ROLE_CONTRAST_RULE).toContain("same `route`");
+    expect(ROLE_CONTRAST_RULE).toContain("the admin's steps");
+    expect(ROLE_CONTRAST_RULE).toContain("separate check with no steps");
+    expect(planDocumentInstructions({ kind: "plan", path: "FULL", planQuality: true, pageChecks: true, signedInChecks: true })).toContain(ROLE_CONTRAST_RULE);
+  });
+
+  it("flags a member's hidden on a page the admin's positive is not on, and only then", () => {
+    expect(flagged("/invoices/archive")).toMatchObject({ claimIds: ["1"], revisable: true });
+    expect(flagged("/invoices/archive")!.plannerLine).toContain("same route as the admin's positive");
+    expect(flagged("/invoices")).toBeUndefined();
   });
 });
 

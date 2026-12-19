@@ -51,6 +51,11 @@ export const PLAN_QUALITY_CODES = [
    * proves names (`width-not-named`, B5), or a requirement names a width that none of its measure checks is read at (`width-not-checked`). Shown on the card and never blocks; the planner revises the plan once for it.
    */
   "page-measure-invalid",
+  /**
+   * The role-check rule (BV6 review finding 3): a member's `hidden` expectation is on a page where the admin's positive for the same requirement is not, so it contrasts nothing (the member could be refused a page the admin never
+   * looked at). Shown on the card and never blocks; the planner revises the plan once for it.
+   */
+  "role-contrast-mismatch",
   /** A file the plan changes holds a prompt (by its path), but the plan has no `promptChecks` and no `noCheck` reason for the requirements: the change cannot be proved on the AI's behaviour. Shown on the card and never blocks; the planner revises the plan once for it. */
   "prompt-check-missing",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
@@ -141,6 +146,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "page-check-missing": true,
   "page-check-not-naming": true,
   "page-measure-invalid": true,
+  "role-contrast-mismatch": true,
   "prompt-check-missing": true,
   "test-needs-new-files": false,
   "sign-up-setup-missing": true,
@@ -495,6 +501,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       };
     case "page-measure-invalid":
       return pageMeasureInvalidSentences(input);
+    case "role-contrast-mismatch":
+      return {
+        owner: `For ${claimWords(input.claimIds)}, the check that the member does not see it looks at a different page from the one where the admin sees it, so it shows nothing about that page.`,
+        planner: `role-contrast-mismatch: for ${idList(input.claimIds)}, the member's \`hidden\` expectation is not on the \`route\` of the admin's positive. Put the member's \`hidden\` on the same route as the admin's positive (and after the same steps, in a check with the admin's steps); the member's own positive goes in a separate check with no steps.`,
+      };
     case "page-check-not-naming":
       return {
         owner: `The browser check ${idList(input.checkIds)} looks for nothing the requirement it proves names (the page's own title or a common word does not count), so it cannot prove it.`,
