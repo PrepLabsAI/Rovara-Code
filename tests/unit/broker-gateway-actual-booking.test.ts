@@ -44,25 +44,28 @@ describe("a booking with the gateway's actual cost uses it", () => {
     const result = await meter.record({ companyId: COMPANY, entryId: "e1", at: NOW.toISOString(), usage: { provider: "amazon-bedrock", modelId: ERGO, tokens }, gatewayActualCost: { micros: 75_400, currency: "USD" } } as never);
     expect(result).toEqual({ cost: { micros: 75_400, currency: "USD" }, source: "provider-reported" });
   });
-  it("the usage booking reads the gateway's figure for the run's model, books what the ledger lacks, and never below zero", async () => {
+  it("RUN-TRUEUP: the session books its own figure; once the run has ended, the run's true-up brings the model to the gateway's figure, and a retry books nothing more", async () => {
     const store = new MemoryDocumentStore();
     const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY, createdAt: "2026-12-05T14:00:00.000Z" };
     const taskId = randomUUID();
     await store.put({ item: { ...taskPointerKey(COMPANY, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
     const reader: GatewayRunChargesReader = async () => ({ complete: true, actualMicros: 75_400, final: true, calls: 4, indexedSinceMs: Date.parse("2026-12-01T00:00:00.000Z"), byModel: new Map([[usageModelKey(ERGO), { micros: 75_400, final: true }]]) });
-    // Even with NO catalog row (the pre-fix broker), the gateway's figure is what is booked.
+    // Even with NO catalog row (the pre-fix broker), the gateway's figure is what the run ends at: the session's cautious figure is lowered by the true-up.
     const none = createModelPrices({ providers: () => [] });
     const booking = createUsageBooking({ store, metering: meterOver(none), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(reader) });
     await booking.bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 400_000, 20_000)]);
-    const cost = await createHostedLedger({ store, metering: meterOver(none), now: () => NOW }).taskCost(COMPANY, taskId);
-    expect(cost.micros).toBe(75_400);
-    expect(warnings).toEqual([]);
+    const ledger = createHostedLedger({ store, metering: meterOver(none), now: () => NOW });
+    expect((await ledger.taskCost(COMPANY, taskId)).micros).toBeGreaterThan(75_400);
+    expect(await booking.trueUpRun(operation)).toEqual({ trued: [usageModelKey(ERGO)] });
+    expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(75_400);
     expect(await store.get(companyDayKey(COMPANY, "2026-12-05"))).toMatchObject({ usdMicros: 75_400 });
-    // The same figure told again counts once.
+    // The same report told again, and the true-up asked again, count once.
     await booking.bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 400_000, 20_000)]);
-    expect((await createHostedLedger({ store, metering: meterOver(none), now: () => NOW }).taskCost(COMPANY, taskId)).micros).toBe(75_400);
+    expect(await booking.trueUpRun(operation)).toEqual({ trued: [] });
+    expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(75_400);
+    warnings.length = 0;
   });
-  it("a session's checkpoints are booked as before; the final report books what the gateway's figure for the model still lacks, never below zero", async () => {
+  it("a session's checkpoints and its final report book their own figures; the run's true-up adds what the gateway's figure still lacks", async () => {
     const store = new MemoryDocumentStore();
     const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY, createdAt: "2026-12-05T14:00:00.000Z" };
     const taskId = randomUUID();
@@ -70,9 +73,12 @@ describe("a booking with the gateway's actual cost uses it", () => {
     const gateway = (micros: number): GatewayRunChargesReader => async () => ({ complete: true, actualMicros: micros, final: true, calls: 2, indexedSinceMs: 0, byModel: new Map([[usageModelKey(ERGO), { micros, final: true }]]) });
     const ledger = createHostedLedger({ store, metering: meterOver(), now: () => NOW });
     const checkpoint = usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false });
-    await createUsageBooking({ store, metering: meterOver(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(500_000)) }).bookOperationEvents(operation, [checkpoint]);
+    const booking = createUsageBooking({ store, metering: meterOver(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(500_000)) });
+    await booking.bookOperationEvents(operation, [checkpoint]);
     expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(440_000);
-    await createUsageBooking({ store, metering: meterOver(), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(500_000)) }).bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 10_000, 0)]);
+    await booking.bookOperationEvents(operation, [usageEvent("amazon-bedrock", ERGO, 10_000, 0)]);
+    expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(451_000);
+    await booking.trueUpRun(operation);
     expect((await ledger.taskCost(COMPANY, taskId)).micros).toBe(500_000);
   });
   // Shared setup for the convergence cases below: one run, the gateway's figure per model, a ledger over a memory store.
@@ -82,40 +88,44 @@ describe("a booking with the gateway's actual cost uses it", () => {
     const taskId = randomUUID();
     await store.put({ item: { ...taskPointerKey(COMPANY, operation.workspaceId), entityType: "DEVELOPER_TASK_POINTER", taskId } });
     const gateway = (figures: Array<[string, number]>): GatewayRunChargesReader => async () => ({ complete: true, actualMicros: figures.reduce((sum, [, micros]) => sum + micros, 0), final: true, calls: 2, indexedSinceMs: 0, byModel: new Map(figures.map(([id, micros]) => [usageModelKey(id), { micros, final: true }])) });
-    const book = (figures: Array<[string, number]>, events: ReturnType<typeof usageEvent>[], prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion })) =>
-      createUsageBooking({ store, metering: meterOver(prices), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(figures)) }).bookOperationEvents(operation, events);
+    const bookingOver = (figures: Array<[string, number]>, prices = createModelPrices({ providers: () => [], catalog: listPricesPerMillion })) => createUsageBooking({ store, metering: meterOver(prices), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(gateway(figures)) });
+    const book = (figures: Array<[string, number]>, events: ReturnType<typeof usageEvent>[], prices?: ReturnType<typeof createModelPrices>) => bookingOver(figures, prices).bookOperationEvents(operation, events);
+    const end = (figures: Array<[string, number]>) => bookingOver(figures).trueUpRun(operation);
     const spent = async () => (await createHostedLedger({ store, metering: meterOver(), now: () => NOW }).taskCost(COMPANY, taskId)).micros;
-    return { book, spent, store };
+    return { book, end, spent, store };
   }
   const NO_ERGO_ROW = createModelPrices({ providers: () => [], catalog: (model) => (model.modelId === ERGO ? undefined : listPricesPerMillion(model)) });
 
-  it("checkpoints booked HIGHER than the gateway's figure (the cautious fallback): the final books nothing more, never a negative; the total stays on the high side, never under the gateway's figure", async () => {
+  it("sessions booked HIGHER than the gateway's figure (the cautious fallback): the run's true-up lowers the model to the gateway's figure, never below zero, and a retried true-up changes nothing", async () => {
     const w = await convergence();
     await w.book([], [usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false })], NO_ERGO_ROW);
-    const high = await w.spent();
-    expect(high).toBeGreaterThan(75_400);
-    await w.book([[ERGO, 75_400]], [usageEvent("amazon-bedrock", ERGO, 10_000, 0)], NO_ERGO_ROW);
-    expect(await w.spent()).toBe(high);
-    // A retried final changes nothing either.
-    await w.book([[ERGO, 75_400]], [usageEvent("amazon-bedrock", ERGO, 10_000, 0)], NO_ERGO_ROW);
-    expect(await w.spent()).toBe(high);
+    await w.book([], [usageEvent("amazon-bedrock", ERGO, 10_000, 0)], NO_ERGO_ROW);
+    expect(await w.spent()).toBeGreaterThan(75_400);
+    await w.end([[ERGO, 75_400]]);
+    expect(await w.spent()).toBe(75_400);
+    await w.end([[ERGO, 75_400]]);
+    await w.end([[ERGO, 1]]);
+    expect(await w.spent()).toBe(75_400);
+    warnings.length = 0;
   });
-  it("a retried final report is booked once (checkpoint-low run: the total is the gateway's figure, and stays so)", async () => {
+  it("a retried final report is booked once, and a report of a trued-up model that arrives late is acknowledged, not booked (the figure held its calls)", async () => {
     const w = await convergence();
     await w.book([], [usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false })]);
     const final = usageEvent("amazon-bedrock", ERGO, 10_000, 0);
     await w.book([[ERGO, 500_000]], [final]);
-    expect(await w.spent()).toBe(500_000);
-    await w.book([[ERGO, 500_000]], [final]);
     await w.book([[ERGO, 500_000]], [final, final]);
+    await w.end([[ERGO, 500_000]]);
+    expect(await w.spent()).toBe(500_000);
+    expect(await w.book([[ERGO, 500_000]], [usageEvent("amazon-bedrock", ERGO, 20_000, 0)])).toEqual({ booked: 0, unreadable: 0 });
     expect(await w.spent()).toBe(500_000);
   });
-  it("two models in one run: each model's final books that model's figure less that model's own checkpoints only", async () => {
+  it("two models in one run: each model is trued up to that model's figure, from that model's own sessions only", async () => {
     const w = await convergence();
     await w.book([], [usageEvent("amazon-bedrock", ERGO, 400_000, 0, { checkpoint: true, final: false }), usageEvent("amazon-bedrock", GLM, 100_000, 0, { checkpoint: true, final: false })]);
     const glmCheckpoint = costMicrosOf(createModelPrices({ providers: () => [], catalog: listPricesPerMillion }).find({ provider: "amazon-bedrock", modelId: GLM })!.price, { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0 });
     const figures: Array<[string, number]> = [[ERGO, 500_000], [GLM, glmCheckpoint + 7_000]];
     await w.book(figures, [usageEvent("amazon-bedrock", ERGO, 1, 0), usageEvent("amazon-bedrock", GLM, 1, 0)]);
+    expect((await w.end(figures)).trued.sort()).toEqual([usageModelKey(ERGO), usageModelKey(GLM)].sort());
     expect(await w.spent()).toBe(500_000 + glmCheckpoint + 7_000);
   });
   it("a gateway record that is not complete, started before its index or holds an estimate gives no figure", async () => {
@@ -214,8 +224,11 @@ describe("the task header equals the ledger sum for a mixed GLM + Ergo task", ()
     const glmTokens = { input: 300_000, output: 40_000, cacheRead: 0, cacheWrite: 0 };
     const glmMicros = costMicrosOf(glmPrice, glmTokens);
     const noErgoRow = createModelPrices({ providers: () => [], catalog: (model) => (model.modelId === ERGO ? undefined : listPricesPerMillion(model)) });
-    const book = (run: typeof glmRun, byModel: Array<[string, number]>, events: ReturnType<typeof usageEvent>[]) =>
-      createUsageBooking({ store, metering: meterOver(noErgoRow), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(actuals(byModel)) }).bookOperationEvents(run, events);
+    const book = async (run: typeof glmRun, byModel: Array<[string, number]>, events: ReturnType<typeof usageEvent>[]) => {
+      const booking = createUsageBooking({ store, metering: meterOver(noErgoRow), now: () => NOW, gatewayActuals: gatewayRunActualsFrom(actuals(byModel)) });
+      await booking.bookOperationEvents(run, events);
+      await booking.trueUpRun(run);
+    };
     await book(glmRun, [], [usageEvent("amazon-bedrock", GLM, glmTokens.input, glmTokens.output)]);
     await book(ergoRun, [[ERGO, 75_400]], [usageEvent("amazon-bedrock", ERGO, 400_000, 20_000)]);
     const ledger = await createHostedLedger({ store, metering: meterOver(noErgoRow), now: () => NOW }).taskCost(COMPANY, taskId);

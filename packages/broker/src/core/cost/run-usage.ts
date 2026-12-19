@@ -4,7 +4,7 @@ import { RateQuoteV1Schema, RunUsageSampleV1Schema, RunUsageCallSchema, RunStart
 import { previewOptionsVersion } from "./start-estimate-history.js";
 import { estimatePathOf } from "./estimate.js";
 import { workspaceOperations } from "../task-flow/reads.js";
-import { costPartition } from "./ledger.js";
+import { costPartition, isTrueUpEntry } from "./ledger.js";
 const available = <T>(value: T): LearningField<T> => ({ state: "available", value });
 const unknown = { state: "unavailable", reason: "legacy_data" } as const;
 const unreadable = { state: "unavailable", reason: "unreadable" } as const;
@@ -71,6 +71,10 @@ export async function captureStartQuote(_deps: { store: Pick<DocumentStore, "que
   return RunStartQuoteSchema.parse({ asOf, path, range: unreadable, basis: "unavailable", modelPriced: false, inputs });
 }
 
+/** The settled amount of one entry: its whole USD figure, or unknown (none, another currency, or below zero). */
+const settledAmountOf = (row: { [key: string]: unknown }): LearningField<number> =>
+  row["currency"] === "USD" && typeof row["micros"] === "number" && Number.isSafeInteger(row["micros"]) && row["micros"] >= 0 ? available(row["micros"]) : unknown;
+
 /** Legacy session reports retain their units and booked amounts, but cannot invent call boundaries, source or finality. */
 export async function recordClosedRunUsage(deps: { store: DocumentStore }, task: UsageTask, endedAt: string): Promise<void> {
   const owned = await deps.store.get({ pk: `DEVTASK#${task.taskId}`, sk: "META" });
@@ -80,9 +84,9 @@ export async function recordClosedRunUsage(deps: { store: DocumentStore }, task:
   const calls: RunUsageCallV1[] = []; const settledAmounts: NonNullable<RunUsageSampleV1["settledAmounts"]> = []; let cursor: string | undefined;
   for (let page = 0; page < 10; page++) {
     const result = await deps.store.query({ pk: costPartition(task.companyId, task.taskId), sk: { op: "beginsWith", prefix: "ENTRY#" }, limit: 200, ...(cursor === undefined ? {} : { cursor }) });
-    for (const row of result.items) {
-      const amount = row["currency"] === "USD" && typeof row["micros"] === "number" && Number.isSafeInteger(row["micros"]) && row["micros"] >= 0 ? available(row["micros"]) : unknown;
-      settledAmounts.push({ entryId: row.sk.slice(6), amountMicros: amount });
+    settledAmounts.push(...result.items.map((row) => ({ entryId: row.sk.slice(6), amountMicros: settledAmountOf(row) })));
+    // RUN-TRUEUP: a run's true-up is an amount (above or below zero), never a call.
+    for (const row of result.items.filter((item) => !isTrueUpEntry(item))) {
       const raw = row["runUsageCalls"];
       if (Array.isArray(raw) && raw.length > 0) {
         for (const value of raw) {

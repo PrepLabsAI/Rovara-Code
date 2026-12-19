@@ -245,16 +245,20 @@ describe("accepted close recovery", () => {
     const w = await fixture({ money: true }); w.h.deps.resumeAcceptedClose = async () => {};
     await w.h.flow.close(w.h.owner, w.task.taskId, w.input);
     let follower = 0;
+    // RUN-TRUEUP: the run's true-up is asked once its result is in, never on a usage batch of the original run while it still runs.
+    const trueUpRun = vi.fn(async () => ({ trued: [] }));
     const exchange = vi.fn(async () => ({ token: "fixture" }));
-    const handler = createCallbackHandler({ flow: w.h.deps, blobs: {} as never, grants: { exchange, inspect: () => ({ grantId: "fixture-id", version: 3, ownerKey: "owner", projectName: "payments", workspaceId: w.task.workspaceId, operationId: w.run.id, expiresAt: 4_000_000_000, repositories: [{ credentialRef: "host-app", repositoryUrl: "https://example.com/repo", access: "clone" as const }] }) }, bookUsage: (op, events) => w.booking.bookOperationEvents(op, events), async onEvents() { follower++; } });
+    const handler = createCallbackHandler({ flow: w.h.deps, blobs: {} as never, grants: { exchange, inspect: () => ({ grantId: "fixture-id", version: 3, ownerKey: "owner", projectName: "payments", workspaceId: w.task.workspaceId, operationId: w.run.id, expiresAt: 4_000_000_000, repositories: [{ credentialRef: "host-app", repositoryUrl: "https://example.com/repo", access: "clone" as const }] }) }, bookUsage: (op, events) => w.booking.bookOperationEvents(op, events), trueUpRun, async onEvents() { follower++; } });
     const token = new CallbackCapabilities(Buffer.from(w.h.deps.callbackSigningKey)).issue({ workspaceId: w.task.workspaceId, operationId: w.run.id, fence: w.run.fence, actions: ["events", "result", "artifacts"], expiresInSeconds: 600 });
     const post = (action: string, body: unknown) => handler({ method: "POST", path: `/v1/internal/workspaces/${w.task.workspaceId}/operations/${w.run.id}/${action}`, headers: { [CAPABILITY_HEADER]: token }, body: JSON.stringify(body) });
     expect((await post("events", { events: w.usage })).statusCode).toBe(200);
+    expect(trueUpRun).not.toHaveBeenCalled();
     expect((await post("events", { events: [{ type: "progress", timestamp: "2026-11-09T10:00:00Z", payload: {} }] })).statusCode).toBe(409);
     expect((await post("result", { status: "RUNNING" })).statusCode).toBe(400);
     expect((await handler({ method: "POST", path: `/v1/internal/workspaces/${w.task.workspaceId}/operations/${w.run.id}/repository-credentials`, headers: { "x-agentx-repository-grant": "fixture-grant" }, body: JSON.stringify({ credentialRef: "host-app", repositoryUrl: "https://example.com/repo", access: "clone" }) })).statusCode).toBe(403);
     expect(exchange).not.toHaveBeenCalled();
     expect((await post("result", { status, result: { artifactId: "must-not-read" } })).statusCode).toBe(200);
+    expect(trueUpRun).toHaveBeenCalledOnce();
     expect((await w.h.store.get(w.wk))!.status).toBe("CLOSING"); expect(follower).toBe(0);
     expect((await w.h.store.get(w.runKey))!.eventSequence).toBe(0);
     expect((await w.ledger.taskCost(w.h.deps.companyId, w.task.taskId)).micros).toBe(1_000_000);

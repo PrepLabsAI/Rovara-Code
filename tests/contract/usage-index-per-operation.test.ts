@@ -14,6 +14,7 @@ import { indexActivity, type IndexStore } from "../../packages/broker/src/aws/ac
 import type { StreamRecord } from "../../packages/broker/src/developer/notifications.js";
 import type { PiSessionAdapter, PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
+import { callsOfEntries } from "../../packages/worker/src/usage-calls.js";
 
 const git = (directory: string, ...args: string[]) => execFileSync("git", ["-C", directory, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { encoding: "utf8" }).trim();
 
@@ -45,7 +46,7 @@ const PLAN_DIGEST = "d".repeat(64);
  * Pi's own behaviour for what matters here: a session's stats add up every message of the transcript it holds, a reopened conversation holds the earlier operations' messages, and what a
  * model call costs is spent for real (`incurred`, which the proxy's key spend and so the ledger counts).
  */
-function fakePi(conversationId: string, costs: { next: Array<number | null> }) {
+function fakePi(conversationId: string, costs: { next: Array<number | null> }, options: { calls?: true } = {}) {
   const statsFail = { once: false };
   const transcripts = new Map<string, number[]>();
   const incurred = { usd: 0 };
@@ -71,7 +72,9 @@ function fakePi(conversationId: string, costs: { next: Array<number | null> }) {
       getModel: () => ({ provider: "test", modelId: "first-v1" }),
       getSessionStats: () => {
         if (statsFail.once) { statsFail.once = false; throw new Error("stats unreadable"); }
-        return { sessionFile: file, sessionId: id, userMessages: entries.length, assistantMessages: entries.length, toolCalls: 0, toolResults: 0, totalMessages: entries.length * 2, tokens: { input: 10 * entries.length, output: 5 * entries.length, cacheRead: 0, cacheWrite: 0, total: 15 * entries.length }, cost: Math.round(entries.reduce((sum, cost) => sum + cost, 0) * 1e9) / 1e9 };
+        // With `calls`: one call per transcript message, as Pi's stats list them (the earlier operations' calls included).
+        const calls = options.calls === true ? { calls: callsOfEntries(entries.map((_, index) => ({ id: `${id}-call-${String(index)}`, type: "message", message: { role: "assistant", provider: "test", model: "first-v1", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } } }))) } : {};
+        return { sessionFile: file, sessionId: id, userMessages: entries.length, assistantMessages: entries.length, toolCalls: 0, toolResults: 0, totalMessages: entries.length * 2, tokens: { input: 10 * entries.length, output: 5 * entries.length, cacheRead: 0, cacheWrite: 0, total: 15 * entries.length }, cost: Math.round(entries.reduce((sum, cost) => sum + cost, 0) * 1e9) / 1e9, ...calls };
       },
       subscribe(callback) { listener = callback; return () => { listener = () => undefined; }; },
       dispose() {},
@@ -235,6 +238,28 @@ describe("a run whose usage cannot be worked out reports none, and says so", () 
     const second = await run(w.rootPath, pi, invocation(randomUUID(), conversationId, w.base, true));
     expect(second.usage).toHaveLength(0);
     expect(second.logged.some((line) => line.includes("usage.baseline_unavailable"))).toBe(true);
+  });
+
+  it("a reopened conversation's report lists only its own calls: the kept figure holds the earlier calls' ids, as it holds their tokens and cost", async () => {
+    const w = await workspace();
+    const conversationId = randomUUID();
+    const pi = fakePi(conversationId, { next: [0.05, 0.07, 0.02] }, { calls: true });
+    const callIds = (usage: Array<{ payload: unknown }>) => usage.flatMap((event) => ((event.payload as { calls?: Array<{ callId: string }> }).calls ?? []).map((call) => call.callId));
+    const first = await run(w.rootPath, pi, invocation(randomUUID(), conversationId, w.base, false));
+    expect(callIds(first.usage)).toEqual([`${conversationId}-call-0`]);
+    const manifest = JSON.parse(await readFile(join(w.rootPath, ".agentx/conversations.json"), "utf8")) as { conversations: Record<string, { reportedUsage?: { calls?: unknown } }> };
+    expect(manifest.conversations[conversationId]?.reportedUsage?.calls).toEqual([{ callId: `${conversationId}-call-0` }]);
+    const second = await run(w.rootPath, pi, invocation(randomUUID(), conversationId, w.base, true));
+    expect(callIds(second.usage)).toEqual([`${conversationId}-call-1`]);
+    expect((second.usage[0]!.payload as { costUsd: number }).costUsd).toBeCloseTo(0.07, 9);
+    // A figure kept before the ids were (an older worker's): tokens and cost still come off, and the call list is as it was.
+    const file = join(w.rootPath, ".agentx/conversations.json");
+    const older = JSON.parse(await readFile(file, "utf8")) as { conversations: Record<string, { reportedUsage?: { calls?: unknown } }> };
+    delete older.conversations[conversationId]!.reportedUsage!.calls;
+    await writeFile(file, JSON.stringify(older));
+    const third = await run(w.rootPath, pi, invocation(randomUUID(), conversationId, w.base, true));
+    expect((third.usage[0]!.payload as { costUsd: number }).costUsd).toBeCloseTo(0.02, 9);
+    expect(callIds(third.usage)).toEqual([0, 1, 2].map((index) => `${conversationId}-call-${String(index)}`));
   });
 
 });

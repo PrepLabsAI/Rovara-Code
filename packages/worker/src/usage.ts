@@ -43,7 +43,10 @@ export function usageForControlPlane<T>(usage: T, requested: { thinkingLevel?: u
  * conversation's running total. A usage event is one operation's own spend, so a run that reopened a session reports its stats minus the stats it opened with (a session made new for
  * the run has no baseline). Never below zero.
  */
-export function statsSince<T extends UsageStats>(stats: T, baseline: UsageStats | undefined): T {
+/** What a session's spend is counted from: stats as they stood (a kept figure's calls are their ids alone). */
+export type UsageBaseline = Omit<UsageStats, "calls"> & { calls?: ReadonlyArray<{ callId: string }> };
+
+export function statsSince<T extends UsageStats>(stats: T, baseline: UsageBaseline | undefined): T {
   if (baseline === undefined) return stats;
   const tokens = (now: number, before: number) => Math.max(0, now - before);
   return {
@@ -155,7 +158,7 @@ export function createUsageCheckpointer(input: {
   enabled: boolean;
   intervalMs?: number;
   /** What the session's stats held before this run (a reopened conversation); undefined: a session made new. */
-  baseline: UsageStats | undefined;
+  baseline: UsageBaseline | undefined;
   stats: () => UsageStats;
   model: () => UsageModel;
   requested: { thinkingLevel?: unknown };
@@ -164,7 +167,7 @@ export function createUsageCheckpointer(input: {
 }): UsageCheckpointer {
   const now = input.now ?? Date.now;
   const interval = input.intervalMs ?? USAGE_CHECKPOINT_MS;
-  let reported: UsageStats | undefined = input.baseline;
+  let reported: UsageBaseline | undefined = input.baseline;
   let checkpointed = false;
   const detector = createMissingUsageDetector();
   let missingCalls = 0;
