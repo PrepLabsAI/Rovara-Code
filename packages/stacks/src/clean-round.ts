@@ -81,7 +81,7 @@ const GIT_MIRROR_WRAPPER_LINES: readonly string[] = [
   "\"$REAL\" -C \"$last\" config --replace-all remote.origin.fetch \"+refs/heads/*:refs/heads/*\" && \"$REAL\" -C \"$last\" config --add remote.origin.fetch \"+refs/tags/*:refs/tags/*\"",
 ];
 const GIT_MIRROR_WRAPPER_SETUP = [
-  `w="$c/composer-home/git-wrap"; mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
+  `w="$c/composer-home/git-wrap"; rm -rf "$w" && mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
 ].join(" ");
 const PULL_REF_SWEEP = [
   `for d in "$COMPOSER_CACHE_DIR"/vcs/*/; do [ -d "$d/refs" ] || continue;`,

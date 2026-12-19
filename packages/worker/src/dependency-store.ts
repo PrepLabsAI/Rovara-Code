@@ -132,7 +132,8 @@ export const POETRY_INSTALL_SCRIPT = [
  * PH-F (beta 2026-12-17, HO-01): Composer keeps each package's repository as `git clone --mirror`, and a mirror also fetches GitHub's `refs/pull/*` (every pull request's head): the phpunit mirror was about 554 MB, and the install's
  * `git clone --dissociate` of it died with "cannot repack to clean up". Nothing Composer reads is in `refs/pull` (it resolves branches and tags), so the prefetch gives Composer a `git` first on PATH that turns `clone --mirror` into
  * `clone --bare` (branches and tags only, HEAD kept) and sets the fetch refspecs of `remote.origin` to heads and tags, which is what Composer's own `git remote update --prune origin` then fetches. Everything else passes straight to the real git.
- * The wrapper is made in Composer's HOME (`composer-home`), which the store does not keep, and every line has no single quote so each is one `printf` argument. A pass after a successful install (`PULL_REF_SWEEP`) narrows the
+ * The wrapper is made in Composer's HOME (`composer-home`), which the store does not keep, and every line has no single quote so each is one `printf` argument. Its folder is removed and made new first: it is under the copied checkout, so a
+ * committed `.agentx-cache/composer-home/git-wrap/` would otherwise put the project's own `composer` or `php` first on PATH and run it despite `--no-scripts --no-plugins`. A pass after a successful install (`PULL_REF_SWEEP`) narrows the
  * refspecs of every mirror and deletes and prunes any `refs/pull` a mirror still holds (a mirror made some other way), so an entry never keeps them. Tests: tests/unit/worker-composer-mirror.test.ts runs these lines with a real git.
  */
 export const GIT_MIRROR_WRAPPER_LINES: readonly string[] = [
@@ -145,7 +146,7 @@ export const GIT_MIRROR_WRAPPER_LINES: readonly string[] = [
   "\"$REAL\" -C \"$last\" config --replace-all remote.origin.fetch \"+refs/heads/*:refs/heads/*\" && \"$REAL\" -C \"$last\" config --add remote.origin.fetch \"+refs/tags/*:refs/tags/*\"",
 ];
 const GIT_MIRROR_WRAPPER_SETUP = [
-  `w="$c/composer-home/git-wrap"; mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
+  `w="$c/composer-home/git-wrap"; rm -rf "$w" && mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
 ].join(" ");
 const PULL_REF_SWEEP = [
   `for d in "$COMPOSER_CACHE_DIR"/vcs/*/; do [ -d "$d/refs" ] || continue;`,
