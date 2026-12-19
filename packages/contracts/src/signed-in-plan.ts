@@ -3,8 +3,8 @@
 //   of the checks the broker sent) -> the proof table recomputes the verdict here, from the plan's own frozen checks, and never from the worker's word.
 //
 // A signed-in check is a page check with a ROLE (`admin` or `member`): the same locators and expectations as rung 2 (a role and a name, or a text; never a selector), run on the base code and on the change as that role. The plan's
-// checks are grouped by requirement into UNITS; a unit is one run of the signed-in runner (`runSignedInOnHost`), and its shape is what the runner's proof rule needs: for every role exactly one positive and one negative
-// assertion (`signedInRoleCheckIssues`). A unit of any other shape is not run: it reads "Couldn't check: ...".
+// checks are grouped by requirement into UNITS; a unit is one run of the signed-in runner (`runSignedInOnHost`), and its shape is what the runner's proof rule needs: for every role one to `SIGNED_IN_ROLE_POSITIVES_MAX`
+// positive assertions and exactly one negative (`signedInRoleCheckIssues`; BV6 lifted "exactly one positive"). A unit of any other shape is not run: it reads "Couldn't check: ...".
 //
 // The proof of a requirement from its unit's row is `signedInProofOf` (signed-in-check.ts): Proven only when a positive assertion FAILED on the base for a role, passed on the change, names what the requirement names, and another
 // role's negative says the same element is not there (the admin/member contrast). Every other reading is "checked, not proven", "not proven" (a failure), or "Couldn't check: <reason>". A requirement a signed-in scenario was planned for
@@ -20,7 +20,7 @@ import { AuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
 import { SignUpSetupSchema } from "./signed-in-sign-up-setup.js";
-import { SIGNED_IN_ASSERTIONS_MAX, SIGNED_IN_WORDS, SignedInSideSchema, signedInProofOf, signedInRoleCheckIssues, type SignedInProofInput, type SignedInReason, type SignedInRole, type SignedInRoleCheck, SessionPathSchema } from "./signed-in-check.js";
+import { SIGNED_IN_ASSERTIONS_MAX, SIGNED_IN_ROLE_POSITIVES_MAX, SIGNED_IN_WORDS, SignedInSideSchema, signedInProofOf, signedInRoleCheckIssues, type SignedInProofInput, type SignedInReason, type SignedInRole, type SignedInRoleCheck, SessionPathSchema } from "./signed-in-check.js";
 
 /** Most signed-in checks a plan holds, and most units (requirements) a task runs: each unit starts the app on both sides. */
 export const SIGNED_IN_CHECKS_MAX = 6;
@@ -45,8 +45,9 @@ export const SignedInChecksSchema = z.array(SignedInCheckSchema).min(1).max(SIGN
 });
 
 /**
- * BV1 (shape only): a signed-in MEASURE check, the signed-in twin of a plan's `pageMeasures` (`page-measures.ts`): one page as one role, at one screen size, with typed steps before the reads. Not yet a member of the plan, the
- * dispatch or a unit: lane BV6 wires it (steps after sign-in, more than one positive per role). Until then nothing reads it, so it cannot carry a proof.
+ * BV1 (shape) and BV6 (units and proof, `signed-in-measure.ts`): a signed-in MEASURE check, the signed-in twin of a plan's `pageMeasures` (`page-measures.ts`): one page as one role, at one screen size, with typed steps after
+ * the sign-in and before the reads. The step program reads it (`signed-in-step.ts`) and `signedInMeasureProofOf` judges it. Not yet a member of the plan document, the dispatch or the proof table (that wiring follows BV4's
+ * review hook), so nothing reads it in a task yet, and it cannot carry a proof.
  */
 export const SIGNED_IN_MEASURE_CHECK_ID = /^sm[1-9]$/u;
 export const SignedInMeasureCheckSchema = z.object({ id: z.string().regex(SIGNED_IN_MEASURE_CHECK_ID, "should be sm1, sm2 and so on"), role: z.enum(SIGNED_IN_ROLE_NAMES), ...pageMeasureCheckFields }).strict();
@@ -75,9 +76,10 @@ function unitOf(claim: { claimId: string; text: string }, checks: readonly Signe
     });
     const positives = mine.filter((entry) => isPositivePageExpectation(entry.kind));
     const negatives = mine.filter((entry) => !isPositivePageExpectation(entry.kind));
-    if (positives.length !== 1 || negatives.length !== 1) return undefined;
+    if (positives.length < 1 || positives.length > SIGNED_IN_ROLE_POSITIVES_MAX || negatives.length !== 1) return undefined;
     for (const entry of mine) assertions.push({ id: entry.id, route: entry.route, kind: entry.kind, by: entry.by, ...(entry.equals === undefined ? {} : { equals: entry.equals }) });
-    roleChecks.push({ profileId: role, positive: positives[0]!.id, negative: negatives[0]!.id });
+    const [first, ...more] = positives;
+    roleChecks.push({ profileId: role, positive: first!.id, ...(more.length === 0 ? {} : { morePositives: more.map((entry) => entry.id) }), negative: negatives[0]!.id });
   }
   const roles: SignedInRole[] = roleNames.map((role) => ({ profileId: role, roleRef: role, tenantRef: "rovara" }));
   if (roles.length < 2 || roles.length > 4 || signedInRoleCheckIssues({ roles }, roleChecks, assertions).length > 0) return undefined;
@@ -147,7 +149,7 @@ export interface SignedInRequirementVerdict { claimId: string; result: ScenarioP
 
 const OWN_WORDS: Readonly<Record<"worker_cannot_run" | "check_shape" | "too_many_checks" | "no_verdict" | "no_check_planned", string>> = {
   worker_cannot_run: "Couldn't check: Rovara's signed-in browser check cannot run for this task yet.",
-  check_shape: "Couldn't check: a signed-in check needs an admin and a member, each with one thing they see and one thing they must not see.",
+  check_shape: "Couldn't check: a signed-in check needs an admin and a member, each with one to four things they see and one thing they must not see.",
   too_many_checks: "Couldn't check: there were more signed-in checks than Rovara runs at once.",
   no_verdict: "Couldn't check: the signed-in browser check did not run for this change.",
   no_check_planned: "Couldn't check: the plan asks for a signed-in scenario but names no signed-in browser check to run.",

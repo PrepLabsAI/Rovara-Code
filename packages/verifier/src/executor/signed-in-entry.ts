@@ -13,11 +13,13 @@ async function main(): Promise<void> {
   const secret = decodeSignedInStepSecret(raw);
   if (plan === undefined || secret === undefined || process.argv.length !== 3) { process.stderr.write("signed-in step is not valid\n"); process.exit(2); }
   const { openPipeChromium, defaultWaitReady } = await import("./browser-evidence-entry.js");
+  // BV6: the pinned axe-core for the measure checks read after the sign-in (a role locator and an axe rule need it).
+  const { axeCoreSource } = await import("./browser-evidence-chromium.js");
   const timer = setTimeout(() => { process.stderr.write("signed-in step timed out\n"); process.exit(1); }, plan.runMs + 20_000);
   const chromium = await openPipeChromium();
   let code = 0;
   try {
-    for (const line of await runSignedInStep(plan, secret, { browser: chromium.browser, waitReady: defaultWaitReady })) process.stdout.write(`${JSON.stringify(line)}\n`);
+    for (const line of await runSignedInStep(plan, secret, { browser: chromium.browser, waitReady: defaultWaitReady, axeSource: axeCoreSource })) process.stdout.write(`${JSON.stringify(line)}\n`);
   } catch {
     process.stderr.write("signed-in step failed\n");
     code = 1;

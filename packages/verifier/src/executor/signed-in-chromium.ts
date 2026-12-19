@@ -9,10 +9,15 @@
 // (`checkAfterLoad`): the settle, the blank or crashed page as "could not check", the time cap; a role's assertions on one route are read together on one page.
 // Every cookie and storage value the sign-in leaves is returned as an issued value, for the register to be told before the session is used. A failure of any step is "failed" with no message: the page's text and what was typed
 // never become an error.
+// MEASURE CHECKS after the sign-in (BV6, `signed-in-measure.ts`): `measure` reads a role's signed-in measure assertions in visits of their OWN, after the role's page checks: one fresh context per page, screen size and list of
+// steps, made from the session's own cookies and storage (so the sign-in is never repeated and its keystrokes are in no measure), with BV2's fixed measuring environment and the same origin rule, never recorded and never
+// photographed. The typed steps (click, fill, press, hover, focus) run there, signed in, then BV2's reads (`measureVisit`), the change's live canary and the focus traps. A page that took the person to a sign-in path is
+// "needs sign-in" (the session did not hold), a missing page (404, 410) is `absent`, and a crash, a blank page or any other answer is "couldn't check": never a failure.
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import type { E2EExecutorAccount, SessionPath, SignedInAssertionResult, SignedInPageAssertion, SignedInRecipe, SignedInRole } from "@agentx/contracts";
+import { isBrowserEvidenceRoute, pageViewportSizeOf, type E2EExecutorAccount, type PageMeasureAssertion, type PageMeasurePolicy, type PageMeasuredValue, type SessionPath, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInRecipe, type SignedInRole } from "@agentx/contracts";
 import type { BridgeContext, PreparedStandIn } from "../hosted-auth/standin-contract.js";
-import { checkAfterLoad, type AssertionCheck } from "./browser-evidence-assertions.js";
+import { checkAfterLoad, pageIsBlank, type AssertionCheck } from "./browser-evidence-assertions.js";
+import { MEASURE_CONTEXT_OPTIONS, absentPageSide, isPendingMeasure, measureVisit, measureVisitsOf, openMeasureWorld, withholdMeasures, type CanaryResult, type MeasureSideAnswer, type MeasureVisitPlan } from "./page-measure.js";
 import { createEgressGuard, type EgressGuard } from "./signed-in-egress.js";
 import { signedInMarkerShown } from "./signed-in-marker.js";
 import type { SignedInDriver, SignedInSideName, SignedInSignInResult } from "./signed-in-check.js";
@@ -49,6 +54,8 @@ export type SignedInChromiumInput = Readonly<{
   repoLogin?: SignedInRepoLogin;
   /** Test seam: the guard. Defaults to the one for `origin`. */
   guard?: EgressGuard;
+  /** BV6: the pinned axe-core's source for measure checks (the step program reads it from the image). Without it a role locator or an axe rule of a measure check is "couldn't check", never a pass. */
+  axeSource?: () => Promise<string | undefined>;
 }>;
 
 /** `read` holds the verdicts of a page already read for this session, by assertion id: the assertions of one role on one route are read together, once. */
@@ -87,14 +94,37 @@ async function expectationsOf(page: Page, assertions: readonly SignedInPageAsser
   return new Map(assertions.map((assertion) => [assertion.id, settled(assertion.id)]));
 }
 
-export function createChromiumSignedInDriver(input: SignedInChromiumInput): SignedInDriver<Session> {
+/** What `measure` is given: the role's measure assertions (one id each), whether this is the change's side (its canary runs), the base side's first reads (what the canary plants first), the end of the step's time, the policy. */
+export type SignedInMeasureOptions = Readonly<{ canary: boolean; base: ReadonlyMap<string, PageMeasuredValue>; deadline: number; policy: PageMeasurePolicy }>;
+/** The signed-in driver, and its reader of measure checks after the sign-in. */
+export type ChromiumSignedInDriver = SignedInDriver<Session> & Readonly<{ measure(session: Session, assertions: readonly PageMeasureAssertion[], options: SignedInMeasureOptions): Promise<MeasureSideAnswer[]> }>;
+type MeasureBook = Map<string, { side: MeasureSideAnswer["side"]; canary?: CanaryResult }>;
+const MEASURE_CLOSE_MS = 5_000;
+
+/** The work, or undefined once `ms` have passed (the work is left to end on its own; its context is closed by the caller). */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([work, new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), Math.max(1, ms)); })]); } finally { clearTimeout(timer); }
+}
+
+/** What every measure assertion of a visit reads when the page's answer settles it: off the app or no answer, taken to a sign-in path (the session did not hold), a missing page, an error. Undefined: the page is there to read. */
+function measurePageSide(page: Page, response: PageResponse, route: string, origin: string, policy: PageMeasurePolicy): ((assertion: PageMeasureAssertion) => MeasureSideAnswer["side"]) | undefined {
+  if (response === null || originOf(page.url()) !== origin) return () => ({ result: "could_not_check", reason: "page_not_painted" });
+  const here = new URL(page.url()).pathname;
+  if (here !== route && LOGIN_PATH.test(here) && !LOGIN_PATH.test(route)) return () => ({ result: "could_not_check", reason: "needs_sign_in" });
+  const status = response.status();
+  if (status === 404 || status === 410) return (assertion) => absentPageSide(assertion.expectation, policy);
+  return status >= 400 ? () => ({ result: "could_not_check", reason: "page_not_painted" }) : undefined;
+}
+
+export function createChromiumSignedInDriver(input: SignedInChromiumInput): ChromiumSignedInDriver {
   let origin = new URL(input.origin).origin;
   const guard = input.guard ?? createEgressGuard(() => origin);
   let contactCounted = 0;
   const accountOf = (profileId: string) => input.accounts.find((account) => account.profileId === profileId);
 
-  const newContext = async (): Promise<BrowserContext> => {
-    const context = await input.browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
+  const newContext = async (options: Parameters<Browser["newContext"]>[0] = {}): Promise<BrowserContext> => {
+    const context = await input.browser.newContext({ ...options, serviceWorkers: "block", acceptDownloads: false });
     // Only the app's own origin is loaded (and, for a hosted provider, its named origins, answered by the stand-in). Anything else is refused and counted; a refused request never carries the context's cookies anywhere.
     if (input.hosted !== undefined) await input.hosted.browserBridge.install(context as unknown as BridgeContext, origin);
     else await context.route("**/*", (routed) => (guard.allows(routed.request().url()) ? routed.continue() : routed.abort("blockedbyclient")));
@@ -238,5 +268,51 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     },
 
     async closeSession(session: Session): Promise<void> { await session.context.close().catch(() => undefined); },
+
+    async measure(session: Session, assertions: readonly PageMeasureAssertion[], options: SignedInMeasureOptions): Promise<MeasureSideAnswer[]> {
+      const book: MeasureBook = new Map();
+      const visits = [...new Set(assertions.map((assertion) => assertion.route))].flatMap((route) => measureVisitsOf(assertions, route, options.policy));
+      for (const [index, visit] of visits.entries()) {
+        if (visit.viewport === undefined) { for (const assertion of visit.assertions) book.set(assertion.id, { side: { result: "could_not_check", reason: "not_run" } }); continue; }
+        const share = Math.floor((options.deadline - Date.now()) / (visits.length - index));
+        if (share > 0) await measureVisitSignedIn(session, visit, share, options, book);
+      }
+      const fallback = pageViewportSizeOf(undefined, options.policy)!;
+      // A check no visit got to (its time ran out first) is "couldn't check", never a failure.
+      return visits.flatMap((visit) => visit.assertions.map((assertion) => {
+        const entry = book.get(assertion.id);
+        const side = entry === undefined || isPendingMeasure(entry.side) ? { result: "could_not_check" as const, reason: "out_of_time" as const } : entry.side;
+        return { id: assertion.id, viewport: visit.viewport ?? fallback, side, ...(entry?.canary === undefined ? {} : { canary: entry.canary }) };
+      }));
+    },
   });
+
+  /** One signed-in measure visit: a fresh context from the session's cookies and storage at the visit's screen size, the page loaded, the steps and reads (`measureVisit`), then what the page could not show withheld. */
+  async function measureVisitSignedIn(session: Session, visit: MeasureVisitPlan, timeoutMs: number, options: SignedInMeasureOptions, book: MeasureBook): Promise<void> {
+    const setAll = (sideOf: (assertion: PageMeasureAssertion) => MeasureSideAnswer["side"]) => { for (const assertion of visit.assertions) book.set(assertion.id, { side: sideOf(assertion) }); };
+    if (!isBrowserEvidenceRoute(visit.route) || new URL(visit.route, origin).origin !== origin || visit.viewport === undefined) { setAll(() => ({ result: "could_not_check", reason: "page_not_painted" })); return; }
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    const left = () => Math.max(1, deadline - Date.now());
+    let context: BrowserContext | undefined;
+    try {
+      const storageState = await session.context.storageState();
+      context = await newContext({ viewport: { ...visit.viewport }, ...MEASURE_CONTEXT_OPTIONS, storageState });
+      const page = await context.newPage();
+      let crashed = false;
+      page.on("crash", () => { crashed = true; });
+      const load = async () => page.goto(new URL(visit.route, origin).href, { waitUntil: "load", timeout: Math.min(STEP_MS, left()) });
+      const settled = measurePageSide(page, await load(), visit.route, origin, options.policy);
+      if (settled !== undefined) { setAll(settled); return; }
+      const world = openMeasureWorld(page, await input.axeSource?.());
+      // The visit writes into its own book; what it had when its time ran out is copied once, so nothing it does after the cut-off reaches the answer.
+      const mine: MeasureBook = new Map();
+      await within(measureVisit({ page, world, assertions: visit.assertions, viewport: visit.viewport, policy: options.policy, canary: options.canary, base: options.base, deadline, results: mine, restoreFailed: [], reload: async () => { await load(); } }).catch(() => undefined), left());
+      for (const [id, entry] of mine) book.set(id, entry);
+      const here = originOf(page.url()) === origin ? new URL(page.url()).pathname : undefined;
+      if (crashed || here === undefined || await pageIsBlank(page, Math.min(2_000, left()))) withholdMeasures(book, visit.assertions, "page_not_painted");
+      else if (here !== visit.route && LOGIN_PATH.test(here) && !LOGIN_PATH.test(visit.route)) withholdMeasures(book, visit.assertions, "needs_sign_in");
+    } catch { /* what no read reached stays out_of_time */ } finally {
+      if (context !== undefined) await within(context.close(), MEASURE_CLOSE_MS).catch(() => undefined);
+    }
+  }
 }

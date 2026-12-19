@@ -32,7 +32,8 @@ const ClaimRef = z.string().min(1).max(60);
 export const PageMeasureReviewVerdictSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("reviewed"), claimId: ClaimRef, reviewerId: z.string().min(1).max(120), policyId: z.string().min(1).max(64), verdict: z.enum(["agrees", "disagrees"]),
-    checkIds: z.array(z.string().regex(/^pm[1-9][0-9]?$/u)).min(1).max(10),
+    /** BV6: a signed-in measure check's id (`sm1`) too; a review counts only for exactly the checks of the rule that reads it, so a `pm` rule never counts an `sm` review and the other way round. */
+    checkIds: z.array(z.string().regex(/^(?:pm[1-9][0-9]?|sm[1-9])$/u)).min(1).max(10),
   }).strict(),
   z.object({ status: z.literal("not_asked"), claimId: ClaimRef }).strict(),
   z.object({ status: z.literal("not_set_up"), claimId: ClaimRef }).strict(),
@@ -45,8 +46,9 @@ export interface PageMeasureReviewInput {
   policyId: string;
   claimId: string;
   requirement: string;
-  checks: Array<{ id: string; route: string; viewport: PageViewportSize | undefined; steps: PageMeasureCheck["steps"]; expect: PageMeasureCheck["expect"] }>;
-  measured: Array<{ id: string; viewport: PageViewportSize; before: PageMeasureSide; after: PageMeasureSide; canary?: PageMeasureOutcome["canary"] }>;
+  /** `role`: the test role a signed-in measure check (BV6) is read as; absent for a signed-out check. */
+  checks: Array<{ id: string; role?: string; route: string; viewport: PageViewportSize | undefined; steps: PageMeasureCheck["steps"]; expect: PageMeasureCheck["expect"] }>;
+  measured: Array<{ id: string; role?: string; viewport: PageViewportSize; before: PageMeasureSide; after: PageMeasureSide; canary?: PageMeasureOutcome["canary"] }>;
 }
 
 /** The review input for one requirement, or undefined when no measure check is linked to it. */

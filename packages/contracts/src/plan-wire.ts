@@ -164,7 +164,7 @@ const WireSignedInCheckSchema = z.object({
   proves: z.array(z.string()).describe("the IDs of the requirements this check proves"),
   role: z.enum(["admin", "member"]).describe("the test account that looks at the page: admin or member (not an ARIA role)"),
   route: z.string().describe("the page's path on the app's own address, such as /orders"),
-  expect: z.array(WirePageExpectSchema).describe("exactly one positive (visible or text) and one hidden expectation for this role"),
+  expect: z.array(WirePageExpectSchema).describe("one to four positive (visible or text) expectations and exactly one hidden expectation for this role"),
 }).strict();
 
 const WireSignUpCommandSchema = z.object({
