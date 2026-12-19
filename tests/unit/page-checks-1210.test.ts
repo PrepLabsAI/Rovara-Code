@@ -18,8 +18,12 @@ describe("the schema", () => {
   });
 
   it("refuses a test id, a selector, a script and a role that is not one", () => {
-    for (const by of [{ testId: "export-csv" }, { selector: "#export" }, { role: "button", name: "Export CSV", testId: "x" }, { role: "button" }, { role: "not-a-role", name: "Export" }, { text: "Export", exact: true }, { name: "Export" }]) {
+    for (const by of [{ testId: "export-csv" }, { selector: "#export" }, { role: "button", name: "Export CSV", testId: "x" }, { role: "button" }, { role: "not-a-role", name: "Export" }, { text: "Export", exact: false }, { text: "Export", caseSensitive: "yes" }, { name: "Export" }]) {
       expect(PageChecksSchema.safeParse([check({ expect: [{ kind: "visible", by } as never] })]).success, JSON.stringify(by)).toBe(false);
+    }
+    // W6 (BV2): the letter-case rule is typed, `true` or absent, never another value.
+    for (const by of [{ text: "Export", exact: true }, { text: "Export", caseSensitive: true }, { role: "button", name: "Export CSV", exact: true }]) {
+      expect(PageChecksSchema.safeParse([check({ expect: [{ kind: "visible", by } as never] })]).success, JSON.stringify(by)).toBe(true);
     }
     expect(PageChecksSchema.safeParse([{ ...check(), run: "document.title" }]).success).toBe(false);
     expect(PageChecksSchema.safeParse([check({ expect: [{ ...exportButton, evaluate: "1" } as never] })]).success).toBe(false);
