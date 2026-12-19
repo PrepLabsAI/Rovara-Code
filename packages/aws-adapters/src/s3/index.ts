@@ -47,7 +47,7 @@ export interface S3ObjectClient {
 
 /** Signs a GET for one key. Matches `getSignedUrl` of `@aws-sdk/s3-request-presigner`, which a deployment passes in (Code does not depend on it). */
 export type S3PresignFunction = (client: S3ObjectClient, command: GetObjectCommand, options: { expiresIn: number }) => Promise<string>;
-export { presignedGetUrl, s3PresignGet } from "./presign.js";
+export { presignedGetUrl, presignedPutUrl, s3PresignGet, signingContextOf } from "./presign.js";
 
 export class S3ObjectStorageError extends Error {
   constructor(message: string) {

@@ -359,6 +359,7 @@ export * from "./mock-spec-slices.js";
 export * from "./outside-api-docs.js";
 export * from "./test-services-aws-resources.js";
 export * from "./test-services-shared.js";
+export * from "./package-cache.js";
 export * from "./test-env-dependency.js";
 export * from "./sagemaker-fixtures.js";
 export * from "./sagemaker-endpoint.js";

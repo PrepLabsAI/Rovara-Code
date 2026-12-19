@@ -19,6 +19,7 @@ import { CheckNotRunError, createCheckRunners, type CheckRunners } from "./verif
 import type { OriginalCode, OriginalCodeRepository } from "./verification/original-code.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
+import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
@@ -73,6 +74,8 @@ export interface ProofRoundOptions {
   /** Test seam: the prefetch container. Default: a fresh network-allowed sandbox over a copy of the side's clean checkout. */
   prefetchFor?: (sideRoot: string) => PrefetchRun;
   progress?: (message: string) => void;
+  /** PC2: the project's package cache (saved at Get ready), tried on a local miss before the prefetch (dependency-cache-remote.ts). Absent: the prefetch, as before. */
+  remote?: Pick<RemoteDependencyTier, "fetch"> | undefined;
 }
 
 export interface ProofRound {
@@ -267,7 +270,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   async function placeDependenciesOf(plans: readonly DependencyPlan[], root: string, signal: AbortSignal): Promise<void> {
       for (const plan of plans) {
         try {
-          const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
+          const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }), ...(options.remote === undefined ? {} : { remote: options.remote }) });
           if (!ensured.ok) throw new Error(ensured.reason);
           await placeDependencies(options.dependencyRoot, plan, root);
         } finally {

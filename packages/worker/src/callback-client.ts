@@ -125,6 +125,8 @@ export function createWorkerCallbackSinks(input: {
   nightlyResult: (body: unknown) => Promise<unknown>;
   /** Test services (slice 3): a fresh read address of an approved fixture set the run's plan names (`{ digest }` in, the broker's answer out, unparsed). The address is a credential for 15 minutes: only fixture-delivery.ts handles the answer. */
   fixtureSet: (body: { digest: string }) => Promise<unknown>;
+  /** PC2: the shared package cache (`package-cache`: signed addresses for one object of the operation's own project; dependency-cache-remote.ts reads the answer). */
+  packageCache: (body: unknown) => Promise<unknown>;
   authorizeModelFallback:(request:TaskModelFallbackRequest)=>Promise<TaskModelFallbackAuthorization>;
   /** #342: tells the control plane why the task stopped using its owner's ChatGPT plan. */
   chatGptFallback: (reason: "limit" | "revoked" | "model") => Promise<void>;
@@ -302,6 +304,7 @@ export function createWorkerCallbackSinks(input: {
     wikiBuild: async (body) => postForResult("wiki-build", body),
     nightlyResult: async (body) => postForResult("nightly-result", body),
     fixtureSet: async (body) => postForResult("fixture-set", body),
+    packageCache: async (body) => postForResult("package-cache", body),
     authorizeModelFallback:async(raw)=>{
       const request=TaskModelFallbackRequestSchema.parse(raw),binding=input.invocation.kind==="task"?input.invocation.payload.modelPolicy:undefined;
       if(binding===undefined||!taskModelPolicyBindingsMatch(request.binding,binding))throw agentXError("RUNTIME_UNAVAILABLE","The task's fallback authorization binding is unavailable.");
