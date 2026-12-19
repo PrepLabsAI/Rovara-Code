@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import {
   MERGE_ASK_TABLE, MERGE_PROOF_WORDS, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
-  type RovaraCheckProofStanding, type TaskView,
+  type MergeTrackingItem, type RovaraCheckProofStanding, type TaskView,
 } from "@agentx/contracts";
 import { readMergeTracking } from "./store.js";
 
@@ -170,8 +170,8 @@ async function headRecordsOf(store: Pick<DocumentStore, "query">, orgId: OrgId, 
 /** The stored standings of the task's open pull requests at their current heads. `complete`: every open pull request has one for the head it is tracked at (a missing one is never read as ready). */
 export interface TaskStandings { standings: Array<{ repositoryId: string; number: number; standing: StoredMergeStanding; checkConfirmed: boolean; /** When Rovara first saw this head (the Check's clock): absent on a record written before. */ firstSeenAtMs?: number }>; complete: boolean; open: number; /** When the earliest open pull request was marked ready, else first seen, else last observed (ms): when the task began to wait for its merge, as far as the records say. */ since?: number }
 
-export async function readTaskStandings(store: Pick<DocumentStore, "query">, orgId: OrgId, taskId: string): Promise<TaskStandings> {
-  const items = (await readMergeTracking(store, taskId, orgId)).filter((item) => item.state === "open");
+export async function readTaskStandings(store: Pick<DocumentStore, "query">, orgId: OrgId, taskId: string, /** The task's merge tracking when the caller has already read it (the standing's facts read it once): not read again. */ tracked?: readonly MergeTrackingItem[]): Promise<TaskStandings> {
+  const items = (tracked ?? await readMergeTracking(store, taskId, orgId)).filter((item) => item.state === "open");
   const records = items.length === 0 ? new Map<string, HeadRecordView>() : await headRecordsOf(store, orgId, taskId);
   const standings: TaskStandings["standings"] = [];
   for (const item of items) {

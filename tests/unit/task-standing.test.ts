@@ -6,13 +6,14 @@
 //   3. the served shape's tolerant reader: an action id this build does not know is skipped, never a failure; and standing is reachable from no stored schema.
 import { describe, expect, it } from "vitest";
 import {
-  ADMIN_WAIT_WORDS, AgentSessionRecordSchema, OWNER_LEFT_PROJECT_WORDS, SessionSummarySchema, TASK_ACTION_IDS, TaskStandingReaderSchema, TaskStatusSchema, WorkflowSnapshotSchema, WORKFLOW_BLOCK_REASONS, createWorkflowSnapshot, mergeTrackingDecisionDigest, mergeTrackingKey, readLooseOffers,
+  ADMIN_WAIT_WORDS, EMPTY_PROOF, AgentSessionRecordSchema, OWNER_LEFT_PROJECT_WORDS, SessionSummarySchema, TASK_ACTION_IDS, TaskStandingReaderSchema, TaskStatusSchema, WorkflowSnapshotSchema, WORKFLOW_BLOCK_REASONS, createWorkflowSnapshot, mergeTrackingDecisionDigest, mergeTrackingKey, readLooseOffers,
   type TaskStandingMembers,
 } from "@agentx/contracts";
 import { z } from "zod";
 import { actionsFor, performRegistryAction, type ActionCaller, type ActionEnv, type MergeHost, type PlanHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { stateOf, taskStandingFor, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
+import { computeMergeStanding, summaryCheckKey } from "../../packages/broker/src/core/merge/index.js";
 import { OWNER_KEY, NOW, PARSER, TASK_ID, TOKEN, blockedReview, code, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 
@@ -62,7 +63,8 @@ const ROWS: Row[] = [
   { name: "review blocked on the budget pause: nobody's retry lifts it", facts: { workflow: wf("REVIEW", "BLOCKED", { blockReason: WORKFLOW_BLOCK_REASONS.budgetPaused }) }, pill: "stopped", state: "paused_budget", step: ["review", "stopped"] },
   { name: "review blocked on a run limit waiting for approval", facts: { workflow: wf("REVIEW", "BLOCKED", { blockReason: "Waiting for a project maintainer to accept the $12 run limit." }) }, pill: "stopped", state: "paused_budget", step: ["review", "stopped"] },
   { name: "the pull request opens", facts: { workflow: wf("PULL_REQUEST", "RUNNING") }, pill: "working", state: "checking", phase: "deliver", step: ["pull_request", "doing"], strip: quick("done", "done", "done", "done", "done", "done", "doing") },
-  { name: "a pull request waits: In review, the step is done", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING") }, pill: "in_review", state: "ready_to_merge", phase: "deliver", step: ["pull_request", "done"], strip: quick("done", "done", "done", "done", "done", "done", "done") },
+  // Batch RV: Ready to merge is the stored merge standing's (a mergeable pull request whose standing is ready).
+  { name: "a pull request waits: In review, the step is done", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true, mergeStanding: { kind: "ready" as const, ask: "Merge the pull request", headline: "Ready to merge: review the pull request and merge it." } }, pill: "in_review", state: "ready_to_merge", phase: "deliver", step: ["pull_request", "done"], strip: quick("done", "done", "done", "done", "done", "done", "done") },
   { name: "the base branch is being merged in: still In review", facts: { workflow: wf("WAIT_FOR_MERGE", "RUNNING") }, pill: "in_review", step: ["pull_request", "done"] },
   { name: "a feedback card waits: Needs you, not In review", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), needsPerson: true }, pill: "decision", step: ["pull_request", "needs"] },
   { name: "the push of a fix failed", facts: { workflow: wf("WAIT_FOR_MERGE", "BLOCKED", { blockReason: "The push failed." }) }, pill: "decision", step: ["pull_request", "needs"] },
@@ -347,10 +349,18 @@ describe("taskStandingFor: a pull request waits, and the failed-checks fact read
     const item = { ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: NOW };
     await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...item })) as never });
   };
+  /** Batch RV: the head's stored merge standing, fully proven and ready (what the sweep stores and the "Rovara" Check shows green): Ready to merge is said only from it. */
+  const seedReadyStanding = async (world: Seeded) => {
+    const proof = { ...EMPTY_PROOF, level: "proven" as const, requirements: [{ id: "1", text: "Requirement 1", status: "proven" as const, state: "proven" as const, evidence: [{ kind: "check" as const, label: "unit test", link: "" }], provenBy: "test" as const }], checks: [] };
+    const standing = computeMergeStanding({ proof: { kind: "summary", summary: proof }, taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: false, judged: true, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed" })!;
+    const at = Date.now();
+    await world.h.store.put({ item: { ...summaryCheckKey(world.h.deps.companyId, TASK_ID, "demo", 7), entityType: "ROVARA_CHECK", orgId: world.h.deps.companyId, taskId: TASK_ID, repositoryId: "demo", number: 7, headSha: "b".repeat(40), firstSeenAtMs: at, standing: { ...standing, at }, checkOff: true, digest: "d", version: 1 } as never });
+  };
 
   it("is In review for the owner and an admin who both may merge, and for a colleague who may not; merge is never a Needs you move", async () => {
     const world = await seed({ workflow: waitingForMerge(), access: access() });
     await seedTracking(world, {});
+    await seedReadyStanding(world);
     const task = await taskOf(world.h);
     const env = envOf(world, { merge: mergeHost(["local-owner", "an-admin"]) });
     const who = PERSONAS(world);
@@ -387,6 +397,9 @@ describe("taskStandingFor: a pull request waits, and the failed-checks fact read
       expect(served.standing.pill.key, name).toBe("in_review");
     }
     await seedTracking(world, {});
+    // Batch RV: a mergeable pull request with no stored merge standing yet is still Checking; Ready to merge only once the stored standing is ready.
+    expect((await read()).statusView.state).toBe("checking");
+    await seedReadyStanding(world);
     const ready = await read();
     expect(ready.statusView.state).toBe("ready_to_merge");
     expect(ready.standing.pill.key).toBe("in_review");

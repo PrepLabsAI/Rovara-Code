@@ -11,6 +11,7 @@ import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracki
 import { ownChecksOf } from "../merge/merge.js";
 import { growthOwedOf, owedLevelOf, type GrowthOwed } from "../merge/grown-owed.js";
 import { readMergeTracking } from "../merge/store.js";
+import { personMergeView, readTaskStandings } from "../merge/merge-standing.js";
 import { dispatchRowKey } from "../task-flow/keys.js";
 import { personWaitOf } from "../task-flow/waits-on-person.js";
 import { STOPPED_CHECKS_REASON, STOPPED_STEP_REASON } from "../task-flow/cancel.js";
@@ -21,6 +22,7 @@ import { workspaceOperations } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { readWorkspace } from "../task-flow/stage-machine.js";
 import type { StandingFacts, SystemWait } from "./state.js";
+import type { MergeStandingWords } from "./status.js";
 
 /** A step refused because nobody who owns the task still has its project waits on a project admin, not on an owner who is not there (`needs_role`: "Needs a project admin"). */
 function projectAdminAsk(workflow: WorkflowSnapshot | undefined): { askedRole?: "project_admin" } {
@@ -136,14 +138,25 @@ export async function checksUnattendedOf(store: Pick<DocumentStore, "query">, or
 }
 
 /**
- * Whether the pull requests that wait are ready for a person to merge, by the one reading (`readyToMerge`): every pull request is tracked and ready, and the task waits (WAITING). Undefined where there is no pull request to read: the
- * line then says "Ready to merge" as it always did for a task that waits with none recorded.
+ * Whether the pull requests that wait are mergeable on the code host, by the one PR-level reading (`readyToMerge`: open, not a draft, CI passing, reviews as asked, no conflict, Rovara's head): every pull request is tracked and
+ * mergeable, and the task waits (WAITING). Undefined where there is no pull request to read. This is an INPUT of the stored merge standing (`createStandingFactsSource`), never "Ready to merge" itself: the proof and the code host's
+ * own hold are not in it, so the status reads the stored standing after it (`mergeStandingOf`).
  */
-export async function pullRequestReadyOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<boolean | undefined> {
+export async function pullRequestMergeableOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<boolean | undefined> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return undefined;
   const items = await tracked();
   return workflow.state === "WAITING" && items.length > 0 && items.length === workflow.pullRequests.length && items.every((item) => readyToMerge(item, ownChecksOf(workflow, item)));
+}
+
+/**
+ * Batch RV: the STORED merge standing of the task's pull requests (`personMergeView` over `readTaskStandings`: the card's, the notice's and the "Rovara" Check's one projection), read only once they read mergeable, so it is layered
+ * AFTER the standing's own input (`pullRequestMergeableOf`) and never computed here. A read that fails, or no standing stored for every open pull request, is "checking" (never Ready).
+ */
+export async function mergeStandingOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, mergeable: boolean | undefined, nowMs: number, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ mergeStanding?: MergeStandingWords }> {
+  if (mergeable !== true) return {};
+  const view = personMergeView(await tracked().then((items) => readTaskStandings(store, orgId, task.taskId, items)).catch(() => undefined), { pullRequests: task.workflow?.pullRequests, nowMs });
+  return { mergeStanding: { kind: view.kind, ask: view.ask.ask, headline: view.ask.headline } };
 }
 
 /** The `noCi` fact: the pull requests that wait sit in a repository with no CI at all (`noCiSettled`), so the view says so and never "Waiting on CI". Empty where nothing waits or no pull request is read. */
@@ -292,15 +305,15 @@ async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & 
   const planUsed = planRevisionsUsedBy(task);
   // The merge tracking is read once for the three facts that need it (they run together, so each used to read it again).
   const tracked = trackedOnce(deps.store, deps.companyId, task);
-  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);
-  const checksUnattended = await checksUnattendedOf(deps.store, deps.companyId, task, failedChecks, tracked);
+  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestMergeableOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);
+  const [checksUnattended, mergeStanding] = await Promise.all([checksUnattendedOf(deps.store, deps.companyId, task, failedChecks, tracked), mergeStandingOf(deps.store, deps.companyId, task, pullRequestReady, nowMsOf(deps), tracked)]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
   const waiting = await waitFactsOf(deps, task, extra.wait, startRow.retry);
   return {
     ...waiting,
     workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing !== undefined && !stopped), ...(stopped ? {} : preparedFactsOf(preparing)), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
-    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...(checksUnattended ? { checksUnattended: true } : {}), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
+    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...mergeStanding, ...(checksUnattended ? { checksUnattended: true } : {}), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),
