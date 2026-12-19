@@ -17,7 +17,8 @@ const CHECKS: SignedInMeasureCheck[] = [
     id: "sm1", role: "admin", proves: ["1"], route: "/settings", steps: [{ do: "click", target: opener }],
     expect: [{ kind: "state", test: { op: "expanded", by: opener, value: true } }, { kind: "focusTrap", dialog: { role: "dialog", name: "Team settings" }, opener, tabs: 4 }, { kind: "hidden", by: { text: "Access denied" } }],
   },
-  { id: "sm2", role: "member", proves: ["1"], route: "/settings", expect: [{ kind: "visible", by: { role: "heading", name: "Settings" } }, { kind: "hidden", by: opener }] },
+  // The member's check is read after the same steps as the admin's (rule 6): a member who has no opener to click reads it `absent`, a pass for its `hidden`.
+  { id: "sm2", role: "member", proves: ["1"], route: "/settings", steps: [{ do: "click", target: opener }], expect: [{ kind: "visible", by: { role: "heading", name: "Settings" } }, { kind: "hidden", by: opener }] },
 ];
 const CLAIMS = [{ claimId: "1", text: CLAIM }];
 const UNIT = signedInMeasureUnitsOf(CHECKS, CLAIMS)[0]!.unit;
@@ -102,6 +103,20 @@ describe("the rule", () => {
   it("is not proven without a role contrast: the other role's hidden is about another element", () => {
     const checks = [CHECKS[0]!, { ...CHECKS[1]!, expect: [CHECKS[1]!.expect[0]!, { kind: "hidden" as const, by: { text: "Billing" } }] }];
     expect(proofOf({ checks, unit: signedInMeasureUnitsOf(checks, CLAIMS)[0]!.unit })).toMatchObject({ status: "not_proven", reason: "no_role_contrast" });
+  });
+  it("is not proven when the other role's hidden was not read after the witness's steps (a dialog nobody opened is hidden for every role)", () => {
+    const dialog = { role: "dialog", name: "Team settings" } as const;
+    const checks: SignedInMeasureCheck[] = [
+      { ...CHECKS[0]!, expect: [{ kind: "state", test: { op: "expanded", by: opener, value: true } }, { kind: "focusTrap", dialog, opener, tabs: 4 }, { kind: "hidden", by: { text: "Access denied" } }] },
+      { id: "sm2", role: "member", proves: ["1"], route: "/settings", expect: [{ kind: "visible", by: { role: "heading", name: "Settings" } }, { kind: "hidden", by: dialog }] },
+    ];
+    expect(proofOf({ checks, unit: signedInMeasureUnitsOf(checks, CLAIMS)[0]!.unit, reviews: [AGREES] })).toMatchObject({ status: "not_proven", reason: "no_role_contrast" });
+    // The same hidden read after the same click, on the same page, contrasts.
+    const sameWay: SignedInMeasureCheck[] = [checks[0]!, { ...checks[1]!, steps: [{ do: "click", target: opener }] }];
+    expect(proofOf({ checks: sameWay, unit: signedInMeasureUnitsOf(sameWay, CLAIMS)[0]!.unit })).toMatchObject({ status: "proven" });
+    // On another page it does not.
+    const otherPage: SignedInMeasureCheck[] = [checks[0]!, { ...sameWay[1]!, route: "/team" }];
+    expect(proofOf({ checks: otherPage, unit: signedInMeasureUnitsOf(otherPage, CLAIMS)[0]!.unit })).toMatchObject({ status: "not_proven", reason: "no_role_contrast" });
   });
   it("a witness about the page (fits) has no element to contrast", () => {
     const checks: SignedInMeasureCheck[] = [{ ...CHECKS[0]!, steps: undefined, expect: [{ kind: "fits" }, { kind: "hidden", by: { text: "Access denied" } }] }, CHECKS[1]!];

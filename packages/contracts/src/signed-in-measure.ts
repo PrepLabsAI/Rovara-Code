@@ -8,7 +8,7 @@
 //   3. New code: every assertion of every role passed, recomputed from the measured reads (`judgePageMeasureSide`) at the screen size its check names.
 //   4. Old code: at least one POSITIVE assertion failed on the base, recomputed the same way. A crash, a blank page, a sign-in wall, a step that could not be taken, an unstable read or a band is "couldn't check".
 //   5. Canary: every assertion of a kind the policy asks the live canary for had it caught on the change.
-//   6. Contrast: a witness of rule 4 is about the element another role's `hidden` says that role does not see ("the admin sees it, the member does not").
+//   6. Contrast: a witness of rule 4 is about the element another role's `hidden` says that role does not see ("the admin sees it, the member does not"), read on the same route after the same steps.
 //   7. Review: BV1's independent review (lane BV4 asks it) agreed, for exactly the unit's checks, under this policy, from a reviewer that is not the builder or the planner. It replaces rung 3's naming word list for these kinds.
 // A vision model has no input here. Wiring this into the plan document, the dispatch and the proof table is a later lane (the proof-table hook belongs to BV4); until then nothing reads it, so it cannot carry a proof.
 // Browser-safe and pure.
@@ -190,12 +190,18 @@ function witnessesOf(judged: readonly Judged[], policy: PageMeasurePolicy): Sign
   return witnesses;
 }
 
-/** Rule 6: the witnesses another role's `hidden` contrasts ("the admin sees it, the member does not"). */
+/** The same page reached the same way: the route and the typed steps. */
+const sameWay = (left: SignedInRoleMeasureAssertion, right: SignedInRoleMeasureAssertion): boolean => left.route === right.route && JSON.stringify(left.steps) === JSON.stringify(right.steps);
+
+/**
+ * Rule 6: the witnesses another role's `hidden` contrasts ("the admin sees it, the member does not"). The `hidden` must be read on the same route after the same steps as the witness: a dialog the admin opened by a click is
+ * hidden for every role that never clicked, so a `hidden` read without the click says nothing about the member. A member who cannot take the step (its target is not there for them) reads `absent`, a pass for `hidden`.
+ */
 function contrasted(witnesses: readonly Judged[], unit: SignedInMeasureUnit): Judged[] {
   return witnesses.filter((entry) => {
     const subject = measureSubjectOf(entry.assertion.expectation);
     if (subject === undefined) return false;
-    return unit.assertions.some((other) => other.role !== entry.assertion.role && other.expectation.kind === "hidden" && locatorKey(other.expectation.by) === locatorKey(subject));
+    return unit.assertions.some((other) => other.role !== entry.assertion.role && other.expectation.kind === "hidden" && locatorKey(other.expectation.by) === locatorKey(subject) && sameWay(other, entry.assertion));
   });
 }
 

@@ -19,7 +19,7 @@ const policy = DEFAULT_PAGE_MEASURE_POLICY;
 const EMAIL = "admin@rovara.test";
 const PASSWORD = "a-long-random-password-1";
 const SECRET_WORD = "Quokkaplex";
-type Code = "base" | "candidate" | "no_session";
+type Code = "base" | "candidate" | "no_session" | "signs_out" | "bad_reload";
 
 const html = (body: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${SECRET_WORD}</title></head><body><main>${body}<p>${SECRET_WORD}</p></main></body></html>`;
 /** The settings page. Base: the dialog opens, focus can leave it, Escape does nothing, and the button has no `aria-expanded`. Candidate: a WAI-ARIA dialog. */
@@ -28,12 +28,16 @@ function settingsPage(code: Code): string {
     ? `o.setAttribute("aria-expanded","false");o.onclick=()=>{d.hidden=false;o.setAttribute("aria-expanded","true");a.focus()};
        d.addEventListener("keydown",(e)=>{if(e.key==="Escape"){d.hidden=true;o.setAttribute("aria-expanded","false");o.focus()}if(e.key==="Tab"){e.preventDefault();(document.activeElement===a?b:a).focus()}});`
     : `o.onclick=()=>{d.hidden=false;a.focus()};`;
-  return html(`<h1>Settings</h1><button id="o">Open settings</button><div role="dialog" aria-label="Team settings" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><button>Outside</button>
-    <script>const d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");${trap}</script>`);
+  // `signs_out`: a "Leave" button ends the session and paints a signed-out page on the same path (no redirect to a sign-in page).
+  const leave = code === "signs_out" ? `<button id="so">Leave</button>` : "";
+  const leaveScript = code === "signs_out" ? `document.getElementById("so").onclick=async()=>{await fetch("/logout");document.querySelector("main").innerHTML="<p>Bye</p>"};` : "";
+  return html(`<h1>Settings</h1>${leave}<button id="o">Open settings</button><div role="dialog" aria-label="Team settings" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><button>Outside</button>
+    <script>const d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");${trap}${leaveScript}</script>`);
 }
 
 /** One side's app: `/login` (form), `/` (the signed-in marker), `/settings` behind sign-in. `no_session` is an app whose session does not hold on `/settings` (it sends the person back to the sign-in page). */
 async function startApp(code: Code): Promise<{ port: number; server: Server }> {
+  let settingsLoads = 0;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://app.invalid");
     const signedIn = /(?:^|;\s*)sid=ok(?:;|$)/u.test(request.headers.cookie ?? "");
@@ -48,9 +52,12 @@ async function startApp(code: Code): Promise<{ port: number; server: Server }> {
       });
       return;
     }
+    if (url.pathname === "/logout") { send(200, "", { "set-cookie": "sid=; Path=/; Max-Age=0" }); return; }
     if (url.pathname === "/login") { send(200, html(`<form method="post" action="/login"><label>Email <input name="email"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>`)); return; }
     if (!signedIn) { send(302, "", { location: "/login" }); return; }
     if (url.pathname === "/") { send(200, html(`<a href="/logout">Sign out</a>`)); return; }
+    // `bad_reload`: the page check's load and the measure visit's load answer; every later load (a focus trap's reload) is a server error.
+    if (url.pathname === "/settings" && code === "bad_reload" && (settingsLoads += 1) > 2) { send(500, html("<p>Oops</p>")); return; }
     if (url.pathname === "/settings" && code !== "no_session") { send(200, settingsPage(code)); return; }
     if (url.pathname === "/settings") { send(302, "", { location: "/login" }); return; }
     send(404, html("<p>Not found</p>"));
@@ -122,6 +129,19 @@ describe.skipIf(skipWithoutChromium)("signed-in measure checks: typed steps afte
     const { output } = await stepOn("no_session", MEASURES.slice(0, 2));
     expect(output?.signIn).toBe("ok");
     for (const id of ["sm1.1", "sm1.2"]) expect(output?.measures.get(id)?.side).toEqual({ result: "could_not_check", reason: "needs_sign_in" });
+  }, 120_000);
+
+  it("a session the visit's steps ended on the same path (no sign-in redirect) is 'needs sign-in': its 'does not see it' never passes for free", async () => {
+    const hiddenAfterLeave: SignedInMeasureAssertion = { id: "sm2.1", route: "/settings", viewport: undefined, steps: [{ do: "click", target: { role: "button", name: "Leave" } }], expectation: { kind: "hidden", by: opener } };
+    const { output } = await stepOn("signs_out", [hiddenAfterLeave]);
+    expect(output?.signIn).toBe("ok");
+    expect(output?.measures.get("sm2.1")?.side).toEqual({ result: "could_not_check", reason: "needs_sign_in" });
+  }, 120_000);
+
+  it("a focus trap's reload that answers a server error is 'couldn't check', never a measured base failure", async () => {
+    const { output } = await stepOn("bad_reload", [MEASURES[1]!]);
+    expect(output?.signIn).toBe("ok");
+    expect(output?.measures.get("sm1.2")?.side).toEqual({ result: "could_not_check", reason: "page_not_painted" });
   }, 120_000);
 
   it("no page text leaves the step: no line carries the page's words, the account or the password", async () => {

@@ -306,11 +306,16 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Chro
       const world = openMeasureWorld(page, await input.axeSource?.());
       // The visit writes into its own book; what it had when its time ran out is copied once, so nothing it does after the cut-off reaches the answer.
       const mine: MeasureBook = new Map();
-      await within(measureVisit({ page, world, assertions: visit.assertions, viewport: visit.viewport, policy: options.policy, canary: options.canary, base: options.base, deadline, results: mine, restoreFailed: [], reload: async () => { await load(); } }).catch(() => undefined), left());
+      await within(measureVisit({ page, world, assertions: visit.assertions, viewport: visit.viewport, policy: options.policy, canary: options.canary, base: options.base, deadline, results: mine, restoreFailed: [],
+        // A focus trap's reload that does not answer as the first load did (an error, another origin, a sign-in wall, a missing page) is "couldn't check" for that read, never a measured failure (BV12 review's rule).
+        reload: async () => measurePageSide(page, await load(), visit.route, origin, options.policy) === undefined }).catch(() => undefined), left());
       for (const [id, entry] of mine) book.set(id, entry);
       const here = originOf(page.url()) === origin ? new URL(page.url()).pathname : undefined;
       if (crashed || here === undefined || await pageIsBlank(page, Math.min(2_000, left()))) withholdMeasures(book, visit.assertions, "page_not_painted");
       else if (here !== visit.route && LOGIN_PATH.test(here) && !LOGIN_PATH.test(visit.route)) withholdMeasures(book, visit.assertions, "needs_sign_in");
+      // The session must still hold AFTER the visit (its steps, a fresh context made from the session): a person signed out on the same path, or sent anywhere but a sign-in path, passes every "does not see it" for free
+      // and fails every positive for a reason that is not the change. The run's own signed-in marker decides, as at the sign-in; not shown (or no time to look) is "couldn't check".
+      else if (await within(context.newPage().then((fresh) => signedInMarkerShown(fresh, origin, session.recipe.signedInMarker)).catch(() => false), left()) !== true) withholdMeasures(book, visit.assertions, "needs_sign_in");
     } catch { /* what no read reached stays out_of_time */ } finally {
       if (context !== undefined) await within(context.close(), MEASURE_CLOSE_MS).catch(() => undefined);
     }
