@@ -10,6 +10,8 @@ import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { createTaskFactsSource } from "../core-host/app/facts.js";
 import { createCostLedger, costUsdOf } from "../core/cost/ledger.js";
 import { createSessionService } from "../services/sessions.js";
+import { refreshSessionSummary } from "../core/sessions/summary.js";
+import { taskSessionId } from "../core/sessions/create.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
 import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
 import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
@@ -196,6 +198,8 @@ const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_trac
 const STANDING_LOG_EVENTS = ["merge_standing.stored", "merge_standing.unread", "merge_standing.demoted", "merge_standing.moved_on", "merge_standing.record_conflict", "merge_standing.record_refused", "summary_check.written", "summary_check.drift_repaired", "summary_check.left_unread", "summary_check.no_permission", "summary_check.failed", "summary_check.stop_failed"] as const;
 /** Batch MR (E2E-C r6): the test reviews pass's own line per pass (how many tasks were due, looked at, reviewed, left waiting, left for the next pass) and a look that threw. They were dropped, so a load run could only infer the pass's due list. */
 const TEST_REVIEW_PASS_LOG_EVENTS = ["test_review.pass", "test_review.look_failed"] as const;
+/** The most one change-triggered refresh of a session's summary (a merge job's end) may take. */
+const SUMMARY_REFRESH_MAX_MS = 8_000;
 /** C2: one line per merge job, with its costs per phase (the E2E checker reads it: "merge job cost"), and the one-time enrolment of a company's old rows in its due index. */
 export const MERGE_JOB_COST_EVENT = "merge job cost";
 const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.claim_failed", "sweep.pass", "sweep.row_reads", "github.request", MERGE_JOB_COST_EVENT, "merge_due.enrolled", ...MARK_READY_LOG_EVENTS, ...STANDING_LOG_EVENTS, ...TEST_REVIEW_PASS_LOG_EVENTS]);
@@ -251,7 +255,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   const mergeMilestones = (store: TaskFlow["deps"]["store"]): NonNullable<TaskFlow["deps"]["milestones"]> => flow.deps.milestones ?? createMilestoneService({ store, now });
   const noticesFor = (store: TaskFlow["deps"]["store"]) => createNoticeService({ store, now: clock, log, ...options.notification, registry: options.notification?.registry ?? registry });
   // The session service over one pass's store: the sweep (a timer) and the change-triggered refresh (a stream record) build it the same way, so a session refreshed by either gets the same notices, moments and settled messages.
-  const sessionsIn = (store: TaskFlow["deps"]["store"]) => {
+  const sessionsIn = (store: TaskFlow["deps"]["store"], told: { notifier: boolean } = { notifier: true }) => {
     const deps = depsFor(store);
     const ledger = options.summary === undefined ? createCostLedger({ store, metering: registry.require("metering"), now: clock }) : undefined;
     const summary = options.summary ?? { facts: createTaskFactsSource(deps), cost: { async costUsd(_orgId: string, taskId: string) {
@@ -262,12 +266,36 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     // HW5: a session that follows a chat thread gets its `plan_ready` and `closed` moments (the thread's plan card and end line). Written in THIS pass's store; the items and the delivery are the company's milestones (handlers
     // registered). A company with no milestones (no lessons) writes none. A ticket's own moments are written here only where the ticket write-back is wired (`ticketMoments`, R1 + L1 6.2): `ticketBindings` follows it.
     const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }) ];
-    const notifyAfter = notifierAfterRefresh(options.notifier, store, now);
+    const notifyAfter = told.notifier ? notifierAfterRefresh(options.notifier, store, now) : undefined;
     const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
       await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
       await notifyAfter?.(orgId, sessionId);
     };
     return createSessionService({ store, ...summary, afterRefresh, onChange: moments, now: clock, log });
+  };
+  // A task's merge tracking or merge standing changed (a merge job's end): its session's summary is refreshed at once, in a pass of its own. The summary's "Ready to merge" / "Review needed" reads the stored standing and the tracking
+  // items, which change no task record, so no change reached the session's refresh and only the sweep's next visit (an hour behind on a busy company, beta 2026-12-19) would have shown it. At most one refresh runs for a task at a
+  // time, and a change that comes while it runs is covered by ONE more after it (the refresh reads the records as they are then): a burst of changes is two refreshes, never one for each. The one notifier is not told here
+  // (the merge job's own `tellNotifier` does that).
+  const summaryRefreshing = new Map<string, { again: boolean }>();
+  const refreshSummaryOnce = async (taskId: string): Promise<void> => {
+    await pass(async (store) => {
+      // The session the task's id gives (`taskSessionId`: what every start derives, as the projector's tracking-item path does): no read of the task's record for it. The refresh reads the session by this company's key, so it can touch no other company's.
+      const result = await refreshSessionSummary(sessionsIn(store, { notifier: false }).deps, companyId, taskSessionId(taskId), { recordStamp: true, markActive: true });
+      return { refreshed: 1, updated: result === "updated" ? 1 : 0 };
+    }).pass({ budgetMs: SUMMARY_REFRESH_MAX_MS });
+  };
+  const refreshSummaryOf = async (taskId: string): Promise<void> => {
+    const running = summaryRefreshing.get(taskId);
+    if (running !== undefined) { running.again = true; return; }
+    const state = { again: false };
+    summaryRefreshing.set(taskId, state);
+    try {
+      do {
+        state.again = false;
+        try { await refreshSummaryOnce(taskId); } catch (error) { options.log?.({ event: "agent_session.merge_change_refresh_failed", companyId, taskId, error: error instanceof Error ? error.name : "unknown" }); }
+      } while (state.again);
+    } finally { summaryRefreshing.delete(taskId); }
   };
   // The merge-tracking service over one pass's store: the sweep and the tier checks are two passes of their own, built the same way. `failed()` counts the sweep's failure lines. The sweep's jobs (`jobs`) each have their own
   // store cap: its store and its paid store are the jobs' (`mergeJobBounds`), so a store call a job makes counts against that job only.
@@ -288,7 +316,11 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       ciEvidence: evalCheckEvidencePort({ store, companyId }),
       repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(store), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
       // The merge wait ("Ready to merge", CI settled) is read from the tracking items, which change no task record: the one notifier is told of the task the moment its tracking changed, the same event the web page reads.
-      ...(options.notifier === undefined ? {} : { onChanged: (taskId: string) => tellNotifier(options.notifier!, store, companyId, taskId, now) }),
+      // The session's summary first (its failure is logged, never thrown), then the one notifier.
+      onChanged: async (taskId: string) => {
+        await refreshSummaryOf(taskId);
+        if (options.notifier !== undefined) await tellNotifier(options.notifier, store, companyId, taskId, now);
+      },
       ...(options.repository === undefined ? {} : { repository: options.repository }), ...(options.summaryCheck === undefined ? {} : { summaryCheck: options.summaryCheck }), ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
     });
     return { tracking, failed: () => failedCount };

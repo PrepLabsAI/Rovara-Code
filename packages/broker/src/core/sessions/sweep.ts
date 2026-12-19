@@ -7,7 +7,8 @@
 // A full refresh of a session reads the task's facts, its cost and its steers (about a dozen store operations), and the pass has 512 of them. So a session is refreshed in full only when something says it should be:
 //   - CHANGED: the stamp of the task's own record is not the one on the row, or the row keeps none (a new session, a refresh that did not finish). Refreshed first, in the order above.
 //   - DUE: nothing changed, but its last full refresh is older than `SESSION_FULL_REFRESH_MS`. What only other records say (a run's events, the cost, a steer waiting to settle, and the review, check and pull request rows the
-//     task's standing reads) is not in the stamp, so the age limit bounds how stale that can be. Refreshed after every changed one, with what the pass has left, in the order above.
+//     task's standing reads) is not in the stamp, so the age limit bounds how stale that can be. Refreshed after every changed one, with what the pass has left: the active pace first, then the idle tiers, each in the order above, with a share
+//     of the places kept for the longest waiting of all (`SESSION_IDLE_SHARE`), so an active task is not behind the idle ones and an idle one is not behind the active ones for ever.
 //   - Otherwise it is skipped: its cost is its share of the list read and of one batch read of the task records (100 sessions each), not a refresh.
 // The stamp is only ever a reason to SKIP. A source that keeps none, a probe that fails or a row without a stamp is a full refresh.
 import { OrgIdSchema, change, openAgentSessionKey, when, type OrgId, type SessionId } from "@agentx/contracts";
@@ -159,6 +160,44 @@ function resting(row: Row, nowMs: number): boolean {
 /** The minute a pass runs in: the probe window moves on by one window each minute (the job runs every minute), with no state kept between passes. */
 const PROBE_WINDOW_MS = 60_000;
 
+/** A session on the active pace (`SESSION_FULL_REFRESH_MS`): its task changed in the last 30 minutes. The idle tiers are the rest. */
+const onActivePace = (row: Row, nowMs: number): boolean => sessionDueAgeMs(row, nowMs) <= SESSION_FULL_REFRESH_MS;
+
+/**
+ * Every `SESSION_IDLE_SHARE`-th place of a pass's work, and of its probe window, is kept for the session looked at longest ago, whatever its pace. Active sessions go first (a beta company with 290 open sessions refreshed
+ * about 5 a minute, so an active task's row waited behind about 150 older idle ones, 2026-12-19), and this share is what keeps the idle ones from waiting for ever behind a busy company: with room for three sessions or more, a
+ * pass always refreshes one of the longest waiting, and each one it refreshes is moved back (`sweptAt`), so every session is reached.
+ */
+export const SESSION_IDLE_SHARE = 3;
+
+/**
+ * Puts rows (given in the sweep's order: never looked at, then looked at longest ago) in the order a pass takes them: the faster paces first (active, then the 15 minute tier, then the 60 minute one), the longest ago looked
+ * at first within a pace, except that every `SESSION_IDLE_SHARE`-th place goes to the longest ago looked at of all the rows left, whatever their pace.
+ */
+function byPace(rows: readonly Row[], nowMs: number): Row[] {
+  const paced = [...rows].sort((a, b) => sessionDueAgeMs(a, nowMs) - sessionDueAgeMs(b, nowMs));
+  const placed = new Set<Row>(), ordered: Row[] = [];
+  let fast = 0, oldest = 0;
+  while (ordered.length < rows.length) {
+    const fromOldest = (ordered.length + 1) % SESSION_IDLE_SHARE === 0;
+    const list = fromOldest ? rows : paced;
+    let at = fromOldest ? oldest : fast;
+    while (placed.has(list[at]!)) at += 1;
+    const row = list[at]!;
+    placed.add(row); ordered.push(row);
+    if (fromOldest) oldest = at + 1; else fast = at + 1;
+  }
+  return ordered;
+}
+
+/** The rows of a pass's probe window: all of them while they fit, else `take` of them from a window that moves on by one each minute, so every row comes up within ceil(N / take) minutes. */
+function windowOf(rows: readonly Row[], take: number, nowMs: number): Row[] {
+  if (take >= rows.length) return [...rows];
+  if (take <= 0) return [];
+  const offset = (Math.floor(nowMs / PROBE_WINDOW_MS) * take) % rows.length;
+  return [...rows.slice(offset), ...rows.slice(0, offset)].slice(0, take);
+}
+
 /**
  * Looks at the rows as far as the pass's cap (`maxItems`) and allowance go. First the rows the probe cannot judge (never swept, no stamp: changed, no read needed), in the sweep's order. Then the rows with a stamp, in list order,
  * from a window that moves on each minute, a page (one batch read of the task records) at a time: with more stamped rows than the cap, every one is still probed within ceil(N / cap) minutes, whatever order the refreshes left
@@ -179,9 +218,14 @@ async function classify(run: SweepRun, rows: readonly Row[]): Promise<{ changed:
     if (outOfRoom(run)) return { changed, due, looked };
     run.scanned += 1; looked += 1; changed.add(row);
   }
-  const window = Math.min(stamped.length, run.maxItems - run.scanned);
-  const offset = window >= stamped.length || window <= 0 ? 0 : (Math.floor(run.now().getTime() / PROBE_WINDOW_MS) * window) % stamped.length;
-  const order = [...stamped.slice(offset), ...stamped.slice(0, offset)];
+  // The active sessions are probed first, the idle ones after them with at least a share of the room (a company whose active sessions alone fill it still looks at its idle ones, `SESSION_IDLE_SHARE`). With room for all
+  // of them, all are probed. Each group has its own window that moves on each minute, so none waits for ever.
+  const room = Math.max(0, run.maxItems - run.scanned);
+  const active = stamped.filter((row) => onActivePace(row, nowMs)), idle = stamped.filter((row) => !onActivePace(row, nowMs));
+  const idleReserve = Math.min(idle.length, Math.floor(room / SESSION_IDLE_SHARE));
+  const activeTake = Math.min(active.length, room - idleReserve);
+  const idleTake = Math.min(idle.length, room - activeTake);
+  const order = [...windowOf(active, activeTake, nowMs), ...windowOf(idle, idleTake, nowMs)];
   const pageSize = run.options.pageSize ?? SESSION_SWEEP_PAGE;
   let at = 0;
   while (at < order.length && !outOfRoom(run)) {
@@ -216,8 +260,8 @@ export async function sweepOpenSessions(deps: SummaryDependencies & { afterSweep
   result.neverSwept = rows.filter((row) => sweptAtOf(row) === "").length;
   if (rows[0] !== undefined && sweptAtOf(rows[0]) !== "") result.resumedFrom = sweptAtOf(rows[0]);
   const { changed, due, looked } = await classify(run, rows);
-  // Both in the sweep's order (never looked at, then looked at longest ago). The first of each is moved back before its refresh (`refreshListed`): one that alone runs the pass out cannot stand in front of its kind for good.
-  const work = [...rows.filter((row) => changed.has(row)), ...rows.filter((row) => due.has(row))];
+  // The changed ones in the sweep's order (never looked at, then looked at longest ago), the due ones by pace first (`byPace`). The first of each is moved back before its refresh (`refreshListed`): one that alone runs the pass out cannot stand in front of its kind for good.
+  const work = [...rows.filter((row) => changed.has(row)), ...byPace(rows.filter((row) => due.has(row)), now().getTime())];
   let reached = 0;
   for (const row of work) {
     if (noRoomToRefresh(run) || await refreshListed(run, row, reached === 0 || reached === changed.size, changed.has(row))) break;
