@@ -42,7 +42,9 @@ export const TaskStatusReaderSchema = z.object({
 export type TaskStatusReading = z.infer<typeof TaskStatusReaderSchema>;
 
 const DEFAULT_REASON: Partial<Record<TaskStatusState, string>> = { needs_you: "a person needs to decide what happens next", failed: "it stopped with an error", queued: "starts when a place frees up" };
-const lowerFirst = (value: string): string => (/^[A-Z][a-z]/u.test(value) ? value[0]!.toLowerCase() + value.slice(1) : value);
+// Only a plain capitalised first word ("The plan is waiting") is lowered after the colon. A word with another capital or a digit in it ("GitHub", "CI", "PR", "S3") and the product names a reason may start with ("Rovara", "Slack",
+// "Linear") keep their case: "Needs you: GitHub is holding this", never "gitHub".
+const lowerFirst = (value: string): string => (/^(?!(?:Rovara|Slack|Linear)\b)[A-Z][a-z]+\b/u.test(value) ? value[0]!.toLowerCase() + value.slice(1) : value);
 const noStop = (value: string): string => value.replace(/[.\s]+$/u, "");
 
 /** "Needs you: the checks didn't pass", "Stopped: the repository would not clone", "Building", ... The one line every surface shows. A state this build does not know reads "Status unavailable". */
