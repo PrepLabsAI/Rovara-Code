@@ -1,7 +1,7 @@
 // F2-A: the person-free status of a task in the ONE status model (`TaskStatus`: a state key, a reason sentence where the state needs one, the next step). This is the switch `core/sessions/display.ts` (K4) held, moved here so the
 // stored session summary and the served standing read ONE rule (`stateOf` in `state.ts` calls it). The state key of every case it had is unchanged (it is the stable contract); the sentences now come from the words table
 // (`STATUS_LINES`) and a state that needs a person also says what anyone else reads (`nextOthers`). Fixed words only: never task content.
-import { STATUS_LINES, failureCause, taskStatusFromSession, type SessionStatus, type TaskStatus } from "@agentx/contracts";
+import { STATUS_LINES, TASK_STATUS_NEXT_MAX, TASK_STATUS_REASON_MAX, failureCause, taskStatusFromSession, type SessionStatus, type TaskStatus } from "@agentx/contracts";
 
 export const BUDGET_PAUSE_REASON = STATUS_LINES.spendStopped.reason;
 export const BUDGET_PAUSE_NEXT = STATUS_LINES.spendStopped.next;
@@ -53,4 +53,24 @@ export function statusOfTask(facts: StatusFacts, status: SessionStatus, input: S
   if (facts.stoppedByPerson === true) return { state: "finished_run", ...STATUS_LINES.stoppedByPerson };
   if (workflow === undefined) return taskStatusFromSession({ status, ...(input.lastRunFailed === undefined ? {} : { lastRunFailed: input.lastRunFailed }), ...(input.step === undefined ? {} : { step: input.step }) });
   return workflowStatus(workflow);
+}
+
+/** The stored merge standing of a task whose pull requests wait to be merged, as `personMergeView` (the card's, the notice's and the "Rovara" Check's one projection) classes it: its kind and the card's own ask and headline. */
+export interface MergeStandingWords { kind: "ready" | "review" | "checking"; ask: string; headline: string }
+
+const clipped = (text: string, max: number): string => (Array.from(text).length <= max ? text : `${Array.from(text).slice(0, max - 1).join("")}…`);
+
+/**
+ * Batch RV: the person-free status of a task whose pull requests wait to be merged and read mergeable, from the STORED merge standing (merge-standing.ts:1-12: every reader reads that record, none works readiness out on its own). The
+ * pull requests reading mergeable (`pullRequestMergeableOf`) is only the precondition, and it is an INPUT of the standing, so the standing is read after it, never inside it.
+ *   - ready (every stored standing ready, every Check green): Ready to merge, the one place it is said;
+ *   - review (every Check finished, not green: proof not complete, a failed requirement, the code host holds it): Needs you, with the card's own ask as the reason ("Review before merging", "Waiting on a GitHub review") and its
+ *     headline as the next step ("Review needed: 3 of 5 requirements proven. ..."); anyone else reads that the pull request is in review;
+ *   - checking, or nothing known (no standing stored for every open pull request, a head not judged yet, a read that failed: `undefined`): Checking, never Ready.
+ * The session summary (`attention.ts`) says Review needed and Checking with these same words.
+ */
+export function mergeStandingStatus(merge: MergeStandingWords | undefined): TaskStatus {
+  if (merge?.kind === "ready") return { state: "ready_to_merge", ...STATUS_LINES.readyToMerge };
+  if (merge?.kind === "review") return { state: "needs_you", reason: clipped(merge.ask, TASK_STATUS_REASON_MAX), next: clipped(merge.headline, TASK_STATUS_NEXT_MAX), nextOthers: STATUS_LINES.readyToMerge.nextOthers };
+  return { state: "checking", reason: merge === undefined ? STATUS_LINES.pullRequestChecking.reason : clipped(merge.ask, TASK_STATUS_REASON_MAX).toLowerCase(), next: STATUS_LINES.pullRequestChecking.next, nextOthers: STATUS_LINES.pullRequestChecking.nextOthers };
 }

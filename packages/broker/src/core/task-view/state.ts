@@ -9,7 +9,7 @@ import {
 } from "@agentx/contracts";
 import type { GrowthOwed } from "../merge/grown-owed.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";
-import { statusOfTask } from "./status.js";
+import { mergeStandingStatus, statusOfTask, type MergeStandingWords } from "./status.js";
 
 /** A wait the system makes, not a person: no machine was free, the AI provider limits requests, the day's allowance is used, the Slack access check is down. One pill, `waiting`; the reason says which. */
 export type SystemWait = "no_machine" | "rate_limit" | "allowance" | "slack_check" | "start_reviews" | "start_step";
@@ -37,8 +37,13 @@ export interface StandingFacts {
   planRevisionsUsed: number;
   /** The review round whose problems are being fixed, when a host serves it (the v2 view's `reviewRound`). */
   reviewRound?: { round: number; max: number } | undefined;
-  /** The pull request that waits is ready for a person to merge (merge tracking: open, not a draft, checks passing, reviews as asked, branch not conflicted). Absent: nothing is read (no pull request), and the line says "Ready to merge" as it always did. */
+  /** The pull request that waits is ready for a person to merge (merge tracking: open, not a draft, checks passing, reviews as asked, branch not conflicted). Absent: nothing is read (no pull request). Either way it is only the precondition of Ready to merge: the stored standing (`mergeStanding`) decides. */
   pullRequestReady?: boolean | undefined;
+  /**
+   * Batch RV: the STORED merge standing of the pull requests that wait (`personMergeView`: the card's, the notice's and the Check's one projection), read only once they read mergeable (`pullRequestReady`, an input of the standing, so it is
+   * read after it). Ready to merge is said only where this is `ready`; `review` is Needs you in the card's own words; `checking`, or absent (nothing stored, a read that failed, a host that did not read it), is Checking.
+   */
+  mergeStanding?: MergeStandingWords | undefined;
   /** Every pull request that waits sits in a repository with no CI at all (`noCiSettled`). Absent otherwise. */
   noCi?: boolean | undefined;
   /** Every pull request that waits has had no check report on it yet, and the wait that settles "is there CI here" has not ended (`ciSettlingOf`). Absent otherwise. */
@@ -251,13 +256,23 @@ function feedbackDecisionLine(workflow: StandingWorkflow | undefined): { reason:
   return { reason: `Rovara read ${String(comments)} ${comments === 1 ? "comment" : "comments"} and ${fix}`, next: recommended === 0 ? "Review it and decide." : "Fix the recommended feedback, or dismiss the comments.", nextOthers: STATUS_LINES.decisionWaiting.nextOthers };
 }
 
+/**
+ * A pull request that waits in review: not mergeable yet (its checks, review or branch) is the wait's own line; mergeable is the STORED merge standing's (`mergeStandingStatus`): Ready to merge only where it is ready. Undefined for any
+ * other task.
+ */
+function mergeWaitStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "decision"): TaskStatus | undefined {
+  if (facts.workflow?.stage !== "WAIT_FOR_MERGE" || base.state !== "ready_to_merge" || pill !== "in_review") return undefined;
+  return facts.pullRequestReady === false ? { state: "checking", ...waitingLineOf(facts) } : mergeStandingStatus(facts.mergeStanding);
+}
+
 /** The person-free status line, with the reason this rule adds to the K4 sentences: a fix round, a wait, a fuller plan. */
 function refinedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "decision", spent: boolean): TaskStatus {
   const workflow = facts.workflow;
   if (facts.stoppedByPerson === true && !spent && !facts.budgetPaused && !facts.failedPrepare && base.state !== "merged" && base.state !== "closed") return { state: "finished_run", ...STATUS_LINES.stoppedByPerson };
   const asked = askedStatus(facts, base, pill, spent);
   if (asked !== undefined) return asked;
-  if (workflow?.stage === "WAIT_FOR_MERGE" && base.state === "ready_to_merge" && pill === "in_review" && facts.pullRequestReady === false) return { state: "checking", ...waitingLineOf(facts) };
+  const merge = mergeWaitStatus(facts, base, pill);
+  if (merge !== undefined) return merge;
   // The status line and the pill agree: a task that waits on a person says so even where the old switch read the stage (review findings, a feedback card on the pull request).
   if (pill === "decision" && base.state !== "needs_you") return { state: "needs_you", ...(feedbackDecisionLine(workflow) ?? STATUS_LINES.decisionWaiting) };
   if (spent && !facts.budgetPaused && workflow !== undefined) return { state: "paused_budget", ...STATUS_LINES.spendStopped };

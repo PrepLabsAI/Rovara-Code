@@ -100,7 +100,7 @@
     "packages/broker/src/context-sources/settings.ts": 37,
     "packages/broker/src/core-host/agent-directory-routes.ts": 7,
     "packages/broker/src/core-host/answer-routes.ts": 5,
-    "packages/broker/src/core-host/app/attention.ts": 74,
+    "packages/broker/src/core-host/app/attention.ts": 60,
     "packages/broker/src/core-host/app/intake.ts": 26,
     "packages/broker/src/core-host/app/lessons-sources.ts": 79,
     "packages/broker/src/core-host/app/playbook.ts": 7,

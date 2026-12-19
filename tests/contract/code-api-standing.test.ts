@@ -60,6 +60,20 @@ describe("the Code API package's status words equal Code's own, and are the one 
     expect(taskStatusNext({ next: "mine", nextOthers: "theirs" }, true)).toBe("mine");
     expect(taskStatusNext({ next: "mine", nextOthers: "theirs" }, false)).toBe("theirs");
   });
+  it("the status line lowers only a plain capitalised first word: proper nouns, product names and acronyms keep their case", () => {
+    // Lowered: an ordinary sentence start, a single plain word, and the merge ask's own words.
+    expect(taskStatusText({ state: "needs_you", reason: "Review before merging" })).toBe("Needs you: review before merging");
+    expect(taskStatusText({ state: "failed", reason: "Checks failed." })).toBe("Stopped: checks failed");
+    expect(taskStatusText({ state: "queued", reason: "Waiting" })).toBe("Queued: waiting");
+    // Kept: a word with an inner capital, an acronym, a word with a digit, a one-letter word, and the product names a reason may start with.
+    const kept: ReadonlyArray<[string, string]> = [
+      ["needs_you", "GitHub is holding this"], ["needs_you", "GitLab is holding this"], ["failed", "CI is failing"], ["needs_you", "PR #7 conflicts with its base"], ["failed", "S3 refused the upload"], ["needs_you", "I need an answer"],
+      ["failed", "Rovara could not get a machine for the task in time"], ["needs_you", "Slack's identity token names no Slack user"], ["needs_you", "Linear refused the update"],
+    ];
+    for (const [state, reason] of kept) expect(taskStatusText({ state, reason })).toBe(`${TASK_STATUS_WORDS[state as keyof typeof TASK_STATUS_WORDS]}: ${reason}`);
+    // A word that only starts like a product name is still an ordinary word.
+    expect(taskStatusText({ state: "needs_you", reason: "Slacking checks need a look" })).toBe("Needs you: slacking checks need a look");
+  });
   it("the status reader keeps a state a newer Code adds, and passes unknown members", () => {
     expect(TaskStatusReaderSchema.parse({ state: "a_new_state", reason: "x", extra: 1 })).toEqual({ state: "a_new_state", reason: "x", extra: 1 });
     expect(TaskStatusReaderSchema.safeParse({ reason: "no state" }).success).toBe(false);

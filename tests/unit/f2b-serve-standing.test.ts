@@ -25,7 +25,11 @@ import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/ses
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { NOW, TASK_ID, blockedReview, code, plain, report, seed, seedPlain, taskOf, type Seeded } from "../support/task-actions-world.js";
-import { orgProjectCatalogKey, projectRevisionKey, type ProjectDefinition } from "@agentx/contracts";
+import { EMPTY_PROOF, MERGE_HOST_HEADLINES, orgProjectCatalogKey, projectRevisionKey, type ProjectDefinition, type ProofSummary } from "@agentx/contracts";
+import { TaskListRowStatusSchema } from "@preplabsai/rovara-code-api";
+import { waitForTask } from "../../packages/mcp/src/wait.js";
+import { computeMergeStanding, readTaskStandings, summaryCheckKey } from "../../packages/broker/src/core/merge/index.js";
+import { mergeRowOf } from "../../packages/broker/src/core/task-view/view-more.js";
 
 // ---- 1. the facts the rule takes
 
@@ -188,6 +192,16 @@ const STATES: Array<[string, () => WorkflowSnapshot, Record<string, unknown>?]> 
   ["merged", merged],
 ];
 
+/** The pull request's merge tracking row (healthy, approved, CI passing unless `overrides` says otherwise). */
+const track = async (world: Awaited<ReturnType<typeof hosted>>, overrides: Record<string, unknown> = {}) => {
+  const fields = {
+    orgId: FAKE_COMPANY, taskId: world.taskId, repositoryId: "demo", number: 7, headSha: "b".repeat(40), draft: false, state: "open" as const, baseBranch: "main", ci: "passing" as const, ciBasis: "all_checks" as const, checksEverSeen: true,
+    failingChecks: [] as string[], review: "approved" as const, branch: "up_to_date" as const, headByRovara: true, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 }, ...overrides,
+  };
+  const item = { ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: NOW };
+  await world.world.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(world.taskId, "demo", 7), entityType: "MERGE_TRACKING", ...item })) as never });
+};
+
 describe("the web task read serves the standing, and every surface reads the same rule", () => {
   for (const [name, workflow, extra] of STATES) {
     it(`${name}: the web read, Slack, MCP and the stored summary equal the rule's own output`, async () => {
@@ -229,13 +243,12 @@ describe("the web task read serves the standing, and every surface reads the sam
     });
   }
 
-  const track = async (world: Awaited<ReturnType<typeof hosted>>, overrides: Record<string, unknown> = {}) => {
-    const fields = {
-      orgId: FAKE_COMPANY, taskId: world.taskId, repositoryId: "demo", number: 7, headSha: "b".repeat(40), draft: false, state: "open" as const, baseBranch: "main", ci: "passing" as const, ciBasis: "all_checks" as const, checksEverSeen: true,
-      failingChecks: [] as string[], review: "approved" as const, branch: "up_to_date" as const, headByRovara: true, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 }, ...overrides,
-    };
-    const item = { ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: NOW };
-    await world.world.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(world.taskId, "demo", 7), entityType: "MERGE_TRACKING", ...item })) as never });
+  /** The head's stored merge standing (what the sweep writes and the "Rovara" Check shows): fully proven, or 1 of 2 proven. */
+  const standAs = async (world: Awaited<ReturnType<typeof hosted>>, proven: boolean) => {
+    const requirement = (id: string, ok: boolean) => ({ id, text: `Requirement ${id}`, status: ok ? "proven" as const : "not_proven" as const, state: ok ? "proven" as const : "not_proven" as const, evidence: ok ? [{ kind: "check" as const, label: "unit test", link: "" }] : [], ...(ok ? { provenBy: "test" as const } : {}) });
+    const proof: ProofSummary = { ...EMPTY_PROOF, level: proven ? "proven" : "not_proven", requirements: [requirement("1", true), requirement("2", proven)], checks: [] };
+    const standing = computeMergeStanding({ proof: { kind: "summary", summary: proof }, taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: false, judged: true, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed" })!;
+    await world.world.store.put({ item: { ...summaryCheckKey(FAKE_COMPANY, world.taskId, "demo", 7), entityType: "ROVARA_CHECK", orgId: FAKE_COMPANY, taskId: world.taskId, repositoryId: "demo", number: 7, headSha: "b".repeat(40), firstSeenAtMs: Date.now(), standing: { ...standing, at: Date.now() }, checkOff: true, digest: "d", version: 1 } as never });
   };
 
   it("B2: a pull request whose checks are pending or failing is never served as Ready to merge (web, MCP, Slack heading, stored summary), and is once it is ready", async () => {
@@ -254,6 +267,12 @@ describe("the web task read serves the standing, and every surface reads the sam
     await track(world, { ci: "failing", failingChecks: ["unit"] });
     expect(await lineOf()).toEqual({ web: "checking", mcp: "Working: checking", summary: "checking" });
     await track(world);
+    // Batch RR + RV: every surface follows the STORED merge standing (the card's and the Check's), never the pull request alone: none stored yet is still checking, a partly proven one needs a person (Review needed), a ready one is
+    // ready. The served status (web `statusView`, MCP get_task) and the stored summary say the same (RR-F1/RR-F2: they used to disagree, the served one saying Ready to merge).
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Working: checking", summary: "checking" });
+    await standAs(world, false);
+    expect(await lineOf()).toEqual({ web: "needs_you", mcp: "Needs you: review before merging", summary: "needs_you" });
+    await standAs(world, true);
     expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Needs you: ready to merge", summary: "ready_to_merge" });
   });
 
@@ -261,6 +280,7 @@ describe("the web task read serves the standing, and every surface reads the sam
     const world = await hosted();
     await world.put(merging());
     await track(world);
+    await standAs(world, true);
     const task = await world.read();
     expect((task["standing"] as { pill: { words: string } }).pill.words).toBe("In review");
     const mcp = DEVELOPER_TOOLS.find((entry) => entry.name === "agentx_get_task")!;
@@ -560,5 +580,127 @@ describe("a work-list row's standing is cheap: the offers are asked only where t
     expect(decision?.standing.pill).toEqual((await full())?.standing.pill);
     const decisionReads = await readsOf(world, asRow);
     expect(decisionReads).toBeLessThanOrEqual(DECISION_ROW_READS_MAX);
+  });
+});
+
+// ---- Batch RV (RR-F1): the task view's status follows the STORED merge standing on every surface, not the pull request alone
+
+describe("Batch RV: a pull request that waits says Ready to merge only where its stored merge standing is ready, on every surface", () => {
+  type Which = "partly" | "host_blocked" | "ready" | "checking" | "none";
+  const WHICH: readonly Which[] = ["partly", "host_blocked", "ready", "checking", "none"];
+  const requirement = (id: string, ok: boolean) => ({ id, text: `Requirement ${id}`, status: ok ? "proven" as const : "not_proven" as const, state: ok ? "proven" as const : "not_proven" as const, evidence: ok ? [{ kind: "check" as const, label: "unit test", link: "" }] : [], ...(ok ? { provenBy: "test" as const } : {}) });
+  const proofOf = (proven: boolean): ProofSummary => ({ ...EMPTY_PROOF, level: proven ? "proven" : "not_proven", requirements: [requirement("1", true), requirement("2", proven)], checks: [] });
+  const READY = { taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: false, judged: true, ci: "passing" as const, ciMode: "their_ci_fix" as const, fullSuite: "not_needed" as const };
+  const FACTS: Record<Exclude<Which, "none">, Parameters<typeof computeMergeStanding>[0]> = {
+    partly: { ...READY, proof: { kind: "summary", summary: proofOf(false) } },
+    host_blocked: { ...READY, proof: { kind: "summary", summary: proofOf(true) }, hostHold: "needs_review" },
+    ready: { ...READY, proof: { kind: "summary", summary: proofOf(true) } },
+    // Rovara has not judged this head yet: its Check is in progress.
+    checking: { ...READY, proof: { kind: "summary", summary: proofOf(true) }, judged: false },
+  };
+  /** The head's stored merge standing (what the sweep stores and the "Rovara" Check shows); `none`: nothing stored yet. */
+  const storeStanding = async (put: (item: never) => Promise<unknown>, orgId: string, taskId: string, which: Which) => {
+    if (which === "none") return;
+    const standing = computeMergeStanding(FACTS[which])!;
+    const at = Date.now();
+    await put({ ...summaryCheckKey(orgId, taskId, "demo", 7), entityType: "ROVARA_CHECK", orgId, taskId, repositoryId: "demo", number: 7, headSha: "b".repeat(40), firstSeenAtMs: at, standing: { ...standing, at }, checkOff: true, digest: "d", version: 1 } as never);
+  };
+  const LINES: Record<Which, { served: string; mcp: string; row: string }> = {
+    partly: { served: "needs_you", mcp: "Needs you: review before merging", row: "Needs you: review before merging" },
+    host_blocked: { served: "needs_you", mcp: "Needs you: waiting on a GitHub review", row: "Needs you: waiting on a GitHub review" },
+    ready: { served: "ready_to_merge", mcp: "Needs you: ready to merge", row: "Ready to merge" },
+    checking: { served: "checking", mcp: "Working: checking", row: "Checking" },
+    none: { served: "checking", mcp: "Working: checking", row: "Checking" },
+  };
+
+  /** What each surface says of the task in the hosted world: the web task read (its served status and its card), MCP get_task, the MCP wait's message, the MCP task list, and the Code API list row (its status line and its view). */
+  const surfaces = async (which: Which, tracking: Record<string, unknown> = {}) => {
+    const world = await hosted();
+    await world.put(merging());
+    await track(world, tracking);
+    await storeStanding((item) => world.world.store.put({ item }), FAKE_COMPANY, world.taskId, which);
+    const task = await world.read();
+    const client = DeveloperTaskClientViewSchema.parse(task);
+    const tool = (name: string) => DEVELOPER_TOOLS.find((entry) => entry.name === name)!;
+    const got = await tool("agentx_get_task").handler({ client: { getTask: async () => client } } as never, { task_id: world.taskId }, {} as never);
+    const messages: string[] = [];
+    let clock = 0;
+    await waitForTask({ client: { getTask: async () => client }, taskId: world.taskId, first: client, waitSeconds: 1, events: 1, signal: new AbortController().signal, now: () => clock, sleep: async (ms) => { clock += ms; }, progress: async (_elapsed, _total, message) => { messages.push(message); } });
+    // The Code API list row: the same standing the hosted list asks for a row (`listRowStatus`), read with the client's own row reader.
+    const row = (await world.routes.taskStanding(world.own, world.taskId, { offers: "decision-only", rowProof: true }))!;
+    const wire = TaskListRowStatusSchema.parse({ standing: rowStandingOf(row.standing), statusView: row.statusView, view: { id: world.taskId, version: 1, ...row.view } });
+    const listed = await tool("agentx_list_tasks").handler({ client: { listTasks: async () => [{ ...client, statusView: wire.statusView }] } } as never, {}, {} as never);
+    const view = task["view"] as { status: string; headline: string; wait?: { code: string } };
+    return {
+      world, task,
+      served: (task["statusView"] as { state: string }).state, mcpGet: got.structured["status_text"], mcpNext: got.structured["next_step"], waitMessage: messages[0]!.split(" · ")[0],
+      mcpList: listed.text.slice(world.taskId.length + 1, listed.text.lastIndexOf(" payments:")), apiRow: taskStatusText(wire.statusView!), apiRowState: wire.statusView!.state,
+      // This reader holds no merge (the hosted world has no merge door): the card says the pull request is in review, as before.
+      card: { status: view.status, headline: view.headline, wait: view.wait?.code }, rowCard: { headline: wire.view?.headline, wait: wire.view?.wait?.code },
+    };
+  };
+
+  for (const which of WHICH) {
+    it(`${which}: the served status, MCP get_task, the wait message, the MCP list and the Code API row all say "${LINES[which].mcp}"`, async () => {
+      const seen = await surfaces(which);
+      expect({ served: seen.served, apiRowState: seen.apiRowState }).toEqual({ served: LINES[which].served, apiRowState: LINES[which].served });
+      expect([seen.mcpGet, seen.waitMessage, seen.mcpList, seen.apiRow]).toEqual([LINES[which].mcp, LINES[which].mcp, LINES[which].mcp, LINES[which].row]);
+      if (which !== "ready") {
+        for (const text of [seen.mcpGet, seen.waitMessage, seen.mcpList, seen.apiRow]) expect(String(text)).not.toMatch(/ready to merge/iu);
+        expect(String(seen.mcpNext)).not.toMatch(/^(Ready to merge|Review the pull request and merge it)/u);
+      }
+      // The web page and row of a reader who does not merge: unchanged.
+      expect(seen.card).toEqual({ status: "waiting", headline: "The pull request is in review.", wait: "READY_TO_MERGE" });
+      expect(seen.rowCard).toEqual({ headline: "The pull request is in review.", wait: "READY_TO_MERGE" });
+    });
+  }
+
+  // The card of the person who merges (its headline, its wait, its Merge button and the merge ask) is the stored standing's already (`withMergeAsk` over `personMergeView`): Batch RV leaves it exactly as it was, and its
+  // served status now says the same thing.
+  const CARDS: Record<Which, { status: string; headline: string; wait: string | undefined; action: string | undefined; kind: string | undefined; ask: string | undefined }> = {
+    partly: { status: "needs_you", headline: "Review needed: 1 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.", wait: "READY_TO_MERGE", action: "task.merge", kind: "secondary", ask: "partly" },
+    host_blocked: { status: "needs_you", headline: MERGE_HOST_HEADLINES.needs_review, wait: "READY_TO_MERGE", action: "task.merge", kind: "secondary", ask: "host_blocked" },
+    ready: { status: "needs_you", headline: "Ready to merge: review the pull request and merge it.", wait: "READY_TO_MERGE", action: "task.merge", kind: "primary", ask: "proven" },
+    // "Checking" keeps a quiet Merge (owner, Batch C: `keepMerge`), never the one-press Ready merge.
+    checking: { status: "needs_you", headline: "Checking: Rovara is still checking this pull request. Open the task to see it.", wait: "READY_TO_MERGE", action: "task.merge", kind: "secondary", ask: "checking" },
+    none: { status: "needs_you", headline: "Checking: Rovara is still checking this pull request. Open the task to see it.", wait: "READY_TO_MERGE", action: "task.merge", kind: "secondary", ask: "checking" },
+  };
+  const heads = [{ repositoryId: "demo", number: 7, headSha: "b".repeat(40) }];
+  const deciderOf = async (which: Which) => {
+    const world = await seed({ workflow: merging(), access: ownerRule() });
+    const orgId = world.h.deps.companyId;
+    const fields = {
+      orgId, taskId: TASK_ID, repositoryId: "demo", number: 7, headSha: "b".repeat(40), draft: false, state: "open" as const, baseBranch: "main", ci: "passing" as const, ciBasis: "all_checks" as const, checksEverSeen: true,
+      failingChecks: [] as string[], review: "approved" as const, branch: "up_to_date" as const, headByRovara: true, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 },
+    };
+    await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: NOW })) as never });
+    await storeStanding((item) => world.h.store.put({ item }), orgId, TASK_ID, which);
+    const merge = { standing: async () => ({ may: true }), readiness: async () => ({ ready: true, risk: "low" as const, heads }), press: vi.fn(async () => undefined) };
+    const task = await taskOf(world.h);
+    const served = (await taskStandingFor({ ...envOf(world), merge }, ownerOf(world), task))!;
+    // The card's ask is what the page and the rows put on the core (`assembleTaskView` / `mergeRowOf`): `personMergeView` over the stored standing.
+    const card = mergeRowOf(served.view, undefined, { stored: await readTaskStandings(world.h.store, orgId, TASK_ID), pullRequests: task.workflow?.pullRequests }).view;
+    return { statusView: served.statusView, card: { status: card.status, headline: card.headline, wait: card.wait?.code, action: card.action?.id, kind: card.action?.kind, ask: card.mergeAsk?.state } };
+  };
+
+  for (const which of WHICH) {
+    it(`${which}: the merging person's card is unchanged, and its served status says "${LINES[which].mcp}"`, async () => {
+      const seen = await deciderOf(which);
+      expect(seen.card).toEqual(CARDS[which]);
+      expect(taskStatusInViewWords(seen.statusView)).toBe(LINES[which].mcp);
+    });
+  }
+
+  it("Review needed: the next step is the card's own headline, and the stored summary the session lists read says the same line as the served status", async () => {
+    const seen = await surfaces("partly");
+    expect(seen.mcpNext).toBe("Review needed: 1 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.");
+    const summary = await createTaskFactsSource(seen.world.runtime.flow.deps).read(FAKE_COMPANY, seen.world.taskId);
+    expect(summary?.display).toEqual(seen.task["statusView"]);
+  });
+
+  it("the stored standing is read after the pull requests read mergeable, never instead of it: a ready standing beside pending CI is not Ready", async () => {
+    const seen = await surfaces("ready", { ci: "pending" });
+    expect(seen.served).toBe("checking");
+    expect(await seen.world.ruleOf()).toMatchObject({ status: { state: "checking", reason: "the pull request is not ready to merge yet" } });
   });
 });

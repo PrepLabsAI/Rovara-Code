@@ -80,6 +80,9 @@ export function taskMovedOn(deps: { store: Pick<DocumentStore, "get"> }): (sessi
     const task = await deps.store.get(taskKey(session.subject.taskId));
     const workflow = task?.["workflow"] as Partial<WorkflowSnapshot> | undefined;
     if (task === undefined || (task["orgId"] ?? task["companyId"]) !== session.orgId || typeof workflow?.stage !== "string" || typeof workflow.state !== "string") return false;
+    // Batch RR: a task that waits for its merge is current for both: its summary says Ready to merge or, where the stored merge standing is not ready (proof not complete, the code host holds it), Needs you ("Review before
+    // merging"). The workflow alone cannot tell the two apart, so neither notice is dropped as "moved on" while it waits.
+    if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING") return false;
     // The status model's own answer for the workflow as it is now (`statusOfTask`, the rule the summary was made by), so a notice is dropped only when the task no longer has the state the notice tells.
     const now = statusOfTask({ workflow: { stage: workflow.stage, state: workflow.state, ...(typeof workflow.outcome === "string" ? { outcome: workflow.outcome } : {}) } }, "running").state;
     return now !== (kind === "needs_you" ? "needs_you" : "ready_to_merge");

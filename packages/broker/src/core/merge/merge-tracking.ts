@@ -216,7 +216,7 @@ export interface MergeTrackingDependencies {
    */
   jobProgress?(): { cut: boolean; commits: number } | undefined;
   /**
-   * Batch A L1: the task-wide facts of the merge standing, read ONCE per pull request pass with the task the row holds, through the same readers the merge card uses (the proof record, `pullRequestReadyOf`, `growthOwedFor`,
+   * Batch A L1: the task-wide facts of the merge standing, read ONCE per pull request pass with the task the row holds, through the same readers the merge card uses (the proof record, `pullRequestMergeableOf`, `growthOwedFor`,
    * `mergeNoCiOf`, `mergeHostHoldOf`, over one read of the tracking items). A proof that cannot be read, or facts that take longer than `PROOF_READ_MAX_MS`, are `unread` (no answer). Absent: no standing is stored.
    */
   standingFacts?(task: TrackedTask & { orgId: OrgId }): Promise<StandingTaskFacts>;

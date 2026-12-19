@@ -10,7 +10,7 @@ import { finalProofOf, proofInputsKeyOf, readStoredProof, storeFinalProof } from
 import type { SummaryCheckSource } from "../core/merge/summary-check.js";
 import type { StandingTaskFacts } from "../core/merge/merge-tracking.js";
 import type { MergeTask } from "../core/merge/seams.js";
-import { growthOwedFor, mergeHostHoldOf, mergeNoCiOf, pullRequestReadyOf, trackedOnce } from "../core/task-view/index.js";
+import { growthOwedFor, mergeHostHoldOf, mergeNoCiOf, pullRequestMergeableOf, trackedOnce } from "../core/task-view/index.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { log } from "../core/task-flow/support.js";
@@ -27,7 +27,7 @@ export function rovaraCheckSource(options: RovaraCheckSourceOptions = {}): Summa
 
 /**
  * Batch A L1: the task-wide facts of a head's merge standing, read once per pull request pass through the SAME readers the merge card uses (no copy of their rules here): the proof record (`proofSummaryOfTask`; a count held
- * for the code host's list of changed files is not read yet), the pull requests' own reading (`pullRequestReadyOf`), a grown change's owed reviews (`growthOwedFor`), no CI (`mergeNoCiOf`) and the code host's own hold
+ * for the code host's list of changed files is not read yet), the pull requests' own reading (`pullRequestMergeableOf`), a grown change's owed reviews (`growthOwedFor`), no CI (`mergeNoCiOf`) and the code host's own hold
  * (`mergeHostHoldOf`), over ONE read of the tracking items. The task record is the row's (`readTask`: the sweep's one read of it). Another company's task, and any read that fails, are `unread`: no answer, never a guess.
  */
 export function createStandingFactsSource(flow: TaskFlowDeps): (task: MergeTask) => Promise<StandingTaskFacts> {
@@ -38,7 +38,7 @@ export function createStandingFactsSource(flow: TaskFlowDeps): (task: MergeTask)
     if (task === undefined || task.companyId !== flow.companyId) return unread;
     const workflow = task.workflow;
     const tracked = trackedOnce(flow.store, flow.companyId, task);
-    const [pullRequestsReady, growthOwed, noCi, hostHold] = await Promise.all([pullRequestReadyOf(flow.store, flow.companyId, task, tracked), growthOwedFor(flow.store, flow.companyId, task, tracked), mergeNoCiOf(flow.store, flow.companyId, task, tracked), mergeHostHoldOf(flow.store, flow.companyId, task, tracked)]);
+    const [pullRequestsReady, growthOwed, noCi, hostHold] = await Promise.all([pullRequestMergeableOf(flow.store, flow.companyId, task, tracked), growthOwedFor(flow.store, flow.companyId, task, tracked), mergeNoCiOf(flow.store, flow.companyId, task, tracked), mergeHostHoldOf(flow.store, flow.companyId, task, tracked)]);
     const facts = { pullRequestsReady: pullRequestsReady === true, growthOwed: growthOwed !== undefined, noCi: noCi.noCi === true, ...(hostHold === undefined ? {} : { hostHold: hostHold.hostHold }) };
     if (workflow === undefined || !taskHasProofRecord(workflow)) return { ...facts, proof: { kind: "no_record" } };
     // Batch C C1: a final summary stored for this code and these inputs is read from there (one record, not about ten reads). Otherwise the proof is read ALL OR NOTHING (`readProofOfTask`): any part that could not be
