@@ -150,7 +150,7 @@ describe("Get ready fills, a task on a fresh machine restores", () => {
     const prefetch = prefetcher();
     const progress: string[] = [];
     const fill = await planPackageCacheFill({
-      rootPath: ready.root, repositories: [{ path: ready.path, commit: ready.commit }], dependencyRoot: join(base, "ready-store"), image: IMAGE,
+      rootPath: ready.root, repositories: [{ path: ready.path, commit: ready.commit }], image: IMAGE,
       remote: remoteDependencyTier({ callback: c.callback(getReady()), transport: c.transport, log: () => undefined }),
       scratch: (prefix) => mkdtemp(join(base, prefix)), newSandbox: () => { throw new Error("no container"); }, prefetchFor: prefetch.of,
       signal: new AbortController().signal, log: () => undefined, progress: (message) => { progress.push(message); },
@@ -176,6 +176,65 @@ describe("Get ready fills, a task on a fresh machine restores", () => {
     expect(await readFile(join(later.root, ".agentx-cache", "npm", "_cacache", "content-v2", "sha512", "ab", "cd", "left-pad"), "utf8")).toBe("LEFT PAD TARBALL");
   });
 
+  it("Get ready saves only what its OWN prefetch made: a copy already in the machine's store (another run's) is never uploaded", async () => {
+    const c = cloud();
+    const ready = await workspace("ready", NPM_FILES);
+    // The machine's store already holds this key, made by another run (say a proof round's candidate side) with other bytes.
+    const machine = join(base, "machine-store");
+    const plan = (await planDependencies({ checkoutRoot: ready.root, repoPath: ready.path, image: IMAGE, commit: ready.commit })).plans[0]!;
+    expect((await ensureDependencies(machine, plan, prefetcher({ "npm/_cacache/content-v2/sha512/ab/cd/left-pad": "PLANTED" }).of(), { signal: new AbortController().signal, image: IMAGE })).ok).toBe(true);
+    const prefetch = prefetcher();
+    // `dependencyRoot` is how the fill was given the machine's store before the review fix; it must make no difference.
+    const options = {
+      rootPath: ready.root, repositories: [{ path: ready.path, commit: ready.commit }], dependencyRoot: machine, image: IMAGE,
+      remote: remoteDependencyTier({ callback: c.callback(getReady()), transport: c.transport, log: () => undefined }),
+      scratch: (prefix: string) => mkdtemp(join(base, prefix)), newSandbox: () => { throw new Error("no container"); }, prefetchFor: prefetch.of,
+      signal: new AbortController().signal, log: () => undefined, progress: () => undefined,
+    };
+    const fill = await planPackageCacheFill(options);
+    expect(await fill.run()).toEqual({ saved: 1, present: 0, failed: 0 });
+    await fill.dispose();
+    expect(prefetch.runs).toBe(1);
+    // A fresh machine restores the bytes Get ready's own prefetch made, never the planted ones.
+    const later = await workspace("task", NPM_FILES);
+    const warmed = await warmTaskDependencies({
+      rootPath: later.root, repositories: [{ path: later.path, commit: later.commit }], dependencyRoot: join(base, "task-store"), image: IMAGE,
+      scratch: (prefix) => mkdtemp(join(base, prefix)), newSandbox: () => { throw new Error("no container"); }, prefetchFor: prefetcher().of,
+      signal: new AbortController().signal, log: () => undefined,
+      remote: remoteDependencyTier({ callback: c.callback(prepare()), transport: c.transport, log: () => undefined }),
+    });
+    expect(warmed.restored).toEqual(["repo/app"]);
+    expect(await readFile(join(later.root, ".agentx-cache", "npm", "_cacache", "content-v2", "sha512", "ab", "cd", "left-pad"), "utf8")).toBe("LEFT PAD TARBALL");
+    // The run's own store went with the run; the machine's store is untouched.
+    expect((await readdir(base)).filter((name) => name.startsWith("pkgcache-store-"))).toEqual([]);
+    expect(await readFile(join((await storedDependencies(machine, plan))!, "data", "npm", "_cacache", "content-v2", "sha512", "ab", "cd", "left-pad"), "utf8")).toBe("PLANTED");
+  });
+
+  it("Get ready saves nothing when it only joined another run's prefetch of the same key (that copy is not its own)", async () => {
+    const c = cloud();
+    const ready = await workspace("ready", NPM_FILES);
+    const plan = (await planDependencies({ checkoutRoot: ready.root, repoPath: ready.path, image: IMAGE, commit: ready.commit })).plans[0]!;
+    // Another run (a proof round, say) is prefetching the same key into the machine's store, and is held until the fill has joined it.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const other = prefetcher({ "npm/_cacache/content-v2/sha512/ab/cd/left-pad": "OTHER RUN" });
+    const otherRun = ensureDependencies(join(base, "machine-store"), plan, { async run(p, signal) { await held; return other.of().run(p, signal); } }, { signal: new AbortController().signal, image: IMAGE });
+    const prefetch = prefetcher();
+    const log: string[] = [];
+    const fill = await planPackageCacheFill({
+      rootPath: ready.root, repositories: [{ path: ready.path, commit: ready.commit }], image: IMAGE,
+      remote: remoteDependencyTier({ callback: c.callback(getReady()), transport: c.transport, log: () => undefined }),
+      scratch: async (prefix) => { const made = await mkdtemp(join(base, prefix)); if (prefix === "pkgcache-store-") setTimeout(release, 100); return made; },
+      newSandbox: () => { throw new Error("no container"); }, prefetchFor: prefetch.of, signal: new AbortController().signal, log: (message) => { log.push(message); }, progress: () => undefined,
+    });
+    expect(await fill.run()).toEqual({ saved: 0, present: 0, failed: 1 });
+    await fill.dispose();
+    expect((await otherRun).ok).toBe(true);
+    expect(prefetch.runs).toBe(0);
+    expect(c.counts.uploads).toBe(0);
+    expect(log.join("\n")).toMatch(/not made by this run's own prefetch/u);
+  });
+
   it("an npm project nobody saved is left to its own setup line: no prefetch in the warm-up, nothing counted as failed", async () => {
     const later = await workspace("task", NPM_FILES);
     const taskPrefetch = prefetcher();
@@ -196,7 +255,7 @@ describe("Get ready fills, a task on a fresh machine restores", () => {
     const run = async () => {
       const prefetch = prefetcher();
       const fill = await planPackageCacheFill({
-        rootPath: ready.root, repositories: [{ path: ready.path, commit: ready.commit }], dependencyRoot: join(base, `store-${String(Math.random())}`), image: IMAGE,
+        rootPath: ready.root, repositories: [{ path: ready.path, commit: ready.commit }], image: IMAGE,
         remote: remoteDependencyTier({ callback: c.callback(getReady()), transport: c.transport, log: () => undefined }),
         scratch: (prefix) => mkdtemp(join(base, prefix)), newSandbox: () => { throw new Error("no container"); }, prefetchFor: prefetch.of, signal: new AbortController().signal, log: () => undefined, progress: () => undefined,
       });

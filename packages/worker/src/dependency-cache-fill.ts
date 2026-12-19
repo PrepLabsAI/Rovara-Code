@@ -3,20 +3,21 @@
 //      planned there, exactly as a proof round plans them (dependency-store.ts `planDependencies`: same image, same keys). Only SHAREABLE plans count.
 //   2. The project's package cache is asked which of those keys it already holds fresh; those are left alone.
 //   3. For the rest, WHILE the session runs, the entry is made by the store's own trusted prefetch (a fresh container over the clean checkout, no project script run, the store's full fifteen minutes) and uploaded.
+//      PC2 review F2: the entry is made in a store OF THIS RUN'S OWN (an empty scratch folder), never taken from the machine's store: a copy already on the machine may have been made by another run (a proof round's candidate side,
+//      whose files outside the key can steer a prefetch), and what Get ready saves is restored by every later task of the project. Only bytes this run's own prefetch made leave the machine.
 //   4. After the session, Get ready waits for the fill, so the run ends with the entries saved, and says so in one line per entry ("Saved the npm packages for later tasks (210 MB)").
 // Best effort throughout: any failure is a line in the worker's log, the session is never held up or failed by it, and a stop of the run stops the fill.
 import { join } from "node:path";
-import { ensureDependencies, forceRemove, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { ensureDependencies, forceRemove, planDependencies, storedDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { remoteDependencyTier, type PackageCacheCallback, type RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { containerPrefetch } from "./dependency-prefetch.js";
-import { dependencyRootOf, warmSandboxFactory, type WarmRepository } from "./dependency-warm.js";
+import { warmSandboxFactory, type WarmRepository } from "./dependency-warm.js";
 import { cloneAtCommit, defaultCopyRoot } from "./environment-run-git.js";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
 
 export interface FillOptions {
   rootPath: string;
   repositories: readonly WarmRepository[];
-  dependencyRoot: string;
   image: string;
   remote: RemoteDependencyTier;
   scratch: (prefix: string) => Promise<string>;
@@ -55,9 +56,14 @@ export async function planPackageCacheFill(options: FillOptions): Promise<Planne
   return {
     async run() {
       const result = { saved: 0, present: saved.size, failed: 0 };
+      // F2: this run's own store, empty, removed with the checkouts.
+      let ownStore: string | undefined;
       for (const { plan, scratch, where } of todo) {
         if (options.signal.aborted) break;
-        const outcome = await fillOne(options, plan, scratch, where).catch(() => "failed" as const);
+        const outcome = await (async () => {
+          if (ownStore === undefined) { ownStore = await options.scratch("pkgcache-store-"); scratches.push(ownStore); }
+          return fillOne(options, ownStore, plan, scratch, where);
+        })().catch(() => "failed" as const);
         if (outcome === "saved") result.saved += 1;
         else if (outcome === "present") result.present += 1;
         else result.failed += 1;
@@ -68,12 +74,14 @@ export async function planPackageCacheFill(options: FillOptions): Promise<Planne
   };
 }
 
-async function fillOne(options: FillOptions, plan: DependencyPlan, scratch: string, where: string): Promise<"saved" | "present" | "failed"> {
+async function fillOne(options: FillOptions, ownStore: string, plan: DependencyPlan, scratch: string, where: string): Promise<"saved" | "present" | "failed"> {
   const prefetch = (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox })))(scratch);
-  // The machine's store first (a hit is the same data), else the trusted prefetch with the store's own fifteen minutes. Never the remote copy: Get ready is what makes it.
-  const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetch, { signal: options.signal, image: options.image });
+  // F2: the trusted prefetch, with the store's own fifteen minutes, into this run's own store. Never the machine's store and never the remote copy: only what this run's prefetch made is saved.
+  const ensured = await ensureDependencies(ownStore, plan, prefetch, { signal: options.signal, image: options.image });
   if (!ensured.ok) { options.log(`could not make the ${plan.words} for ${where} to save them (${ensured.reason})`); return "failed"; }
-  const uploaded = await options.remote.upload(options.dependencyRoot, plan, options.signal);
+  // A hit, or a join of another run's prefetch of the same key (ensureDependencies shares one prefetch per key in this process, whatever its store), is not this run's own: nothing is saved.
+  if (ensured.hit || await storedDependencies(ownStore, plan) === undefined) { options.log(`the ${plan.words} for ${where} were not made by this run's own prefetch; they were not saved for later tasks`); return "failed"; }
+  const uploaded = await options.remote.upload(ownStore, plan, options.signal);
   if (uploaded.outcome === "saved") {
     options.progress(`Saved the ${plan.words} for later tasks (${String(Math.max(1, Math.round((uploaded.bytes ?? 0) / 1_048_576)))} MB)`);
     return "saved";
@@ -94,7 +102,7 @@ export async function planGetReadyFill(input: { shell: TaskShellSelection; rootP
   const image = shell.image ?? environment[TASK_SANDBOX_IMAGE_ENVIRONMENT];
   if (image === undefined || image === "") return undefined;
   return planPackageCacheFill({
-    rootPath: input.rootPath, repositories: input.repositories, dependencyRoot: dependencyRootOf(environment), image,
+    rootPath: input.rootPath, repositories: input.repositories, image,
     remote: remoteDependencyTier({ callback: input.packageCache, log: input.log }),
     scratch: (prefix) => defaultCopyRoot({ ...process.env, ...environment }, undefined, undefined, prefix),
     newSandbox: warmSandboxFactory({ taskId: `${input.taskId}-pkgcache` }, shell),
