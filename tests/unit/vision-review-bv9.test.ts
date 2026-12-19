@@ -157,14 +157,14 @@ describe("prompt-injection hardening", () => {
       const outcome = await reviewRowPictures({ call, model: { model: undefined, sameModelAsChecked: false }, requirement: "The badge is green", pictures, meter: async () => true });
       expect(outcome).toEqual({ ran: false, failure: "malformed" });
       // A row that was not proven by measurement stays not proven, whatever the picture says.
-      expect(withVisionRead(row("passed"), { c1: outcome }, PLAN).result).toBe("passed");
+      expect(withVisionRead(row("passed"), { c1: outcome! }, PLAN).result).toBe("passed");
     }
   });
 
   it("even an adversarial page that makes the model answer looks_right everywhere cannot make a row proven", async () => {
     const call: TierReviewCall = async () => answer([right("p1"), right("p2")]);
     const outcome = await reviewRowPictures({ call, model: { model: undefined, sameModelAsChecked: false }, requirement: "The badge is green", pictures, meter: async () => true });
-    for (const result of ["passed", "failed", "partly_tested", "not_tested"] as const) expect(withVisionRead(row(result), { c1: outcome }, PLAN).result).toBe(result);
+    for (const result of ["passed", "failed", "partly_tested", "not_tested"] as const) expect(withVisionRead(row(result), { c1: outcome! }, PLAN).result).toBe(result);
   });
 
   it("sends the pictures with the vision purpose and the prompt; nothing else rides on the call", async () => {
