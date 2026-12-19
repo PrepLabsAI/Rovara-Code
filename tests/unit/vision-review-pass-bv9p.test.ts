@@ -4,7 +4,7 @@
 //                   is owed (the merge gate's structural `reviewPending`), and the hold always ends (a read, a final failure, the attempts used, or the pass's end of the owed reviews); each row is asked by one asker
 //                   only, metered once per call, and a paid read is never asked again; the pass's time and Batch TR's estimate gate decide whether a call is started at all.
 import { describe, expect, it } from "vitest";
-import { NOT_PROVEN_WHY_WORDS, VISION_CALL_PICTURE_BYTES_MAX, VISION_PENDING_WORDS, reviewPendingCount, type ProofSummary } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, VISION_CALL_PICTURE_BYTES_MAX, VISION_PENDING_WORDS, reviewPendingCount } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { TierReviewNoRetry, TierReviewTimeout, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
@@ -50,9 +50,11 @@ async function world(input: { call?: TierReviewCall; meter?: () => Promise<true 
   const workspace = workspaceKey(COMPANY, WS);
   return { store, deps, clock, calls, meters: () => meters, workspace, proofNow: () => proofWithVisionAt(store, workspace, DIGEST, PROOF) };
 }
+/** A row as measured, with no rule verdict. */
+const plainRow = (result: ProofRow["result"]): ProofRow => ({ claimId: "c1", requirement: "The badge is green", evidence: [], result });
 const provenRow = (claimId = "c1"): ProofRow => ({ claimId, requirement: "The badge is green", evidence: [], result: "proven", ruleVerdict: { result: "proven", reason: "page_proven" as never, kind: "page", provenBy: ["page"], words: "Proven", simulatedSignIn: false } });
 const tableOf = (rows: ProofRow[]) => ({ rows, notTested: [] }) as never;
-const applied = (proof: ProofContext | undefined, row: ProofRow): ProofRow => withVisionReads(tableOf([row]), proof?.visionReads, PLAN as never, proof?.visionOwed).rows[0]!;
+const applied = (proof: ProofContext | undefined, row: ProofRow): ProofRow => withVisionReads(tableOf([row]), proof?.visionReads, PLAN, proof?.visionOwed).rows[0]!;
 
 describe("the picture check can only flag, hold or lower a row", () => {
   it("lowers a proven row the picture check disagrees with; an agreeing read leaves it proven (never raised, never more than measured)", async () => {
@@ -64,7 +66,7 @@ describe("the picture check can only flag, hold or lower a row", () => {
     const proof = await good.proofNow();
     expect(applied(proof, provenRow())).toMatchObject({ result: "proven", vision: { signal: "agrees" } });
     // An agreeing read never makes a row stronger than its measurement.
-    for (const result of ["passed", "partly_tested", "failed", "not_tested"] as const) expect(applied(proof, { ...provenRow(), result, ruleVerdict: undefined }).result).toBe(result);
+    for (const result of ["passed", "partly_tested", "failed", "not_tested"] as const) expect(applied(proof, plainRow(result)).result).toBe(result);
   });
 
   it("holds a proven row as 'being checked' while its check is owed (the merge gate's structural reviewPending), and lets go once the read is kept", async () => {
@@ -73,22 +75,22 @@ describe("the picture check can only flag, hold or lower a row", () => {
     expect(before?.visionOwed).toEqual(["c1"]);
     const held = applied(before, provenRow());
     expect(held).toMatchObject({ result: "passed", ruleVerdict: { result: "could_not_check", reason: "review_not_asked", kind: "page", provenBy: [], words: `Not proven yet: ${VISION_PENDING_WORDS}` } });
-    const summary = buildProofSummary({ table: tableOf([held]), checkResults: [] }) as ProofSummary;
+    const summary = buildProofSummary({ table: tableOf([held]), checkResults: [] });
     expect(reviewPendingCount(summary), "Merge is refused while the check is owed").toBe(1);
     // A row that is not proven has nothing the check could lower: it is never held.
-    expect(applied(before, { ...provenRow(), result: "passed", ruleVerdict: undefined })).toEqual({ ...provenRow(), result: "passed", ruleVerdict: undefined });
+    expect(applied(before, plainRow("passed"))).toEqual(plainRow("passed"));
     await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
     const after = await w.proofNow();
     expect(after?.visionOwed).toBeUndefined();
     expect(applied(after, provenRow()).result).toBe("proven");
-    expect(reviewPendingCount(buildProofSummary({ table: tableOf([applied(after, provenRow())]), checkResults: [] }) as ProofSummary)).toBe(0);
+    expect(reviewPendingCount(buildProofSummary({ table: tableOf([applied(after, provenRow())]), checkResults: [] }))).toBe(0);
   });
 
   it("a fuzz of holds and reads over every result: no row ever ends stronger than it started", () => {
     const rank = (result: string): number => ["proven", "passed", "partly_tested", "failed", "not_tested"].indexOf(result);
     const reads = [undefined, { ran: false as const, failure: "malformed" as const }, { ran: true as const, reads: [{ side: "new" as const, viewport: "desktop" as const, verdict: "looks_right" as const, reason: "matches_requirement" as const }] }];
     for (const result of ["proven", "passed", "partly_tested", "failed", "not_tested"] as const) for (const read of reads) for (const owed of [true, false]) {
-      const out = withVisionRead({ ...provenRow(), result }, read === undefined ? {} : { c1: read }, PLAN as never, new Set(owed ? ["c1"] : []));
+      const out = withVisionRead({ ...provenRow(), result }, read === undefined ? {} : { c1: read }, PLAN, new Set(owed ? ["c1"] : []));
       expect(rank(out.result)).toBeGreaterThanOrEqual(rank(result));
     }
   });
