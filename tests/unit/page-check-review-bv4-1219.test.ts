@@ -134,7 +134,7 @@ describe("the hook in the proof table", () => {
   const plan = (pageMeasures: PageMeasureCheck[] | null = [greenBadge]): PlanDocument => ({
     schemaVersion: 1, title: "Badges", why: [{ text: "People scan the list.", author: "Priya" }], claims: [{ id: "1", text: claims[0]!.text }, { id: "2", text: claims[1]!.text }], notChanging: [], risks: [], decisions: [],
     ...(pageMeasures === null ? {} : { pageMeasures }),
-  } as PlanDocument);
+  });
   const measured = (over: Partial<PageMeasureTableInput> = {}): PageMeasureTableInput => ({ run: provingRun(), reviews: [agrees()], notReviewers: ["builder-call", "planner-call"], policy, ...over });
   const tableOf = (p: PlanDocument, over: Partial<PageMeasureTableInput> = {}) => buildProofTable({ plan: p, checkResults: [], scenarioRows: [], testProof: undefined, candidateDigest: undefined, ...pageMeasureInputOf(p, measured(over)) });
   const rowOf = (p: PlanDocument, over: Partial<PageMeasureTableInput> = {}) => tableOf(p, over).rows.find((row) => row.claimId === "1")!;
