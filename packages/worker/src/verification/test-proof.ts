@@ -815,12 +815,16 @@ function changedPathOfId(id: string, paths: readonly string[]): string | undefin
  */
 const changedPathNamed = (name: string, paths: readonly string[]): string | undefined => paths.find((path) => name === path || name.endsWith(`/${path}`) || path.endsWith(`/${name}`));
 
-/** The no-file class and name of an id (`class::name`) whose class is no changed test file and whose name IS one (`changedPathNamed`): node:test's entry for a changed test file that did not load. Undefined for any other id. */
+/**
+ * The no-file class and name of an id (`class::name`) whose class is no file at all (node:test's `test`: no path separator, no dot) and whose name IS a changed test path (`changedPathNamed`): node:test's entry for a changed test file
+ * that did not load. Undefined for any other id: a class that is a file or a dotted module (vitest, jest, pytest) is that test's real file, so an untouched file's test that is only NAMED like a changed path stays an untouched test.
+ */
 function ownFileEntryOf(id: string, paths: readonly string[]): { file: string; path: string } | undefined {
   const at = id.indexOf("::");
   if (at <= 0) return undefined;
   const file = id.slice(0, at);
-  const path = changedPathOfId(file, paths) === undefined ? changedPathNamed(id.slice(at + 2), paths) : undefined;
+  if (/[./\\]/u.test(file) || changedPathOfId(file, paths) !== undefined) return undefined;
+  const path = changedPathNamed(id.slice(at + 2), paths);
   return path === undefined ? undefined : { file, path };
 }
 

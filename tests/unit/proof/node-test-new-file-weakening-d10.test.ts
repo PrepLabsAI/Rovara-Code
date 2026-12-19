@@ -202,10 +202,12 @@ describe("D10: parsedOfStructured gives node:test's load-failure entry its chang
       { id: "src/old.test.ts::keeps", status: "passed" as const },
       { id: "tests/test_new.py::test_adds", status: "passed" as const },
       { id: "tests/test_old.py::test_keeps[tests/test_new.py]", status: "passed" as const },
+      { id: "src/old.test.ts::src/new.test.ts", status: "passed" as const }, // an untouched file's test that is only NAMED like a changed path (one test per file): still the untouched file's
+      { id: "tests.test_old::tests/test_new.py", status: "passed" as const }, // the same under a dotted-module class
       { id: "tests.test_new", status: "error" as const }, // pytest collection error by dotted module
     ];
     expect(fileOf(parsedOfStructured(report(ids), changed))).toEqual([
-      ["src/new.test.ts", "/abs/src/new.test.ts"], ["src/new.test.ts", "adds"], ["src/old.test.ts", "keeps"], ["tests/test_new.py", "test_adds"], ["tests/test_old.py", "test_keeps[tests/test_new.py]"], ["tests/test_new.py", "tests.test_new"],
+      ["src/new.test.ts", "/abs/src/new.test.ts"], ["src/new.test.ts", "adds"], ["src/old.test.ts", "keeps"], ["tests/test_new.py", "test_adds"], ["tests/test_old.py", "test_keeps[tests/test_new.py]"], ["src/old.test.ts", "src/new.test.ts"], ["tests.test_old", "tests/test_new.py"], ["tests/test_new.py", "tests.test_new"],
     ]);
   });
 });
