@@ -186,6 +186,12 @@ describe("a stale needs-you (beta 1208): the task is read again right before it 
       for (const state of ["READY", "RUNNING", "WAITING", "BLOCKED", "COMPLETE"]) {
         await store.put({ item: { ...taskKey(TASK), entityType: "DEVELOPER_TASK", companyId: ORG, orgId: ORG, taskId: TASK, workflow: { stage, state } } });
         const now = statusOfTask({ workflow: { stage, state } }, "running").state;
+        // Batch RR: a task that waits for its merge is current for a needs-you too (a pull request whose stored standing is not ready reads Needs you: "Review before merging").
+        if (stage === "WAIT_FOR_MERGE" && state === "WAITING") {
+          expect(await moved(session, "needs_you"), "needs_you " + stage + "/" + state).toBe(false);
+          expect(await moved(session, "ready"), "ready " + stage + "/" + state).toBe(false);
+          continue;
+        }
         expect(await moved(session, "needs_you"), "needs_you " + stage + "/" + state).toBe(now !== "needs_you");
         // A merged task and a blocked merge wait are no longer "ready to merge" either; the merge wait that nobody is asked about is.
         expect(await moved(session, "ready"), "ready " + stage + "/" + state).toBe(now !== "ready_to_merge");

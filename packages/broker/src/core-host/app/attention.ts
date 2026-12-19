@@ -10,6 +10,7 @@ import { readyToMerge } from "../../core/merge/merge-tracking.js";
 import { ownChecksOf } from "../../core/merge/merge.js";
 import { growthOwedOf, growthStepOf } from "../../core/merge/grown-owed.js";
 import { readMergeTracking } from "../../core/merge/store.js";
+import { personMergeView, readTaskStandings, type PersonMergeView } from "../../core/merge/merge-standing.js";
 import { CHANGED_OUTSIDE_NOTE } from "../../core/build-step/head-check.js";
 import { pullRequestRecordOf } from "../../core/build-step/records.js";
 import { AutoFixAskSchema, autoFixAskReasonSentence, autoFixCodeSentence, disputedCheckLines } from "../../developer/autofix-messages.js";
@@ -101,6 +102,19 @@ function fixingLineOf(workflow: WorkflowSnapshot, ciRound: number): string | und
   return workflow.fixSource === "tests" ? `Rovara is strengthening a test the review said does not check its requirement (round 1 of 1).` : undefined;
 }
 
+/**
+ * The merge box's line and the sessions' step and status for a task that waits for its merge. A change that grew says what it still owes. Otherwise `merge` is the stored standing's view (undefined: the pull requests do not
+ * read ready yet): Ready to merge only where the standing is (the Check is green); Review needed says the card's own ask as the step ("Review before merging", "Waiting on a GitHub review") and is a "Needs you" with the
+ * card's headline as the next step; a head Rovara is still checking says so.
+ */
+function mergeStatusOf(growth: ReturnType<typeof growthOwedOf>, merge: PersonMergeView | undefined, items: readonly MergeTrackingItem[]): { line: string; step: string; display: TaskStatus } {
+  if (growth !== undefined) return { line: growth.words, step: growthStepOf(growth), display: { state: growth.state === "reviewing" ? "checking" : "needs_you", reason: growth.reason, next: growth.next } };
+  if (merge?.kind === "ready") return { line: "Ready to merge. Rovara never merges by itself: a person merges it on the code host.", step: "Ready to merge", display: { state: "ready_to_merge", next: "Review the pull request and merge it on the code host." } };
+  if (merge?.kind === "review") return { line: merge.ask.headline, step: merge.ask.ask, display: { state: "needs_you", reason: cut(merge.ask.ask, TASK_STATUS_REASON_MAX), next: cut(merge.ask.headline, TASK_STATUS_NEXT_MAX) } };
+  const step = merge === undefined ? waitingStepOf(items) : merge.ask.ask;
+  return { line: "Rovara is watching it. It is not ready to merge yet.", step, display: { state: "checking", reason: step.toLowerCase(), next: "Rovara keeps watching; it tells you when the pull request is ready to merge." } };
+}
+
 export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">> & { proofSummary?: ((task: TaskRecord) => Promise<ProofSummary | undefined>) | undefined }, task: TaskRecord): Promise<TaskAttention> {
   const workflow = task.workflow;
   if (workflow === undefined) return { view: {} };
@@ -152,19 +166,15 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const growth = growthOwedOf(workflow, items);
     const ready = growth === undefined && items.length > 0 && items.length === (workflow.pullRequests ?? []).length && items.every((entry) => readyToMerge(entry, ownChecksOf(workflow, entry))) && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
     if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING") {
-      lines.push(growth !== undefined ? growth.words : ready ? "Ready to merge. Rovara never merges by itself: a person merges it on the code host." : "Rovara is watching it. It is not ready to merge yet.");
+      // Batch RR (PROD-SMOKE-1219): the pull requests reading ready is only the precondition. Whether it is Ready to merge is the STORED merge standing's (`personMergeView`, the card's and the Check's one projection,
+      // merge-standing.ts:1-12), never worked out here: a head whose proof is not complete, or that the code host holds, reads Review needed with the card's own ask.
+      const merge = ready ? personMergeView(await readTaskStandings(deps.store, deps.companyId, task.taskId).catch(() => undefined), { pullRequests: workflow.pullRequests }) : undefined;
+      const said = mergeStatusOf(growth, merge, items);
+      lines.push(said.line);
       const recorded = await deps.proofSummary?.(task).catch(() => undefined);
       if (recorded !== undefined) lines.push(mergeBoxProofLine(recorded));
-      if (growth !== undefined) {
-        step = growthStepOf(growth);
-        display = { state: growth.state === "reviewing" ? "checking" : "needs_you", reason: growth.reason, next: growth.next };
-      } else if (!ready && workflow.state === "WAITING") {
-        step = waitingStepOf(items);
-        display = { state: "checking", reason: step.toLowerCase(), next: "Rovara keeps watching; it tells you when the pull request is ready to merge." };
-      } else {
-        step = "Ready to merge";
-        display = { state: "ready_to_merge", next: "Review the pull request and merge it on the code host." };
-      }
+      step = said.step;
+      display = said.display;
     } else if (workflow.state !== "BLOCKED") {
       step = activeMergeStep(workflow, items);
       if (workflow.branchSync !== undefined) display = { state: "building", next: "Checks and reviews follow the branch update." };

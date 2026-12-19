@@ -25,7 +25,8 @@ import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/ses
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { NOW, TASK_ID, blockedReview, code, plain, report, seed, seedPlain, taskOf, type Seeded } from "../support/task-actions-world.js";
-import { orgProjectCatalogKey, projectRevisionKey, type ProjectDefinition } from "@agentx/contracts";
+import { EMPTY_PROOF, orgProjectCatalogKey, projectRevisionKey, type ProjectDefinition, type ProofSummary } from "@agentx/contracts";
+import { computeMergeStanding, summaryCheckKey } from "../../packages/broker/src/core/merge/index.js";
 
 // ---- 1. the facts the rule takes
 
@@ -254,6 +255,16 @@ describe("the web task read serves the standing, and every surface reads the sam
     await track(world, { ci: "failing", failingChecks: ["unit"] });
     expect(await lineOf()).toEqual({ web: "checking", mcp: "Working: checking", summary: "checking" });
     await track(world);
+    // Batch RR: the stored summary follows the STORED merge standing (the card's and the Check's), never the pull request alone: none stored yet is still checking, a partly proven one needs a person, a ready one is ready.
+    expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Needs you: ready to merge", summary: "checking" });
+    const stand = async (proof: ProofSummary) => {
+      const standing = computeMergeStanding({ proof: { kind: "summary", summary: proof }, taskWaits: true, pullRequestsReady: true, growthOwed: false, noCi: false, judged: true, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed" })!;
+      await world.world.store.put({ item: { ...summaryCheckKey(FAKE_COMPANY, world.taskId, "demo", 7), entityType: "ROVARA_CHECK", orgId: FAKE_COMPANY, taskId: world.taskId, repositoryId: "demo", number: 7, headSha: "b".repeat(40), firstSeenAtMs: Date.now(), standing: { ...standing, at: Date.now() }, checkOff: true, digest: "d", version: 1 } as never });
+    };
+    const requirement = (id: string, proven: boolean) => ({ id, text: `Requirement ${id}`, status: proven ? "proven" as const : "not_proven" as const, state: proven ? "proven" as const : "not_proven" as const, evidence: proven ? [{ kind: "check" as const, label: "unit test", link: "" }] : [], ...(proven ? { provenBy: "test" as const } : {}) });
+    await stand({ ...EMPTY_PROOF, level: "not_proven", requirements: [requirement("1", true), requirement("2", false)], checks: [] });
+    expect((await lineOf()).summary).toBe("needs_you");
+    await stand({ ...EMPTY_PROOF, level: "proven", requirements: [requirement("1", true), requirement("2", true)], checks: [] });
     expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Needs you: ready to merge", summary: "ready_to_merge" });
   });
 
