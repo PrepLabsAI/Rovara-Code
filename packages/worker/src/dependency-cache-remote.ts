@@ -13,8 +13,9 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { dirname, isAbsolute, join } from "node:path";
+import { createGunzip } from "node:zlib";
 import { PACKAGE_CACHE_DOWNLOAD_MAX_KEYS, PACKAGE_CACHE_ENTRY_MAX_BYTES, PackageCacheDownloadAnswerSchema, PackageCacheFinalizeAnswerSchema, PackageCacheUploadAnswerSchema, isShareablePackageEcosystem } from "@agentx/contracts";
-import { DEPENDENCY_MARKER, DEPENDENCY_STORE_DIRECTORY, dependencyStoreFolder, forceRemove, storedDependencies, type DependencyPlan } from "./dependency-store.js";
+import { DEPENDENCY_MARKER, DEPENDENCY_STORE_CAP_BYTES, DEPENDENCY_STORE_DIRECTORY, dependencyStoreFolder, forceRemove, storedDependencies, type DependencyPlan } from "./dependency-store.js";
 
 /** The worker's `package-cache` callback (callback-client.ts): the body in, the broker's answer out, unparsed. */
 export type PackageCacheCallback = (body: unknown) => Promise<unknown>;
@@ -150,8 +151,27 @@ export async function assertPlainArchive(archive: string): Promise<void> {
   for (const name of names) if (isAbsolute(name) || name.split("/").includes("..") || /[\u0000-\u001f\u007f]/u.test(name)) throw new Error("the archive names a path outside its folder");
 }
 
+/**
+ * PC2 review: refuses an archive whose UNPACKED size passes `maxBytes`, by counting what gunzip makes (never writing it), before tar writes a byte. The compressed size is capped by the record (2 GiB), but gzip packs up to ~1000:1, so without this
+ * one entry could fill the machine's disk before the walk after unpacking saw it.
+ */
+export function assertUnpackedSizeAtMost(archive: string, maxBytes: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const source = createReadStream(archive);
+    const gunzip = createGunzip();
+    const fail = (error: Error): void => { source.destroy(); gunzip.destroy(); reject(error); };
+    source.on("error", fail);
+    gunzip.on("error", () => fail(new Error("the archive does not unpack")));
+    gunzip.on("data", (chunk: Buffer) => { size += chunk.length; if (size > maxBytes) fail(new Error("the archive unpacks larger than the store keeps")); });
+    gunzip.on("end", () => resolve());
+    source.pipe(gunzip);
+  });
+}
+
 /** Unpacks a checked archive into `destination` (a folder that does not exist), checks the tree again and the marker against the plan. Throws on any refusal. */
-export async function unpackEntry(archive: string, destination: string, plan: Pick<DependencyPlan, "key" | "ecosystem">): Promise<void> {
+export async function unpackEntry(archive: string, destination: string, plan: Pick<DependencyPlan, "key" | "ecosystem">, maxUnpackedBytes: number = DEPENDENCY_STORE_CAP_BYTES): Promise<void> {
+  await assertUnpackedSizeAtMost(archive, maxUnpackedBytes);
   await assertPlainArchive(archive);
   await mkdir(destination, { recursive: false, mode: 0o755 });
   await runTool("tar", ["-xzf", archive, "-C", destination, "--no-same-owner"]);

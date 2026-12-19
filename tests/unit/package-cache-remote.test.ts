@@ -12,7 +12,7 @@ import type { OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { handlePackageCacheCallback, type PackageCacheObjects, type PackageCacheOperation } from "../../packages/broker/src/core/package-cache/callback.js";
 import { ensureDependencies, planDependencies, storedDependencies, type DependencyPlan, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
-import { plainTreeBytes, remoteDependencyTier, unpackEntry, type PackageCacheCallback, type PackageCacheTransport } from "../../packages/worker/src/dependency-cache-remote.js";
+import { assertPlainArchive, plainTreeBytes, remoteDependencyTier, unpackEntry, type PackageCacheCallback, type PackageCacheTransport } from "../../packages/worker/src/dependency-cache-remote.js";
 import { planPackageCacheFill } from "../../packages/worker/src/dependency-cache-fill.js";
 import { warmTaskDependencies } from "../../packages/worker/src/dependency-warm.js";
 
@@ -114,7 +114,7 @@ async function planOf(files: Record<string, string>): Promise<DependencyPlan> {
 }
 
 /** A gzipped tar of exactly these members (ustar headers written here, so a test can make what a careful tar tool never would). */
-function tarOf(entries: ReadonlyArray<{ name: string; type?: "0" | "1" | "2" | "5"; body?: string; link?: string }>): Buffer {
+function tarOf(entries: ReadonlyArray<{ name: string; type?: "0" | "1" | "2" | "3" | "5" | "6"; body?: string; link?: string }>): Buffer {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
     const body = Buffer.from(entry.body ?? "");
@@ -279,6 +279,30 @@ describe("checks on the way in", () => {
     await rm(join(tree, "data", "npm", "link"));
     await link(join(tree, "data", "npm", "file"), join(tree, "data", "npm", "hard"));
     await expect(plainTreeBytes(tree)).rejects.toThrow(/hard link/u);
+  });
+
+  it.each([
+    ["a symbolic link", { name: "./data/npm/link", type: "2" as const, link: "/etc/passwd" }],
+    ["a hard link", { name: "./data/npm/hard", type: "1" as const, link: "./.rovara-deps.json" }],
+    ["a character device", { name: "./data/npm/tty", type: "3" as const }],
+    ["a named pipe", { name: "./data/npm/fifo", type: "6" as const }],
+    ["a parent path", { name: "./data/../../escaped", body: "x" }],
+    ["an absolute path", { name: "/tmp/escaped-pkgcache", body: "x" }],
+  ])("the listing check alone refuses %s (the first check, before tar or the walk see it)", async (_label, member) => {
+    await writeFile(join(base, "listed.tar.gz"), tarOf([{ name: "./.rovara-deps.json", body: "{}" }, member]));
+    await expect(assertPlainArchive(join(base, "listed.tar.gz"))).rejects.toThrow(/link or a special file|outside its folder|could not read the archive/u);
+  });
+
+  it("refuses an archive that unpacks larger than the cap before tar writes a byte (a small gzip of zeros)", async () => {
+    const plan = await planOf(NPM_FILES);
+    const archive = tarOf([{ name: "./.rovara-deps.json", body: marker(plan) }, { name: "./data/npm/zeros", body: "\0".repeat(4 * 1024 * 1024) }]);
+    expect(archive.length).toBeLessThan(64 * 1024);
+    await writeFile(join(base, "bomb.tar.gz"), archive);
+    await expect(unpackEntry(join(base, "bomb.tar.gz"), join(base, "out"), plan, 1024 * 1024)).rejects.toThrow(/larger than the store keeps/u);
+    expect(await stat(join(base, "out")).catch(() => undefined)).toBeUndefined();
+    // Within the cap the same archive unpacks.
+    await unpackEntry(join(base, "bomb.tar.gz"), join(base, "out"), plan, 8 * 1024 * 1024);
+    expect((await stat(join(base, "out", "data", "npm", "zeros"))).size).toBe(4 * 1024 * 1024);
   });
 
   it("accepts a plain archive of the planned entry", async () => {
