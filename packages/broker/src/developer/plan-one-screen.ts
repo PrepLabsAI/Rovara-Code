@@ -3,8 +3,8 @@
 import {
   SessionPathSchema,
   PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_PROBLEMS_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_SUBS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
-  isPositivePageExpectation, planCardApprovalCovers, planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
-  type PageCheck, type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanCardSubRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
+  isPositivePageExpectation, isPositivePageMeasureKind, pageMeasureCheckSentence, pageMeasureViewportWords, planCardApprovalCovers, planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
+  type PageCheck, type PageMeasureCheck, type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanCardSubRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
 } from "@agentx/contracts";
 import { permissionKindOf } from "./plan-permission.js";
 import { pathsIn, planChangedFiles } from "../core/decisions/plan-facts.js";
@@ -81,6 +81,12 @@ function provingPageChecks(plan: PlanDocument, claim: PlanClaim): PageCheck[] {
   return (plan.pageChecks ?? []).filter((check) => check.proves.some((id) => ids.has(id)));
 }
 
+/** The measure checks of the plan that name this top-level claim or a child of it (BV3: typed browser assertions, read at a screen size). */
+function provingPageMeasures(plan: PlanDocument, claim: PlanClaim): PageMeasureCheck[] {
+  const ids = new Set(descendantIds(claim));
+  return (plan.pageMeasures ?? []).filter((check) => check.proves.some((id) => ids.has(id)));
+}
+
 /** A page check's sentence when the planner wrote none: the page and the first thing it looks for, from the check's own words ("opens /orders and looks for Export CSV"). */
 function pageCheckSentence(check: PageCheck): string {
   const first = check.expect.find((entry) => isPositivePageExpectation(entry.kind)) ?? check.expect[0]!;
@@ -97,6 +103,8 @@ export function claimProofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScr
   }
   // A page check runs the page in a browser, signed out: it is a browser check.
   if (provingPageChecks(plan, claim).length > 0) kinds.add("browser");
+  // A measure check opens the page in a browser too, at its screen size.
+  if (provingPageMeasures(plan, claim).length > 0) kinds.add("browser");
   if (signedInChecksProve(plan, claim)) kinds.add("browser");
   for (const check of provingChecks(plan, claim)) {
     const text = `${check.label} ${check.command.executable} ${check.command.args.join(" ")}`;
@@ -112,6 +120,8 @@ function baseExpectationOf(plan: PlanDocument, claim: PlanClaim): PlanBaseExpect
   if (predicted.includes("fail")) return "fails_today";
   // A page check must fail on the unchanged code through a positive expectation (the proof rule says so), so it is "fails today" by its own kind.
   if (provingPageChecks(plan, claim).some((check) => check.expect.some((entry) => isPositivePageExpectation(entry.kind)))) return "fails_today";
+  // So must a measure check, through a positive expectation (BV1's proof rule, rule 2).
+  if (provingPageMeasures(plan, claim).some((check) => check.expect.some((entry) => isPositivePageMeasureKind(entry.kind)))) return "fails_today";
   return predicted.includes("pass") ? "keeps_passing" : "none";
 }
 
@@ -125,7 +135,9 @@ function sentenceOf(plan: PlanDocument, claim: PlanClaim): string {
   const written = plan.proofInWords?.[claim.id];
   const pageCheck = provingPageChecks(plan, claim)[0];
   // The card says "Browser check" for a claim a page check proves, so its fallback sentence is the page check's, not a unit test's label.
-  const fromPage = pageCheck !== undefined && provingScenarios(plan, claim).length === 0 ? pageCheckSentence(pageCheck) : undefined;
+  const measure = provingPageMeasures(plan, claim)[0];
+  const noScenario = provingScenarios(plan, claim).length === 0;
+  const fromPage = !noScenario ? undefined : pageCheck !== undefined ? pageCheckSentence(pageCheck) : measure !== undefined ? pageMeasureCheckSentence(measure) : undefined;
   const label = fromPage ?? provingChecks(plan, claim)[0]?.label ?? provingScenarios(plan, claim)[0]?.scenarioId ?? claim.text;
   return cutWords(written ?? label, SENTENCE_MAX).replace(/[.!?…]+$/u, "");
 }
@@ -157,6 +169,9 @@ function prefixOf(plan: PlanDocument, claim: PlanClaim, kind: Exclude<PlanOneScr
     const step = (scenario.steps as ReadonlyArray<{ kind: string; path?: unknown }>).find((item) => item.kind === "navigate" && typeof item.path === "string");
     if (step !== undefined) return `${PROOF_PREFIX.browser} on ${cutWords(String(step.path), 60)}`;
   }
+  // BV3: a measure check names its page and the screen size it is read at, so the card says what is measured and where.
+  const measure = provingPageMeasures(plan, claim)[0];
+  if (measure !== undefined) return `${PROOF_PREFIX.browser} on ${cutWords(measure.route, 60)}, ${pageMeasureViewportWords(measure.viewport)}`;
   const page = provingPageChecks(plan, claim)[0];
   return page === undefined ? PROOF_PREFIX.browser : `${PROOF_PREFIX.browser} on ${cutWords(page.route, 60)}`;
 }

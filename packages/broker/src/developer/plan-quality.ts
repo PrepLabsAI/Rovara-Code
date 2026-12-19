@@ -1,5 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
+  DEFAULT_PAGE_MEASURE_POLICY, isPositivePageMeasureKind, pageMeasureCheckPolicyIssues, pageMeasureChecksWithUnnamedWidth, pageViewportSizeOf, pageWidthsNamedIn, type PageMeasureCheck,
   E2E_MODEL_ROUTE_DEFAULT_BUDGETS, REQUIREMENT_KINDS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type RequirementKind, type WorkflowCheck,
 } from "@agentx/contracts";
@@ -48,6 +49,8 @@ export interface PlanQualityNeeds {
   verifiedTests?: ReadonlyArray<{ command: string; path: string }>;
   /** The project's app signs in through its own sign-up form (path b) and its worker runs a sign-up setup: a plan with signed-in checks needs `signUpSetup`, and one without it, or with one that cannot tell the roles apart, is flagged. Absent or false: not asked, not flagged. */
   signUp?: boolean;
+  /** BV3: the planner was also asked for measure checks (`pageMeasures`), so the page-check line points a look requirement at them rather than at `noCheck` "appearance". */
+  pageMeasures?: boolean;
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -632,6 +635,37 @@ function browserCheckCoverage(plan: PlanDocument): string[] {
   }).flatMap(withAncestors);
 }
 
+/**
+ * The requirements (and the ones above them) a measure check covers (BV3): a check with a positive expectation runs the app on both sides. The naming word list is not applied to measure checks: their independent review replaces it (B2),
+ * and a check the review rejects reads "Not proven", never Proven.
+ */
+function measureCheckCoverage(plan: PlanDocument): string[] {
+  return (plan.pageMeasures ?? []).filter((check) => check.expect.some((expectation) => isPositivePageMeasureKind(expectation.kind))).flatMap((check) => check.proves.flatMap(withAncestors));
+}
+
+/**
+ * `page-measure-invalid` (BV3): a measure check the proof rule could never decide as planned. Three general rules, read from the contract's own helpers and the default measure policy, never from words of a requirement beyond the widths
+ * it names in px: a colour word or screen size the policy does not define (`unknown-term`), a width no requirement it proves names (`width-not-named`), and a requirement that names a width none of its measure checks is read at
+ * (`width-not-checked`). Shown on the card; the planner revises once.
+ */
+function pageMeasureFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const checks = plan.pageMeasures ?? [];
+  if (checks.length === 0) return [];
+  const claims = allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text }));
+  const unknown = checks.filter((check) => pageMeasureCheckPolicyIssues(check, DEFAULT_PAGE_MEASURE_POLICY).length > 0).map((check) => check.id);
+  const unnamed = pageMeasureChecksWithUnnamedWidth(checks, claims);
+  const widthOf = (check: PageMeasureCheck): number | undefined => pageViewportSizeOf(check.viewport, DEFAULT_PAGE_MEASURE_POLICY)?.width;
+  const unchecked = claims.filter((claim) => {
+    const named = pageWidthsNamedIn(claim.text);
+    const linked = checks.filter((check) => check.proves.includes(claim.claimId));
+    return named.length > 0 && linked.length > 0 && !linked.some((check) => named.includes(widthOf(check) ?? -1));
+  }).map((claim) => claim.claimId);
+  const kinds = [...(unknown.length > 0 ? ["unknown-term"] : []), ...(unnamed.length > 0 ? ["width-not-named"] : []), ...(unchecked.length > 0 ? ["width-not-checked"] : [])];
+  if (kinds.length === 0) return [];
+  const checkIds = [...new Set([...unknown, ...unnamed])];
+  return [planQualityFinding({ code: "page-measure-invalid", kinds, ...(checkIds.length === 0 ? {} : { checkIds }), ...(unchecked.length === 0 ? {} : { claimIds: unchecked.slice(0, CLAIM_FINDING_IDS_MAX) }) })];
+}
+
 /** `page-check-not-naming`: a page check that names nothing the requirements it proves name. Shown on the card; the planner revises the plan once for it. */
 function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   const ids = pageChecksNotNamingTheirClaims(plan.pageChecks ?? [], allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })));
@@ -708,6 +742,7 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
     }
   }
   browserCheckCoverage(plan).forEach((id) => runtime.add(id));
+  measureCheckCoverage(plan).forEach((id) => runtime.add(id));
   for (const check of coverageChecksOf(plan)) {
     // A run of the project's test suite planned for a requirement runs the tests of the criteria under it too (a parent's suite run is not "a check that only reads files" for its children); any other check covers a claim and the claims above it.
     const suite = isTestSuiteRun(check);
@@ -754,6 +789,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
     ...pageCheckNamingFindings(plan),
+    ...pageMeasureFindings(plan),
     ...signUpSetupFindings(plan, needs),
     ...promptCheckFindings(plan),
     ...claimNamesPathFindings(plan, needs),
@@ -860,12 +896,12 @@ const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authentica
  */
 function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.appStarts !== true) return [];
-  const proved = new Set([...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? [])].flatMap((check) => check.proves.flatMap(withAncestors)));
+  const proved = new Set([...(plan.pageChecks ?? []), ...(plan.pageMeasures ?? []), ...(plan.signedInChecks ?? [])].flatMap((check) => check.proves.flatMap(withAncestors)));
   const appPages = needs.appPages ?? [];
   const planNamesPage = planPages(plan).length > 0;
   const aboutAPage = (claim: PlanClaim): boolean => planPages({ claims: [{ ...claim, children: [] }] }).length > 0 || (!planNamesPage && appPages.length > 0 && isVisualRequirement(claim.text));
   const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined && !proved.has(claim.id) && !SIGN_IN_WORDS.test(claim.text) && !isPermissionClaim(claim) && aboutAPage(claim)).map((claim) => claim.id);
-  return missing.length === 0 ? [] : [planQualityFinding({ code: "page-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX), ...(planNamesPage || appPages.length === 0 ? {} : { pages: appPages }) })];
+  return missing.length === 0 ? [] : [planQualityFinding({ code: "page-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX), ...(planNamesPage || appPages.length === 0 ? {} : { pages: appPages }), ...(needs.pageMeasures === true ? { measures: true } : {}) })];
 }
 
 /** A test file by its name, in the common stacks: `x.test.ts`, `x.spec.tsx`, `test_x.py`, `x_test.go`, `XTest.java`. */
@@ -971,7 +1007,7 @@ function kindOrWords(claim: PlanClaim | undefined, kind: RequirementKind, words:
 function kindLinksOf(plan: PlanDocument, id: string): { reads: number; runs: Array<"pass" | "fail" | undefined>; browser: boolean } {
   const checks = coverageChecksOf(plan).filter((check) => (plan.checks?.proves[check.id] ?? []).includes(id));
   const reading = (check: (typeof checks)[number]): boolean => isStaticReaderCommand(check.command) || builtinFileCheckOf(check.command) !== undefined;
-  const browser = [...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? []), ...(plan.promptChecks ?? [])].some((check) => check.proves.includes(id))
+  const browser = [...(plan.pageChecks ?? []), ...(plan.pageMeasures ?? []), ...(plan.signedInChecks ?? []), ...(plan.promptChecks ?? [])].some((check) => check.proves.includes(id))
     || Object.values(plan.scenarioProves ?? {}).some((proves) => proves.includes(id));
   return { reads: checks.filter(reading).length, runs: checks.filter((check) => !reading(check)).map((check) => plan.checks?.expectOnBase?.[check.id]), browser };
 }
