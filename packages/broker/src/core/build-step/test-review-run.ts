@@ -33,6 +33,7 @@ import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReview
 import { NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
 import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, reviewContextOf, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
+import { proofWithVisionAt } from "./vision-review.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -215,7 +216,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`).
     const reviewed = withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
     // BV (wiring item 5): the independent reviews of the plan's measure checks kept for this code, with the models that may never be their reviewer.
-    return await withKeptPageMeasureReviews(deps, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
+    const measured = await withKeptPageMeasureReviews(deps, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
+    // BV9: the picture check of this code rides on the same context (its kept reads, and the rows whose read is still owed), so every read of the proof sees it; it can only flag, hold or lower a row.
+    return await proofWithVisionAt(deps.store, location.workspaceKey, digest, measured);
   } catch {
     return proof;
   }

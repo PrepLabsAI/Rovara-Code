@@ -275,6 +275,7 @@ export { formatUsdMicrodollars } from "./money-format.js";
 // Lane A G1: versioned project intent, preserved but not set by legacy settings writes.
 export * from "./test-proof.js";
 export * from "./test-review-verdict.js";
+export * from "./vision-review.js";
 export * from "./test-requirement-proof.js";
 export * from "./scenario-proof.js";
 export * from "./proof-notes.js";

@@ -10,6 +10,7 @@
 //
 // The repository size the understand stage measured: Understand records no such measure today (its assessment carries a restatement, assumptions and a design verdict), so none is used. The planning stages' own cached-context
 // tokens, which are what reading the repository costs, carry that signal in the scale below.
+import { visionPictureRowsOf } from "../proof/vision-lower.js";
 import { type DocumentStore, type OrgId, type PlanDocument } from "@agentx/contracts";
 import { planChangedFiles, pathsIn } from "../decisions/plan-facts.js";
 import { calibratedProfiles } from "./calibration.js";
@@ -64,6 +65,8 @@ export async function priceRestOfTask(deps: { store: Pick<DocumentStore, "query"
   const size = planSizeOf(input.plan, requestFiles);
   const profiles = await calibratedProfiles(deps, { orgId: input.orgId, project: input.project, path: input.path, size });
   const scale = profiles === undefined ? planningScale(input.path, requestFiles, input.planningTokens, modelOf(input.stages.plan)) : undefined;
-  const estimate = estimateTask({ path: input.path, scope: "rest", stages: input.stages, size, options: input.options, profiles, scale, mutationCheck: input.mutationCheck });
+  // BV9: the picture check runs on every row with pictures (always on), so its calls are in the price.
+  const visionRows = visionPictureRowsOf(input.plan);
+  const estimate = estimateTask({ path: input.path, scope: "rest", stages: input.stages, size, options: input.options, profiles, scale, mutationCheck: input.mutationCheck, ...(visionRows > 0 ? { visionRows } : {}) });
   return { estimate, size, requestFiles, scale };
 }
