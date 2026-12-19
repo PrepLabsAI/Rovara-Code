@@ -12,7 +12,8 @@
 // key too (input plus the output seen), not at the whole hold. Bedrock bills the tokens it processed and generated, not a worst case, so
 // the cut cost is the estimate of the provider's real charge on either payer. Rovara bills a company key $0: there it changes the caps and
 // the Spending page only. A provider break BEFORE output on the company's key keeps the hold as before, and so does any provider break on
-// OpenRouter (its request and cache fees are not in a token count; its own reported-cost rules settle it).
+// OpenRouter (its request and cache fees are not in a token count; its own reported-cost rules settle it). A call that may reason unseen
+// settles by the time bound below on the company's key only on a Claude route (Bedrock, the Anthropic API): the rate was chosen for those.
 //
 // Reasoning the stream never shows (Claude 5.x thinks with no `thinking` field, and its thinking is streamed EMPTY by default: billed, not
 // visible) is unknowable from the stream: no output count arrives before the final usage event. It is bounded by TIME instead: no model
@@ -48,6 +49,8 @@ export const FAILED_CALL_OUTPUT_BYTES_PER_TOKEN = 2;
  * (never lower it) if a faster model is routed.
  */
 export const UNSEEN_REASONING_TOKENS_PER_SECOND = 400;
+/** BC-1218 review: the route provider words whose unseen reasoning the time bound settles on a company's own key (Claude on Bedrock or the Anthropic API). Any other: the hold. */
+export const UNSEEN_REASONING_BOUND_PROVIDERS: ReadonlySet<string> = new Set(["bedrock", "anthropic"]);
 /** BC-1218: the output tokens a call that may reason unseen is charged at least, from the milliseconds since it was sent (rounded up). */
 export function unseenReasoningTokens(elapsedMs: number): number {
   return Math.ceil((Math.max(0, elapsedMs) * UNSEEN_REASONING_TOKENS_PER_SECOND) / 1000);
@@ -145,7 +148,10 @@ export function cutCallMicros(input: FailedCallInput & { /** The route is Bedroc
   if (!input.ownBedrock) {
     // BC-1218: the provider broke the stream after output began: what was used. Before any output, the hold as before. Not OpenRouter: it
     // bills request and cache fees no token count can estimate, and a broken stream without its complete final cost keeps the hold (server.ts).
-    const providerAfterOutput = input.cause === "provider" && input.phase === "after_output" && input.provider !== "openrouter";
+    // Reasoning it may not show is bounded by time only where the rate was chosen for the models served: Claude, on Bedrock or the Anthropic API. An OpenAI,
+    // Gemini/Vertex or custom-endpoint model that reasons unseen can generate faster than the bound (a small Flash or nano model, a fast host): the hold, as before.
+    const providerAfterOutput = input.cause === "provider" && input.phase === "after_output" && input.provider !== "openrouter"
+      && (input.reasoningUnseen !== true || (input.provider !== undefined && UNSEEN_REASONING_BOUND_PROVIDERS.has(input.provider)));
     if (!providerAfterOutput && (input.cause !== "aborted" || input.reasoningUnseen === true)) return undefined;
   }
   return failedCallMicros(input);

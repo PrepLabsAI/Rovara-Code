@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { call, claims, MemorySink, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
 import { translatedAnswer } from "../../packages/model-gateway/src/agent-openai.js";
-import { mayReasonUnseen, cutCallMicros, FAILED_CALL_INPUT_BYTES_PER_TOKEN, FAILED_CALL_OUTPUT_BYTES_PER_TOKEN, failedCallMicros, UNSEEN_REASONING_TOKENS_PER_SECOND, unseenReasoningTokens } from "../../packages/model-gateway/src/failed-call.js";
+import { mayReasonUnseen, cutCallMicros, FAILED_CALL_INPUT_BYTES_PER_TOKEN, FAILED_CALL_OUTPUT_BYTES_PER_TOKEN, failedCallMicros, UNSEEN_REASONING_BOUND_PROVIDERS, UNSEEN_REASONING_TOKENS_PER_SECOND, unseenReasoningTokens } from "../../packages/model-gateway/src/failed-call.js";
 import { serializeEndpointConnection } from "../../packages/model-gateway/src/endpoint-source.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
@@ -357,7 +357,7 @@ describe("what does not change", () => {
 
   it("BC-1218 unseen reasoning: output is at least the time bound (send to settle x the rate), never above the hold; no send time keeps the hold", () => {
     const price = { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 4_000_000, estimated: false };
-    const base = { inputBytes: 4_000, outputBytes: 400, price, plainInput: true, reservationMicros: 10_000_000, phase: "after_output" as const };
+    const base = { inputBytes: 4_000, outputBytes: 400, price, plainInput: true, reservationMicros: 10_000_000, phase: "after_output" as const, provider: "bedrock" };
     expect(UNSEEN_REASONING_TOKENS_PER_SECOND).toBe(400);
     expect(unseenReasoningTokens(1_000)).toBe(400);
     expect(unseenReasoningTokens(1)).toBe(1);
@@ -379,12 +379,28 @@ describe("what does not change", () => {
     expect(cutCallMicros({ ...base, cause: "aborted", ownBedrock: false, reasoningUnseen: true, elapsedMs: 10_000 })).toBeUndefined();
   });
 
+  it("BC-1218 review: on the company's key the time bound settles unseen reasoning only on a Claude route (Bedrock, the Anthropic API); any other route keeps the hold", () => {
+    const price = { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 4_000_000, estimated: false };
+    const base = { inputBytes: 4_000, outputBytes: 400, price, plainInput: true, reservationMicros: 10_000_000, phase: "after_output" as const, cause: "provider" as const, elapsedMs: 10_000 };
+    expect([...UNSEEN_REASONING_BOUND_PROVIDERS].sort()).toEqual(["anthropic", "bedrock"]);
+    for (const provider of UNSEEN_REASONING_BOUND_PROVIDERS) expect(cutCallMicros({ ...base, ownBedrock: false, provider, reasoningUnseen: true }), provider).toBe(1_000 + 4_000 * 4);
+    // Every other provider word (a model there may out-run the bound), and no provider word at all: the hold, as before BC-1218.
+    for (const provider of ["openai", "gemini", "vertex", "endpoint", "openrouter", "some-new-provider", undefined]) {
+      expect(cutCallMicros({ ...base, ownBedrock: false, ...(provider === undefined ? {} : { provider }), reasoningUnseen: true }), String(provider)).toBeUndefined();
+    }
+    // A model that does not reason unseen is settled at input + output seen on any non-OpenRouter route: all of its output was streamed.
+    const seen = failedCallMicros({ ...base, reasoningUnseen: false });
+    for (const provider of ["openai", "gemini", "vertex", "endpoint", "anthropic", "bedrock"]) expect(cutCallMicros({ ...base, ownBedrock: false, provider }), provider).toBe(seen);
+    // Rovara's own Bedrock is not narrowed (the bound there only ever raised its charge).
+    expect(cutCallMicros({ ...base, ownBedrock: true, provider: "bedrock", reasoningUnseen: true })).toBe(1_000 + 4_000 * 4);
+  });
+
   it("BC-1218 TW-06: a company-key Opus stream that broke after ~15 output tokens, 34.2 s after the send, settles far below its $3.18 hold", () => {
     // Bedrock list rates for the model ($5 input, $25 output a million; cache write 1.25x/2x, read 0.1x) and the broken call's hold. The prompt is the
     // same request's retry as measured (7,745 cache read + 1,062 cache write = 8,807 tokens); the SDK saw about 15 output tokens (E2E-C-R8-TW06-SPEND.md).
     const price = { inputMicrosPerMTok: 5_000_000, outputMicrosPerMTok: 25_000_000, cacheReadMicrosPerMTok: 500_000, cacheWrite5mMicrosPerMTok: 6_250_000, cacheWrite1hMicrosPerMTok: 10_000_000, estimated: false };
     const hold = 3_184_973;
-    const tw06 = { cause: "provider" as const, phase: "after_output" as const, ownBedrock: false, inputBytes: 23_014, inputTokens: 8_807, outputBytes: 60, price, plainInput: false, reservationMicros: hold };
+    const tw06 = { cause: "provider" as const, phase: "after_output" as const, ownBedrock: false, provider: "bedrock", inputBytes: 23_014, inputTokens: 8_807, outputBytes: 60, price, plainInput: false, reservationMicros: hold };
     // A model that does not reason unseen: input at the dearest input rate (1h cache write) + 30 output tokens.
     expect(cutCallMicros(tw06)).toBe(8_807 * 10 + 30 * 25);
     // Claude 5.x (reasons unseen): the time bound, 34.2 s x 400 = 13,680 output tokens.
@@ -572,5 +588,25 @@ describe.each(["bedrock_byo", "anthropic_key"] as const)("BC-1218 a provider-bro
     expect(micros).toBe(1_000 + unseenReasoningTokens(2_000) * 2);
     expect(micros).toBeLessThan(out.held);
     expect(estimatedOf(out.rows).every((m) => m === micros)).toBe(true);
+  });
+});
+
+describe("BC-1218 review: a provider-broken stream on a custom endpoint whose model may reason unseen", () => {
+  it("keeps the hold, estimated, once (the time bound is for Claude routes only)", async () => {
+    const w = await world("endpoint", false, true);
+    const out = await w.broke({ kind: "text", text: "q".repeat(20), inputTokens: 1_000 }, 2_000);
+    expect(out.reasons).toEqual(["provider_after_output"]);
+    expect(spent(out.rows).every((m) => m === out.held)).toBe(true);
+    expect(estimatedOf(out.rows).every((m) => m === out.held)).toBe(true);
+    expect(out.settled).toHaveLength(1);
+  });
+
+  it("a model that does not reason unseen on the same route settles at input + output seen, below the hold", async () => {
+    const w = await world("endpoint");
+    const out = await w.broke({ kind: "text", text: "q".repeat(20), inputTokens: 1_000 }, 2_000);
+    expect(out.reasons).toEqual(["provider_after_output"]);
+    const [micros] = spent(out.rows) as [number];
+    expect(micros).toBeGreaterThan(0); expect(micros).toBeLessThan(out.held / 4);
+    expect(out.settled).toHaveLength(1);
   });
 });
