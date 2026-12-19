@@ -4,13 +4,13 @@
 //                   is owed (the merge gate's structural `reviewPending`), and the hold always ends (a read, a final failure, the attempts used, or the pass's end of the owed reviews); each row is asked by one asker
 //                   only, metered once per call, and a paid read is never asked again; the pass's time and Batch TR's estimate gate decide whether a call is started at all.
 import { describe, expect, it } from "vitest";
-import { NOT_PROVEN_WHY_WORDS, VISION_PENDING_WORDS, reviewPendingCount, type ProofSummary } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, VISION_CALL_PICTURE_BYTES_MAX, VISION_PENDING_WORDS, reviewPendingCount, type ProofSummary } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { TierReviewNoRetry, TierReviewTimeout, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS, ensureRow, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { reviewsStateOf } from "../../packages/broker/src/core/build-step/changed-files.js";
-import { VISION_REVIEW_ATTEMPTS_MAX, VISION_REVIEW_TIMEOUT_MS, proofWithVisionAt, runVisionReviews, visionCallEstimateMs, visionReviewsKey, visionReviewsState } from "../../packages/broker/src/core/build-step/vision-review.js";
+import { VISION_REVIEW_ATTEMPTS_MAX, VISION_REVIEW_TIMEOUT_MS, proofWithVisionAt, visionImagesOf, runVisionReviews, visionCallEstimateMs, visionReviewsKey, visionReviewsState } from "../../packages/broker/src/core/build-step/vision-review.js";
 import { withVisionRead, withVisionReads } from "../../packages/broker/src/core/proof/vision-lower.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import type { ProofRow } from "../../packages/broker/src/core/proof/proof-table.js";
@@ -236,5 +236,16 @@ describe("the reviews pass and the merge job see the picture check as owed", () 
     expect(await reviewsStateOf(w.deps, w.workspace, DIGEST)).toBe("unsettled");
     await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
     expect(await reviewsStateOf(w.deps, w.workspace, DIGEST)).toBe("settled");
+  });
+});
+
+describe("a call stays inside the gateway's body bound", () => {
+  it("sends only the pictures that fit the call's bytes bound (the rest are left out), and none past it is ever sent", () => {
+    const big = (side: "old" | "new") => { const bytes = new Uint8Array(1_400_000); bytes.set(jpeg(1280, 720)); return { side, viewport: "desktop" as const, bytes }; };
+    const prepared = visionImagesOf([big("old"), big("new"), big("new")]);
+    expect(typeof prepared).toBe("object");
+    const images = (prepared as { images: Array<{ data: string }> }).images;
+    expect(images).toHaveLength(Math.floor(VISION_CALL_PICTURE_BYTES_MAX / 1_400_000));
+    expect(images.reduce((sum, image) => sum + Buffer.from(image.data, "base64").byteLength, 0)).toBeLessThanOrEqual(VISION_CALL_PICTURE_BYTES_MAX);
   });
 });
