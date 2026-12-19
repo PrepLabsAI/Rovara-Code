@@ -1,0 +1,383 @@
+// Typed browser assertions, the part that runs INSIDE the browser (BV2). `installMeasureKit` is sent as source into an ISOLATED world of the page (a CDP isolated world, `page-measure.ts`), never into the page's own world. An
+// isolated world shares the page's DOM but not its JavaScript: the page's scripts cannot replace `getComputedStyle`, `getBoundingClientRect`, `elementFromPoint`, `elementsFromPoint`, `document.activeElement`, `innerText` or
+// `window.axe` there, so nothing the page runs can change what is measured. The pinned axe-core is loaded into the same isolated world before the kit; the kit uses it for the rules and for roles and accessible names.
+//
+// The kit is self-contained (no import, nothing from the module around it: only its source is sent). It finds elements itself (a role and a name through axe-core's accessibility functions, or a text as Playwright's
+// `getByText` does), so even WHICH element is measured never goes through the page's world. Locators are DATA: a role from the fixed list, a name or a text matched as a literal (never a selector or a pattern).
+//
+// It answers with numbers, booleans and the raw computed value of one allow-listed property (a colour or a keyword, which the executor parses and turns into the typed reading). The only page words it returns are those raw
+// computed values, and they never leave the executor (`page-measure.ts` keeps numbers and fixed enums only).
+
+/** A locator as the kit takes it: the plan's own shape (`PageMeasureLocator`). */
+export type KitLocator = { role: string; name: string; exact?: true | undefined; caseSensitive?: true | undefined } | { text: string; exact?: true | undefined; caseSensitive?: true | undefined };
+/** What the kit reads of one element: its box in document coordinates, its effective opacity, whether something else is on top at its centre, the raw value of the property asked for, its states, and for contrast the layers under it. */
+export interface KitElementReading {
+  box: [number, number, number, number];
+  opacity: number;
+  covered: boolean | undefined;
+  raw: string;
+  /** For a colour property: the browser's own sRGB of `raw` (a 1x1 canvas, gamut-mapped as the screen shows it), for a value the executor's parser refuses (an `oklch()` just outside sRGB). */
+  srgb?: string;
+  state: Record<"focused" | "focusWithin" | "expanded" | "checked" | "disabled" | "pressed" | "selected", boolean>;
+  layers?: Array<{ background: string; srgb: string; image: boolean }>;
+  textColour?: string;
+  textSrgb?: string;
+}
+export type KitRead = { found: false } | { found: true; elements: KitElementReading[] };
+export interface KitReadRequest { by: KitLocator; property?: string; colour?: boolean; stack?: boolean; uncovered: boolean; opacity: boolean }
+export type KitAxeCounts = { found: false } | { found: true; shown: number; violations: number; incomplete: number; passes: number } | { found: true; shown: number; noEngine: true };
+
+/** The kit's methods, as the executor calls them (`globalThis.__rovaraMeasureKit` in the isolated world). */
+export interface MeasureKit {
+  settle(waitMs: number): Promise<{ fonts: boolean }>;
+  read(request: KitReadRequest): KitRead;
+  textEquals(by: KitLocator, equals: string): { found: boolean; shown: number; equal: boolean };
+  accessible(by: KitLocator, test: { role?: string; name?: string }): { found: boolean; flags: boolean[] };
+  widths(): { scroll: number; client: number };
+  axe(rule: string, within: KitLocator | null): Promise<KitAxeCounts>;
+  target(by: KitLocator, action: "point" | "focus" | "select"): { found: boolean; shown: number; x: number; y: number; covered: boolean };
+  plant(by: KitLocator, property: string, value: string): { found: boolean; planted: number };
+  restore(): { ok: boolean };
+  plantWide(): { ok: boolean };
+  removeWide(): { ok: boolean };
+  /** Checks, some time after a restore, that the page is still exactly as it was before the plant (a page script that reacted to the plant or the restore is caught here). */
+  checkRestored(): { ok: boolean };
+  trapBegin(dialog: KitLocator, opener: KitLocator): { found: boolean; dialogs: number; openers: number; inside: boolean };
+  trapStep(): { inside: boolean; revisit: boolean };
+  trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean };
+}
+
+// The few DOM shapes the kit uses (this package compiles without the DOM library).
+interface KitRect { left: number; top: number; width: number; height: number }
+interface KitStyle { getPropertyValue(name: string): string; getPropertyPriority(name: string): string; setProperty(name: string, value: string, priority?: string): void; removeProperty(name: string): string; display: string; visibility: string; opacity: string; color: string; backgroundColor: string; backgroundImage: string; cssText: string }
+interface KitParent { children: ArrayLike<KitElement> }
+interface KitRoot extends KitParent { activeElement: KitElement | null; elementFromPoint?(x: number, y: number): KitElement | null; elementsFromPoint?(x: number, y: number): KitElement[]; host?: KitElement }
+interface KitElement extends KitParent {
+  tagName: string; textContent: string | null; innerText?: string; value?: string; type?: string; checked?: boolean; selected?: boolean; disabled?: boolean; open?: boolean; shadowRoot: KitRoot | null; parentElement: KitElement | null; style: KitStyle;
+  getBoundingClientRect(): KitRect; getAttribute(name: string): string | null; setAttribute(name: string, value: string): void; contains(other: KitElement | null): boolean; matches(selector: string): boolean; closest(selector: string): KitElement | null;
+  getRootNode(): KitRoot; focus(): void; select?(): void; remove(): void; appendChild(node: KitElement): void; isConnected: boolean;
+}
+interface KitAnimation { effect: { getComputedTiming(): { endTime?: number | string } } | null; finish(): void; cancel(): void }
+interface KitDocument extends KitRoot {
+  documentElement: KitElement & { scrollWidth: number; clientWidth: number }; body: (KitElement & { scrollWidth: number }) | null; createElement(tag: string): KitElement; querySelectorAll(selector: string): Iterable<KitElement>;
+  fonts: { ready: Promise<unknown>; status: string }; getAnimations(): KitAnimation[]; elementFromPoint(x: number, y: number): KitElement | null; elementsFromPoint(x: number, y: number): KitElement[];
+}
+interface KitAxe {
+  setup(root: unknown): unknown; teardown(): void; run(context: unknown, options: unknown): Promise<{ violations: unknown[]; incomplete: unknown[]; passes: unknown[] }>;
+  commons: { aria: { getRole(element: unknown): string | null }; text: { accessibleText(element: unknown): string }; dom: { isVisibleToScreenReaders(element: unknown): boolean } };
+}
+interface KitCanvas extends KitElement { width: number; height: number; getContext(kind: "2d", options: object): { clearRect(x: number, y: number, w: number, h: number): void; fillRect(x: number, y: number, w: number, h: number): void; fillStyle: string; getImageData(x: number, y: number, w: number, h: number): { data: ArrayLike<number> } } | null }
+interface KitWindow { document: KitDocument; getComputedStyle(element: KitElement): KitStyle; innerWidth: number; innerHeight: number; scrollX: number; scrollY: number; scrollTo(x: number, y: number): void; axe?: KitAxe; __rovaraMeasureKit?: MeasureKit }
+
+/** Installs `__rovaraMeasureKit` on the isolated world's global. Self-contained: its source is evaluated in the browser. */
+export function installMeasureKit(): void {
+  const view = globalThis as unknown as KitWindow;
+  const doc = view.document;
+  const MATCHES_MAX = 50;
+  const SKIPPED = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD"]);
+  const BUTTON_INPUTS = new Set(["button", "submit", "reset"]);
+  const CANARY_MARK = "data-rovara-canary";
+  const folded = (text: string): string => text.replace(/\s+/gu, " ").trim();
+  const styleOf = (element: KitElement): KitStyle => view.getComputedStyle(element);
+  const canvas = doc.createElement("canvas") as KitCanvas;
+  canvas.width = 1;
+  canvas.height = 1;
+  const paint = canvas.getContext("2d", { willReadFrequently: true });
+  /** A colour as the browser paints it in sRGB (`rgba(r, g, b, a)`), or "" when it cannot. */
+  const srgbOf = (value: string): string => {
+    if (paint === null) return "";
+    paint.clearRect(0, 0, 1, 1);
+    paint.fillStyle = "rgba(0, 0, 0, 0)";
+    paint.fillStyle = value;
+    paint.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0, a = 0] = Array.from(paint.getImageData(0, 0, 1, 1).data);
+    return `rgba(${String(r)}, ${String(g)}, ${String(b)}, ${String(a / 255)})`;
+  };
+
+  // ---- finding elements
+
+  function allElements(): KitElement[] {
+    const out: KitElement[] = [];
+    const walk = (root: KitParent): void => {
+      for (const child of Array.from(root.children)) {
+        if (SKIPPED.has(child.tagName)) continue;
+        out.push(child);
+        if (child.shadowRoot !== null) walk(child.shadowRoot);
+        walk(child);
+      }
+    };
+    walk(doc);
+    return out;
+  }
+  const textOf = (element: KitElement): string => (element.tagName === "INPUT" && BUTTON_INPUTS.has(element.type ?? "") ? element.value ?? "" : element.textContent ?? "");
+  const renderedOf = (element: KitElement): string => folded(element.tagName === "INPUT" ? element.value ?? "" : element.innerText ?? element.textContent ?? "");
+
+  /** The letter-case rule of a locator on a text: a part in any case (the default), a part in the same case, or the whole text in the same case. */
+  function textMeets(text: string, wanted: string, by: KitLocator): boolean {
+    const want = folded(wanted);
+    if (by.exact === true) return text === want;
+    return by.caseSensitive === true ? text.includes(want) : text.toLowerCase().includes(want.toLowerCase());
+  }
+
+  /** As Playwright's `getByText`: the elements whose text holds the words (any case), not the ones that hold them only through a child; then, with a case rule, each held to its RENDERED text (CSS `text-transform` counts). */
+  function byText(by: Extract<KitLocator, { text: string }>): KitElement[] {
+    const wanted = folded(by.text).toLowerCase();
+    const holds = (element: KitElement): boolean => folded(textOf(element)).toLowerCase().includes(wanted);
+    const matches = allElements().filter((element) => holds(element) && !Array.from(element.children).some(holds));
+    return by.exact === true || by.caseSensitive === true ? matches.filter((element) => textMeets(renderedOf(element), by.text, by)) : matches;
+  }
+
+  /** Runs `work` with axe-core's accessibility tree built, and tears it down after; undefined when axe-core is not loaded in this world. */
+  function withAxeTree<T>(work: (axe: KitAxe) => T): T | undefined {
+    const { axe } = view;
+    if (axe === undefined) return undefined;
+    axe.setup(doc);
+    try { return work(axe); } finally { axe.teardown(); }
+  }
+  const roleOf = (axe: KitAxe, element: KitElement): string | null => { try { return axe.commons.aria.getRole(element); } catch { return null; } };
+  const nameOf = (axe: KitAxe, element: KitElement): string => { try { return folded(axe.commons.text.accessibleText(element)); } catch { return ""; } };
+  const exposed = (axe: KitAxe, element: KitElement): boolean => { try { return axe.commons.dom.isVisibleToScreenReaders(element); } catch { return false; } };
+
+  /** As Playwright's `getByRole(role, { name })`: elements the accessibility tree exposes with that role and a name that meets the case rule. */
+  function byRole(by: Extract<KitLocator, { role: string }>): KitElement[] | undefined {
+    return withAxeTree((axe) => allElements().filter((element) => roleOf(axe, element) === by.role && exposed(axe, element) && textMeets(nameOf(axe, element), by.name, by)));
+  }
+
+  /** Playwright's visibility: a non-empty box and a visible computed visibility (a `display: contents` element is visible when a child is). */
+  function isVisible(element: KitElement): boolean {
+    const style = styleOf(element);
+    if (style.display === "contents") return Array.from(element.children).some(isVisible);
+    if (style.visibility !== "visible") return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+  function opacityOf(element: KitElement): number {
+    let opacity = 1;
+    for (let item: KitElement | null = element; item !== null; item = item.parentElement) opacity *= Number.parseFloat(styleOf(item).opacity) || 0;
+    return opacity;
+  }
+
+  /** The shown matches of a locator (visible; with `opacity`, also not fully transparent), at most `MATCHES_MAX`; undefined when the locator cannot be resolved here. */
+  function shown(by: KitLocator, opacity: boolean): KitElement[] | undefined {
+    const matches = "role" in by ? byRole(by) : byText(by);
+    if (matches === undefined) return undefined;
+    return matches.filter((element) => isVisible(element) && (!opacity || opacityOf(element) > 0)).slice(0, MATCHES_MAX);
+  }
+
+  // ---- reading one element
+
+  function deepActive(): KitElement | null {
+    let active = doc.activeElement;
+    while (active?.shadowRoot?.activeElement !== null && active?.shadowRoot?.activeElement !== undefined) active = active.shadowRoot.activeElement;
+    return active;
+  }
+  /** Whether `inner` is `outer` or inside it, through shadow roots. */
+  function within(outer: KitElement, inner: KitElement | null): boolean {
+    for (let item = inner; item !== null; item = item.parentElement ?? item.getRootNode().host ?? null) if (item === outer) return true;
+    return false;
+  }
+  function statesOf(element: KitElement): KitElementReading["state"] {
+    const aria = (name: string): boolean => element.getAttribute(name) === "true";
+    const toggle = element.type === "checkbox" || element.type === "radio";
+    return {
+      focused: deepActive() === element, focusWithin: element.matches(":focus-within"), pressed: aria("aria-pressed"),
+      disabled: element.disabled === true || aria("aria-disabled") || element.closest("fieldset[disabled]") !== null,
+      checked: toggle ? element.checked === true : aria("aria-checked"),
+      expanded: aria("aria-expanded") || (element.tagName === "DETAILS" && element.open === true),
+      selected: element.tagName === "OPTION" ? element.selected === true : aria("aria-selected"),
+    };
+  }
+  const centreOf = (rect: KitRect): { x: number; y: number } => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+  const onScreen = (point: { x: number; y: number }): boolean => point.x >= 0 && point.y >= 0 && point.x < view.innerWidth && point.y < view.innerHeight;
+  const rootOf = (element: KitElement): KitRoot => { const root = element.getRootNode(); return root.elementFromPoint === undefined ? doc : root; };
+
+  /** Brings an element's centre on screen by scrolling the WINDOW only (never a container: that would un-clip what a container hides), and gives the rect after. */
+  function centreOnScreen(element: KitElement): KitRect {
+    const rect = element.getBoundingClientRect();
+    if (onScreen(centreOf(rect)) || rect.width <= 0 || rect.height <= 0) return rect;
+    view.scrollTo(view.scrollX, Math.max(0, rect.top + view.scrollY + rect.height / 2 - view.innerHeight / 2));
+    return element.getBoundingClientRect();
+  }
+  function coveredAt(element: KitElement, rect: KitRect): boolean | undefined {
+    const point = centreOf(rect);
+    if (!onScreen(point)) return undefined;
+    const root = rootOf(element);
+    const hit = root.elementFromPoint === undefined ? doc.elementFromPoint(point.x, point.y) : root.elementFromPoint(point.x, point.y);
+    return !(hit !== null && within(element, hit));
+  }
+  /** The layers under the element's centre, from the element down (what its text is drawn on, whatever the positioning). */
+  function layersAt(element: KitElement, rect: KitRect): Array<{ background: string; srgb: string; image: boolean }> | undefined {
+    const point = centreOf(rect);
+    if (!onScreen(point)) return undefined;
+    const below = doc.elementsFromPoint(point.x, point.y);
+    const from = below.findIndex((item) => within(element, item));
+    return (from < 0 ? [] : below.slice(from)).filter((item) => item === element || within(item, element) || !within(element, item)).map((item) => {
+      const layer = styleOf(item);
+      return { background: layer.backgroundColor, srgb: srgbOf(layer.backgroundColor), image: layer.backgroundImage !== "none" && layer.backgroundImage !== "" };
+    });
+  }
+
+  function readElement(element: KitElement, request: KitReadRequest): KitElementReading {
+    const scrolledFrom = [view.scrollX, view.scrollY] as const;
+    const first = element.getBoundingClientRect();
+    const box: [number, number, number, number] = [first.left + view.scrollX, first.top + view.scrollY, first.width, first.height];
+    const rect = centreOnScreen(element);
+    const style = styleOf(element);
+    const reading: KitElementReading = { box, opacity: opacityOf(element), covered: coveredAt(element, rect), raw: request.property === undefined ? "" : style.getPropertyValue(request.property), state: statesOf(element) };
+    if (request.colour === true) reading.srgb = srgbOf(reading.raw);
+    if (request.stack === true) {
+      const layers = layersAt(element, rect);
+      if (layers !== undefined) reading.layers = layers;
+      reading.textColour = style.color;
+      reading.textSrgb = srgbOf(style.color);
+    }
+    // The window's scroll is put back: the page is left where the app left it.
+    if (view.scrollX !== scrolledFrom[0] || view.scrollY !== scrolledFrom[1]) view.scrollTo(scrolledFrom[0], scrolledFrom[1]);
+    return reading;
+  }
+
+  // ---- the canary's planted values
+
+  let saved: Array<{ element: KitElement; property: string; value: string; priority: string; transition: string; transitionPriority: string; computed: string }> = [];
+
+  function plant(by: KitLocator, property: string, value: string): { found: boolean; planted: number } {
+    const elements = shown(by, true);
+    if (elements === undefined) return { found: false, planted: 0 };
+    for (const element of elements) {
+      const { style } = element;
+      saved.push({ element, property, value: style.getPropertyValue(property), priority: style.getPropertyPriority(property), transition: style.getPropertyValue("transition"), transitionPriority: style.getPropertyPriority("transition"), computed: styleOf(element).getPropertyValue(property) });
+      style.setProperty("transition", "none", "important");
+      style.setProperty(property, value, "important");
+    }
+    return { found: true, planted: elements.length };
+  }
+  let checking: typeof saved = [];
+  const putBack = (entry: (typeof saved)[number]): boolean => {
+    const { style } = entry.element;
+    return style.getPropertyValue(entry.property) === entry.value && style.getPropertyPriority(entry.property) === entry.priority && entry.element.isConnected && styleOf(entry.element).getPropertyValue(entry.property) === entry.computed;
+  };
+  /** Puts every planted value back and CHECKS it: the inline value, its priority and the resolved value must all be what they were. False when any is not (the caller says so; it is never swallowed). */
+  function restore(): { ok: boolean } {
+    for (const entry of saved) {
+      const { style } = entry.element;
+      if (entry.value === "") style.removeProperty(entry.property); else style.setProperty(entry.property, entry.value, entry.priority);
+      // The style is resolved once with transitions still off, so putting the page's own transition back cannot animate from the planted value.
+      styleOf(entry.element).getPropertyValue(entry.property);
+      if (entry.transition === "") style.removeProperty("transition"); else style.setProperty("transition", entry.transition, entry.transitionPriority);
+    }
+    checking = saved;
+    saved = [];
+    return { ok: checking.every(putBack) };
+  }
+
+  let wideBefore: { scroll: number; client: number } | undefined;
+  const widths = (): { scroll: number; client: number } => ({ scroll: Math.max(doc.documentElement.scrollWidth, doc.body?.scrollWidth ?? 0), client: doc.documentElement.clientWidth });
+  function plantWide(): { ok: boolean } {
+    wideBefore = widths();
+    const node = doc.createElement("div");
+    node.setAttribute(CANARY_MARK, "");
+    node.style.cssText = "display:block !important; position:static !important; flex:none !important; width:calc(100vw + 200px) !important; min-width:calc(100vw + 200px) !important; max-width:none !important; height:1px !important; visibility:hidden !important;";
+    (doc.body ?? doc.documentElement).appendChild(node);
+    return { ok: true };
+  }
+  let wideAfter: { scroll: number; client: number } | undefined;
+  const wideGone = (): boolean => {
+    const now = widths();
+    return [...doc.querySelectorAll(`[${CANARY_MARK}]`)].length === 0 && wideAfter !== undefined && now.scroll === wideAfter.scroll && now.client === wideAfter.client;
+  };
+  function removeWide(): { ok: boolean } {
+    for (const node of doc.querySelectorAll(`[${CANARY_MARK}]`)) node.remove();
+    wideAfter = wideBefore;
+    wideBefore = undefined;
+    return { ok: wideGone() };
+  }
+  function checkRestored(): { ok: boolean } {
+    const ok = checking.every(putBack) && (wideAfter === undefined || wideGone());
+    checking = [];
+    wideAfter = undefined;
+    return { ok };
+  }
+
+  // ---- the focus trap (WAI-ARIA dialog pattern)
+
+  let trap: { dialog: KitElement; opener: KitElement; seen: KitElement[] } | undefined;
+  function trapBegin(dialog: KitLocator, opener: KitLocator): { found: boolean; dialogs: number; openers: number; inside: boolean } {
+    const dialogs = shown(dialog, false);
+    const openers = shown(opener, false);
+    if (dialogs === undefined || openers === undefined) return { found: false, dialogs: 0, openers: 0, inside: false };
+    const [first] = dialogs;
+    const [button] = openers;
+    trap = first === undefined || button === undefined ? undefined : { dialog: first, opener: button, seen: [] };
+    const active = deepActive();
+    const inside = first !== undefined && active !== null && within(first, active);
+    if (trap !== undefined && inside && active !== null) trap.seen.push(active);
+    return { found: true, dialogs: dialogs.length, openers: openers.length, inside };
+  }
+  function trapStep(): { inside: boolean; revisit: boolean } {
+    const active = deepActive();
+    if (trap === undefined || active === null) return { inside: false, revisit: false };
+    const revisit = trap.seen.includes(active);
+    trap.seen.push(active);
+    return { inside: within(trap.dialog, active), revisit };
+  }
+  function trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean } {
+    const open = shown(dialog, false) ?? [];
+    const onOpener = trap !== undefined && deepActive() === trap.opener;
+    return { dialogShown: trap !== undefined && open.includes(trap.dialog), onOpener };
+  }
+
+  // ---- the kit
+
+  const kit: MeasureKit = {
+    async settle(waitMs) {
+      const fonts = await Promise.race([doc.fonts.ready.then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false); }, waitMs); })]);
+      // Animations are put at their end (finite) or cancelled (infinite), as Playwright does for its pictures.
+      for (const animation of doc.getAnimations()) {
+        try {
+          const timing = animation.effect?.getComputedTiming();
+          if (timing !== undefined && Number.isFinite(timing.endTime)) animation.finish(); else animation.cancel();
+        } catch { animation.cancel(); }
+      }
+      return { fonts: fonts && doc.fonts.status === "loaded" };
+    },
+    read(request) {
+      const elements = shown(request.by, request.opacity);
+      if (elements === undefined) return { found: false };
+      const readings = elements.map((element) => readElement(element, request));
+      return { found: true, elements: request.uncovered ? readings.filter((reading) => reading.covered !== true) : readings };
+    },
+    textEquals(by, equals) {
+      const elements = shown(by, true);
+      if (elements === undefined) return { found: false, shown: 0, equal: false };
+      return { found: true, shown: elements.length, equal: elements.some((element) => renderedOf(element) === folded(equals)) };
+    },
+    accessible(by, test) {
+      const elements = shown(by, false);
+      if (elements === undefined) return { found: false, flags: [] };
+      const flags = withAxeTree((axe) => elements.map((element) => (test.role !== undefined ? roleOf(axe, element) === test.role : nameOf(axe, element) === folded(test.name ?? ""))));
+      return flags === undefined ? { found: false, flags: [] } : { found: true, flags };
+    },
+    widths,
+    async axe(rule, scope) {
+      const elements = scope === null ? [] : shown(scope, false);
+      if (elements === undefined) return { found: false };
+      const { axe } = view;
+      if (axe === undefined) return { found: true, shown: elements.length, noEngine: true };
+      if (scope !== null && elements.length !== 1) return { found: true, shown: elements.length, violations: 0, incomplete: 0, passes: 0 };
+      const result = await axe.run(scope === null ? doc : elements[0], { runOnly: { type: "rule", values: [rule] }, iframes: false, resultTypes: ["violations", "incomplete", "passes"] });
+      return { found: true, shown: 1, violations: result.violations.length, incomplete: result.incomplete.length, passes: result.passes.length };
+    },
+    target(by, action) {
+      const elements = shown(by, false);
+      if (elements === undefined) return { found: false, shown: 0, x: 0, y: 0, covered: true };
+      const [element] = elements;
+      if (element === undefined || elements.length !== 1) return { found: true, shown: elements.length, x: 0, y: 0, covered: true };
+      if (action !== "point") { element.focus(); if (action === "select") element.select?.(); }
+      const rect = centreOnScreen(element);
+      const point = centreOf(rect);
+      return { found: true, shown: 1, x: point.x, y: point.y, covered: coveredAt(element, rect) !== false };
+    },
+    plant, restore, plantWide, removeWide, checkRestored, trapBegin, trapStep, trapEnd,
+  };
+  view.__rovaraMeasureKit = kit;
+}
