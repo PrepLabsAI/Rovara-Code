@@ -29,7 +29,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js";
+import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js"; import { runVisionReviews, visionReviewsState } from "./vision-review.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -319,7 +319,10 @@ async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: Te
   const tests = await runTestReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // P3 (owner D3, D4): the kind review of the detail and file-text rows no test carries, kept in the same row (so the sweep's "settled" counts it); asked after the test reviews, which clear a row kept under older rules first.
   const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
-  const reviewed = combinedReviewOutcome(tests, kinds);
+  // BV9P: the picture check of every row with pictures, an owed item of the same pass (its own claim, kept row and allowance; the pass's time and the same estimate gate; ended with the others by W9/D2). It can only flag,
+  // hold or lower a row, so the descriptions are rewritten when it keeps a read.
+  const looked = await runVisionReviews(deps, task, { workflow: input.workflow, proof: input.proof, paidStore: pass.paidStore, endsAt: pass.endsAt, giveUp: input.giveUp, onNeedsTime: pass.onReviewNeedsTime });
+  const reviewed = combinedReviewOutcome(combinedReviewOutcome(tests, kinds), looked);
   if (reviewed === "waiting") pass.onReviewWaiting?.();
   if (reviewed === "reviewed") pass.onReviewAsked?.();
   return reviewed;
@@ -350,8 +353,15 @@ async function owedReviewsOfVerified(deps: TaskFlowDeps, task: TaskRecord, input
  */
 async function noteReviewsOwed(deps: TaskFlowDeps, kept: Record<string, unknown>, workspace: Awaited<ReturnType<typeof workspaceKeys>>["workspaceKey"], digest: string, reviewsOwed: () => Promise<void>): Promise<void> {
   if (kept["testReviewGaveUp"] === true) return;
-  const state = await testReviewsState(deps, workspace, digest).catch(() => "unread" as const);
+  // BV9P: a picture check still owed for this code is the pass's too (`reviewsStateOf`).
+  const state = await reviewsStateOf(deps, workspace, digest).catch(() => "unread" as const);
   if (state !== "settled") await reviewsOwed();
+}
+
+/** BV9P: the state of every review the pass owes for this code: the reviews of Rovara's own tests (`testReviewsState`), and the picture check (`visionReviewsState`): settled only when both are; a picture check still owed reads "unsettled". */
+export async function reviewsStateOf(deps: TaskFlowDeps, workspace: Awaited<ReturnType<typeof workspaceKeys>>["workspaceKey"], digest: string): Promise<"settled" | "unsettled" | "none"> {
+  const tests = await testReviewsState(deps, workspace, digest);
+  return tests === "settled" && await visionReviewsState(deps, workspace, digest) === "unsettled" ? "unsettled" : tests;
 }
 
 /** The pass's outcome over both reviews: "reviewed" when either kept an answer (the descriptions are rewritten), then "waiting", then the test reviews' own outcome (or the kind review's, when no test review applies). */
@@ -511,7 +521,7 @@ async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: Swee
   if (kept["testReviewGaveUp"] === true) return "settled";
   if (!quietSinceVerified(deps, kept)) return "quiet";
   try {
-    const state = await testReviewsState(deps, location.workspaceKey, candidate.digest);
+    const state = await reviewsStateOf(deps, location.workspaceKey, candidate.digest);
     if (state === "settled") return "settled";
     // W9: an owed review always ends. Its looks used up, or its time past (a review that keeps waiting, a diff that cannot be read), every review still owed is kept as a final "couldn't check", once.
     // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and the end is tried for it once too.
