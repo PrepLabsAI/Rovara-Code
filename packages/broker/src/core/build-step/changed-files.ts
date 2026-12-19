@@ -590,6 +590,9 @@ async function endOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
   const outcome = await askOwedTestReviews(deps, task, input, { giveUp: true, rowKept: state === "unsettled" });
   log(deps, { event: "test_review.gave_up", taskId: task.taskId, outcome });
   if (outcome !== "reviewed" && outcome !== "already" && outcome !== "not_applicable") return outcome;
+  // BV9P review F1: the combined outcome reads "reviewed" when the test reviews ended even if the picture check could not be ended (its claim held elsewhere, a read that failed). Marking the end then took the task off the pass
+  // for good while a proven row stayed held "being checked". The end is marked only once the picture check is not owed either; a later sweep ends it.
+  if (await visionReviewsState(deps, input.location.workspaceKey, input.candidate.digest) === "unsettled") return "waiting";
   await countOnVerifiedRow(deps, input, ["testReviewGaveUp", true]);
   return "ended";
 }
