@@ -1,7 +1,7 @@
 // BV5: how the plan's measure checks (BV1's `pageMeasures`, flat) join the pictures' run in the worker, as rung 2's page checks do (`browser-evidence-page-checks.ts`): their pages are visited first whether a changed file picked
 // them or not, the capture program is sent them with the side it reads them for (only the change's side runs the canary, planting the base side's first reads), and its measure lines are read strictly: after the app's line, for an
 // id that was asked for, once, under one policy. A side nobody printed is left out, and the runner reads it "couldn't check" (`not_run`), never a pass.
-import type { BrowserEvidenceExecutorLine, BrowserEvidencePick, PageMeasureAssertion, PageMeasuredValue } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, type BrowserEvidenceExecutorLine, type BrowserEvidencePick, type PageMeasureAssertion, type PageMeasuredValue } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceSide } from "@agentx/verifier";
 import { pagesWithPageChecks } from "./browser-evidence-page-checks.js";
 
@@ -40,9 +40,12 @@ export function takeMeasureLine(line: MeasureLine, state: { appPrinted: boolean;
   return true;
 }
 
-/** A page's answer member for its measure checks: the sides the program printed for them, or nothing. */
-export function measuresOnPage(measures: readonly PageMeasureAssertion[] | undefined, route: string, printed: ReadonlyMap<string, MeasureLine>): { measures?: MeasureRow[] } {
-  const rows = (measures ?? []).filter((measure) => measure.route === route && printed.has(measure.id)).map((measure): MeasureRow => {
+/**
+ * A page's answer member for its measure checks: the sides the program printed for them, or nothing. Only a side measured under `policyId` (the policy the run is judged under): the run carries one policy id, so a side an
+ * executor measured under another policy (an older image's knobs) would otherwise be relabelled as this one's; it is left out and reads "couldn't check" (`not_run`).
+ */
+export function measuresOnPage(measures: readonly PageMeasureAssertion[] | undefined, route: string, printed: ReadonlyMap<string, MeasureLine>, policyId: string = DEFAULT_PAGE_MEASURE_POLICY.id): { measures?: MeasureRow[] } {
+  const rows = (measures ?? []).filter((measure) => measure.route === route && printed.get(measure.id)?.policyId === policyId).map((measure): MeasureRow => {
     const line = printed.get(measure.id)!;
     return { id: line.id, viewport: line.viewport, side: line.side, ...(line.canary === undefined ? {} : { canary: line.canary }) };
   });

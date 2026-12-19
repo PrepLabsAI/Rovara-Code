@@ -10,7 +10,7 @@ import { isTransparent, pageColourFamilyOf, pageContrastRatio, type PageColour }
 import type { PageMeasurePolicy, PageViewportSize } from "./page-measure-policy.js";
 import {
   PAGE_STYLE_PROPERTIES, PageMeasureRunSchema, pageMeasureAssertionsOf, pageMeasureCheckIdOf, type PageMeasureCheck, type PageBox, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasureRun, type PageMeasureSide,
-  type PageMeasuredValue, type PageStyleProperty,
+  type PageMeasuredValue, type PageStyleProperty, type PageStyleValueType,
 } from "./page-measures.js";
 
 /** The longest facts line (the PR's own line cap is 300). */
@@ -68,6 +68,8 @@ function colourWords(colour: PageColour, policy: PageMeasurePolicy): string {
 }
 const boxWords = (box: PageBox): string => `at ${round(box.x)}, ${round(box.y)}, ${round(box.width)} x ${round(box.height)} px`;
 
+const keywordsOf = (property: PageStyleProperty): readonly string[] => { const spec: PageStyleValueType = PAGE_STYLE_PROPERTIES[property]; return spec.type === "keyword" ? spec.keywords : []; };
+
 function valueWords(value: PageMeasuredValue, expectation: PageMeasureExpectation, policy: PageMeasurePolicy): string {
   switch (value.type) {
     case "absent": return value.what === "page" ? "no such page" : value.what === "step_target" ? "a step's target was not there" : "not there";
@@ -79,7 +81,8 @@ function valueWords(value: PageMeasuredValue, expectation: PageMeasureExpectatio
       const unit = expectation.kind === "style" ? (PAGE_STYLE_PROPERTIES[expectation.property] as { unit?: string }).unit ?? "" : expectation.kind === "accessible" ? "px" : "";
       return `${round(value.value, 2)}${unit === "" ? "" : ` ${unit}`}`;
     }
-    case "keyword": return value.value;
+    // Only a keyword of the property's own allow-list is printed: the wire allows any short lowercase word, so anything else (from an executor that answered oddly) reads "other", never a word of its own on the card.
+    case "keyword": return expectation.kind === "style" && keywordsOf(expectation.property).includes(value.value) ? value.value : "other";
     case "boxes": return boxWords(value.subject);
     case "overflow": {
       const wider = value.scrollWidth - value.clientWidth;
