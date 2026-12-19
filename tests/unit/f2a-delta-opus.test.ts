@@ -40,9 +40,11 @@ describe("a decision pill always carries a needs_you line, with the others' sent
     });
   }
   it("without a person needed, WAIT_FOR_MERGE stays In review / ready_to_merge", () => {
-    const state = stateOf({ ...base, workflow: wf("WAIT_FOR_MERGE", "WAITING") });
+    // Batch RV: Ready to merge is the stored merge standing's (a mergeable pull request whose standing is ready); without one it is Checking, never Ready.
+    const state = stateOf({ ...base, workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true, mergeStanding: { kind: "ready" as const, ask: "Merge the pull request", headline: "Ready to merge: review the pull request and merge it." } });
     expect(state.pill).toBe("in_review");
     expect(state.status.state).toBe("ready_to_merge");
+    expect(stateOf({ ...base, workflow: wf("WAIT_FOR_MERGE", "WAITING") }).status.state).toBe("checking");
   });
   it("a system wait still outranks a waiting decision (unchanged order)", () => {
     expect(stateOf({ ...base, workflow: wf("REVIEW", "WAITING"), needsPerson: true, wait: "no_machine" }).pill).toBe("waiting");

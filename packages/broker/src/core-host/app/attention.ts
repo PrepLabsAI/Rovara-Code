@@ -15,6 +15,7 @@ import { CHANGED_OUTSIDE_NOTE } from "../../core/build-step/head-check.js";
 import { pullRequestRecordOf } from "../../core/build-step/records.js";
 import { AutoFixAskSchema, autoFixAskReasonSentence, autoFixCodeSentence, disputedCheckLines } from "../../developer/autofix-messages.js";
 import { blockedWhyOf, type KeepGoingFacts } from "../../core/task-view/blocked-why.js";
+import { mergeStandingStatus } from "../../core/task-view/status.js";
 import { keepGoingFactsOf } from "../keep-going-card.js";
 import { TASK_STATUS_NEXT_MAX, TASK_STATUS_REASON_MAX } from "@preplabsai/rovara-code-api";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
@@ -110,8 +111,11 @@ function fixingLineOf(workflow: WorkflowSnapshot, ciRound: number): string | und
 function mergeStatusOf(growth: ReturnType<typeof growthOwedOf>, merge: PersonMergeView | undefined, items: readonly MergeTrackingItem[]): { line: string; step: string; display: TaskStatus } {
   if (growth !== undefined) return { line: growth.words, step: growthStepOf(growth), display: { state: growth.state === "reviewing" ? "checking" : "needs_you", reason: growth.reason, next: growth.next } };
   if (merge?.kind === "ready") return { line: "Ready to merge. Rovara never merges by itself: a person merges it on the code host.", step: "Ready to merge", display: { state: "ready_to_merge", next: "Review the pull request and merge it on the code host." } };
-  if (merge?.kind === "review") return { line: merge.ask.headline, step: merge.ask.ask, display: { state: "needs_you", reason: cut(merge.ask.ask, TASK_STATUS_REASON_MAX), next: cut(merge.ask.headline, TASK_STATUS_NEXT_MAX) } };
-  const step = merge === undefined ? waitingStepOf(items) : merge.ask.ask;
+  // Batch RV: Review needed and Checking say the served status's own words (`mergeStandingStatus`, the task view's rule), so the session lists, MCP get_task and the Code API rows say the same line.
+  const words = merge === undefined ? undefined : { kind: merge.kind, ask: merge.ask.ask, headline: merge.ask.headline };
+  if (merge?.kind === "review") return { line: merge.ask.headline, step: merge.ask.ask, display: mergeStandingStatus(words) };
+  if (merge !== undefined) return { line: "Rovara is watching it. It is not ready to merge yet.", step: merge.ask.ask, display: mergeStandingStatus(words) };
+  const step = waitingStepOf(items);
   return { line: "Rovara is watching it. It is not ready to merge yet.", step, display: { state: "checking", reason: step.toLowerCase(), next: "Rovara keeps watching; it tells you when the pull request is ready to merge." } };
 }
 

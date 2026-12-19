@@ -115,7 +115,7 @@ describe("the session summary follows the stored merge standing", () => {
   it("partly proven: Review before merging, Needs you, with the card's headline; never Ready to merge on any reader", async () => {
     const { attention, summary } = await summaryOf("partly");
     expect(attention.step).toBe("Review before merging");
-    expect(attention.display).toEqual({ state: "needs_you", reason: "Review before merging", next: "Review needed: 1 of 2 requirements proven. Read the proof, then merge, ask for changes, or close." });
+    expect(attention.display).toEqual({ state: "needs_you", reason: "Review before merging", next: "Review needed: 1 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.", nextOthers: "The pull request is in review." });
     expect(attention.view.merge?.lines).toContain("Review needed: 1 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.");
     expect(attention.view.merge?.lines.join(" ")).not.toMatch(READY_WORDS);
     expect(summary.step).toBe("Review before merging");
@@ -134,7 +134,7 @@ describe("the session summary follows the stored merge standing", () => {
   it("held by GitHub (a required review): the host's ask and reason, Needs you; never Ready to merge", async () => {
     const { attention, summary } = await summaryOf("host_blocked");
     expect(attention.step).toBe("Waiting on a GitHub review");
-    expect(attention.display).toEqual({ state: "needs_you", reason: "Waiting on a GitHub review", next: MERGE_HOST_HEADLINES.needs_review });
+    expect(attention.display).toEqual({ state: "needs_you", reason: "Waiting on a GitHub review", next: MERGE_HOST_HEADLINES.needs_review, nextOthers: "The pull request is in review." });
     const seen = await readersOf(summary);
     expect(seen.cliList).toContain("Needs you: waiting on a GitHub review");
     expect(seen.mcpStatus).toBe("Needs you: waiting on a GitHub review");

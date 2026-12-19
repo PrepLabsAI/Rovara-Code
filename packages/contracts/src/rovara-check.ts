@@ -178,7 +178,7 @@ function standingResult(proof: Standing, input: { ci: (typeof CI_STATES)[number]
 
 /**
  * The proof input the Check takes, from the proof record read the way the merge card and the door read it (`mergeProofStateOf`: the same standing, so GitHub, the card and the door never disagree). `undefined` proof: it could not be read
- * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`). `hostHold`: the code host's own rules hold the pull request (`mergeHostHoldOf`). `notReady`: the pull request is not ready to merge as the card reads it now (`pullRequestReadyOf`, the live reading, never the "was once marked ready" stamp).
+ * (`noRecord`: the task has none). `noCi`: the repository has no CI (`mergeNoCiOf`). `hostHold`: the code host's own rules hold the pull request (`mergeHostHoldOf`). `notReady`: the pull request is not ready to merge as the card reads it now (`pullRequestMergeableOf`, the live reading, never the "was once marked ready" stamp).
  */
 export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?: boolean | undefined; noRecord?: boolean | undefined; hostHold?: boolean | undefined; notReady?: boolean | undefined } = {}): Standing {
   const read = mergeProofStateOf(proof, { noCi: options.noCi });

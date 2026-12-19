@@ -25,7 +25,8 @@ describe("the standing of a task whose grown change owes the higher level's revi
   });
 
   it("is unchanged for a change that owes nothing: In review and ready to merge", () => {
-    const state = stateOf(facts());
+    // Batch RV: Ready to merge is the stored merge standing's (a mergeable pull request whose standing is ready).
+    const state = stateOf(facts({ pullRequestReady: true, mergeStanding: { kind: "ready" as const, ask: "Merge the pull request", headline: "Ready to merge: review the pull request and merge it." } }));
     expect(state.pill).toBe("in_review");
     expect(state.status.state).toBe("ready_to_merge");
   });
