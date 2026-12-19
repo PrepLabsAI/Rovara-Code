@@ -91,6 +91,9 @@ describe("buildTwin", () => {
     await expect(buildTwin({ ...one, branch: "twin/two", defect: defect([{ path: "a.js", find: "absent", replace: "q" }]) })).rejects.toThrow(/occurs 0 times/u);
     expect(git(dir, "log", "--oneline", "twin/two")).toBe(git(dir, "log", "--oneline", "main"));
     git(dir, "switch", "-q", "main");
+    await expect(buildTwin({ ...one, branch: "twin/four", defect: defect([{ path: "../outside.js", find: "a", replace: "b" }]) })).rejects.toThrow(/inside the repository/u);
+    expect(git(dir, "branch", "--show-current")).toBe("main");
+    expect(git(dir, "branch", "--list", "twin/four")).toBe("");
     writeFileSync(join(dir, "a.js"), "dirty\n");
     await expect(buildTwin({ ...one, branch: "twin/three", defect: defect([{ path: "a.js", find: "dirty", replace: "x" }]) })).rejects.toThrow(/uncommitted/u);
   });

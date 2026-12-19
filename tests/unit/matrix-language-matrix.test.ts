@@ -67,8 +67,15 @@ describe("scoreLanguageRows", () => {
     expect(scoreLanguageRows([row("php", "new_function", "couldnt_check", "C1")])).toMatchObject({ pass: false });
     expect(scoreLanguageRows([row("python", "new_function", "couldnt_check", "C10")]).toolchainCouldntCheck).toHaveLength(1);
     expect(scoreLanguageRows([row("php", "new_function", "not_proven", "C1")]).pass).toBe(true);
-    expect(scoreLanguageRows([row("php", "new_function", "couldnt_check")]).pass).toBe(true);
     expect(scoreLanguageRows([row("php", "new_function", "couldnt_check", "C6")]).pass).toBe(true);
+  });
+
+  it("a Couldn't check with no cause recorded fails the matrix: its cause is unknown, so it is never ruled out as toolchain or environment", () => {
+    const score = scoreLanguageRows([row("php", "new_function", "couldnt_check")]);
+    expect(score.pass).toBe(false);
+    expect(score.unattributedCouldntCheck).toHaveLength(1);
+    expect(renderLanguageScore(score)).toContain("Couldn't check with no cause recorded: 1 (must be 0) php/php-0/new_function");
+    expect(scoreLanguageRows([row("php", "new_function", "not_proven"), row("php", "refactor_keep", "proven")]).unattributedCouldntCheck).toHaveLength(0);
   });
 
   it("renders the table and the toolchain line, and the commands exit 0 or 1 by the rule and 2 on a bad file", () => {

@@ -81,10 +81,10 @@ export async function buildTwin(input: TwinBuildInput): Promise<TwinBuildResult>
   if ((await git(exec, repoDir, ["status", "--porcelain"])) !== "") throw new DefectError("the checkout has uncommitted changes");
   const existing = await exec("git", ["-C", repoDir, "rev-parse", "--verify", "-q", `refs/heads/${input.branch}`]);
   if (existing.code === 0) throw new DefectError(`the branch ${input.branch} already exists`);
-  const referenceSha = await git(exec, repoDir, ["rev-parse", "--verify", `${input.reference}^{commit}`]);
-  await git(exec, repoDir, ["switch", "-q", "-c", input.branch, referenceSha]);
   const paths = [...new Set(defect.edits.map((edit) => edit.path))];
   for (const path of paths) if (!safeRelativePath(path)) throw new DefectError(`${path}: the path must stay inside the repository`);
+  const referenceSha = await git(exec, repoDir, ["rev-parse", "--verify", `${input.reference}^{commit}`]);
+  await git(exec, repoDir, ["switch", "-q", "-c", input.branch, referenceSha]);
   const files = new Map(paths.map((path) => [path, read(join(repoDir, path))]));
   const changed = applyDefect(files, defect);
   for (const [path, text] of changed) {

@@ -146,6 +146,15 @@ describe("the command", () => {
     expect((JSON.parse(json.out) as { totals: { falseProvenCells: string[] } }).totals.falseProvenCells).toEqual(["S2"]);
   });
 
+  it("exits 1 on a Proven requirement row on a cell the hidden suite fails, even when the cell's proof words do not read Proven", () => {
+    const path = file("false-row.json", { cells: [cell("X1", "Not proven (0 of 1)", "FAIL 1/1", { rows: [{ id: "r1", state: "proven" }] })] });
+    const text = run([path]);
+    expect(text.out).toContain("(false Proven): 1 (X1/r1)");
+    expect(text.code).toBe(1);
+    const clean = file("clean-row.json", { cells: [cell("X2", "Not proven (0 of 1)", "FAIL 1/1", { rows: [{ id: "r1", state: "not_proven", cause: "C4" }] })] });
+    expect(run([clean]).code).toBe(0);
+  });
+
   it("reads the hidden oracle's results from a second file, and gates on the rate only when asked", () => {
     const path = file("rate.json", { cells: [cell("A", "Proven (2 of 2)", "not run"), cell("B", "Not proven (0 of 2)", "not run")] });
     const oracle = file("oracle.json", { A: "pass", B: "pass" });

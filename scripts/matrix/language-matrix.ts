@@ -95,6 +95,8 @@ export interface LanguageScore {
   perTask: Record<string, Tally>;
   /** Rows that are "Couldn't check" because of the toolchain or the environment (C1, C10). The pass rule: none. */
   toolchainCouldntCheck: LanguageRow[];
+  /** "Couldn't check" rows with no cause recorded: the cause is unknown, so they cannot be ruled out as toolchain or environment. The pass rule: none. */
+  unattributedCouldntCheck: LanguageRow[];
   pass: boolean;
 }
 
@@ -117,7 +119,8 @@ export function scoreLanguageRows(rows: readonly LanguageRow[]): LanguageScore {
     add((perTask[row.task] ??= emptyTally()), row.state);
   }
   const toolchainCouldntCheck = rows.filter((row) => row.state === "couldnt_check" && row.cause !== undefined && TOOLCHAIN_CAUSES.includes(row.cause));
-  return { perLanguage, perTask, toolchainCouldntCheck, pass: toolchainCouldntCheck.length === 0 };
+  const unattributedCouldntCheck = rows.filter((row) => row.state === "couldnt_check" && row.cause === undefined);
+  return { perLanguage, perTask, toolchainCouldntCheck, unattributedCouldntCheck, pass: toolchainCouldntCheck.length === 0 && unattributedCouldntCheck.length === 0 };
 }
 
 const pct = (value: number | undefined): string => (value === undefined ? "n/a" : `${String(Math.round(value * 100))}%`);
@@ -127,6 +130,7 @@ export function renderLanguageScore(score: LanguageScore): string {
   lines.push("", "task kind          rows  proven  not proven  couldn't check  proven rate");
   for (const [task, tally] of Object.entries(score.perTask)) lines.push(`${task.padEnd(18)} ${String(tally.rows).padEnd(5)} ${String(tally.proven).padEnd(7)} ${String(tally.notProven).padEnd(11)} ${String(tally.couldntCheck).padEnd(15)} ${pct(tally.provenRate)}`);
   lines.push("", `Couldn't check caused by the toolchain or environment: ${String(score.toolchainCouldntCheck.length)} (must be 0)${score.toolchainCouldntCheck.length === 0 ? "" : ` ${score.toolchainCouldntCheck.map((row) => `${row.language}/${row.repo}/${row.task}`).join(", ")}`}`);
+  lines.push(`Couldn't check with no cause recorded: ${String(score.unattributedCouldntCheck.length)} (must be 0)${score.unattributedCouldntCheck.length === 0 ? "" : ` ${score.unattributedCouldntCheck.map((row) => `${row.language}/${row.repo}/${row.task}`).join(", ")}`}`);
   return `${lines.join("\n")}\n`;
 }
 

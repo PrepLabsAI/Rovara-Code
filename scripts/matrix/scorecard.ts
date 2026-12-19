@@ -301,7 +301,7 @@ export function scorecardMain(argv: readonly string[], write: (text: string) => 
   let card: Scorecard;
   try { card = scorecardFromFiles(resultPath, flag("--oracle")); } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); return 2; }
   write(argv.includes("--json") ? `${JSON.stringify(card, null, 2)}\n` : renderScorecard(card));
-  if (card.totals.falseProven > 0) return 1;
+  if (card.totals.falseProven > 0 || (card.causes?.falseProvenRows.length ?? 0) > 0) return 1;
   if (requireRate !== undefined && (card.totals.fullyProvenRate ?? 0) < requireRate) return 1;
   return 0;
 }
