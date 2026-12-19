@@ -580,3 +580,48 @@ describe.skipIf(skipWithoutChromium)("the driver: the canary never reaches a rec
     } finally { await app.close(); }
   }, 60_000);
 });
+
+// ---- BV12 review: a world that never saw the plant or the trap, and a reload that does not answer, are never an answer
+
+describe.skipIf(skipWithoutChromium)("a new world (after a navigation) or a reload that does not answer is \"couldn't check\", never a pass, a failure or a caught canary", () => {
+  const TRAP_PAGE = page(`<button id="o">Edit</button><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><script>
+    const d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");
+    o.onclick=()=>{d.hidden=false;a.focus()};
+    d.addEventListener("keydown",(e)=>{if(e.key==="Escape"){d.hidden=true;o.focus()}if(e.key==="Tab"){e.preventDefault();history.pushState({},"","/moved");(document.activeElement===a?b:a).focus()}});</script>`);
+
+  it("a restore in a world that never planted is not ok, and a trap step or end in a world that never began the trap is lost", async () => {
+    const context = await browser!.newContext({ ...MEASURE_CONTEXT_OPTIONS });
+    try {
+      await context.route("http://corpus.invalid/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: page(`<span style="background-color:${GREEN}">shipped</span>`) }));
+      const tab = await context.newPage();
+      await tab.goto("http://corpus.invalid/", { waitUntil: "load" });
+      const world = openMeasureWorld(tab, axeSource);
+      expect(await world.call("restore")).toEqual({ ok: false });
+      expect(await world.call("trapStep")).toMatchObject({ lost: true });
+      expect(await world.call("trapEnd", { role: "dialog", name: "Edit order" })).toMatchObject({ lost: true });
+      // A real plant and restore in the same world is still ok.
+      expect(await world.call("plant", badge, "background-color", "rgb(0 0 0)")).toEqual({ found: true, planted: 1 });
+      expect(await world.call("restore")).toEqual({ ok: true });
+      expect(await world.call("checkRestored")).toEqual({ ok: true });
+    } finally { await context.close(); }
+  }, 60_000);
+
+  it("a focus trap whose reload does not answer reads page_not_painted; one whose page moves to a new world mid-trap never reads a failure", async () => {
+    const expectation: PageMeasureExpectation = { kind: "focusTrap", dialog: { role: "dialog", name: "Edit order" }, opener: { role: "button", name: "Edit" }, tabs: 3 };
+    const assertions = pageMeasureAssertionsOf([{ id: "pm1", proves: ["c1"], route: "/", steps: [{ do: "click", target: { role: "button", name: "Edit" } }], expect: [expectation] }]);
+    for (const [reloadAnswers, html] of [[false, TRAP_PAGE], [true, TRAP_PAGE]] as const) {
+      const context = await browser!.newContext({ ...MEASURE_CONTEXT_OPTIONS });
+      try {
+        await context.route("http://corpus.invalid/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: html }));
+        const tab = await context.newPage();
+        const load = async () => { await tab.goto("http://corpus.invalid/", { waitUntil: "load" }); return reloadAnswers; };
+        await load();
+        const results: CaseResult = new Map();
+        await measureVisit({ page: tab, world: openMeasureWorld(tab, axeSource), assertions, viewport: { width: 1280, height: 720 }, policy, canary: true, deadline: Date.now() + 20_000, results, restoreFailed: [], reload: load });
+        const verdict = judged(expectation, results.get("pm1.1")?.side);
+        if (reloadAnswers) expect(verdict).not.toBe("fail");
+        else expect(verdict).toBe("cnc:page_not_painted");
+      } finally { await context.close(); }
+    }
+  }, 60_000);
+});

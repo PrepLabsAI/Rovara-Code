@@ -356,12 +356,15 @@ async function readFocusTrapOnce(page: Page, world: MeasureWorld, expectation: E
   for (let press = 0; press < expectation.tabs; press += 1) {
     await page.keyboard.press("Tab");
     const step = await world.call("trapStep");
+    // A world that never began the trap (a navigation made a new one) cannot tell where focus went: never a failure.
+    if (step.lost) return couldNot("not_run");
     stayedInside &&= step.inside;
     wrapped ||= step.revisit;
   }
   await page.keyboard.press("Escape");
   let end = await world.call("trapEnd", asKit(expectation.dialog));
-  for (let wait = 0; wait < 10 && (end.dialogShown || !end.onOpener); wait += 1) { await pause(POLL_MS); end = await world.call("trapEnd", asKit(expectation.dialog)); }
+  for (let wait = 0; wait < 10 && !end.lost && (end.dialogShown || !end.onOpener); wait += 1) { await pause(POLL_MS); end = await world.call("trapEnd", asKit(expectation.dialog)); }
+  if (end.lost) return couldNot("not_run");
   return value({ type: "focusTrap", stayedInside, wrapped, escapeClosed: !end.dialogShown, focusReturned: end.onOpener });
 }
 
@@ -443,8 +446,8 @@ export interface MeasureVisitInput {
   /** Where the sides go as they are settled: a visit cut off by its time keeps what it had. */
   results: Map<string, { side: PageMeasureSide; canary?: CanaryResult }>;
   restoreFailed: string[];
-  /** Reloads the page (a focus trap's next read starts from a fresh load). */
-  reload: () => Promise<void>;
+  /** Reloads the page (a focus trap's next read starts from a fresh load). `false`: the reload did not answer as the first load did (an error status, another origin), so that read is "couldn't check". */
+  reload: () => Promise<void | boolean>;
 }
 
 const NOT_RUN: PageMeasureSide = { result: "could_not_check", reason: "not_run" };
@@ -510,7 +513,7 @@ async function canaries(input: MeasureVisitInput, context: ReadContext): Promise
 async function readFocusTrapStable(input: MeasureVisitInput, expectation: Extract<PageMeasureExpectation, { kind: "focusTrap" }>): Promise<PageMeasureSide> {
   const reads: Read[] = [];
   for (let index = 0; index < input.policy.stableReads; index += 1) {
-    await input.reload();
+    if ((await input.reload()) === false) { reads.push(couldNot("page_not_painted")); break; }
     const ready = await prepare(input);
     const read = ready === undefined ? await readFocusTrapOnce(input.page, input.world, expectation) : "result" in ready ? couldNot(ready.result === "could_not_check" ? ready.reason : "not_run") : ready;
     reads.push(read);

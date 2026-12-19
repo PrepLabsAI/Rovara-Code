@@ -548,7 +548,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       const visitResults = new Map<string, { side: MeasureSideAnswer["side"]; canary?: CanaryResult }>();
       const visitRestoreFailed: string[] = [];
       try {
-        await bounded(measureVisit({ page, world, assertions: visit.assertions, viewport: visit.viewport, policy, canary: side === "after", base: baseReads, deadline, results: visitResults, restoreFailed: visitRestoreFailed, reload: async () => { await load(); } }), left());
+        await bounded(measureVisit({ page, world, assertions: visit.assertions, viewport: visit.viewport, policy, canary: side === "after", base: baseReads, deadline, results: visitResults, restoreFailed: visitRestoreFailed, reload: async () => { const reloaded = await load(); return unansweredSide(reloaded?.status(), originOf(page.url()) === origin) === undefined; } }), left());
       } catch { /* a visit cut off by its time keeps what it had */ }
       for (const [id, entry] of visitResults) results.set(id, entry);
       restoreFailed.push(...visitRestoreFailed);

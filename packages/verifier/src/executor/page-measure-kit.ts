@@ -43,8 +43,9 @@ export interface MeasureKit {
   /** Checks, some time after a restore, that the page is still exactly as it was before the plant (a page script that reacted to the plant or the restore is caught here). */
   checkRestored(): { ok: boolean };
   trapBegin(dialog: KitLocator, opener: KitLocator): { found: boolean; dialogs: number; openers: number; inside: boolean };
-  trapStep(): { inside: boolean; revisit: boolean };
-  trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean };
+  /** `lost`: this world never began the trap (a navigation made a new world): the step says nothing. */
+  trapStep(): { inside: boolean; revisit: boolean; lost: boolean };
+  trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean; lost: boolean };
 }
 
 // The few DOM shapes the kit uses (this package compiles without the DOM library).
@@ -267,7 +268,8 @@ export function installMeasureKit(): void {
     }
     checking = saved;
     saved = [];
-    return { ok: checking.every(putBack) };
+    // Nothing to put back means this world never saw the plant (a navigation made a new world between the plant and the restore): the page is not known to be as it was, so it is never "ok".
+    return { ok: checking.length > 0 && checking.every(putBack) };
   }
 
   let wideBefore: { scroll: number; client: number } | undefined;
@@ -313,17 +315,18 @@ export function installMeasureKit(): void {
     if (trap !== undefined && inside && active !== null) trap.seen.push(active);
     return { found: true, dialogs: dialogs.length, openers: openers.length, inside };
   }
-  function trapStep(): { inside: boolean; revisit: boolean } {
+  function trapStep(): { inside: boolean; revisit: boolean; lost: boolean } {
     const active = deepActive();
-    if (trap === undefined || active === null) return { inside: false, revisit: false };
+    if (trap === undefined) return { inside: false, revisit: false, lost: true };
+    if (active === null) return { inside: false, revisit: false, lost: false };
     const revisit = trap.seen.includes(active);
     trap.seen.push(active);
-    return { inside: within(trap.dialog, active), revisit };
+    return { inside: within(trap.dialog, active), revisit, lost: false };
   }
-  function trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean } {
+  function trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean; lost: boolean } {
+    if (trap === undefined) return { dialogShown: false, onOpener: false, lost: true };
     const open = shown(dialog, false) ?? [];
-    const onOpener = trap !== undefined && deepActive() === trap.opener;
-    return { dialogShown: trap !== undefined && open.includes(trap.dialog), onOpener };
+    return { dialogShown: open.includes(trap.dialog), onOpener: deepActive() === trap.opener, lost: false };
   }
 
   // ---- the kit
