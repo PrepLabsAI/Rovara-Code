@@ -121,7 +121,7 @@ describe("the runner keeps the measure checks' sides from both sides as one run"
 describe("the capture program prints one typed line per measure assertion", () => {
   const plan = (over: Partial<BrowserEvidenceExecutorPlan> = {}): BrowserEvidenceExecutorPlan => ({
     port: 4321, readyPath: "/health", routes: ["/orders"], maskSelectors: [], runMs: 30_000, pageMs: 15_000,
-    measures: ASSERTIONS.map((assertion) => ({ id: assertion.id, route: assertion.route, ...(assertion.viewport === undefined ? {} : { viewport: assertion.viewport }), steps: assertion.steps, expectation: assertion.expectation })), measureSide: "after", ...over,
+    measures: ASSERTIONS.map((assertion) => ({ id: assertion.id, route: assertion.route, ...(assertion.viewport === undefined ? {} : { viewport: assertion.viewport }), steps: [...assertion.steps], expectation: assertion.expectation })), measureSide: "after", ...over,
   });
   const deps = (capture: CaptureDeps["driver"]["capture"]): CaptureDeps => ({ waitReady: async () => "ready", driver: { capture } });
 

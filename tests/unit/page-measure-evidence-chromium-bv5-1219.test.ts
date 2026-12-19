@@ -79,7 +79,7 @@ describe.skipIf(skipWithoutChromium)("BV5 end to end in a real Chromium: measure
   it("the capture program, once per side as the worker runs it: the change's canary plants the base side's read sent in the plan, and only typed lines leave", async () => {
     const plan = (side: "before" | "after", port: number, measureBase?: BrowserEvidenceExecutorPlan["measureBase"]): BrowserEvidenceExecutorPlan => ({
       port, readyPath: "/health", routes: ["/"], maskSelectors: [], runMs: 90_000, pageMs: 15_000, measureSide: side,
-      measures: ASSERTIONS.map((assertion) => ({ id: assertion.id, route: assertion.route, ...(assertion.viewport === undefined ? {} : { viewport: assertion.viewport }), steps: assertion.steps, expectation: assertion.expectation })),
+      measures: ASSERTIONS.map((assertion) => ({ id: assertion.id, route: assertion.route, ...(assertion.viewport === undefined ? {} : { viewport: assertion.viewport }), steps: [...assertion.steps], expectation: assertion.expectation })),
       ...(measureBase === undefined ? {} : { measureBase }),
     });
     const sideLines = async (side: "before" | "after", measureBase?: BrowserEvidenceExecutorPlan["measureBase"]) => {
