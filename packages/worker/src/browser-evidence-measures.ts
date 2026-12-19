@@ -1,0 +1,57 @@
+// BV5: how the plan's measure checks (BV1's `pageMeasures`, flat) join the pictures' run in the worker, as rung 2's page checks do (`browser-evidence-page-checks.ts`): their pages are visited first whether a changed file picked
+// them or not, the capture program is sent them with the side it reads them for (only the change's side runs the canary, planting the base side's first reads), and its measure lines are read strictly: after the app's line, for an
+// id that was asked for, once, under one policy. A side nobody printed is left out, and the runner reads it "couldn't check" (`not_run`), never a pass.
+import type { BrowserEvidenceExecutorLine, BrowserEvidencePick, PageMeasureAssertion, PageMeasuredValue } from "@agentx/contracts";
+import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceSide } from "@agentx/verifier";
+import { pagesWithPageChecks } from "./browser-evidence-page-checks.js";
+
+type MeasureLine = Extract<BrowserEvidenceExecutorLine, { t: "measure" }>;
+export type MeasureRow = NonNullable<BrowserEvidenceCaptureAnswer["measures"]>[number];
+
+/** The run's pages with the measure checks' pages joined first (signed-out and signed-in alike: BV2's driver reads a sign-in wall as "needs sign-in"), and the measure assertions on the run's pages. */
+export function measuresRun(measures: readonly PageMeasureAssertion[] | undefined, pick: BrowserEvidencePick): { picked: BrowserEvidencePick; measures: readonly PageMeasureAssertion[] } {
+  const asked = measures ?? [];
+  if (asked.length === 0) return { picked: pick, measures: [] };
+  const picked = pagesWithPageChecks(pick, [...new Set(asked.map((measure) => measure.route))]);
+  const routes = picked.status === "picked" ? picked.routes : [];
+  return { picked, measures: asked.filter((measure) => routes.includes(measure.route)) };
+}
+
+/** The executor plan's members for this side's measure checks: the assertions, the side, and (the change's side) the base side's first reads. Nothing when none are asked. */
+export function measuresPlanField(measures: readonly PageMeasureAssertion[] | undefined, side: BrowserEvidenceSide = "after", base: ReadonlyMap<string, PageMeasuredValue> = new Map()) {
+  if (measures === undefined || measures.length === 0) return {};
+  const ids = new Set(measures.map((measure) => measure.id));
+  const reads = side === "after" ? [...base].filter(([id]) => ids.has(id)).map(([id, read]) => ({ id, read })) : [];
+  return {
+    measures: measures.map((measure) => ({ id: measure.id, route: measure.route, ...(measure.viewport === undefined ? {} : { viewport: measure.viewport }), steps: [...measure.steps], expectation: measure.expectation })),
+    measureSide: side, ...(reads.length === 0 ? {} : { measureBase: reads }),
+  };
+}
+
+/** The runner's member for these measure checks, or nothing. */
+export const measuresRunField = (measures: readonly PageMeasureAssertion[]): { measures?: readonly PageMeasureAssertion[] } => (measures.length === 0 ? {} : { measures });
+
+/** Whether a measure line is one the program may print here: after the app's line, for an id that was asked for, once, and under the policy of the side's other lines. */
+export function takeMeasureLine(line: MeasureLine, state: { appPrinted: boolean; ids: readonly string[] | undefined; seen: Map<string, MeasureLine> }): boolean {
+  if (!state.appPrinted || state.ids?.includes(line.id) !== true || state.seen.has(line.id)) return false;
+  const other = state.seen.values().next();
+  if (other.done !== true && other.value.policyId !== line.policyId) return false;
+  state.seen.set(line.id, line);
+  return true;
+}
+
+/** A page's answer member for its measure checks: the sides the program printed for them, or nothing. */
+export function measuresOnPage(measures: readonly PageMeasureAssertion[] | undefined, route: string, printed: ReadonlyMap<string, MeasureLine>): { measures?: MeasureRow[] } {
+  const rows = (measures ?? []).filter((measure) => measure.route === route && printed.has(measure.id)).map((measure): MeasureRow => {
+    const line = printed.get(measure.id)!;
+    return { id: line.id, viewport: line.viewport, side: line.side, ...(line.canary === undefined ? {} : { canary: line.canary }) };
+  });
+  return rows.length === 0 ? {} : { measures: rows };
+}
+
+/** The base side's first read of each measure check, from that side's answers: what the change's canary plants first. */
+export function firstMeasureReads(answers: ReadonlyMap<string, BrowserEvidenceCaptureAnswer> | undefined): Map<string, PageMeasuredValue> {
+  const reads = new Map<string, PageMeasuredValue>();
+  for (const answer of answers?.values() ?? []) for (const row of answer.measures ?? []) if (row.side.result !== "could_not_check" && row.side.reads[0] !== undefined) reads.set(row.id, row.side.reads[0]);
+  return reads;
+}
