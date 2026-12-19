@@ -49,7 +49,12 @@ const hash16 = (text: string): string => createHash("sha256").update(text, "utf8
 
 /** The object's key: under the version prefix, the company's and the project's hashed ids, the stack and the store's key. Made only here, from the operation's own company and project. */
 export function packageCacheObjectKey(companyId: string, project: string, ecosystem: ShareablePackageEcosystem, key: string): string {
-  return `${PACKAGE_CACHE_OBJECT_PREFIX}o${hash16(companyId)}/p${hash16(project)}/${ecosystem}/${key}.tar.gz`;
+  return `${packageCacheProjectPrefix(companyId, project)}${ecosystem}/${key}.tar.gz`;
+}
+
+/** The folder of one company's project in the bucket (every object of the project lies under it; erase.ts removes it with the project). */
+export function packageCacheProjectPrefix(companyId: string, project: string): string {
+  return `${PACKAGE_CACHE_OBJECT_PREFIX}o${hash16(companyId)}/p${hash16(project)}/`;
 }
 
 const rowKey = (companyId: string, project: string, ecosystem: string, key: string) => ({ pk: projectPk(companyId, project), sk: `${PACKAGE_CACHE_ROW_PREFIX}${ecosystem}#${key}` });
