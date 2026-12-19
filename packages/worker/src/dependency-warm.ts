@@ -106,7 +106,7 @@ async function warmRepository(options: WarmOptions, repository: WarmRepository, 
 
 /** One plan of one repository: fill the store entry on a miss, then restore it into the workspace. True when it was restored; false (and one line saying why) when the repository is left to its own setup. */
 async function warmPlan(options: WarmOptions, plan: DependencyPlan, where: string, scratch: string): Promise<boolean> {
-  const prefetch = (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox })))(scratch);
+  const prefetch = (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox, storeRoot: options.dependencyRoot })))(scratch);
   const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetch, { signal: options.signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
   if (!ensured.ok) {
     options.log(`could not download the ${plan.words} for ${where} ahead of setup (${ensured.reason}); setup runs as it always did`);

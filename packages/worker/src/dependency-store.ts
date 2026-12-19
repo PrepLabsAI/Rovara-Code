@@ -129,6 +129,31 @@ export const POETRY_INSTALL_SCRIPT = [
 ].join(" ");
 
 /**
+ * PH-F (beta 2026-12-17, HO-01): Composer keeps each package's repository as `git clone --mirror`, and a mirror also fetches GitHub's `refs/pull/*` (every pull request's head): the phpunit mirror was about 554 MB, and the install's
+ * `git clone --dissociate` of it died with "cannot repack to clean up". Nothing Composer reads is in `refs/pull` (it resolves branches and tags), so the prefetch gives Composer a `git` first on PATH that turns `clone --mirror` into
+ * `clone --bare` (branches and tags only, HEAD kept) and sets the fetch refspecs of `remote.origin` to heads and tags, which is what Composer's own `git remote update --prune origin` then fetches. Everything else passes straight to the real git.
+ * The wrapper is made in Composer's HOME (`composer-home`), which the store does not keep, and every line has no single quote so each is one `printf` argument. A pass after a successful install (`PULL_REF_SWEEP`) narrows the
+ * refspecs of every mirror and deletes and prunes any `refs/pull` a mirror still holds (a mirror made some other way), so an entry never keeps them. Tests: tests/unit/worker-composer-mirror.test.ts runs these lines with a real git.
+ */
+export const GIT_MIRROR_WRAPPER_LINES: readonly string[] = [
+  "#!/bin/sh",
+  "m=0; c=0; last=",
+  "for a in \"$@\"; do case \"$a\" in clone) c=1;; --mirror) m=1;; esac; last=\"$a\"; done",
+  "[ \"$c$m\" = 11 ] || exec \"$REAL\" \"$@\"",
+  "n=$#; while [ \"$n\" -gt 0 ]; do a=\"$1\"; shift; [ \"$a\" = --mirror ] && a=--bare; set -- \"$@\" \"$a\"; n=$((n-1)); done",
+  "\"$REAL\" \"$@\" || exit $?",
+  "\"$REAL\" -C \"$last\" config --replace-all remote.origin.fetch \"+refs/heads/*:refs/heads/*\" && \"$REAL\" -C \"$last\" config --add remote.origin.fetch \"+refs/tags/*:refs/tags/*\"",
+];
+const GIT_MIRROR_WRAPPER_SETUP = [
+  `w="$c/composer-home/git-wrap"; mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
+].join(" ");
+const PULL_REF_SWEEP = [
+  `for d in "$COMPOSER_CACHE_DIR"/vcs/*/; do [ -d "$d/refs" ] || continue;`,
+  `git -C "$d" config --replace-all remote.origin.fetch "+refs/heads/*:refs/heads/*"; git -C "$d" config --add remote.origin.fetch "+refs/tags/*:refs/tags/*";`,
+  `if [ -n "$(git -C "$d" for-each-ref --count=1 refs/pull)" ]; then git -C "$d" for-each-ref --format="delete %(refname)" refs/pull | git -C "$d" update-ref --stdin && git -C "$d" gc --prune=now --quiet; fi; done`,
+].join(" ");
+
+/**
  * Composer (clean round, P4): the install goes through `--prefer-source`, because a Packagist package's `dist` address is almost always `https://api.github.com/repos/<owner>/<name>/zipball/<ref>`, a host the default allow list keeps closed on purpose
  * (it is GitHub's API and upload host), and Composer does NOT fall back to the source when a dist cannot be fetched without a TTY (measured: `curl error 7 ... api.github.com`, exit 1). `github.com` itself is on the list, so the git clone of the
  * package's repository works; Composer keeps the clones as bare mirrors in its cache (`cache/vcs`), and the round installs from them with the network disabled (`COMPOSER_DISABLE_NETWORK`, measured). `--no-scripts --no-plugins`: no code of the
@@ -137,7 +162,8 @@ export const POETRY_INSTALL_SCRIPT = [
  */
 export const COMPOSER_PREFETCH_SCRIPT = [
   `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1;`,
-  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+  GIT_MIRROR_WRAPPER_SETUP,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress && { ${PULL_REF_SWEEP} || true; }`,
 ].join(" ");
 export const COMPOSER_INSTALL_SCRIPT = [
   `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1 COMPOSER_DISABLE_NETWORK=1;`,
