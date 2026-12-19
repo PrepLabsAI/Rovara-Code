@@ -810,13 +810,28 @@ function changedPathOfId(id: string, paths: readonly string[]): string | undefin
 }
 
 /**
+ * D10: the changed test path an entry's NAME is, as a path (as given, absolute, or relative to the check's folder), by no dotted-module reading. node:test's JUnit names no file (every class is `test`), so a test file that did not load
+ * is listed as `test::<its path>`: the file's own entry. A test's own name is never read as a dotted module, so `test::adds.two` names no file.
+ */
+const changedPathNamed = (name: string, paths: readonly string[]): string | undefined => paths.find((path) => name === path || name.endsWith(`/${path}`) || path.endsWith(`/${name}`));
+
+/** The no-file class and name of an id (`class::name`) whose class is no changed test file and whose name IS one (`changedPathNamed`): node:test's entry for a changed test file that did not load. Undefined for any other id. */
+function ownFileEntryOf(id: string, paths: readonly string[]): { file: string; path: string } | undefined {
+  const at = id.indexOf("::");
+  if (at <= 0) return undefined;
+  const file = id.slice(0, at);
+  const path = changedPathOfId(file, paths) === undefined ? changedPathNamed(id.slice(at + 2), paths) : undefined;
+  return path === undefined ? undefined : { file, path };
+}
+
+/**
  * A runner's structured report as the parsed report the weakening reading takes. The ids are already final (`file::name`); a test with no `::` has no file, except an id that names one of the change's test files (a file that did not
- * load): that is the file's own entry, so it is not taken for an untouched test that errored.
+ * load): that is the file's own entry, so it is not taken for an untouched test that errored. D10: the same for an id whose name is a changed test path under a class that is no file (node:test's `test::test/x.test.mjs`).
  */
 export function parsedOfStructured(report: Extract<CommandRunReport, { state: "read" }>, changedPaths: readonly string[] = []): ParsedTestReport {
   const tests = report.tests.map((test): ReportedTest => {
     const at = test.id.indexOf("::");
-    if (at > 0) return { file: test.id.slice(0, at), name: test.id.slice(at + 2), status: STRUCTURED_STATUS[test.status] };
+    if (at > 0) return { file: ownFileEntryOf(test.id, changedPaths)?.path ?? test.id.slice(0, at), name: test.id.slice(at + 2), status: STRUCTURED_STATUS[test.status] };
     const own = changedPathOfId(test.id, changedPaths);
     return { ...(own === undefined ? {} : { file: own }), name: test.id, status: STRUCTURED_STATUS[test.status] };
   });
@@ -831,7 +846,20 @@ export function parsedOfStructured(report: Extract<CommandRunReport, { state: "r
 function structuredPair(sides: StructuredSides, changedPaths: readonly string[]): { before: ParsedTestReport; after: ParsedTestReport } | undefined {
   const { head, side } = sides;
   if (head === undefined || side === undefined || side.state !== "read" || head.truncated || side.truncated || side.digest === head.digest) return undefined;
-  return { before: parsedOfStructured(side, changedPaths), after: parsedOfStructured(head, changedPaths) };
+  return { before: parsedOfStructured(side, changedPaths), after: withUnloadedFileTests(parsedOfStructured(head, changedPaths), side, changedPaths) };
+}
+
+/**
+ * D10 (node:test): head's tests of the ONE changed test file that did not load on the original code. Its JUnit names no file, so that file's new tests read on head as untouched tests the original run never had (the original run then
+ * "looks cut short"). A head test under the same no-file class as the file's own load-failure entry (`ownFileEntryOf`) whose id the original run never listed is that file's, and is given it. A test the original run listed (an
+ * existing test, kept, skipped or gone) is never moved, so a real missing or skipped existing test is still counted. Two or more such files (or classes) leave head as it is: which file a test belongs to is then unknown.
+ */
+function withUnloadedFileTests(after: ParsedTestReport, side: Extract<CommandRunReport, { state: "read" }>, changedPaths: readonly string[]): ParsedTestReport {
+  const unloaded = side.tests.filter((test) => test.status === "failed" || test.status === "error").flatMap((test) => ownFileEntryOf(test.id, changedPaths) ?? []);
+  const only = unloaded[0];
+  if (only === undefined || unloaded.some((entry) => entry.file !== only.file || entry.path !== only.path)) return after;
+  const listed = new Set(side.tests.map((test) => test.id));
+  return { ...after, tests: after.tests.map((test) => (test.file === only.file && !listed.has(testIdOf(test)) ? { ...test, file: only.path } : test)) };
 }
 
 /** The two parsed reports of the report file a check's own command names: the original code's and the candidate's; undefined when there is no such file on both sides (or the original run wrote the candidate's very bytes). */
