@@ -39,8 +39,8 @@ export async function observeInstalledRuntimeManifestForHost(platform: string, a
     entries.push(entry);
   };
   const addTree = async (path: string): Promise<void> => {
-    // The fixed tree's name with dots, so the message keeps it where a redacted failure detail would drop anything with a slash.
-    reading = path.replaceAll("/", ".");
+    // The fixed tree's name with spaces, so the message keeps it where a redacted failure detail drops anything with a slash or a dot.
+    reading = path.replaceAll("/", " ");
     const absolute = join(root, path);
     const info = await lstat(absolute);
     if (!info.isDirectory() || info.isSymbolicLink() || await realpath(absolute) !== absolute) throw new Error("installed runtime manifest tree is not a canonical directory");

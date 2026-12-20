@@ -50,7 +50,7 @@ describe("the installed runtime manifest of the web/API qualification", () => {
     await fill("packages/verifier/assets", 1);
     await fill("node_modules/e2e", RUNTIME_INSTALL_MANIFEST_MAX_ENTRIES);
     const error = await observe().then(() => undefined, (cause: unknown) => cause as Error);
-    expect(error?.message).toBe(`installed runtime manifest exceeds its limit of ${RUNTIME_INSTALL_MANIFEST_MAX_ENTRIES} files while reading node_modules.e2e`);
+    expect(error?.message).toBe(`installed runtime manifest exceeds its limit of ${RUNTIME_INSTALL_MANIFEST_MAX_ENTRIES} files while reading node_modules e2e`);
     expect(error?.message).not.toContain(scratchRoot);
   });
 
@@ -68,7 +68,7 @@ describe("the installed runtime manifest of the web/API qualification", () => {
   it("stops hashing at the bound instead of reading the rest of the tree", async () => {
     await fill("packages/contracts/dist", 50);
     const error = await observe({ maxEntries: 10, maxBytes: RUNTIME_INSTALL_MANIFEST_MAX_BYTES }).then(() => undefined, (cause: unknown) => cause as Error);
-    expect(error?.message).toBe("installed runtime manifest exceeds its limit of 10 files while reading packages.contracts.dist");
+    expect(error?.message).toBe("installed runtime manifest exceeds its limit of 10 files while reading packages contracts dist");
   });
 });
 

@@ -40,9 +40,12 @@ export async function qualificationStage<T>(stage: string, step: () => T | Promi
 export type QualificationFailure = Readonly<{ schemaVersion: typeof QUALIFICATION_FAILURE_SCHEMA_VERSION; stage: string; reasons: readonly string[]; summary: readonly string[] }>;
 
 /**
- * The message of an error as one short line that is safe to store with the failure: quoted text (what a parser or schema echoes of its input), URLs, e-mail addresses, anything with a
- * slash (a path), IP addresses, credential-shaped words and long token-like runs are replaced by a placeholder; every character outside the detail alphabet becomes a space; and the line is
- * cut to QUALIFICATION_FAILURE_MAX_DETAIL characters. A message that is empty after that has no detail. It is best effort by shape, which is why it is only ever shown to the operator.
+ * The message of an error as one short line that is safe to store with the failure. Replaced by a placeholder, in this order: quoted text (what a parser or schema echoes of its
+ * input), URLs, anything with an `@` (e-mail, `user:pass@host`), anything with a slash or a backslash (a path), IPv4 and IPv6 addresses, credential-shaped words (AWS key ids,
+ * JWTs, `Bearer`/`Basic` values), everything after a credential word (secret, token, password, key, auth..., followed by `:`, `=` or a space) up to the end of its clause,
+ * dotted names (hosts, domains, files), anything with `=` (an assignment or query string), and any run of 16 or more token characters. Then every character outside the detail
+ * alphabet becomes a space and the line is cut to QUALIFICATION_FAILURE_MAX_DETAIL characters. A message that is empty after that has no detail. It is best effort by shape:
+ * plain words (a name written as an ordinary word) cannot be told from any other word, which is why the detail is only ever shown to the operator.
  */
 export function redactedFailureDetail(error: unknown): string | undefined {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
@@ -50,14 +53,18 @@ export function redactedFailureDetail(error: unknown): string | undefined {
     .replace(/\p{Cc}+/gu, " ")
     .replace(/(["'`])(?:(?!\1).){0,400}\1/g, "<value>")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, "<url>")
-    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
-    .replace(/\S*\/\S*/g, "<path>")
+    // Each of these takes the whole run of non-space characters it is found in; a run starts after a space or at the start, so no rule rescans a run.
+    .replace(/(?<!\S)\S*@\S*/g, "<email>")
+    .replace(/(?<!\S)\S*[/\\]\S*/g, "<path>")
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "<ip>")
+    .replace(/(?<![\w:])(?=[0-9A-Fa-f:]*::|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4})[0-9A-Fa-f:]{2,}(?![\w:])/g, "<ip>")
     .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "<redacted>")
-    .replace(/\b(bearer|basic)\s+\S+/gi, "$1 <redacted>")
-    .replace(/\b(token|secret|password|passwd|credential|authorization|api[_-]?key|access[_-]?key|private[_-]?key)s?\b\s*[:=]\s*\S+/gi, "$1 <redacted>")
     .replace(/\beyJ[\w-]{8,}(?:\.[\w-]+)*/g, "<redacted>")
-    .replace(/\b[A-Za-z0-9+_=-]{32,}\b/g, "<redacted>")
+    .replace(/\b(bearer|basic)\s+\S+/gi, "$1 <redacted>")
+    .replace(/(?<![A-Za-z0-9])(token|secret|password|passwd|passphrase|pwd|credential|authorization|auth|key|cookie|signature)[\w-]*(?:\s*[:=]\s*|\s+)[^,;()]*/gi, "$1 <redacted>")
+    .replace(/(?<![\w.-])[\w-]+(?:\.[\w-]+)+/g, "<host>")
+    .replace(/(?<!\S)\S*=\S*/g, "<value>")
+    .replace(/(?<![A-Za-z0-9+_=-])[A-Za-z0-9+_=-]{16,}/g, "<redacted>")
     .replace(/[^A-Za-z0-9 .,:;()<>_=-]/g, " ")
     .replace(/\s+/g, " ").trim()
     .slice(0, QUALIFICATION_FAILURE_MAX_DETAIL).trim();
@@ -116,7 +123,7 @@ export function summarizeProbeObservation(probeId: string, observation: WebApiPr
  */
 export function failureDetailCodes(error: unknown): string[] {
   const chunks: string[] = [];
-  // No word is over 31 characters: a run of 32 or more is a token, and `redactedFailureDetail` has replaced it.
+  // No word is over 15 characters: a run of 16 or more is a token, and `redactedFailureDetail` has replaced it.
   for (const word of redactedFailureDetail(error)?.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
     const last = chunks.at(-1);
     if (last !== undefined && last.length + 1 + word.length <= MAX_PART_LENGTH) chunks[chunks.length - 1] = `${last}-${word}`; else chunks.push(word);

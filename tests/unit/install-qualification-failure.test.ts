@@ -38,7 +38,7 @@ describe("the qualification failure report", () => {
   });
 
   it("keeps what an error says of itself, so a stage failure can be diagnosed from the stored failure (the manifest's own refusal)", () => {
-    const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages.worker.dist";
+    const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages worker dist";
     const failure = qualificationFailureOf(new QualificationStageError("manifest-unavailable", new Error(message)), "qualification-failed");
     expect(failure).toEqual({ schemaVersion: "runtime-install-failure/v1", stage: "manifest-unavailable", reasons: [],
       summary: ["detail-1:installed-runtime-manifest-exceeds-its-limit-of", "detail-2:16384-files-while-reading-packages-worker-dist"] });
@@ -66,11 +66,11 @@ describe("the qualification failure report", () => {
         ["ENOENT: no such file or directory, lstat '/opt/agentx/packages/worker/dist/x.js'", /opt|agentx|x\.js/, "ENOENT: no such file or directory, lstat <value>"],
         ["Invalid input: expected \"digest\" got \"3f1a-secret-looking-value\"", /secret-looking|3f1a/, "Invalid input: expected <value> got <value>"],
         ["fetch failed for https://user:pw@internal.example.com:8443/path?x=1 (retry)", /internal|user|pw|8443/, "fetch failed for <url> (retry)"],
-        ["owner is someone@example.com, host 10.0.12.7", /someone|example|10\.0/, "owner is <email>, host <ip>"],
-        ["unauthorized token=abc.def-ghi, then Authorization: Basic dXNlcjpwYXNz", /abc\.def|dXNlcjpwYXNz/, "unauthorized token <redacted> then Authorization <redacted> <redacted>"],
-        ["bad key AKIAIOSFODNN7EXAMPLE and abcdef0123456789abcdef0123456789abcdef01", /AKIA|0123456789abcdef/, "bad key <redacted> and <redacted>"],
+        ["owner is someone@example.com, host 10.0.12.7", /someone|example|10\.0/, "owner is <email> host <ip>"],
+        ["unauthorized token=abc.def-ghi, then Authorization: Basic dXNlcjpwYXNz", /abc\.def|dXNlcjpwYXNz/, "unauthorized token <redacted>, then Authorization <redacted>"],
+        ["bad key AKIAIOSFODNN7EXAMPLE and abcdef0123456789abcdef0123456789abcdef01", /AKIA|0123456789abcdef/, "bad key <redacted>"],
         ["JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2ln rejected", /eyJ|c2ln/, "JWT <redacted> rejected"],
-        ["at async run (file.js:10:5)\n    at next (other.js:1:1)", /\n/, "at async run (file.js:10:5) at next (other.js:1:1)"],
+        ["at async run (file.js:10:5)\n    at next (other.js:1:1)", /\n|file\.js|other\.js/, "at async run (<host>:10:5) at next (<host>:1:1)"],
       ];
       for (const [message, leaked, expected] of cases) {
         const detail = redactedFailureDetail(new Error(message));
@@ -78,6 +78,55 @@ describe("the qualification failure report", () => {
         expect(detail).not.toMatch(leaked);
         expect(detail).toMatch(DETAIL_ALPHABET);
       }
+    });
+
+    // Hostile messages, each with what must never reach the stored failure or the operator's alert. The cases are by shape (a secret, a host, a path, an address, a credential
+    // word and its value), not one per redaction rule, so a rule that is dropped or narrowed lets at least one of them through.
+    const HOSTILE: ReadonlyArray<readonly [string, readonly string[]]> = [
+      // Token shapes are built from parts, so the repository holds no string a secret scanner takes for a real token.
+      [`${"gh"}p_1234567890abcdefghijABCDEFGHIJ123456 failed`, ["ghp", "1234567890"]],
+      ["token ghp_abcDEF123 bad", ["ghp", "abcdef123"]],
+      [`${"xo"}xb-12345678901-123456789012-AbCdEfGhIjKlMnOpQrStUvWx`, ["xoxb", "12345678901", "abcdefgh"]],
+      ["sk-ant-api03-abcdefghijklmnopqrstu", ["sk-ant", "abcdefghij"]],
+      ["AKIAIOSFODNN7EXAMPLE secret wJalrXUtnFEMI K7MDENG bPxRfiCYEXAMPLEKEY", ["akia", "wjalr", "k7mdeng", "bpxrfi"]],
+      ["aws_secret_access_key=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY", ["wjalr"]],
+      ["password: hunter2 at host db.internal.acme-customer.com:5432", ["hunter2", "acme", "internal"]],
+      ["Expected string, received number at challenge.secret abcdef0123456789abcdef0123456789", ["abcdef0123"]],
+      ["ENOENT: no such file or directory, open C:\\Users\\alice\\secrets.txt", ["alice", "users", "secrets"]],
+      ["connect ECONNREFUSED 10.0.12.34:443", ["10-0", "12-34"]],
+      ["connect ECONNREFUSED [fd00::1]:443", ["fd00"]],
+      ["spawn failed at 2001:db8:85a3:0:0:8a2e:370:7334 after 3 tries", ["2001", "db8", "85a3", "8a2e", "7334"]],
+      ["Unexpected token in JSON at position 12: {\"secret\":\"s3cr3t\"", ["s3cr3t"]],
+      ["unterminated \"quote secretvalue123 here", ["value123"]],
+      ["secret value is hunter2", ["hunter2"]],
+      ["the session cookie: sid42abc expired", ["sid42abc"]],
+      ["x-api-key hunter2hunter2", ["hunter2"]],
+      ["Authorization:Bearer abc.def", ["abc", "def"]],
+      ["mongodb+srv user:pass@cluster0.example.net", ["pass", "cluster0", "example"]],
+      ["login user:pass@host refused", ["pass", "host"]],
+      ["getaddrinfo ENOTFOUND api.internal.example-customer.io", ["example", "customer", "internal"]],
+      ["challenge secret 4f9c2a1b8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b", ["4f9c2a1b"]],
+      ["hex 4f9c2a1b8e7d6c5b4a3f2e1d0c9b8a7 split 6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b", ["4f9c2a1b", "6e5d4c3b"]],
+      ["a 16-character run Zq8xLm2Pw9Rt4Vn7 is a token", ["zq8xlm2p"]],
+      ["jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig", ["eyj", "sig"]],
+      ["sig=AbC123%2Bxyz%3D&X-Amz-Signature=abcdef", ["abc123", "2bxyz", "abcdef"]],
+    ];
+    it("lets nothing secret, no host, path or address through, in the line or in its codes, for every hostile message", () => {
+      for (const [message, secrets] of HOSTILE) {
+        const detail = redactedFailureDetail(new Error(message)) ?? "";
+        const codes = failureDetailCodes(new Error(message)).join(" ");
+        if (detail !== "") expect(detail, message).toMatch(DETAIL_ALPHABET);
+        for (const secret of secrets) {
+          expect(detail.toLowerCase(), `${message} -> ${detail}`).not.toContain(secret.replaceAll("-", "."));
+          expect(codes, `${message} -> ${codes}`).not.toContain(secret.toLowerCase());
+        }
+        for (const code of failureDetailCodes(new Error(message))) expect(code).toMatch(QUALIFICATION_FAILURE_CODE);
+      }
+    });
+
+    it("still says what a fixed message of this code base says (the manifest's refusal names its bound and its tree)", () => {
+      expect(redactedFailureDetail(new Error("installed runtime manifest exceeds its limit of 2097152 bytes while reading node_modules e2e")))
+        .toBe("installed runtime manifest exceeds its limit of 2097152 bytes while reading node_modules e2e");
     });
 
     it("is at most 240 characters of the fixed alphabet, whatever the message holds, and absent when nothing is left", () => {
@@ -88,7 +137,7 @@ describe("the qualification failure report", () => {
       expect(redactedFailureDetail(new Error("x ".repeat(5_000)))!.length).toBeLessThanOrEqual(QUALIFICATION_FAILURE_MAX_DETAIL);
       for (const empty of [new Error(""), new Error("   "), new Error("\u0000\u202e"), 7, null, undefined, { message: "not an error" }]) expect(redactedFailureDetail(empty), typeof empty).toBeUndefined();
       // Quotes and backslashes never survive, so the line is a plain JSON string wherever it goes.
-      expect(JSON.stringify(redactedFailureDetail(new Error("a \\ b `c d` e")))).toBe('"a b <value> e"');
+      expect(JSON.stringify(redactedFailureDetail(new Error("a \\ b `c d` e")))).toBe('"a <path> b <value> e"');
     });
   });
 
@@ -147,7 +196,7 @@ describe("the qualification CLI's --failure-out", () => {
 
   it("writes the stage and the redacted message of a manifest that could not be taken, and keeps the full message in the log", async () => {
     const { dir, args } = await files();
-    const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages.worker.dist";
+    const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages worker dist";
     const tooBig = () => Promise.reject(new Error(`${message} (/opt/agentx/secret-path AKIAIOSFODNN7EXAMPLE)`));
     await expect(qualificationCli(args, web({ qualificationEnvironment: fakeLinuxEnvironment(Date.now(), { observeManifest: tooBig }), createProbeRunner: () => fakeProbeRunner({}).runProbe })))
       .rejects.toThrow(/AKIAIOSFODNN7EXAMPLE/);

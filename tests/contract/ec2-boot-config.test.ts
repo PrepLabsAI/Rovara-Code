@@ -819,7 +819,7 @@ exec /bin/dd "\${a[@]}"`);
     });
 
     it("carries what a failed stage said, as the qualifier writes it (manifest-unavailable and its redacted message), through the hook unchanged", () => {
-      const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages.worker.dist (/opt/agentx/x token=abc)";
+      const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages worker dist (/opt/agentx/x token=abc)";
       const failure = qualificationFailureOf(new QualificationStageError("manifest-unavailable", new Error(message)), "qualification-failed");
       const { status } = failureOf({ failureFile: JSON.stringify(failure) });
       expect(status.failure).toEqual({ codes: ["manifest-unavailable", "detail-1:installed-runtime-manifest-exceeds-its-limit-of", "detail-2:16384-files-while-reading-packages-worker-dist",
