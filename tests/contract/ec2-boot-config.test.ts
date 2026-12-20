@@ -13,6 +13,7 @@ import {
   type Ec2WorkerBootConfig,
 } from "../../packages/contracts/src/session.js";
 import { SECRET_ARN_MAX_LENGTH } from "../../packages/contracts/src/model-providers.js";
+import { QualificationStageError, qualificationFailureOf } from "../../packages/verifier/src/install-qualification-failure.js";
 
 const bootScript = readFileSync(new URL("../../packages/worker/ec2/boot.sh", import.meta.url), "utf8");
 const qualificationScript = /cat >\/usr\/local\/libexec\/agentx-e2e-qualification <<'QUALIFICATION'\n([\s\S]*?)\nQUALIFICATION/.exec(bootScript)?.[1] ?? "";
@@ -888,6 +889,15 @@ exec /bin/dd "\${a[@]}"`);
       expect(called.filter((call) => call.startsWith("aws s3api put-object")).every((call) => !/qualifier\.log|failure\.json/.test(call))).toBe(true);
       expect(object("qualifier.log")).toBeUndefined();
       expect(object("runtime-install-failure.json")).toBeUndefined();
+    });
+
+    it("carries what a failed stage said, as the qualifier writes it (manifest-unavailable and its redacted message), through the hook unchanged", () => {
+      const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages worker dist (/opt/agentx/x token=abc)";
+      const failure = qualificationFailureOf(new QualificationStageError("manifest-unavailable", new Error(message)), "qualification-failed");
+      const { status } = failureOf({ failureFile: JSON.stringify(failure) });
+      expect(status.failure).toEqual({ codes: ["manifest-unavailable", "detail-1:installed-runtime-manifest-exceeds-its-limit-of", "detail-2:16384-files-while-reading-packages-worker-dist",
+        "detail-3:path-token-redacted"] });
+      expect(JSON.stringify(status.failure)).not.toMatch(/opt|agentx|abc/);
     });
 
     it("keeps status.json well formed, with no codes, when the file holds none", () => {

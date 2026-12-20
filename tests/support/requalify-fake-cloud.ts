@@ -97,6 +97,11 @@ export class FakeCloud {
   lock = (): Item | undefined => this.ddb.get("RUNTIME_REQUALIFY#linux-x64-web-api-v1|LOCK");
   hold = (): Item | undefined => this.ddb.get("RUNTIME_REQUALIFY#linux-x64-web-api-v1|HOLD");
 
+  /** The length S3 states for an object of this name instead of its real one (`null`: none), to test the renewal's size bound without making the bytes. */
+  statedLength = new Map<string, number | null>();
+  /** The names of the objects whose body the renewal read. */
+  bodyReads: string[] = [];
+
   private runnerObject(key: string): Buffer | undefined {
     const match = /^e2e-runtime\/([A-Z0-9]+):(i-[0-9a-f]+)\/(ready|status|proposal)\.json$/.exec(key);
     if (match === null) return undefined;
@@ -212,7 +217,10 @@ export class FakeCloud {
       case "GetObjectCommand": {
         const bytes = this.s3.get(key) ?? this.runnerObject(key);
         if (bytes === undefined) throw named("NoSuchKey");
-        return { Body: { transformToByteArray: async () => new Uint8Array(bytes) } };
+        // S3 states every object's length (a test may state another, or none, by the object's name); the renewal refuses an object without one. Every body read is counted.
+        const name = key.slice(key.lastIndexOf("/") + 1);
+        const stated = this.statedLength.has(name) ? this.statedLength.get(name) : bytes.length;
+        return { ...(stated === null ? {} : { ContentLength: stated }), Body: { transformToByteArray: async () => { this.bodyReads.push(name); return new Uint8Array(bytes); } } };
       }
       case "PutObjectCommand": { const body = Buffer.from(command.input["Body"]); if (body.includes(SECRET)) this.secretWrites += 1; this.s3.set(key, body); return {}; }
       case "DeleteObjectCommand": this.s3.delete(key); return {};

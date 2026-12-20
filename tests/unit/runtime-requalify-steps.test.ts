@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { REQUALIFY_REASON_CODES, REQUALIFY_PROFILE_ID, REQUALIFY_STEP_REASON_CODES, e2eQualificationPrefix, requalifyLastFailureKey, requalifyLastSuccessKey, requalifyRunKey } from "../../packages/contracts/src/index.js";
+import { REQUALIFY_REASON_CODES, REQUALIFY_PROFILE_ID, WEB_API_PROBE_PROPOSAL_MAX_BYTES, REQUALIFY_STEP_REASON_CODES, e2eQualificationPrefix, requalifyLastFailureKey, requalifyLastSuccessKey, requalifyRunKey } from "../../packages/contracts/src/index.js";
 import { assertRuntimeInstallationHostIdentity } from "../../packages/verifier/src/install-qualification.js";
 import { requalifyDefinition } from "../../infra/lib/runtime-requalify.js";
-import { runRequalifyAction, type RequalifyStepsDependencies } from "../../packages/broker/src/aws/runtime-requalify-steps.js";
+import { RUNNER_OBJECT_MAX_BYTES, runRequalifyAction, type RequalifyStepsDependencies } from "../../packages/broker/src/aws/runtime-requalify-steps.js";
 import { e2eRegisteredRuntimeKey } from "../../packages/broker/src/aws/e2e-runtime-readiness.js";
 import { CATALOG, ENV, EXECUTOR_IMAGE, FakeCloud, ROLE_ID, SECRET, WORKER_IMAGE, runMachine, type MachineRun } from "../support/requalify-fake-cloud.js";
 
@@ -372,6 +372,53 @@ describe("a malformed proposal (review M-1)", () => {
     const { run } = await renew();
     expect(JSON.stringify([run.state, run.payloads, run.results, cloud.sns])).not.toContain(SECRET);
     expect(JSON.stringify(run.state["error"])).toContain("the proposal is not a READY web/API qualification");
+  });
+});
+
+describe("a runner object too large to read (the runner can write anything to its prefix)", () => {
+  const refused = (run: MachineRun) => JSON.stringify(run.state["error"]).includes("a runner object is larger than the renewal reads");
+
+  it("holds room for the largest proposal the registrar accepts, and only a little more", () => {
+    expect(RUNNER_OBJECT_MAX_BYTES).toBeGreaterThan(WEB_API_PROBE_PROPOSAL_MAX_BYTES);
+    expect(RUNNER_OBJECT_MAX_BYTES - WEB_API_PROBE_PROPOSAL_MAX_BYTES).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  for (const name of ["proposal.json", "status.json"] as const) {
+    it(`refuses ${name} stated over the bound without reading its body, and registers nothing`, async () => {
+      oldInstallation();
+      cloud.statedLength.set(name, RUNNER_OBJECT_MAX_BYTES + 1);
+      const { run } = await renew();
+      expect(refused(run)).toBe(true);
+      expect(cloud.bodyReads).not.toContain(name);
+      expect(cloud.row("web")?.["generation"]).toBe(1);
+    });
+  }
+
+  it("refuses an object whose length S3 does not state, without reading it", async () => {
+    oldInstallation();
+    cloud.statedLength.set("proposal.json", null);
+    const { run } = await renew();
+    expect(refused(run)).toBe(true);
+    expect(cloud.bodyReads).not.toContain("proposal.json");
+    expect(cloud.row("web")?.["generation"]).toBe(1);
+  });
+
+  it("refuses a body longer than the bound even when its stated length is small", async () => {
+    oldInstallation();
+    cloud.runner.proposal = Buffer.alloc(RUNNER_OBJECT_MAX_BYTES + 1, 0x20);
+    cloud.statedLength.set("proposal.json", 2);
+    const { run } = await renew();
+    expect(refused(run)).toBe(true);
+    expect(cloud.row("web")?.["generation"]).toBe(1);
+  });
+
+  it("reads an object stated at exactly the bound", async () => {
+    oldInstallation();
+    cloud.statedLength.set("proposal.json", RUNNER_OBJECT_MAX_BYTES);
+    const { run } = await renew();
+    expect(run.status).toBe("Succeeded");
+    expect(cloud.bodyReads).toContain("proposal.json");
+    expect(cloud.row("web")?.["generation"]).toBe(2);
   });
 });
 
