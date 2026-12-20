@@ -2,7 +2,7 @@
 # MACHINE-IMAGE: the two scripts EC2 Image Builder runs when it bakes the worker machine image (infra/lib/machine-image.ts embeds this file in its component).
 #   bake   <region> <settings prefix> <verifier image>   on the build instance: Docker and the three images into /opt/rovara/docker-seed
 #   verify <region> <settings prefix> <verifier image>   on a second instance booted from the new image, before the image is published
-#   seed   <docker data root>                             at every boot (boot.sh, ensure_docker): a workspace volume with no Docker store yet starts as a copy of the seed
+#   seed   <data root> <worker> <executor|""> <verifier>  at every boot (boot.sh, ensure_docker): a workspace volume with no Docker store yet starts as a copy of the seed
 # A failed copy leaves the data root as it was (absent), so the pulls that follow fetch everything as before. Nothing here is secret: the images are Rovara's own and the verifier's public image.
 set -euo pipefail
 
@@ -118,6 +118,12 @@ verify() {
 
 # Runs a command for at most two minutes where `timeout` exists (a root volume restored from a snapshot loads lazily, so a copy has no other upper bound).
 bounded() { if command -v timeout >/dev/null 2>&1; then timeout 120 "$@"; else "$@"; fi; }
+# CS-1219: copy only if the seed holds exactly the launch's images and a 5 s timed read says the copy ends within 90 s.
+fits() {
+  local kb n
+  grep -qF "\"images\":[$(printf '%s\n' "$@" | sed '/^$/d; s/.*/"&"/' | paste -sd, -)]" "$SEED/manifest.json" || { log "seed skipped: other images"; return 1; }
+  kb=$(timeout 10 du -sk "$SEED" | cut -f1) && n=$({ timeout 5 tar -C "$SEED" -cf - . 2>/dev/null || :; } | wc -c) && ((kb * 1024 / (n / 5 + 1) <= 90)) || { log "seed skipped: too slow"; return 1; }
+}
 
 # The copy goes into a temporary directory beside the data root and is renamed into place only when it is whole. The root itself is touched only when it does not exist (a volume that already
 # has anything in it, even without an image/ directory, is never copied into, replaced or removed); a failure removes the temporary directory and nothing else. Temporary directories an earlier,
@@ -128,6 +134,7 @@ seed() {
   # A boot killed in the middle of a copy leaves its temporary directory (several GB) on the persistent volume: clear those first, so each such boot does not add another.
   for tmp in "$root".seed.*; do if [[ -d $tmp && ! -L $tmp ]]; then rm -rf "${tmp:?}"; fi; done
   tmp=""
+  fits "${@:2}" || { log "pulling instead"; return 0; }
   if mkdir -p "$(dirname "$root")" && tmp=$(mktemp -d "$root.seed.XXXXXX") && chmod 0755 "$tmp" \
     && bounded cp -a "$SEED/." "$tmp/" && [[ ! -e $root ]] && mv "$tmp" "$root"; then
     log "seeded Docker from the machine image in $((SECONDS - t))s"
@@ -138,7 +145,8 @@ seed() {
 }
 
 main() {
-  [[ ${1:-} != seed || $# -ne 2 ]] || { seed "$2"; return; }
+  # No images to match (a boot.sh older than CS-1219): skipped.
+  [[ ${1:-} != seed ]] || { if (($# == 5)); then seed "${@:2}"; else log "seed skipped: no images"; fi; return 0; }
   [[ $# -eq 4 ]] || die "usage: machine-image.sh bake|verify <region> <settings prefix> <verifier image>"
   REGION=$2 PREFIX=$3 VERIFIER=$4
   case $1 in bake) bake ;; verify) verify ;; *) die "unknown command $1" ;; esac

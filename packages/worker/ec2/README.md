@@ -75,6 +75,16 @@ boot.sh is EC2 user data and sits at its size budget (tests/contract/ec2-boot-co
 - Status objects also carry the executor image and /ping's features (test-deploy --check).
 - The preload is optional but the qualification needs the executor image: pull it if missing.
 - The instance ID is the one boot read from instance metadata.
+- Untrusted containers (rvb*, rvi*) cannot reach IMDS, the host or private ranges; only VPC DNS stays open (wall_off_containers).
+- The registry password goes from the AWS CLI to Docker through a pipe, never through the log (registry_login).
+- worker.env is root-only: nothing in it is secret today, but it must not become world-readable (write_worker_environment).
+- The opt-in TEST qualification (AGENTX_E2E_QUALIFICATION_*) runs as its own unit, so it cannot fail the boot.
+
+## Cold start (CS-1219)
+
+- `phase NAME` appends `NAME:<epoch seconds>` to the boot's phase list (start, mounted, docker, worker-image, images, worker). Just before the worker unit starts, boot.sh writes the list to worker.env as `AGENTX_BOOT_PHASES`, and the worker's `worker.started` line in CloudWatch carries it as `bootPhases` (worker-log.ts). Subtract a phase from the next one to get its seconds; subtract `start` from the Step Functions execution start to get the launch time.
+- The machine image's Docker seed is gated in `infra/machine-image.sh seed`: boot.sh passes this launch's worker, executor and verifier images. The copy starts only when the seed's manifest lists exactly those images and a 5 second timed read of the seed says the whole copy ends within 90 s (its hard bound is 120 s). Otherwise it is skipped and the pulls fetch everything, as before. A machine image baked before this change has a `seed` that takes no image arguments, so it refuses the call and boot.sh pulls straight away. Its seed was always one release stale and never finished inside its bound, so that costs nothing.
+- One Docker restart: with `AGENTX_TEST_SERVICES=1`, boot.sh writes the test-services address pools into daemon.json before Docker's first start. `ts_address_pools` (test-services-stage.sh) then finds the file already as it wants it and does not restart Docker or re-run the container firewall. If Docker will not start on the pools, boot.sh starts it without them, and the stage restarts and withholds as before.
 
 ## Test services on Code's workers (DEC 254zm)
 

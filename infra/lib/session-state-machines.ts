@@ -21,11 +21,22 @@ export interface SessionStateMachineProps {
   workerAmiParameterName: string;
 }
 
-/** Health probes every 10 seconds, for up to 10 minutes. */
-export const PROBE_INTERVAL_SECONDS = 10;
-export const PROBE_ATTEMPTS = 60;
+/** Health probes every 3 seconds, for up to 10 minutes (CS-1219: was every 10 s, which added about 5 s on average to every cold start). */
+export const PROBE_INTERVAL_SECONDS = 3;
+export const PROBE_WINDOW_SECONDS = 600;
+export const PROBE_ATTEMPTS = PROBE_WINDOW_SECONDS / PROBE_INTERVAL_SECONDS;
 /** How long the machines wait for a volume or instance to change state: 60 checks. */
 const STATE_WAIT_CHECKS = 60;
+/**
+ * CS-1219: the provisioner's waits before a new volume, the instance and the attachment are checked again. Shorter than before (5, 5 and 3 s), with as many more checks, so
+ * each state still gets the same time before the launch is given up: 300, 300 and 180 seconds.
+ */
+export const LAUNCH_WAITS = {
+  volume: { seconds: 2, windowSeconds: 300 },
+  instance: { seconds: 2, windowSeconds: 300 },
+  attachment: { seconds: 1, windowSeconds: 180 },
+} as const;
+const checks = (wait: { seconds: number; windowSeconds: number }): number => Math.ceil(wait.windowSeconds / wait.seconds);
 /** Block device name the workspace volume attaches under; the boot script finds it by volume ID. */
 export const WORKSPACE_DEVICE = "/dev/sdf";
 
@@ -190,7 +201,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         Catch: [toCleanup],
         Next: "WaitForVolume",
       },
-      WaitForVolume: { Type: "Wait", Seconds: 5, Next: "DescribeVolume" },
+      WaitForVolume: { Type: "Wait", Seconds: LAUNCH_WAITS.volume.seconds, Next: "DescribeVolume" },
       DescribeVolume: {
         Type: "Task",
         Resource: ec2("describeVolumes"),
@@ -204,7 +215,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         Type: "Choice",
         Choices: [
           { Condition: "{% $volumeState = 'available' %}", Next: "RecordVolume" },
-          { Condition: `{% $volumeState = 'creating' and $waits < ${STATE_WAIT_CHECKS} %}`, Next: "WaitForVolume" },
+          { Condition: `{% $volumeState = 'creating' and $waits < ${checks(LAUNCH_WAITS.volume)} %}`, Next: "WaitForVolume" },
         ],
         Default: "VolumeNotCreated",
       },
@@ -265,7 +276,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         instanceType: "{% $instanceType %}",
         machineFallback: "{% $machineFallback %}",
       }, { Catch: [toCleanup], Next: "WaitForRunning" }),
-      WaitForRunning: { Type: "Wait", Seconds: 5, Next: "DescribeInstance" },
+      WaitForRunning: { Type: "Wait", Seconds: LAUNCH_WAITS.instance.seconds, Next: "DescribeInstance" },
       DescribeInstance: {
         Type: "Task",
         Resource: ec2("describeInstances"),
@@ -279,7 +290,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         Type: "Choice",
         Choices: [
           { Condition: "{% $instanceState = 'running' %}", Next: "AttachVolume" },
-          { Condition: `{% $instanceState = 'pending' and $waits < ${STATE_WAIT_CHECKS} %}`, Next: "WaitForRunning" },
+          { Condition: `{% $instanceState = 'pending' and $waits < ${checks(LAUNCH_WAITS.instance)} %}`, Next: "WaitForRunning" },
         ],
         Default: "InstanceNotRunning",
       },
@@ -293,7 +304,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         Catch: [toCleanup],
         Next: "WaitForAttachment",
       },
-      WaitForAttachment: { Type: "Wait", Seconds: 3, Next: "DescribeAttachment" },
+      WaitForAttachment: { Type: "Wait", Seconds: LAUNCH_WAITS.attachment.seconds, Next: "DescribeAttachment" },
       DescribeAttachment: {
         Type: "Task",
         Resource: ec2("describeVolumes"),
@@ -307,7 +318,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         Type: "Choice",
         Choices: [
           { Condition: "{% $attachmentState = 'attached' %}", Next: "StartProbing" },
-          { Condition: `{% $waits < ${STATE_WAIT_CHECKS} %}`, Next: "WaitForAttachment" },
+          { Condition: `{% $waits < ${checks(LAUNCH_WAITS.attachment)} %}`, Next: "WaitForAttachment" },
         ],
         Default: "VolumeNotAttached",
       },
@@ -329,7 +340,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
       },
       ProbeTimedOut: {
         Type: "Pass",
-        Assign: { failure: `worker did not answer /ping within ${(PROBE_ATTEMPTS * PROBE_INTERVAL_SECONDS) / 60} minutes` },
+        Assign: { failure: `worker did not answer /ping within ${PROBE_WINDOW_SECONDS / 60} minutes` },
         Next: "Cleanup",
       },
       MarkReady: step(props, { action: "markReady", workspaceId: "{% $workspaceId %}", generation: "{% $generation %}" }, {

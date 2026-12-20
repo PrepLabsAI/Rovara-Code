@@ -131,6 +131,15 @@ export function logPushTryFailed(sink: WorkerLogSink, input: { operationId: stri
   }));
 }
 
+/** CS-1219: boot.sh's phase marks (`AGENTX_BOOT_PHASES`, `name:epoch-seconds` pairs in boot order). Fixed shape only; anything else is left out of the line. */
+const BOOT_PHASES = /^[a-z]{1,16}(-[a-z]{1,16}){0,2}:[0-9]{10}(,[a-z]{1,16}(-[a-z]{1,16}){0,2}:[0-9]{10}){0,19}$/u;
+
+/** The boot's phases as `{ name: epoch seconds }`, so CloudWatch Logs Insights can subtract them from each other and from the worker's own start; undefined when absent or malformed. */
+export function bootPhases(value: unknown): Record<string, number> | undefined {
+  if (typeof value !== "string" || !BOOT_PHASES.test(value)) return undefined;
+  return Object.fromEntries(value.split(",").map((pair) => { const [name, at] = pair.split(":") as [string, string]; return [name, Number(at)]; }));
+}
+
 /** One line, every boot, whatever the runtime state: an empty stream then means the worker never started, not that it was quiet. */
 export function logWorkerStarted(sink: WorkerLogSink, input: WorkerStartedInput): void {
   write(sink, "info", () => {
@@ -148,6 +157,7 @@ export function logWorkerStarted(sink: WorkerLogSink, input: WorkerStartedInput)
       containedRuntime: defined({ status: checked(containedRuntime.status, ENUM_VALUE) ?? "unknown", reason }),
       invocationFeatures: input.invocationFeatures.flatMap((feature) => checked(feature, FEATURE) ?? []),
       piAiVersion: readPiAiVersion(),
+      bootPhases: bootPhases(env.AGENTX_BOOT_PHASES),
     };
   });
 }

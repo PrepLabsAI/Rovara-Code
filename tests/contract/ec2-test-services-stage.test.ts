@@ -200,3 +200,89 @@ describe("boot.sh's test-services hook", () => {
     expect(spawnSync("bash", ["-n"], { input: stage, encoding: "utf8" }).status).toBe(0);
   });
 });
+
+// CS-1219: one Docker restart, not two. boot.sh's ensure_docker gives Docker the stage's address pools at its first start, so the stage has nothing to restart for.
+// ensure_docker runs as boot.sh has it (under set -e) on the same fake host, then the stage; the restarts are counted.
+describe("one Docker restart on a test-services worker (CS-1219)", () => {
+  const ensureDocker = /^ensure_docker\(\) \{\n[\s\S]*?\n\}\n/m.exec(bootScript)?.[0] ?? "";
+
+  function boot(h: Host, environment: Record<string, string>): { status: number | null; stderr: string; bootStatus: string } {
+    const docker = ensureDocker
+      .split("/etc/docker/daemon.json").join(h.daemon)
+      .split("/etc/docker").join(join(h.dir, "etc-docker"))
+      .split("/etc/dnf/dnf.conf").join(join(h.dir, "no-dnf.conf"))
+      .split("/usr/local/libexec/rovara-machine-image").join(join(h.dir, "no-machine-image"));
+    const program = `set -euo pipefail
+log() { printf 'agentx-boot: %s\\n' "$*" >&2; }
+try_seconds() { printf '%s\\n' "$1"; }
+retry() { shift; "$@" >/dev/null; }
+wall_off_containers() { echo "firewall run" >>"${h.calls}"; }
+WORKER_ENV_FILE=${h.envFile}; WORKER_UID=$(id -u); WORKER_GID=$(id -g); WORKER_UNIT=agentx-worker.service; FIREWALL_UNIT=rovara-container-firewall.service; DOCKER_DATA_ROOT=/mnt/workspace/.docker
+CONTAINED_IMAGE=verifier
+BOOT_DEADLINE=$((SECONDS + 480))
+${docker}
+ensure_docker
+echo "booted" >"${h.dir}/boot.status"
+[[ \${AGENTX_TEST_SERVICES:-} != 1 ]] || {
+set +e
+${stageFor(h)}
+test_services_stage_main us-west-2
+}
+exit 0`;
+    const ran = spawnSync("bash", ["-c", program], { encoding: "utf8", env: { PATH: `${join(h.dir, "bin")}:${process.env.PATH ?? ""}`, AGENTX_WORKER_IMAGE: WORKER_IMAGE, AGENTX_LOG_GROUP: "/agentx/staging/worker", ...environment } });
+    const statusFile = join(h.dir, "boot.status");
+    return { status: ran.status, stderr: ran.stderr, bootStatus: existsSync(statusFile) ? readFileSync(statusFile, "utf8").trim() : "" };
+  }
+  const restarts = (h: Host) => calls(h).filter((line) => line === "systemctl restart docker.service").length;
+  const pools = /local pools='([^']+)'/u.exec(stage)?.[1] ?? "";
+
+  it("restarts Docker once, with the stage's address pools in its first start, and still offers test services behind the container firewall", () => {
+    const h = host();
+    const result = boot(h, { AGENTX_TEST_SERVICES: "1" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(pools).not.toBe("");
+    expect(readFileSync(h.daemon, "utf8")).toBe(`{"data-root": "/mnt/workspace/.docker", "default-address-pools": ${pools}}\n`);
+    expect(restarts(h)).toBe(1);
+    // The firewall ran after that one start, and the stage did not need to run it again.
+    expect(calls(h).filter((line) => line === "firewall run")).toHaveLength(1);
+    expect(calls(h).indexOf("firewall run")).toBeGreaterThan(calls(h).indexOf("systemctl restart docker.service"));
+    expect(envLines(h).some((line) => line.startsWith("AGENTX_TEST_SERVICES_OWNER_IMAGES="))).toBe(true);
+    expect(envLines(h)).not.toContain("AGENTX_TEST_SERVICES_NOT_PULLED=all");
+  });
+
+  it("a worker without test services keeps the plain daemon.json and its one restart", () => {
+    const h = host();
+    const result = boot(h, {});
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(h.daemon, "utf8")).toBe('{"data-root": "/mnt/workspace/.docker"}\n');
+    expect(restarts(h)).toBe(1);
+  });
+
+  it("a Docker that will not start on the pools starts without them: the boot goes on and the stage withholds test services, as before", () => {
+    const h = host({ failDockerRestart: true });
+    const result = boot(h, { AGENTX_TEST_SERVICES: "1" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.bootStatus).toBe("booted");
+    expect(calls(h)).toContain("systemctl reset-failed docker.service");
+    expect(readFileSync(h.daemon, "utf8")).toBe('{"data-root": "/mnt/workspace/.docker"}\n');
+    expect(envLines(h)).toContain("AGENTX_TEST_SERVICES_NOT_PULLED=all");
+  });
+
+  it("a Docker that starts neither with nor without the pools stops the boot", () => {
+    const h = host();
+    writeFileSync(join(h.dir, "bin", "systemctl"), `#!/bin/bash\nprintf '%s %s\\n' systemctl "$*" >>"${h.calls}"\n[[ "$1" == restart ]] && exit 1\nexit 0\n`);
+    const result = boot(h, { AGENTX_TEST_SERVICES: "1" });
+    expect(result.status).not.toBe(0);
+    expect(result.bootStatus).toBe("");
+    expect(restarts(h)).toBe(2);
+  });
+
+  it("without test services a Docker that will not restart still stops the boot, with no second try", () => {
+    const h = host();
+    writeFileSync(join(h.dir, "bin", "systemctl"), `#!/bin/bash\nprintf '%s %s\\n' systemctl "$*" >>"${h.calls}"\n[[ "$1" == restart ]] && exit 1\nexit 0\n`);
+    const result = boot(h, {});
+    expect(result.status).not.toBe(0);
+    expect(result.bootStatus).toBe("");
+    expect(restarts(h)).toBe(1);
+  });
+});
