@@ -12,7 +12,8 @@
 // WHAT IT COSTS No new spend path: `callWithDeadline` with the caller's meter (the task's own `code_review` meter), as the test review. A refusal, a limit, a timeout or an answer that does not read is "not asked", never an
 //               agreement; no model configured is "not set up". Both read "Couldn't check" on the row, never Proven.
 import {
-  pageMeasureProofOf, pageMeasureReviewInputOf, redactText, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureReviewInput, type PageMeasureReviewVerdict, type PageMeasureRun,
+  PAGE_STYLE_PROPERTIES, pageMeasureProofOf, pageMeasureReviewInputOf, redactText, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureReviewInput, type PageMeasureReviewVerdict, type PageMeasureRun, type PageMeasureSide,
+  type PageStyleValueType,
 } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -47,8 +48,18 @@ export function pageMeasureReviewInputsOf(input: PageMeasureClaimsInput): PageMe
   });
 }
 
-/** The review inputs as one call shows them: the requirement redacted and escaped (it is the plan's words, which may quote what a person pasted), everything else typed data as given. */
-const shownOf = (reviewInput: PageMeasureReviewInput) => ({ id: reviewInput.claimId, requirement: escapedForPrompt(redactText(reviewInput.requirement)), checks: reviewInput.checks, measured: reviewInput.measured });
+/** Every keyword a style property's allow-list holds, and `other`: the only keywords a measured value may show the reviewer. */
+const SHOWN_KEYWORDS: ReadonlySet<string> = new Set(["other", ...Object.values(PAGE_STYLE_PROPERTIES).flatMap((spec: PageStyleValueType) => (spec.type === "keyword" ? spec.keywords : []))]);
+
+/** A measured side as the reviewer sees it: the wire lets a keyword be any `[a-z-]{1,32}` (an odd executor could put a phrase there), so one off every allow-list is shown as `other` (BV5-2's rule for the card). */
+const shownSideOf = (side: PageMeasureSide): PageMeasureSide => (side.result === "could_not_check" ? side
+  : { ...side, reads: side.reads.map((read) => (read.type === "keyword" && !SHOWN_KEYWORDS.has(read.value) ? { ...read, value: "other" } : read)) });
+
+/** The review inputs as one call shows them: the requirement redacted and escaped (it is the plan's words, which may quote what a person pasted), the measured keywords held to the allow-lists, everything else typed data as given. */
+const shownOf = (reviewInput: PageMeasureReviewInput) => ({
+  id: reviewInput.claimId, requirement: escapedForPrompt(redactText(reviewInput.requirement)), checks: reviewInput.checks,
+  measured: reviewInput.measured.map((entry) => ({ ...entry, before: shownSideOf(entry.before), after: shownSideOf(entry.after) })),
+});
 
 /** The requirements split into the calls that show them, each whole and in exactly one call. */
 export function pageReviewChunksOf(inputs: readonly PageMeasureReviewInput[]): PageMeasureReviewInput[][] {
@@ -69,9 +80,10 @@ export const PAGE_REVIEW_RULES: readonly string[] = [
   "1. element: each check looks at the element the requirement is about (its locator: a role and an accessible name, or a text; `exact` means the whole text, `caseSensitive` means letter case must match).",
   "2. comparator: the expectation says what the requirement says: the right property (a colour property for a colour, a size for a size), the right value or colour (a `hex` is an exact value, a `family` is a named hue range), the right relation or edge for a position, the right state, the right accessibility rule.",
   "3. screen size: when the requirement names a screen size or a device (a phone, a narrow screen, a width in pixels), every check that stands for that part is read at that size (each check's `viewport` and each measured value's `viewport` are in pixels). A check read at another size disagrees.",
-  "4. measured change: `measured` holds what Rovara read on the old code (`before`) and on the new code (`after`), as numbers, booleans and fixed codes. The before values must show the old state the requirement changes, and the after values the state it asks for. Disagree when the pass rests on something the requirement does not ask for.",
+  "4. measured change: `measured` holds what Rovara read on the old code (`before`) and on the new code (`after`), as numbers, booleans and fixed codes. The before values must show the old state the requirement changes, and the after values the state it asks for. Disagree when the pass rests on something the requirement does not ask for, and when a before failure is only an absent `step_target` or `page` that the requirement does not ask to add.",
   "5. whole requirement: when the requirement asks for several things, the checks together must cover each of them. A part no check measures means disagree.",
   "6. letter case: a requirement about capital or lower-case letters needs a text check that keeps letter case (`exact` or `caseSensitive`); without it, disagree.",
+  "7. roles: when checks carry a `role`, a member's `hidden` expectation counts only on the same route, after the same steps, as the admin's positive it contrasts; otherwise disagree.",
 ];
 
 /** The prompt: the rules and how to answer per requirement id, then the data as untrusted text between two lines that carry a boundary made fresh for this call. */
