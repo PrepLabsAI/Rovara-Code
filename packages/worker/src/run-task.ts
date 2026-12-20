@@ -21,7 +21,7 @@ import { DIAGNOSIS_RETRY_PROMPT, cutDiagnosisAnswer, diagnosisInstructions, hold
 import { readSpecWriteAnswer, specWriteInstructions, specWriteRetryPrompt } from "./spec-write.js";
 import type { BashOperations, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { publishWorkspaceDiff, recorderFingerprint, workspaceFingerprint, type ArtifactSink } from "./artifacts.js";
-import { NO_REPORTED_USAGE, WorkspaceConversationStore, type ConversationRecord } from "./conversations.js";
+import { NO_REPORTED_USAGE, WorkspaceConversationStore, reportedUsageOf, type ConversationRecord } from "./conversations.js";
 import { PLAN_CRITIQUE_ARTIFACT, settlePlanCritique } from "./plan-critic.js";
 import { createReviewSessionOpener, designReviewBindingOf, reviewFileToolsOf, runDesignReviewOperation, type DesignReviewDependencies } from "./design-review-sessions.js";
 import { CITATION_REPAIR_HINT, PLAN_CITATION_ISSUES_MAX, checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
@@ -115,7 +115,7 @@ import { CommandRecorder } from "./verification/recorder.js";
 import { recordPart } from "./verification/part-recorder.js";
 import {
   createTaskUsageTelemetry,
-  usageForControlPlane, reviewUsageArtifactName, statsSince, createUsageCheckpointer, type UsageCheckpointer,
+  usageForControlPlane, reviewUsageArtifactName, statsSince, createUsageCheckpointer, type UsageCheckpointer, type UsageBaseline,
   type TaskUsageOutcome, type UsageStats,
 } from "./usage.js";
 import { assertWorkflowDependencyResumeTree, executeSerialWorkflowDependencies, type ExecuteSerialWorkflowDependenciesInput, type ExecuteSerialWorkflowDependenciesResult } from "./workflow-dependencies.js";
@@ -912,7 +912,7 @@ async function runTask(
   // events already added up to is taken off: the figure kept in the conversation record when the last event reached the control plane. Taking off the stats at reopen would lose the spend of an
   // attempt that died before its event was sent. A conversation started before the figure was kept has none, and its earlier operations were reported as running totals, so it starts from the stats at
   // reopen. A session made new for the run starts at zero (its record is written with a zero figure above).
-  let usageBaseline: UsageStats | undefined;
+  let usageBaseline: UsageBaseline | undefined;
   /** False when the baseline cannot be had: reporting the whole running total again would be the old over-count, so the run reports nothing and says so. */
   let usageBaselineKnown = true;
   if (registered) {
@@ -941,7 +941,7 @@ async function runTask(
   const checkpointsAsked = invocation.payload.usageCheckpoints === true;
   const withRetention = <M extends object>(model: M) => ({ ...model, ...(dependencies.model.cacheRetention === undefined ? {} : { cacheRetention: dependencies.model.cacheRetention }) });
   const sendCheckpoint = (payload: Record<string, unknown>): void => { void emit("usage", payload, { urgent: true }); };
-  const checkpointsFor = (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageStats | undefined, enabled = checkpointsAsked): UsageCheckpointer => createUsageCheckpointer({
+  const checkpointsFor = (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageBaseline | undefined, enabled = checkpointsAsked): UsageCheckpointer => createUsageCheckpointer({
     enabled, ...(limits.usageCheckpointMs === undefined ? {} : { intervalMs: limits.usageCheckpointMs }),
     baseline, stats: () => open.getSessionStats(), model: () => withRetention(open.getModel()), requested: dependencies.model, send: sendCheckpoint,
   });
@@ -1789,7 +1789,7 @@ async function runTask(
     // reports this spend too: a repeat is the safe side, a loss is not. (Flushing again sends nothing when nothing is pending, so the batches are the ones the run made.)
     if (usageToKeep !== undefined && (usageKeptUnsent || await events.flush().then(() => true, () => false))) {
       try {
-        await conversations.recordReportedUsage(conversationId, { tokens: { input: usageToKeep.tokens.input, output: usageToKeep.tokens.output, cacheRead: usageToKeep.tokens.cacheRead, cacheWrite: usageToKeep.tokens.cacheWrite, total: usageToKeep.tokens.total }, cost: usageToKeep.cost });
+        await conversations.recordReportedUsage(conversationId, reportedUsageOf(usageToKeep));
       } catch { logUsageNote(log, "usage.reported_not_kept", invocation.operationId); }
     }
     // Ruling Y: a task that ends failed or cancelled still tells the broker about a regression, so it stays standing.
@@ -2376,7 +2376,7 @@ interface FinishReviewContext extends FinishContext {
   stepSkills: AgentSkillFile[] | undefined;
   fileTools: FileOpsTarget | undefined;
   events: EventBatcher;
-  checkpointsFor: (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageStats | undefined, enabled?: boolean) => UsageCheckpointer;
+  checkpointsFor: (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageBaseline | undefined, enabled?: boolean) => UsageCheckpointer;
   partCheckpoints: Map<object, UsageCheckpointer>;
 }
 

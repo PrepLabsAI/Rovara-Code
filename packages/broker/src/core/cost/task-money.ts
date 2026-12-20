@@ -1,5 +1,5 @@
 import { chargeValue, parseChargeReceiptV1, parseTaskMoneyV1, type DocumentStore, type MoneyField, type TaskMoneyV1 } from "@agentx/contracts";
-import { costPartition, estimatePendingMicrosOf } from "./ledger.js";
+import { costPartition, estimatePendingMicrosOf, isTrueUpEntry } from "./ledger.js";
 import { workspaceKey } from "../task-flow/keys.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -10,6 +10,9 @@ const unknown = (reason: "not_measured" | "unreadable" | "restricted" = "not_mea
 const natural = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 /** What the total counts its unpriced calls at (the unknown-call hold): an estimate, 0 when none or not readable. */
 const heldMicrosOf = (total: { [key: string]: unknown } | undefined): number => (natural(total?.["heldUnknownMicros"]) ? total["heldUnknownMicros"] : 0);
+/** What a task's run true-ups add up to (RUN-TRUEUP; each is a whole USD amount, above or below zero). */
+const trueUpMicrosOf = (entries: ReadonlyArray<{ [key: string]: unknown }>): number =>
+  entries.reduce((sum: number, entry) => sum + (isTrueUpEntry(entry as never) && entry["currency"] === "USD" && Number.isSafeInteger(entry["micros"]) ? entry["micros"] as number : 0), 0);
 /**
  * ESTIMATE-PENDING: the ONE read of a task's money for every surface (the task page, the task lists and Admin's per-task row): the money record (`spentMicros`: what was actually spent, never a broker estimate) and, apart,
  * what is pending as a broker estimate (`estimatePendingMicros`, from the same total row the caps read). Never added together.
@@ -75,7 +78,9 @@ export async function readTaskMoney(input: {
     const seen = new Set<string>();
     // ESTIMATE-PENDING (owner decision 4): a broker estimate, pending or taken out, is never spend: it is not in the figure, the calls or the coverage (`estimatePendingMicrosOf` reads the pending part apart).
     const estimates = entries.filter(entry => entry["estimatePending"] !== undefined).length;
-    for (const entry of entries.filter(item => item["estimatePending"] === undefined)) {
+    // RUN-TRUEUP: a run's true-up adjusts its sessions' figures (it can be below zero); it is no call, so it is added apart.
+    estimated += trueUpMicrosOf(entries);
+    for (const entry of entries.filter(item => item["estimatePending"] === undefined && !isTrueUpEntry(item))) {
       const receipt = parseChargeReceiptV1(entry["receipt"]);
       if (entry["receipt"] !== undefined && receipt === undefined) return base;
       if (receipt !== undefined) {

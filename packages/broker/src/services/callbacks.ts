@@ -123,6 +123,11 @@ export interface CallbackDeps {
    * core/task-flow/money-stop.ts) asks the run to stop.
    */
   bookUsage?: ((operation: OperationRecord, events: ReadonlyArray<{ type: string; timestamp: string; payload: unknown }>) => Promise<unknown>) | undefined;
+  /**
+   * RUN-TRUEUP: brings an ended run's spend to the gateway's own figure, once per run and model (core-host/usage-booking.ts `trueUpRun`). Asked after the run's result is recorded (every session has reported by then:
+   * the worker flushes its usage before its result) and after a late usage batch of an ended run. Best effort: never fails the result or the batch. Absent: nothing is trued up.
+   */
+  trueUpRun?: ((operation: OperationRecord) => Promise<unknown>) | undefined;
   /** TE-H1 browser evidence, slice 3: the company's saved sign-ins (a laptop's secret files). Absent: `browser-evidence-sign-in` is answered "not available" (a hosted company does not wire saved sign-ins yet). */
   browserEvidenceSignIn?: Pick<BrowserEvidenceSignIn, "read"> | undefined;
   /** EVAL-WIRE-SOURCES (DEC 253c): the trusted eval plan, spend approval and base-score cache, answered to a CHECKS run the broker asked for an eval. Absent: `eval-plan` is answered "not available". */
@@ -262,7 +267,14 @@ async function bookTerminalUsage(deps: CallbackDeps, operation: OperationRecord,
   try { parsed = parseEvents(body); } catch { return undefined; }
   if (!parsed.some((event) => event.type === USAGE_EVENT)) return undefined;
   await deps.bookUsage(operation, parsed);
+  if (isTerminalStatus(operation.status)) await trueUpEndedRun(deps, operation);
   return parsed.every((event) => event.type === USAGE_EVENT) ? { accepted: parsed.length } : undefined;
+}
+
+/** RUN-TRUEUP: the ended run's one true-up (`CallbackDeps.trueUpRun`). A fault is logged and never fails the result or the batch: the next result or late report of the run tries again. */
+async function trueUpEndedRun(deps: CallbackDeps, operation: OperationRecord): Promise<void> {
+  if (deps.trueUpRun === undefined) return;
+  try { await deps.trueUpRun(operation); } catch (error) { deps.flow.log?.({ component: "callbacks", event: "usage_trueup_not_booked", error: error instanceof Error ? error.name : "unknown" }); }
 }
 
 function resultStatus(body: Record<string, unknown>): "SUCCEEDED" | "FAILED" | "CANCELLED" {
@@ -280,6 +292,7 @@ async function closeAccountingCallback(deps: CallbackDeps, operation: OperationR
   if (action === "result") {
     const status = resultStatus(body);
     const recorded = await recordOperationResult(deps.flow, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status });
+    await trueUpEndedRun(deps, operation);
     return json(200, { ok: true, duplicate: recorded.duplicate });
   }
   throw agentXError("CALLBACK_FORBIDDEN", TERMINAL_OUTPUT_REFUSAL);
@@ -557,6 +570,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
         // A setup run that failed or was stopped may still carry what it learned (its partial proposal and summary): the broker reads that again at the end.
         : operation.workflowMode === "SETUP_AGENT" && typeof body["result"] === "object" && body["result"] !== null ? { kind: "setup-run" as const, result: body["result"] } : undefined;
       const recorded = await recordOperationResult(deps.flow, { workspaceId, operationId, fence: capability.fence, status, ...(error === undefined ? {} : { error }), ...stopOfBody(body), ...(outcome === undefined ? {} : { outcome }) });
+      await trueUpEndedRun(deps, operation);
       // MEASURE: what the run used and the size it ran on. Never fails the result; a repeat of it changes nothing.
       await recordMachineOfRun(deps.flow, { workspaceId, operationId, reportedUse: body["machineUse"] }).catch((fault: unknown) => deps.flow.log?.({ component: "callbacks", event: "machine_use_not_recorded", error: fault instanceof Error ? fault.name : "unknown" }));
       return json(200, { ok: true, duplicate: recorded.duplicate });
