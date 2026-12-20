@@ -70,9 +70,28 @@ export const POETRY_INSTALL_LINE = [
 ].join(" ");
 // Composer and Bundler (P4; dependency-store.ts RECIPES). A test asserts the lines below equal `COMPOSER_PREFETCH_SCRIPT`, `COMPOSER_INSTALL_SCRIPT`, `BUNDLER_PREFETCH_SCRIPT` and `BUNDLER_INSTALL_SCRIPT`. Composer installs from the package's git repository
 // (`--prefer-source`: the `dist` addresses of Packagist are `api.github.com` zipballs, a host the default list keeps closed) and keeps its cache folder; Bundler downloads the .gem files with `bundle cache --no-install` and installs from them with `--local`.
+// PH-F: the prefetch's `git` wrapper (clone --mirror becomes clone --bare, heads and tags only: no GitHub `refs/pull/*` in a mirror) and the pass that drops any `refs/pull` after a successful install. The text is dependency-store.ts's (a test compares).
+const GIT_MIRROR_WRAPPER_LINES: readonly string[] = [
+  "#!/bin/sh",
+  "m=0; c=0; last=",
+  "for a in \"$@\"; do case \"$a\" in clone) c=1;; --mirror) m=1;; esac; last=\"$a\"; done",
+  "[ \"$c$m\" = 11 ] || exec \"$REAL\" \"$@\"",
+  "n=$#; while [ \"$n\" -gt 0 ]; do a=\"$1\"; shift; [ \"$a\" = --mirror ] && a=--bare; set -- \"$@\" \"$a\"; n=$((n-1)); done",
+  "\"$REAL\" \"$@\" || exit $?",
+  "\"$REAL\" -C \"$last\" config --replace-all remote.origin.fetch \"+refs/heads/*:refs/heads/*\" && \"$REAL\" -C \"$last\" config --add remote.origin.fetch \"+refs/tags/*:refs/tags/*\"",
+];
+const GIT_MIRROR_WRAPPER_SETUP = [
+  `w="$c/composer-home/git-wrap"; rm -rf "$w" && mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
+].join(" ");
+const PULL_REF_SWEEP = [
+  `for d in "$COMPOSER_CACHE_DIR"/vcs/*/; do [ -d "$d/refs" ] || continue;`,
+  `git -C "$d" config --replace-all remote.origin.fetch "+refs/heads/*:refs/heads/*"; git -C "$d" config --add remote.origin.fetch "+refs/tags/*:refs/tags/*";`,
+  `if [ -n "$(git -C "$d" for-each-ref --count=1 refs/pull)" ]; then git -C "$d" for-each-ref --format="delete %(refname)" refs/pull | git -C "$d" update-ref --stdin && git -C "$d" gc --prune=now --quiet; fi; done`,
+].join(" ");
 export const COMPOSER_PREFETCH_LINE = [
   `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1;`,
-  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+  GIT_MIRROR_WRAPPER_SETUP,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress && { ${PULL_REF_SWEEP} || true; }`,
 ].join(" ");
 export const COMPOSER_INSTALL_LINE = [
   `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1 COMPOSER_DISABLE_NETWORK=1;`,

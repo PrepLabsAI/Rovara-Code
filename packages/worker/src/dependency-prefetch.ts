@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { redactText } from "@agentx/contracts";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { forceRemove, type PrefetchRun } from "./dependency-store.js";
+import { prefetchDiskNote } from "./disk-report.js";
+import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 
 const run = promisify(execFile);
@@ -31,27 +33,31 @@ export const prefetchTail = (text: string, root: string): string => {
  * folder the worker and Docker both see, a new container over it, and the plan's fetch commands run in order. `ok` only when every one exited 0; the caller copies the data out and calls `cleanup`. PC: the proof round and the task
  * preparation's dependency warm-up (dependency-warm.ts) make their entries through this one function, so a key is filled the same way whichever of them asks first.
  */
-export function containerPrefetch(ports: { sideRoot: string; scratch(prefix: string): Promise<string>; newSandbox(root: string): TaskSandbox }): PrefetchRun {
+export function containerPrefetch(ports: { sideRoot: string; scratch(prefix: string): Promise<string>; newSandbox(root: string): TaskSandbox; /** The dependency store's folder, for the disk line a failure carries. */ storeRoot?: string | undefined; /** A test's own disk note (the real one reads the machine's file systems). */ diskNote?: ((input: { scratch: string; cacheFolder: string; storeRoot?: string | undefined }) => Promise<string>) | undefined }): PrefetchRun {
   return {
     async run(plan, signal) {
       const scratch = await ports.scratch("prefetch-");
       const root = join(scratch, "ws");
       const sandbox = ports.newSandbox(root);
       const cleanup = async (): Promise<void> => { await sandbox.dispose().catch(() => undefined); await forceRemove(scratch).catch(() => undefined); };
+      // PH-D: free space (and what the download had written) is read BEFORE the scratch is removed, or the line would show the space the cleanup just freed. Never throws; numbers only.
+      const failed = async (reason: string): Promise<{ ok: false; reason: string }> => {
+        const note = await (ports.diskNote ?? prefetchDiskNote)({ scratch, cacheFolder: join(root, SANDBOX_CACHE_DIRECTORY), storeRoot: ports.storeRoot }).catch(() => "");
+        await cleanup();
+        return { ok: false, reason: note === "" ? reason : `${reason} [${note}]` };
+      };
       try {
         await run("cp", ["-RP", ports.sideRoot, root], { maxBuffer: 1 << 20 });
         await rm(join(root, ".git"), { recursive: true, force: true });
         for (const command of plan.prefetch) {
           const result = await executionFor(SANDBOX_TARGET, { sandbox }).runCommand(command, signal);
           if (result.exitCode !== 0 || result.timedOut === true) {
-            await cleanup();
-            return { ok: false, reason: `installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}` };
+            return failed(`installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
           }
         }
         return { ok: true, root, cleanup };
       } catch (error) {
-        await cleanup();
-        return { ok: false, reason: `installing the ${plan.words} in a clean container did not run (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
+        return failed(`installing the ${plan.words} in a clean container did not run (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})`);
       }
     },
   };
