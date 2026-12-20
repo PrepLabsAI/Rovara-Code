@@ -5,7 +5,7 @@
 //
 // The file is UNTRUSTED by the broker, which binds it to the candidate's digest, checks every count against the check report it holds itself and the data guard before anything is kept
 // (broker/src/rovara-code/evidence-keep.ts). This module only has to be bounded and never throw: a fault leaves the file out, and the round goes on as it would have.
-import { EVIDENCE_ARTIFACT_MAX_BYTES, EVIDENCE_RAW_ARTIFACT, FAILURE_CAUSES_ARTIFACT, FAILURE_CAUSES_FILE_MAX_BYTES, FailureCausesFileSchema, type FailureCauses, EVIDENCE_RAW_MAX_BYTES, EvidenceRawSchema, FLAKY_ON_RERUN_MAX, createCandidateManifest, redactText, type CandidateRepository, type CheckEntry, type TestServicesUsageRecord, type EvidenceRaw, type ProjectCommand, type RawBaseline, type RawRepositoryBaseline } from "@agentx/contracts";
+import { EVIDENCE_ARTIFACT_MAX_BYTES, EVIDENCE_RAW_ARTIFACT, FAILURE_CAUSES_ARTIFACT, FAILURE_CAUSES_FILE_MAX_BYTES, FailureCausesFileSchema, type FailureCauses, EVIDENCE_RAW_MAX_BYTES, EvidenceRawSchema, FLAKY_ON_RERUN_MAX, createCandidateManifest, redactText, type CandidateRepository, type CheckEntry, type CommandRun, type CommandRunReport, type TestServicesUsageRecord, type EvidenceRaw, type ProjectCommand, type RawBaseline, type RawRepositoryBaseline } from "@agentx/contracts";
 import type { ArtifactSink } from "../artifacts.js";
 import type { CheckPlan } from "./checks.js";
 import { coveragePart, readChangedCoverage, type RepositoryChanges } from "./cobertura-lcov-coverage.js";
@@ -24,7 +24,7 @@ import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { evidenceTests } from "./test-report.js";
 import { commitsOfChanges, failureCausesAcrossRepositories, failureCausesOf } from "./failure-causes.js";
-import { readCheckTests } from "./check-tests.js";
+import { parsedRunnerReport, readCheckTests, runnerReportsByCheck } from "./check-tests.js";
 import type { FlakyRerunResult } from "./flaky-rerun.js";
 
 export interface CollectEvidenceInput {
@@ -74,6 +74,11 @@ export interface CollectEvidenceInput {
    * those tests. Never changes the raw evidence this function returns, which is byte-identical with or without it. Multi-repository causes require each test path to identify its repository.
    */
   onFailureCauses?: ((checkId: string, causes: FailureCauses) => void) | undefined;
+  /**
+   * DEEP-CHECK-1220 Issue 2: the clean round's own runner reports (`runnerReportsByCheck`), by check id. A check whose command names no report of its own is read from Rovara's report of the same run instead (node:test's names each
+   * test's file), so the broker sees which tests ran in the project's own test command. Absent: only reports the commands name are read, as before.
+   */
+  runnerReports?: ReadonlyMap<string, Extract<CommandRunReport, { state: "read" }>> | undefined;
 }
 
 type EvidenceSelection = NonNullable<EvidenceRaw["selection"]>;
@@ -139,7 +144,7 @@ export async function collectEvidenceRaw(input: CollectEvidenceInput): Promise<E
       const entry = entryOf(index);
       if (entry === undefined) continue;
       // The tests in ID form (contracts `test-id.ts`), the same strings the nightly run and the known-failing marks use (one reader, shared with the flaky rerun). The report is read where the round wrote it (`reportRootPath`); the ids resolve against the workspace.
-      const parsed = (await readCheckTests(input.reportRootPath ?? input.rootPath, command, { idRootPath: input.rootPath }))?.report;
+      const parsed = (await readCheckTests(input.reportRootPath ?? input.rootPath, command, { idRootPath: input.rootPath }))?.report ?? parsedRunnerReport(input.runnerReports?.get(entry.id));
       const partial: CheckParts = { index, entry };
       // The skips among untouched tests before and now, and the tests that ran before and are gone (TE-B3), need the run on the ORIGINAL code, which comes after this file is written: they come from test-proof.json
       // (`weakening`, test-proof.ts) and the broker joins them to this part when it keeps the pack (evidence-keep.ts), so `skippedOutside` is not given here.
@@ -309,6 +314,8 @@ export async function saveEvidenceRaw(input: {
   baselineClaims?: readonly RawRepositoryBaseline[] | undefined;
   /** Present only after an automatically derived scope ran. Facts, never a check verdict. */
   repositoryEdges?: EvidenceRaw["repositoryEdges"] | undefined;
+  /** DEEP-CHECK-1220 Issue 2: the clean round's runner reports (`StageProof.reports()`), read for a check that names no report of its own (see `CollectEvidenceInput.runnerReports`). */
+  runnerReports?: readonly CommandRun[] | undefined;
 }): Promise<boolean> {
   try {
     if (input.plan.source !== "project" || input.plan.readiness === undefined) return false;
@@ -327,6 +334,7 @@ export async function saveEvidenceRaw(input: {
       selection: input.selection, coveragePaths: input.coveragePaths,
       ...(input.testServices === undefined ? {} : { testServices: input.testServices }),
       ...(input.flaky === undefined ? {} : { flaky: input.flaky }),
+      ...(input.runnerReports === undefined || input.runnerReports.length === 0 ? {} : { runnerReports: runnerReportsByCheck(input.runnerReports) }),
       ...(input.baselineClaim === undefined ? {} : { baseline: input.baselineClaim }),
       ...(input.baselineClaims === undefined ? {} : { baselines: input.baselineClaims }),
       ...(input.repositoryEdges === undefined || (input.repositoryEdges.edges.length === 0 && input.repositoryEdges.notes.length === 0) ? {} : { repositoryEdges: input.repositoryEdges }),

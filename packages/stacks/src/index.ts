@@ -5,6 +5,7 @@ export * from "./hosts.js";
 export * from "./online.js";
 export * from "./clean-round.js";
 export * from "./runners.js";
+export * from "./node-test-reporter.js";
 export * from "./test-paths.js";
 export * from "./failure-words.js";
 export * from "./disagreements.js";

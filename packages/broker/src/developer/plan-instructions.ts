@@ -3,7 +3,7 @@
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeSignedInScenarios } from "../e2e/feature-plan-signed-in.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_FENCED_BLOCK_LEAD, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind, DEFAULT_PAGE_MEASURE_POLICY, PAGE_AXE_RULES, PAGE_MEASURE_KEYS, PAGE_STYLE_PROPERTY_NAMES } from "@agentx/contracts";
+import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_FENCED_BLOCK_LEAD, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind, DEFAULT_PAGE_MEASURE_POLICY, PAGE_AXE_RULES, PAGE_MEASURE_KEYS, PAGE_STYLE_PROPERTY_NAMES, runInclusionLineWithoutNewKinds } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 /** W1211-32: the model wrote "a automated check" into a plan the owner read. One short rule about the document's own words. */
@@ -377,13 +377,24 @@ export function withoutRequirementKindsText(prompt: string): string {
   return withoutNewRequirementKindsText(prompt).replace(`\n- ${REQUIREMENT_KIND_GUIDANCE}`, "");
 }
 
-/** A planning prompt as a worker that does not list "task.requirementKinds.v2" gets it: without the run-inclusion and placement kinds (its plan parser refuses a kind it does not know). Those rows keep their other reading. */
+/** A revision prompt's line of a finding that asks for the run-inclusion or placement kind (`planRevisionPrompt`: "- " and the finding's planner line). */
+const NEW_KIND_FINDING_LINE = /^- (?:run-inclusion|placement)-claim-mismapped: /mu;
+const PLACEMENT_FINDING_LINES = /^- placement-claim-mismapped: .*(?:\n|$)/gmu;
+const RUN_INCLUSION_FINDING_LINES = /^- run-inclusion-claim-mismapped: (.*?) says the new tests are part of the project's own test run\..*$/gmu;
+
+/**
+ * A planning or revision prompt as a worker that does not list "task.requirementKinds.v2" gets it: without the run-inclusion and placement kinds (its plan parser refuses a kind it does not know). Those rows keep their other reading.
+ * Review TP-2309 follow-up 1: a revision's `run-inclusion-claim-mismapped` line asks for the same fix without the tag (`runInclusionLineWithoutNewKinds`), and a `placement-claim-mismapped` line is dropped (only a plan that carries the
+ * placement tag, which such a worker refuses, can have one), so an older worker is never told to use a kind its parser refuses.
+ */
 export function withoutNewRequirementKindsText(prompt: string): string {
-  return prompt.replace(`\n- ${NEW_REQUIREMENT_KINDS_GUIDANCE}`, "");
+  return prompt.replace(`\n- ${NEW_REQUIREMENT_KINDS_GUIDANCE}`, "")
+    .replace(PLACEMENT_FINDING_LINES, "")
+    .replace(RUN_INCLUSION_FINDING_LINES, (_line, ids: string) => `- ${runInclusionLineWithoutNewKinds(ids)}`);
 }
 
-/** Whether a planning prompt asks for the run-inclusion and placement kinds. */
-export const asksForNewRequirementKinds = (prompt: string): boolean => prompt.includes(NEW_REQUIREMENT_KINDS_GUIDANCE);
+/** Whether a planning prompt asks for the run-inclusion and placement kinds, or a revision prompt has a finding line that asks for one. */
+export const asksForNewRequirementKinds = (prompt: string): boolean => prompt.includes(NEW_REQUIREMENT_KINDS_GUIDANCE) || NEW_KIND_FINDING_LINE.test(prompt);
 
 /** Whether a planning prompt asks for the requirement kinds. */
 export const asksForRequirementKinds = (prompt: string): boolean => prompt.includes(REQUIREMENT_KIND_GUIDANCE);

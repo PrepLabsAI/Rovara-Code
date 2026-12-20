@@ -374,14 +374,15 @@ describe("X11: the proof record carries the test proof the pull request says", (
 describe("node:test and wrapped pytest are runners with a report to ask for", () => {
   const files = (scripts: Record<string, string>) => ({ read: (path: string) => Promise.resolve(path === "package.json" ? JSON.stringify({ scripts }) : undefined) });
   const none = { read: () => Promise.resolve(undefined) };
-  it("npm test over a `node --test` script asks for a JUnit file in NODE_OPTIONS and keeps the TAP the check printed", async () => {
+  it("npm test over a `node --test` script asks for a JUnit file (Rovara's reporter) in NODE_OPTIONS and keeps the TAP the check printed", async () => {
     const side = files({ test: 'node --test "test/*.test.js"' });
     const command = { executable: "npm", args: ["run", "test"] };
     expect(await NODE_TEST.matches(command, side)).toBe(true);
     expect(await NODE_TEST.report!.allows!(command, side)).toBe(true);
     const flagged = NODE_TEST.report!.apply(command, "/r/n1");
     expect(flagged.args).toEqual(["run", "test"]);
-    expect(flagged.env?.["NODE_OPTIONS"]).toBe("--test-reporter=tap --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=/r/n1/node.xml");
+    // DEEP-CHECK-1220 Issue 2: Rovara's own reporter (the JUnit Node writes, with each test's file), written into the run's report folder.
+    expect(flagged.env?.["NODE_OPTIONS"]).toBe("--test-reporter=tap --test-reporter-destination=stdout --test-reporter=/r/n1/rovara-node-junit.mjs --test-reporter-destination=/r/n1/node.xml");
   });
   it("a command that names a reporter of its own, or a script of another package, is left as written", async () => {
     expect(await NODE_TEST.report!.allows!({ executable: "node", args: ["--test", "--test-reporter=spec"] }, none)).toBe(false);

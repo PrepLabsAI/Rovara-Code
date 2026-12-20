@@ -121,6 +121,11 @@ export interface ReportRow {
    * script that is not just the runner), or when the runner cannot take it yet. The command then runs exactly as it is, and the pack says why there is no Rovara report. Absent: always.
    */
   readonly allows?: (command: CommandLike, side: SideFiles) => Promise<boolean>;
+  /**
+   * Files Rovara writes into `nonceDir` before the flagged run, by name (a reporter of Rovara's own that the flag loads: node:test's, which names each test's file). Only for a flag run (`how` `env` or `args`). A file that cannot be
+   * written means the flag is not added: the command runs exactly as it is, with no report.
+   */
+  readonly files?: Readonly<Record<string, string>>;
 }
 
 export interface FallbackWords {
