@@ -56,6 +56,7 @@ const CODE_SENTENCES: Readonly<Record<AutoFixCode, string>> = Object.freeze({
   "deadline-exceeded": "The checks ran out of time.",
   "executor-failed": "The browser runner stopped before it finished.",
   "executor-result-mismatch": "The browser runner's report didn't match what was run.",
+  "image-missing": "The test machine is missing a part the browser and API checks need.",
   "mock-unavailable": "A stand-in for an outside service couldn't start.",
   "model-channel-unavailable": "The AI navigation connection couldn't be set up.",
   cancelled: "The checks were stopped before they finished.",

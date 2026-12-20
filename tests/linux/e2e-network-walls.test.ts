@@ -3,8 +3,7 @@ import type { Server } from "node:net";
 import { webApiAppStartGuardArgs } from "../../packages/verifier/src/host/web-api-probe-plan.js";
 import { e2eRunNetworks } from "../../packages/verifier/src/host/docker-application-host.js";
 import { createOrdersExecutorPlan } from "../support/e2e-orders-executor-fixture.js";
-import { WEB_API_BUILD_IMAGE } from "../../packages/verifier/src/host/web-api-probe-runner.js";
-import { ensureLocalImage } from "../support/ci-images.js";
+import { NODE_BUILD_UPSTREAM, ensureLocalImage } from "../support/ci-images.js";
 import { APP_NODE_IMAGE, createLinuxHost, linuxRunInput, removeProbeDirs, runProbe } from "../support/linux-runtime.js";
 import { runIsolatedE2EApplication } from "../../packages/verifier/src/application-runtime.js";
 import { assertFirewallInstalled, docker, listenOnAllAddresses, reachScript, runNodeIn, startRoutedPrivateServer } from "../support/linux-network-walls.js";
@@ -17,7 +16,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   beforeAll(async () => {
     await assertFirewallInstalled();
     // The CI job already pulled the build image from the GHCR mirror; only a machine without it pulls (with a bounded retry), and the digest is checked either way.
-    await ensureLocalImage(APP_NODE_IMAGE, WEB_API_BUILD_IMAGE);
+    await ensureLocalImage(APP_NODE_IMAGE, NODE_BUILD_UPSTREAM);
     host = await listenOnAllAddresses();
   }, 300_000);
   afterAll(async () => {

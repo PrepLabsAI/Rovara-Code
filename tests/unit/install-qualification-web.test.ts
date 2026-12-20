@@ -382,7 +382,7 @@ describe("install qualification CLI", () => {
   it("takes the executor image from EXECUTOR_IMAGE, the build image from the pin, and the run root from the worker's runtime directory", () => {
     const image = `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-e2e-executor@sha256:${"d".repeat(64)}`;
     expect(webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "linux", "x64")).toEqual({ executorImage: image, buildImage: WEB_API_BUILD_IMAGE, runRoot: "/mnt/agentx-runtime/candidates/web-api-probes" });
-    expect(WEB_API_BUILD_IMAGE).toBe("public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070");
+    expect(WEB_API_BUILD_IMAGE).toBe("node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070");
     expect(() => webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "win32", "x64")).toThrow(/runtime directory/);
     // L4-NETG2: a gateway-mode worker's qualification builds (trusted fixtures) keep their bridge and take the host resolvers as --dns (read from the worker container's resolv.conf: tests/unit/e2e-model-check.test.ts); any other worker has none.
     const gateway = { EXECUTOR_IMAGE: image, AGENTX_RUNTIME: "ec2", AGENTX_SANDBOX_EGRESS: "gateway", AGENTX_SANDBOX_NETWORK: "rovara-snet", AGENTX_SANDBOX_DNS: "172.28.250.2" };

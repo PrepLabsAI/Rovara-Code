@@ -42,7 +42,7 @@ describe("the Node pin", () => {
     expect(node.upstream).toBe(`public.ecr.aws/docker/library/node:${PINNED_NODE_SEMVER}-bookworm-slim`);
     expect(node.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     const ref = `${node.upstream}@${node.digest}`;
-    expect(WEB_API_BUILD_IMAGE).toBe(ref);
+    // The web/API build image is the one the machine holds (see tests/contract/web-api-build-image-on-host.test.ts), by the same digest as the registry copy in the manifest.
     expect(imageDigest(WEB_API_BUILD_IMAGE)).toBe(node.digest);
     // The contained candidate image is the same node image (the same index digest on Docker Hub and ECR Public), pulled by digest on the worker host's boot.
     expect(CONTAINED_IMAGE).toBe(`node@${node.digest}`);
