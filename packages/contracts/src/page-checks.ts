@@ -37,12 +37,16 @@ export const PagePlainTextSchema = z.string().min(1).max(PAGE_TEXT_MAX).regex(NO
 const PlainText = PagePlainTextSchema;
 
 /**
- * Where an assertion looks: an element by its role and name (`getByRole(role, { name })`), or any element by its text (`getByText(text)`). Both match as Playwright does by default: a part of the text, any case. So a rung-2 check
- * cannot tell "SHIPPED" from "shipped" (W6 row 1); a measure check's locator (`PageMeasureLocatorSchema`, `page-measures.ts`) can, with `exact` and `caseSensitive`.
+ * The letter-case rule of a locator, explicit and typed (W6: "SHIPPED" matched the old "shipped" because a locator could only match in any case). Neither: a part of the text, any case (Playwright's default, unchanged).
+ * `caseSensitive: true`: a part of the text, exact letter case. `exact: true`: the whole text, exact letter case (implies `caseSensitive`). A text locator with either is held to the RENDERED text, so CSS `text-transform` counts;
+ * a role locator's name is the accessible name.
  */
+const LocatorCaseRule = { caseSensitive: z.literal(true).optional(), exact: z.literal(true).optional() };
+
+/** Where an assertion looks: an element by its role and name (`getByRole(role, { name })`), or any element by its text (`getByText(text)`), with the letter-case rule above. */
 export const PageLocatorSchema = z.union([
-  z.object({ role: z.enum(PAGE_CHECK_ROLES), name: PlainText }).strict(),
-  z.object({ text: PlainText }).strict(),
+  z.object({ role: z.enum(PAGE_CHECK_ROLES), name: PlainText, ...LocatorCaseRule }).strict(),
+  z.object({ text: PlainText, ...LocatorCaseRule }).strict(),
 ]);
 export type PageLocator = z.infer<typeof PageLocatorSchema>;
 
