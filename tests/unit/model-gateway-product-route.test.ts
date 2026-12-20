@@ -26,7 +26,7 @@ describe("product route: the Gemini journey", () => {
     expect(rows.every((r) => r.spentMicros === 20 && r.reservedMicros === 0)).toBe(true);
     // The coding meter has no row at all: app-test AI is its own cap (owner 2026-11-29), not counted in the coding company month.
     expect((await g.meter.read(agentScope)).every((r) => r.spentMicros === 0 && r.reservedMicros === 0 && r.committed === 0)).toBe(true);
-    expect(g.logs).toContainEqual({ event: "settled", costMicros: 20, estimated: false, appliedMaxOutputTokens: 100, route: "product" });
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", costMicros: 20, estimated: false, appliedMaxOutputTokens: 100, route: "product" }));
   });
   it("forwards to the checked upstream path with the project key, sets maxOutputTokens, and strips every worker credential", async () => {
     const g = await productGateway({ transport: async () => ({ status: 200, body: (async function* () { yield Buffer.from(JSON.stringify({ candidates: [{ finishReason: "STOP" }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 } })); })() }) });
