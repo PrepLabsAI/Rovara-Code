@@ -1,7 +1,8 @@
 // ONE-PLAN 1210, N3 (zero-setup browser proof): the browser recipe comes from the project's VERIFIED profile, so no person saves one.
 //   - The start, the port and the ready path are the ones Get ready PROVED: it ran the start command on a clean copy, the port answered, and the ready path returned 2xx (profile `app` capability `verified`, with its run as evidence).
-//   - The pages come from the task's approved plan, each as `{ path, files: ["**"] }` (a plan-named page is shown whenever the change touches anything), in this order (`recipePagesOf`): the routes of the plan's own page checks, then the
-//     pages its requirements (claims) name, then, only for a plan that has page checks or pictures to judge, the pages Get ready PROVED in the app (`appPagesOf`). The caps are TE-H1's own: the recipe
+//   - The pages come from the task's approved plan, each as `{ path, files: ["**"] }` (a plan-named page is shown whenever the change touches anything), in this order (`recipePagesOf`): the routes of the plan's own page checks, then
+//     the routes of its measure checks (`pageMeasures`, the root `/` too), then the pages its requirements (claims) name, then, only for a plan that has browser checks or pictures to judge, the pages Get ready PROVED in the app
+//     (`appPagesOf`). The caps are TE-H1's own: the recipe
 //     holds at most `BROWSER_EVIDENCE_RECIPE_ROUTES_MAX` routes and a run shows at most `BROWSER_EVIDENCE_ROUTES_MAX` (`pickChangedRoutes`), the rest listed as "not shown".
 //   - A recipe a person saved still wins (`effectiveRecipe`, browser-evidence-recipe.ts): this file is asked only when none is saved.
 //   - No proven start: nothing runs. When the plan names pages, the proof says "Couldn't check: Rovara could not start the app" (`app_not_started`). There is no setup ask, here or anywhere on this path.
@@ -71,20 +72,33 @@ export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): strin
   return plan === undefined ? [] : pagePathsIn(claimTexts(plan.claims));
 }
 
+/** The routes a list of the plan's checks names, each once, as paths a recipe may hold (never an API path or a folder a plan names files by). */
+const checkRoutesOf = (checks: ReadonlyArray<{ route: string }> | undefined): string[] =>
+  [...new Set((checks ?? []).map((check) => check.route).filter((path) => isBrowserEvidenceRoute(path) && !NOT_A_PAGE.has((path.split("/")[1] ?? "").toLowerCase())))];
+
 /** The routes of the plan's own page checks, each once, as paths a recipe may hold (never an API path or a folder a plan names files by). */
 export function pageCheckRoutesOf(plan: Pick<PlanDocument, "pageChecks"> | undefined): string[] {
-  const routes = (plan?.pageChecks ?? []).map((check) => check.route).filter((path) => isBrowserEvidenceRoute(path) && !NOT_A_PAGE.has((path.split("/")[1] ?? "").toLowerCase()));
-  return [...new Set(routes)];
+  return checkRoutesOf(plan?.pageChecks);
 }
 
 /**
- * Whether the plan itself asks for a page to be opened: it has page checks, or a requirement it says is judged from pictures (`noCheck` kind `appearance`). Only the plan's explicit intent counts, never a word match on the claims
- * (`isVisualRequirement` matches "text", "column", "link", "page" and the like, so a backend task in a project with no web app would otherwise start a browser run or read "Couldn't check: no page to open"). A plan that is
- * neither is a task with no page to check, and nothing is run or said for it.
+ * Deep check 12-20, issue 1: the routes of the plan's measure checks (`pageMeasures`, signed-out browser checks), each once, filtered as `pageCheckRoutesOf`. A measure-only plan at `/` (the common styling and layout request, whose claims
+ * name no `/path`) used to derive no recipe at all, so its measures were never sent and it took no pictures.
  */
-export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck"> | undefined): boolean {
+export function pageMeasureRoutesOf(plan: Pick<PlanDocument, "pageMeasures"> | undefined): string[] {
+  return checkRoutesOf(plan?.pageMeasures);
+}
+
+/**
+ * Whether the plan itself asks for a page to be opened: it has browser checks (page checks, measure checks, signed-in checks or signed-in measure checks), or a requirement it says is judged from pictures (`noCheck` kind
+ * `appearance`). Only the plan's explicit intent counts, never a word match on the claims (`isVisualRequirement` matches "text", "column", "link", "page" and the like, so a backend task in a project with no web app would otherwise
+ * start a browser run or read "Couldn't check: no page to open"). A plan that is neither is a task with no page to check, and nothing is run or said for it.
+ * The signed-in kinds count (issue 1, the analogous case): their runner starts the app from the same recipe, so a plan with only signed-in checks would otherwise never run them. Their own routes are NOT added to the recipe's
+ * pages: the recipe's pictures are taken signed out, and a signed-in route opened signed out shows a page neither role sees (the owner's 12-20 picture rule, `proof-pictures.ts`). The proven pages of the app open instead.
+ */
+export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" | "pageMeasures" | "signedInChecks" | "signedInMeasures" | "noCheck"> | undefined): boolean {
   if (plan === undefined) return false;
-  if ((plan.pageChecks ?? []).length > 0) return true;
+  if ([plan.pageChecks, plan.pageMeasures, plan.signedInChecks, plan.signedInMeasures].some((checks) => (checks ?? []).length > 0)) return true;
   const stack = [...plan.claims];
   for (let claim = stack.pop(); claim !== undefined; claim = stack.pop()) {
     if (plan.noCheck?.[claim.id]?.kind === "appearance") return true;
@@ -94,12 +108,13 @@ export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" 
 }
 
 /**
- * The pages the browser run opens, in the order of trust: the routes of the plan's page checks, then the pages its requirements name (`planPages`), then, only when the plan needs a page (`planNeedsAPage`) and named none, the pages
- * Get ready proved in the app (`appPagesOf`; none without a proven app). Each once, at most the recipe's own cap. Safety is unchanged: only a path on the app's own origin (`isBrowserEvidenceRoute`), never an API path.
+ * The pages the browser run opens, in the order of trust: the routes of the plan's page checks, then the routes of its measure checks (`pageMeasureRoutesOf`, the root `/` too), then the pages its requirements name (`planPages`),
+ * then, only when the plan needs a page (`planNeedsAPage`) and named none, the pages Get ready proved in the app (`appPagesOf`; none without a proven app). Each once, at most the recipe's own cap. Safety is unchanged: only a path
+ * on the app's own origin (`isBrowserEvidenceRoute`), never an API path.
  */
-export function recipePagesOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck"> | undefined, profile: ProjectProfile | undefined): string[] {
+export function recipePagesOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "pageMeasures" | "signedInChecks" | "signedInMeasures" | "noCheck"> | undefined, profile: ProjectProfile | undefined): string[] {
   if (plan === undefined) return [];
-  const named = [...new Set([...pageCheckRoutesOf(plan), ...planPages(plan)])].slice(0, BROWSER_EVIDENCE_RECIPE_ROUTES_MAX);
+  const named = [...new Set([...pageCheckRoutesOf(plan), ...pageMeasureRoutesOf(plan), ...planPages(plan)])].slice(0, BROWSER_EVIDENCE_RECIPE_ROUTES_MAX);
   return named.length > 0 || !planNeedsAPage(plan) ? named : appPagesOf(profile);
 }
 

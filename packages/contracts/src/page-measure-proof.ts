@@ -16,6 +16,7 @@
 import { z } from "zod";
 import { BROWSER_EVIDENCE_NOT_RUN_WORDS } from "./browser-evidence.js";
 import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofResult } from "./page-checks.js";
+import { LEDGER_VERDICT_WORDS, type LedgerVerdictReason } from "./proof-ledger.js";
 import { judgePageMeasureSide, type PageJudgeCouldNotCheck, type PageSideJudgement } from "./page-measure-judge.js";
 import type { PageMeasurePolicy, PageViewportSize } from "./page-measure-policy.js";
 import { pageViewportSizeOf } from "./page-measure-policy.js";
@@ -74,7 +75,8 @@ export const PAGE_MEASURE_PROOF_REASONS = [
   "failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "base_not_run", "needs_sign_in", "app_not_started", "no_page_to_open", "policy_mismatch", "unknown_policy_term",
   "canary_not_caught", "canary_not_run", "review_disagrees", "review_not_asked", "review_not_set_up", "review_gave_up",
 ] as const;
-export type PageMeasureProofReason = (typeof PAGE_MEASURE_PROOF_REASONS)[number];
+/** Deep check 12-20, issue 1b: a measure check no run took may carry the ledger's reason (`ledger_<reason>`, `proof-ledger.ts`), as a page check's does: "the check was not run (<why>)", never "did not run on the change". */
+export type PageMeasureProofReason = (typeof PAGE_MEASURE_PROOF_REASONS)[number] | LedgerVerdictReason;
 
 /** The fixed sentences. Reasons rung 2 also has keep rung 2's words. */
 export const PAGE_MEASURE_PROOF_WORDS: Readonly<Record<PageMeasureProofReason, string>> = {
@@ -96,6 +98,8 @@ export const PAGE_MEASURE_PROOF_WORDS: Readonly<Record<PageMeasureProofReason, s
   review_not_set_up: "Couldn't check: the review of browser checks is not set up",
   // BV9W: the owed review ended with no answer (its attempts or its time): final, never "being reviewed" for good.
   review_gave_up: "Couldn't check: the browser check could not be reviewed",
+  // Issue 1b: a planned measure check that no run took, and the ledger says why (the same words as a page check's).
+  ...LEDGER_VERDICT_WORDS,
 };
 
 // ---- the rule
