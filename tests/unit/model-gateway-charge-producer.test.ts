@@ -21,7 +21,12 @@ it("negotiates receipts, binds a call and fingerprint before forwarding, and ret
   const f = setup({ meter, transport: async () => { expect(initial).toMatchObject({ operationId: claims.op, status: "awaiting_usage" }); expect(fingerprint).toMatch(/^[a-f0-9]{64}$/u); return { status: 200, body: (async function* () { yield Buffer.from('data: {"type":"message_start"}\\n\\n'); })() }; } });
   Reflect.set(f.deps, "chargeReceipts", { source: () => ({ source: { kind: "company_key", id: "connection_1", name: "Company key", provider: "anthropic", connectionRevision: "7" }, billing: "external_provider" }) });
   await call(f.deps);
-  expect(settled).toMatchObject({ status: "awaiting_usage", reason: "missing_usage", callId: initial?.callId, operationId: claims.op, originalReservationMicros: initial?.amountMicros, amountMicros: initial?.amountMicros });
+  // BC2-1219 (owner 2026-12-19, F3): a stream the provider broke before any visible output on a company Claude key (here the Anthropic API) no longer
+  // keeps the whole hold: it settles at the input estimate (plus the unseen-reasoning time bound, 0 s here), as a never-confirmed estimate bound to the same call.
+  expect(settled).toMatchObject({ status: "estimated", reason: "missing_usage", neverConfirmed: true, callId: initial?.callId, operationId: claims.op, originalReservationMicros: initial?.amountMicros });
+  const amount = settled?.amountMicros.state === "available" ? settled.amountMicros.value : -1;
+  const hold = initial?.amountMicros.state === "available" ? initial.amountMicros.value : -1;
+  expect(amount).toBeGreaterThan(0); expect(amount).toBeLessThan(hold);
 });
 it("keeps authoritative provider money separate when the response contains no token usage", async () => {
   const meter = new InMemoryMeter(() => now);
@@ -54,7 +59,9 @@ it("the gateway uses forwarded bytes after a synthetic-zero-only stream is cut o
   await call(f.deps);
   const pending = (await meter.pendingFor({ provider: "anthropic", model: claims.mdl[0]! }, 10)).items;
   expect(pending).toHaveLength(1);
-  expect(pending[0]).toMatchObject({ estimateBasis: "input_bytes_bound", outputEstimateBasis: "p90_history", chargeStatus: "awaiting_usage" });
+  // BC2-1219 (owner 2026-12-19, F3): the stream broke before any visible output on a company Claude key, so it settles at once at the input
+  // estimate from the forwarded bytes (the synthetic zero usage is not a count), never confirmed, instead of the provisional p90 estimate of a kept hold.
+  expect(pending[0]).toMatchObject({ neverConfirmed: true });
   expect(pending[0]!.settledMicros).toBeGreaterThan(2);
 });
 

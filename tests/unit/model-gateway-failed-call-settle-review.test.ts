@@ -9,7 +9,7 @@ import type https from "node:https";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseRovaraAiModels, type AgentAiSource, type AgentAiSourceReader } from "../../packages/model-gateway/src/agent-ai.js";
 import { createBedrockTransport } from "../../packages/model-gateway/src/bedrock-transport.js";
-import { FAILED_CALL_INPUT_BYTES_PER_TOKEN, FAILED_CALL_OUTPUT_BYTES_PER_TOKEN } from "../../packages/model-gateway/src/failed-call.js";
+import { FAILED_CALL_INPUT_BYTES_PER_TOKEN, FAILED_CALL_OUTPUT_BYTES_PER_TOKEN, unseenReasoningTokens } from "../../packages/model-gateway/src/failed-call.js";
 import type { LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { claims, MemorySink, mint, setup, call } from "./model-gateway-fixture.js";
@@ -20,7 +20,8 @@ class Choices implements AgentAiSourceReader { saved = new Map<string, AgentAiSo
 const noKeys: LearningKeySource = { connected: async () => false, keyFor: async () => undefined };
 /** An answer: bytes then end, bytes then a hang (the caller leaves), or a whole answer whose body breaks after these bytes. */
 type Answer = { bytes: Buffer; then: "end" | "hang" | "break" };
-function fakeBedrock(answers: Answer[]) {
+/** BC2-1219: `tick` runs as the answer's head and first bytes arrive ("first") and right before a break ("break"), to move a test clock. */
+function fakeBedrock(answers: Answer[], tick?: (at: "first" | "break") => void) {
   const sent: string[] = [];
   const request = ((_options: https.RequestOptions, onResponse: (r: PassThrough & { statusCode: number; headers: Record<string, string> }) => void) => {
     const c = new EventEmitter() as EventEmitter & { end(body: Buffer): void; destroy(): void };
@@ -31,18 +32,19 @@ function fakeBedrock(answers: Answer[]) {
       r.on("error", () => undefined);
       const answer = answers.shift()!;
       setImmediate(() => {
+        tick?.("first");
         onResponse(r);
         if (answer.then === "end") r.end(answer.bytes);
         else if (answer.then === "hang") r.write(answer.bytes);
-        else { r.write(answer.bytes); setImmediate(() => r.destroy(new Error("socket hang up"))); }
+        else { r.write(answer.bytes); setImmediate(() => { tick?.("break"); r.destroy(new Error("socket hang up")); }); }
       });
     };
     return c;
   }) as unknown as typeof https.request;
   return { request, sent };
 }
-function gateway(model: string, answers: Answer[]) {
-  const bedrock = fakeBedrock(answers);
+function gateway(model: string, answers: Answer[], tick?: (at: "first" | "break") => void) {
+  const bedrock = fakeBedrock(answers, tick);
   const choices = new Choices();
   const g = setup({
     agentKeys: noKeys,
@@ -135,11 +137,38 @@ describe("review: the rule as built (pass on f9955eaf7)", () => {
     expect(g.logs.filter((l) => (l as { event: string }).event === "provider_error")).toEqual([{ event: "provider_error", reason: "gateway_error" }]);
   });
 });
+
+// BC2-1219 (owner 2026-12-19, F2): Rovara-billed calls use the same clock as the company's key: the time bound on reasoning the stream never
+// showed starts at Bedrock's FIRST stream event as the gateway's own clock read it, not at the send (time Bedrock spent queueing or prefilling
+// is not billed to the customer as output); with no stream event it falls back to the send.
+describe("BC2-1219 Rovara's own Bedrock: the time bound starts at the first stream event", () => {
+  const timed = (firstMs: number, breakMs: number) => {
+    let clock = Date.UTC(2026, 11, 19);
+    const g = gateway("zai.glm-5", [{ bytes: start, then: "break" }], (at) => { clock += at === "first" ? firstMs : breakMs; });
+    g.deps.now = () => clock;
+    return g;
+  };
+  it("R9 the start event 10 s after the send, the break 2 s later: input + 2 s of the bound (not 12 s), settled once", async () => {
+    const g = timed(10_000, 2_000);
+    await call(g.deps, { ...body("zai.glm-5"), stream: true }, token("zai.glm-5"));
+    expect(settled(g)).toEqual([inputEstimate(g) + unseenReasoningTokens(2_000) * 4]);
+    expect(g.logs.filter((l) => (l as { event: string }).event === "settled")).toHaveLength(1);
+    expect(g.logs.filter((l) => (l as { event: string }).event === "provider_error")).toEqual([{ event: "provider_error", reason: "provider_before_output" }]);
+  });
+
+  it("R10 the head came and the stream broke before any event: the bound runs from the send", async () => {
+    let clock = Date.UTC(2026, 11, 19);
+    const g = gateway("zai.glm-5", [{ bytes: Buffer.alloc(0), then: "break" }], (at) => { clock += at === "first" ? 1_000 : 2_000; });
+    g.deps.now = () => clock;
+    await call(g.deps, { ...body("zai.glm-5"), stream: true }, token("zai.glm-5"));
+    expect(settled(g)).toEqual([inputEstimate(g) + unseenReasoningTokens(3_000) * 4]);
+  });
+});
 function token(model: string) { return mint({ mdl: [model] }); }
 
 const sse = (type: string, data: Record<string, unknown>) => Buffer.from(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 describe("review: who stopped it, and only Rovara's AI on Bedrock", () => {
-  it("R8 a company's own key (anthropic_key) whose stream breaks after output keeps the hold: the rule is Rovara-AI-on-Bedrock only", async () => {
+  it("R8 (BC-1218) a company's own key (anthropic_key) whose stream breaks after output settles at input + output seen, estimated (no longer the hold)", async () => {
     const choices = new Choices();
     const g = setup({
       agentKeys: { connected: async () => true, keyFor: async () => "company-key-0123456789" },
@@ -148,9 +177,12 @@ describe("review: who stopped it, and only Rovara's AI on Bedrock", () => {
     });
     choices.saved.set(cid, "anthropic_key");
     await call(g.deps, { model: claims.mdl[0], max_tokens: 8_192, stream: true, messages: [{ role: "user", content: "hi" }] }, mint());
-    // The company-key call is not a billed line; the settle log carries what the meter was settled at (the hold: 8,192 output tokens at $2 a million plus the input).
-    const settle = g.logs.find((l) => (l as { event: string }).event === "settled") as { costMicros: number; estimated: boolean };
-    expect(settle.costMicros).toBeGreaterThan(8_192 * 2);
+    // The company-key call is not a billed line; the settle log carries what the meter was settled at: the input estimate plus the output seen, far below the 8,192-token hold.
+    const settles = g.logs.filter((l) => (l as { event: string }).event === "settled") as Array<{ costMicros: number; estimated: boolean }>;
+    expect(settles).toHaveLength(1);
+    expect(settles[0]!.estimated).toBe(true);
+    expect(settles[0]!.costMicros).toBeGreaterThan(0);
+    expect(settles[0]!.costMicros).toBeLessThan(8_192 * 2);
     expect(g.logs.filter((l) => (l as { event: string }).event === "provider_error")).toEqual([{ event: "provider_error", reason: "provider_after_output" }]);
   });
 
