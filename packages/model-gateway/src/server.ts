@@ -44,7 +44,7 @@ import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BY
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
-import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
+import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, firstEventTime, reasoningElapsedMs, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
 import type { AccessReason, CatalogSource, ProbeReason } from "./gateway-model-catalog.js";
@@ -285,7 +285,9 @@ export interface GatewayRoute {
   /**
    * true: the provider is Bedrock on Rovara's own account. A call that fails after it was sent, with no usage reported, settles at what was used
    * (nothing before any stream event; the input estimate, plus the output seen) instead of the full hold (failed-call.ts). Absent: the hold for
-   * a stream the provider broke; a call WE cut (client left, deadline, task ended) settles at what was used on every route (cutCallMicros).
+   * a stream the provider broke before any output off a Claude route; a call WE cut (client left, deadline, task ended), a stream the provider
+   * broke after output began (BC-1218), and on a Claude route (Bedrock, the Anthropic API) one it broke before output (BC2-1219), settle at what
+   * was used (cutCallMicros).
    */
   readonly settlesFailedCalls?: true | undefined;
   /** GATEWAY-PRICING-1: a project's own gateway reports its own cost, read as a FLOOR: counted when larger than tokens x rate, never lowering it (even an unknown price), and kept with the hold when the answer has no usage. */
@@ -1082,6 +1084,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   let notSentState = false;
   // The call was handed to the provider transport (it may have reached the provider): a 5xx after it is released only when `notSentState` says so (RELEASED_FAULT_HEADER).
   let sent = false;
+  // When the call was handed to the provider: the time bound on reasoning a broken stream never showed (failed-call.ts, BC-1218). NaN until sent: no bound, the hold stands.
+  let sentAt = Number.NaN;
+  // BC2-1219 (owner 2026-12-19, F2): when the gateway read the provider's FIRST stream event (the first bytes of the answer it streams): the time bound starts here,
+  // not at the send (queueing and prompt prefill are not generation). NaN until then: the bound falls back to the send (reasoningElapsedMs).
+  let firstEventAt = Number.NaN;
   const unexpectedRouterWrite = (value: TokenUsage | undefined): boolean => cacheWritesForbidden && (value?.cacheWrite ?? 0) > 0;
   // How the call ended, for an events route's settle: the refusal word last answered, or a complete answer.
   let refusedCode: string | undefined; let completed = false;
@@ -1130,11 +1137,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       }
       let estimateRecord: EstimatedSettlement | undefined;
       // A call that failed after it was sent and reported no usage: what was used, not the hold (a free call is the not-sent receipt below). Rovara's own Bedrock: any failure
-      // after the send; every other route (the company's own key): a call WE cut (cutCallMicros), the one place the task-end cut, a client disconnect and the deadline settle.
+      // after the send; every other route (the company's own key): a call WE cut, or a stream the provider broke after output began (BC-1218) or, on a Claude route, before it (BC2-1219) (cutCallMicros), the one place the task-end cut, a client disconnect and the deadline settle.
       let failedMicros: number | undefined;
       if (unpriced === undefined && failure !== undefined && cost > 0 && !completed && settlementUsage === undefined && !failedWithReportedCost && settlementPrice !== undefined && failureInput !== undefined) {
         const measured = usage?.actualInputTokens?.(); const progress = streamProgress();
-        failedMicros = cutCallMicros({ ownBedrock: route.settlesFailedCalls === true, ...failure, inputBytes: failureInput.bytes, fixedInputTokens: failureInput.fixedTokens, media: failureInput.media, ...(measured === undefined ? {} : { inputTokens: measured }), outputBytes: failure.phase === "after_output" ? Math.max(progress?.outputBytes ?? 0, progress === undefined || !streamed ? received : 0) : 0, ...(progress === undefined ? { outputBytesPerToken: FAILED_CALL_RECEIVED_BYTES_PER_TOKEN } : {}), reasoningUnseen: failureInput.reasoningUnseen, wholeAnswer: !streamed && provider !== undefined, price: settlementPrice, plainInput: failureInput.plainInput, reservationMicros: reservedMicros });
+        failedMicros = cutCallMicros({ ownBedrock: route.settlesFailedCalls === true, provider: route.provider, reportedMicros: settlementReported, reportedFloor: route.reportedFloor, ...failure, inputBytes: failureInput.bytes, fixedInputTokens: failureInput.fixedTokens, media: failureInput.media, ...(measured === undefined ? {} : { inputTokens: measured }), outputBytes: failure.phase === "after_output" ? Math.max(progress?.outputBytes ?? 0, progress === undefined || !streamed ? received : 0) : 0, ...(progress === undefined ? { outputBytesPerToken: FAILED_CALL_RECEIVED_BYTES_PER_TOKEN } : {}), reasoningUnseen: failureInput.reasoningUnseen, elapsedMs: reasoningElapsedMs(now(), sentAt, firstEventAt), wholeAnswer: !streamed && provider !== undefined, price: settlementPrice, plainInput: failureInput.plainInput, reservationMicros: reservedMicros });
       }
       failedMicros = failedWithGatewayCost(route, failedMicros, settlementReported, reservedMicros);
       if (failedMicros !== undefined) {
@@ -1479,7 +1486,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const key = await wait(route.key(claims, controller.signal));
     if (typeof key !== "string" || key.length < 6 || key.length > 8192 || /[\r\n]/u.test(key)) throw new NotSentError();
     if (controller.signal.aborted) throw new NotSentError();
-    cost = estimate; estimated = true; sent = true;
+    cost = estimate; estimated = true; sent = true; sentAt = now();
     // One send to the provider (the call, or its single retry): a send that fails is classified for the settle below, then thrown as it was.
     const send = async (call: RouteCall): Promise<ProviderResponse> => {
       try { return await wait(route!.transport({ body: call.bytes, headers: call.headers, key, signal: controller.signal, ...(call.path === undefined ? {} : { path: call.path }) })); }
@@ -1525,6 +1532,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       let next: IteratorResult<Uint8Array>;
       try { next = await wait(stream.next()); } catch (error) { if (!controller.signal.aborted) providerFault = true; throw error; }
       if (next.done) break;
+      firstEventAt = firstEventTime(firstEventAt, next.value.byteLength, now);
       if (await taskEnded()) { stoppedByUs = true; throw new Error("provider unavailable"); }
       received += next.value.byteLength;
       total += next.value.byteLength; if (total > MAX_RESPONSE_BYTES) throw new Error("provider unavailable");
