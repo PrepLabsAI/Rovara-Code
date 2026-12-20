@@ -139,4 +139,19 @@ describe.skipIf(skipWithoutChromium)("issue 7: a page check (rung 2, Playwright'
     expect(await verdictOn(shown, ask({ role: "alert", name: "Name is required" }, "hidden"))).toBe("fail");
     expect(await verdictOn(doc('<button aria-label="Reply">RSVP</button>'), ask({ role: "button", name: "RSVP" }))).toBe("fail");
   }, 60_000);
+
+  it("review 12-20: an alert written across lines (raw text with newlines and runs of spaces) is found under every case rule, as the kit finds it", async () => {
+    const formatted = doc('<p role="alert">\n    Name   is\n    required\n  </p>');
+    const plain: PageMeasureCheck = { id: "pm1", proves: ["2"], route: "/", expect: [{ kind: "visible", by: { role: "alert", name: "Name is required" } }] };
+    for (const by of [{ role: "alert", name: "Name is required" }, { role: "alert", name: "Name is required", exact: true }, { role: "alert", name: "Name is required", caseSensitive: true }, { role: "alert", name: "is required", caseSensitive: true }] as const) {
+      expect(await verdictOn(formatted, ask(by)), JSON.stringify(by)).toBe("pass");
+      const check = { ...plain, expect: [{ kind: "visible" as const, by }] };
+      expect(verdictOf(check, await measuredSide(formatted, check)), JSON.stringify(by)).toBe("pass");
+    }
+    for (const by of [{ role: "alert", name: "Name is", exact: true }, { role: "alert", name: "Nameis required", caseSensitive: true }] as const) {
+      expect(await verdictOn(formatted, ask(by)), JSON.stringify(by)).toBe("fail");
+      const check = { ...plain, expect: [{ kind: "visible" as const, by }] };
+      expect(verdictOf(check, await measuredSide(formatted, check)), JSON.stringify(by)).toBe("fail");
+    }
+  }, 120_000);
 });

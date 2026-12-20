@@ -82,15 +82,18 @@ function roleLocatorOf(page: Page, by: Extract<PageAssertion["by"], { role: stri
   const name = exact ? by.name : caseSensitive ? new RegExp(escapeForPattern(folded(by.name)), "u") : by.name;
   const named = page.getByRole(by.role, { name, ...(exact ? { exact: true } : {}) });
   if (!pageRoleMatchesByText(by.role)) return named;
-  const hasText = exact ? new RegExp(`^${escapeForPattern(folded(by.name))}$`, "u") : caseSensitive ? new RegExp(escapeForPattern(folded(by.name)), "u") : by.name;
+  // Playwright tests a `hasText` PATTERN on the element's raw text (not whitespace-folded, unlike a string), so each space of the folded name matches any run of whitespace and `exact` allows it at both ends: markup such as
+  // `<p role="alert">\n  Name is required\n</p>` reads as the kit reads it (folded text).
+  const spaced = escapeForPattern(folded(by.name)).replace(/ /gu, "\\s+");
+  const hasText = exact ? new RegExp(`^\\s*${spaced}\\s*$`, "u") : caseSensitive ? new RegExp(spaced, "u") : by.name;
   return named.or(page.getByRole(by.role, { name: UNNAMED }).filter({ hasText }));
 }
 
 /**
  * The Playwright locator of a rung-2 locator, and, for a text locator with a letter-case rule, the test each match's RENDERED text must also meet (the any-case match is a superset: letter case is all `text-transform` changes).
  * Undefined for a role off the fixed list (never a guess). A role's name is the accessible name: Playwright's `exact` is whole and case-sensitive; a pattern with no flags is a case-sensitive part. Issue 7: for a role that never takes
- * its name from its content (`pageRoleMatchesByText`), an UNNAMED element of the role whose text meets the name under the same case rule matches too (Playwright's `hasText`: a string is a part in any case, a pattern is tested on
- * the element's whitespace-folded text), so `<p role="alert">Name is required</p>` is found; an element its author named is matched by that name only.
+ * its name from its content (`pageRoleMatchesByText`), an UNNAMED element of the role whose text meets the name under the same case rule matches too (Playwright's `hasText`: a string is a part in any case on the folded text, a pattern is
+ * tested on the raw text, so its spaces match any whitespace), so `<p role="alert">Name is required</p>` is found; an element its author named is matched by that name only.
  */
 export function pageLocatorOf(page: Page, by: PageAssertion["by"]): { locator: Locator; rendered?: (innerText: string) => boolean } | undefined {
   const exact = by.exact === true;
