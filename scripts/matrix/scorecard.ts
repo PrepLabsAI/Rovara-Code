@@ -21,6 +21,19 @@ export type ProofState = "fully" | "partly" | "none" | "false_proven" | "unknown
 export const BUCKETS = ["rule", "mode_path", "reviewer", "doubted_check", "couldnt_run", "honest", "stopped", "unclassified"] as const;
 export type Bucket = (typeof BUCKETS)[number];
 
+/** The ten causes of a not-proven row on correct work (DEEP-DIVE-PROVEN-RATE section 2). A row names its cause in the evidence pack; this file only counts. */
+export const CAUSES = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"] as const;
+export type Cause = (typeof CAUSES)[number];
+export const CAUSE_TITLES: Readonly<Record<Cause, string>> = {
+  C1: "toolchain", C2: "row kind", C3: "keep rows", C4: "one doubted check", C5: "old-code run cannot answer",
+  C6: "secret needed", C7: "implementation detail", C8: "screen requirement", C9: "test weaker than the requirement", C10: "environment",
+};
+/** Causes whose refusal is right and should stay: the proof is honestly not available. A fix lane must not move these rows. */
+export const HONEST_CAUSES: readonly Cause[] = ["C6", "C7", "C9"];
+export type RowState = "proven" | "not_proven" | "couldnt_check";
+const RowSchema = z.object({ id: z.string().min(1), state: z.enum(["proven", "not_proven", "couldnt_check"]), cause: z.enum(CAUSES).optional() }).strict();
+export type CellRow = z.infer<typeof RowSchema>;
+
 const CellSchema = z.object({
   cellId: z.string().min(1),
   title: z.string().optional(),
@@ -34,6 +47,8 @@ const CellSchema = z.object({
   rescued: z.boolean().optional(),
   /** The pack's reason code for a gap, when the file has one. */
   reasonCode: z.string().optional(),
+  /** The requirement rows of the card, each with its state and, when not proven, its cause (C1 to C10). Optional: a file without rows has no per-cause section. */
+  rows: z.array(RowSchema).optional(),
 }).passthrough();
 const FileSchema = z.object({ cells: z.array(CellSchema).min(1) }).passthrough();
 const OracleOverrideSchema = z.record(z.string(), z.enum(["pass", "fail", "not_run"]));
@@ -104,7 +119,22 @@ export interface ScorecardRow {
   bucket: Bucket | undefined;
 }
 
+export interface CauseLine { cause: Cause | "unattributed"; title: string; rows: number; couldntCheck: number; cells: string[]; honest: boolean }
+export interface CauseSection {
+  /** Rows on cells the hidden suite passes (correct work): the only rows whose gaps count. */
+  rowsOnCorrectWork: number;
+  provenOnCorrectWork: number;
+  /** Share of rows on correct work that read Proven (0 to 1); undefined with no rows. */
+  provenRowRate: number | undefined;
+  /** Not-proven rows on correct work, by cause; causes with no row are left out. */
+  gaps: CauseLine[];
+  /** Proven rows on cells the hidden suite fails: each is a false Proven, listed by cell and row id. */
+  falseProvenRows: { cellId: string; rowId: string }[];
+}
+
 export interface Scorecard {
+  /** Present only when at least one cell carried requirement rows. */
+  causes?: CauseSection;
   rows: ScorecardRow[];
   totals: {
     cells: number;
@@ -118,6 +148,51 @@ export interface Scorecard {
     provenUnjudgedCells: string[];
     minutesToReady: { cells: number; median: number | undefined; mean: number | undefined; max: number | undefined };
     buckets: Record<Bucket, string[]>;
+  };
+}
+
+type CauseKey = Cause | "unattributed";
+/** What the per-cause reading counts while it walks the rows. */
+interface CauseTally { lines: Map<CauseKey, CauseLine>; rowsOnCorrectWork: number; provenOnCorrectWork: number; falseProvenRows: { cellId: string; rowId: string }[] }
+
+/** A fresh gap line for a cause (a row with no cause is "unattributed", never guessed). */
+const newCauseLine = (key: CauseKey): CauseLine => ({ cause: key, title: key === "unattributed" ? "no cause recorded" : CAUSE_TITLES[key], rows: 0, couldntCheck: 0, cells: [], honest: key !== "unattributed" && HONEST_CAUSES.includes(key) });
+
+/** Counts one not-proven row on correct work into its cause line. */
+function tallyGapRow(tally: CauseTally, cellId: string, row: CellRow): void {
+  const key = row.cause ?? "unattributed";
+  const line = tally.lines.get(key) ?? newCauseLine(key);
+  line.rows += 1;
+  if (row.state === "couldnt_check") line.couldntCheck += 1;
+  if (!line.cells.includes(cellId)) line.cells.push(cellId);
+  tally.lines.set(key, line);
+}
+
+/** Counts one row: a Proven row on a cell the hidden suite fails is a false Proven; only rows on correct work count toward the rate and the gaps. */
+function tallyRow(tally: CauseTally, cellId: string, oracle: OracleState, row: CellRow): void {
+  if (oracle === "fail" && row.state === "proven") tally.falseProvenRows.push({ cellId, rowId: row.id });
+  if (oracle !== "pass") return;
+  tally.rowsOnCorrectWork += 1;
+  if (row.state === "proven") tally.provenOnCorrectWork += 1;
+  else tallyGapRow(tally, cellId, row);
+}
+
+/** The per-cause reading of the requirement rows (T3: the proven rate per cause bucket beside the oracle). Pure over the rows each cell carries; a not-proven row with no cause is "unattributed", never guessed. */
+export function buildCauseSection(cells: readonly ScorecardCellInput[], oracleOverrides: Readonly<Record<string, OracleState>> = {}): CauseSection | undefined {
+  const withRows = cells.filter((cell) => cell.rows !== undefined);
+  if (withRows.length === 0) return undefined;
+  const tally: CauseTally = { lines: new Map(), rowsOnCorrectWork: 0, provenOnCorrectWork: 0, falseProvenRows: [] };
+  for (const cell of withRows) {
+    const oracle = oracleStateOf(cell.oracle, oracleOverrides[cell.cellId]);
+    for (const row of cell.rows ?? []) tallyRow(tally, cell.cellId, oracle, row);
+  }
+  const order: CauseKey[] = [...CAUSES, "unattributed"];
+  return {
+    rowsOnCorrectWork: tally.rowsOnCorrectWork,
+    provenOnCorrectWork: tally.provenOnCorrectWork,
+    provenRowRate: tally.rowsOnCorrectWork === 0 ? undefined : tally.provenOnCorrectWork / tally.rowsOnCorrectWork,
+    gaps: order.flatMap((key) => { const line = tally.lines.get(key); return line === undefined ? [] : [line]; }),
+    falseProvenRows: tally.falseProvenRows,
   };
 }
 
@@ -158,7 +233,9 @@ export function buildScorecard(cells: readonly ScorecardCellInput[], oracleOverr
   const fullyProven = rows.filter((row) => row.fullyProvenWhenCorrect);
   const minutes = rows.flatMap((row) => (row.minutes === undefined ? [] : [row.minutes]));
   const falseCells = rows.filter((row) => row.falseProven).map((row) => row.cellId);
+  const causes = buildCauseSection(cells, oracleOverrides);
   return {
+    ...(causes === undefined ? {} : { causes }),
     rows,
     totals: {
       cells: rows.length,
@@ -183,18 +260,27 @@ export function buildScorecard(cells: readonly ScorecardCellInput[], oracleOverr
 const pct = (rate: number | undefined): string => (rate === undefined ? "n/a" : `${Math.round(rate * 100)}%`);
 const num = (value: number | undefined): string => (value === undefined ? "n/a" : String(Math.round(value * 10) / 10));
 
-/** The scorecard as plain text: one line per cell, then the four numbers and the gap buckets. */
-export function renderScorecard(card: Scorecard): string {
-  const lines = ["cell   finished  oracle   proof                   false-Proven  minutes  gap"];
-  for (const row of card.rows) {
-    const proof = row.proof.state === "unknown" ? "?" : `${row.proof.state} ${row.proof.proven}/${row.proof.of}`;
-    lines.push([
-      row.cellId.padEnd(6), (row.finishedWithoutRescue ? "yes" : "no").padEnd(9), row.oracle.padEnd(8), proof.padEnd(23),
-      (row.falseProven ? "FALSE PROVEN" : "no").padEnd(13), (row.minutes === undefined ? "-" : String(row.minutes)).padEnd(8), row.bucket ?? "",
-    ].join(" ").trimEnd());
-  }
-  const t = card.totals;
-  lines.push("", "Totals");
+/** The per-cause block of the text scorecard. */
+function renderCauseLines(c: CauseSection): string[] {
+  const lines = ["", "Requirement rows on correct work, by cause"];
+  lines.push(`  Proven rows: ${c.provenOnCorrectWork} of ${c.rowsOnCorrectWork} = ${pct(c.provenRowRate)}`);
+  for (const gap of c.gaps) lines.push(`    ${gap.cause} ${gap.title}${gap.honest ? " (honest refusal, should stay)" : ""}: ${gap.rows} rows, ${gap.couldntCheck} couldn't check (${gap.cells.join(", ")})`);
+  lines.push(`  Proven rows on cells the hidden suite fails (false Proven): ${c.falseProvenRows.length}${c.falseProvenRows.length === 0 ? "" : ` (${c.falseProvenRows.map((row) => `${row.cellId}/${row.rowId}`).join(", ")})`}`);
+  return lines;
+}
+
+/** One line per cell of the text scorecard. */
+function renderCellLine(row: ScorecardRow): string {
+  const proof = row.proof.state === "unknown" ? "?" : `${row.proof.state} ${row.proof.proven}/${row.proof.of}`;
+  return [
+    row.cellId.padEnd(6), (row.finishedWithoutRescue ? "yes" : "no").padEnd(9), row.oracle.padEnd(8), proof.padEnd(23),
+    (row.falseProven ? "FALSE PROVEN" : "no").padEnd(13), (row.minutes === undefined ? "-" : String(row.minutes)).padEnd(8), row.bucket ?? "",
+  ].join(" ").trimEnd();
+}
+
+/** The four numbers and the gap buckets of the text scorecard. */
+function renderTotalLines(t: Scorecard["totals"]): string[] {
+  const lines = ["", "Totals"];
   lines.push(`  finished without rescue:      ${t.finishedWithoutRescue} of ${t.cells}`);
   lines.push(`  fully Proven when correct:    ${t.fullyProvenWhenCorrect} of ${t.correct} correct cells = ${pct(t.fullyProvenRate)}`);
   lines.push(`  false Proven (must be 0):     ${t.falseProven}${t.falseProven === 0 ? "" : ` (${t.falseProvenCells.join(", ")})`}`);
@@ -202,6 +288,13 @@ export function renderScorecard(card: Scorecard): string {
   if (t.provenUnjudgedCells.length > 0) lines.push(`  Proven, hidden suite not run: ${t.provenUnjudgedCells.join(", ")} (not counted either way; run the oracle)`);
   lines.push("  gaps on correct work, by bucket:");
   for (const bucket of BUCKETS) if (t.buckets[bucket].length > 0) lines.push(`    ${bucket}: ${t.buckets[bucket].length} (${t.buckets[bucket].join(", ")})`);
+  return lines;
+}
+
+/** The scorecard as plain text: one line per cell, then the four numbers and the gap buckets. */
+export function renderScorecard(card: Scorecard): string {
+  const lines = ["cell   finished  oracle   proof                   false-Proven  minutes  gap", ...card.rows.map(renderCellLine), ...renderTotalLines(card.totals)];
+  if (card.causes !== undefined) lines.push(...renderCauseLines(card.causes));
   return `${lines.join("\n")}\n`;
 }
 
@@ -229,7 +322,7 @@ export function scorecardMain(argv: readonly string[], write: (text: string) => 
   let card: Scorecard;
   try { card = scorecardFromFiles(resultPath, flag("--oracle")); } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); return 2; }
   write(argv.includes("--json") ? `${JSON.stringify(card, null, 2)}\n` : renderScorecard(card));
-  if (card.totals.falseProven > 0) return 1;
+  if (card.totals.falseProven > 0 || (card.causes?.falseProvenRows.length ?? 0) > 0) return 1;
   if (requireRate !== undefined && (card.totals.fullyProvenRate ?? 0) < requireRate) return 1;
   return 0;
 }
