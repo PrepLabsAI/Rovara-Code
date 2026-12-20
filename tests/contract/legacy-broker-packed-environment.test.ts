@@ -33,6 +33,8 @@ const PUBLIC_API = ["ROVARA_PUBLIC_API_URL"];
 const BROKER_TRACING = ["ROVARA_BROKER_SDK_TRACING"];
 // SLACK-LINK: the web app's host, packed (`wo`) and read as the https origin WEB_APP_ORIGIN.
 const WEB_APP_ORIGIN = ["WEB_APP_ORIGIN"];
+// PC2: the shared package cache bucket's name, packed (`pc`) and read as PACKAGE_CACHE_BUCKET_NAME; the one variable PC2 adds, so the expected count goes from 83 to 84.
+const PACKAGE_CACHE = ["PACKAGE_CACHE_BUCKET_NAME"];
 /** #1171: Slack company mode's switch (packed `cw`), "disabled" while off. */
 // #1614: SLACK_COMPANY_WORKSPACES went with the company mode switches.
 const SLACK_COMPANY: string[] = [];
@@ -132,7 +134,7 @@ describe("production's broker, packed (#1149)", () => {
       const { env, reads, parameterName } = await bootedBroker(template, {});
       expect(parameterName).toBe("/agentx/production/broker-names");
       expect(reads).toEqual(["/agentx/production/broker-names"]);
-      expect(Object.keys(env).sort()).toEqual([...BEFORE.filter((name) => !RETIRED.includes(name)), ...PACKING, ...CORE, ...SLACK_COMPANY, ...WEBHOOK, ...EVENTS, ...PUBLIC_API, ...BROKER_TRACING, ...WEB_APP_ORIGIN].sort());
+      expect(Object.keys(env).sort()).toEqual([...BEFORE.filter((name) => !RETIRED.includes(name)), ...PACKING, ...CORE, ...SLACK_COMPANY, ...WEBHOOK, ...EVENTS, ...PUBLIC_API, ...BROKER_TRACING, ...WEB_APP_ORIGIN, ...PACKAGE_CACHE].sort());
       expect(env).not.toHaveProperty("SLACK_COMPANY_WORKSPACES");
       expect(env.AGENTX_INSTALL_LAYOUT).toBe("legacy");
       expect(env.GITHUB_WEBHOOK_SECRET_ID).toBe("agentx/production/github-webhook-secret");

@@ -39,7 +39,9 @@ describe("retained resources in a named environment", () => {
         // RETAIN (arch ruling 2026-11-24, tests/contract/retain-stateful-resources.test.ts): the five KMS keys (ChatGptConnectionKey seals every ChatGPT and Linear token), the channel API state table and the adapter signing secret.
         "Artifacts AWS::S3::Bucket", "CallbackSigningKeySecret AWS::SecretsManager::Secret", "ChannelApiSlackAdapterSecret AWS::SecretsManager::Secret", "ChannelApiState AWS::DynamoDB::Table",
         "ChatGptConnectionKey AWS::KMS::Key", "DeveloperSignInPolicyHookKey AWS::KMS::Key", "DeveloperSignInTable AWS::DynamoDB::Table", "DeveloperSignInTaskTokenKey AWS::KMS::Key",
-        "DeveloperSignInTokenKey AWS::KMS::Key", "EventLogTable AWS::DynamoDB::Table", "GithubWebhookSecret AWS::SecretsManager::Secret", "InvokeSigningKey AWS::KMS::Key", "SlackSecret AWS::SecretsManager::Secret",
+        "DeveloperSignInTokenKey AWS::KMS::Key", "EventLogTable AWS::DynamoDB::Table", "GithubWebhookSecret AWS::SecretsManager::Secret", "InvokeSigningKey AWS::KMS::Key",
+        // PC2: the shared package cache bucket is a Retain resource (RetainExceptOnCreate here, kept on replacement), listed with the protected control plane ids in protected.json.
+        "PackageCache AWS::S3::Bucket", "SlackSecret AWS::SecretsManager::Secret",
         "SlackThreadSessions AWS::S3::Bucket", "SlackThreads AWS::DynamoDB::Table", "State AWS::DynamoDB::Table", "TurnRecords AWS::DynamoDB::Table",
       ],
       // Batch 13 (#906, DEC 254zm): the six test-service starter copy repositories (the five starters and the emulator's), kept so a pinned copy outlives a replacement (their names are checked below).
@@ -100,7 +102,9 @@ describe("retained resources in a named environment", () => {
       "AgentXControlPlane Artifacts AWS::S3::Bucket", "AgentXControlPlane CallbackSigningKeySecret AWS::SecretsManager::Secret", "AgentXControlPlane ChannelApiSlackAdapterSecret AWS::SecretsManager::Secret",
       "AgentXControlPlane ChannelApiState AWS::DynamoDB::Table", "AgentXControlPlane ChatGptConnectionKey AWS::KMS::Key", "AgentXControlPlane DeveloperSignInPolicyHookKey AWS::KMS::Key",
       "AgentXControlPlane DeveloperSignInTable AWS::DynamoDB::Table", "AgentXControlPlane DeveloperSignInTaskTokenKey AWS::KMS::Key", "AgentXControlPlane DeveloperSignInTokenKey AWS::KMS::Key",
-      "AgentXControlPlane GithubWebhookSecret AWS::SecretsManager::Secret", "AgentXControlPlane InvokeSigningKey AWS::KMS::Key", "AgentXControlPlane SlackSecret AWS::SecretsManager::Secret",
+      "AgentXControlPlane GithubWebhookSecret AWS::SecretsManager::Secret", "AgentXControlPlane InvokeSigningKey AWS::KMS::Key",
+      // PC2: the shared package cache bucket is kept on delete (Retain) in the legacy layout too, as in named environments.
+      "AgentXControlPlane PackageCache AWS::S3::Bucket", "AgentXControlPlane SlackSecret AWS::SecretsManager::Secret",
       "AgentXControlPlane SlackThreadSessions AWS::S3::Bucket", "AgentXControlPlane SlackThreads AWS::DynamoDB::Table", "AgentXControlPlane State AWS::DynamoDB::Table",
       "AgentXControlPlane TurnRecords AWS::DynamoDB::Table",
       // #1159: the test-service starter copies, kept on delete as in named environments (test-service-mirror.ts).
