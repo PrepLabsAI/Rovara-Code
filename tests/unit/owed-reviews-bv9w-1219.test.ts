@@ -217,6 +217,22 @@ describe("BV9W: over every state, a held row always has its task due, and every 
     expect(end.measuredReason).toBe("review_gave_up");
   });
 
+  // Review BV9W M8: an ask that writes the row must keep the time the review was first owed; restarting it on every outage would push its own end out by a give-up time per attempt.
+  it("an ask keeps the time the review was first owed: its own time is not restarted by an outage, and ends it with no call", async () => {
+    const w = await world({ plan, run: FIXED_RUN, measure: "no_retry_outage" });
+    await testReviews(w, "settled");
+    await measureRow(w, plan, 1);
+    w.advance(60_000);
+    expect(await w.pass()).toBe("reviewed");
+    const row = await w.store.get(pageMeasureReviewsKey(w.workspace, CODE.digest)) as unknown as { attempts: number; owedSince: string };
+    expect(row).toMatchObject({ attempts: 2, owedSince: now });
+    const paid = w.calls.measure;
+    w.advance(TEST_REVIEW_GIVE_UP_MS - 60_000);
+    await w.pass();
+    expect(w.calls.measure, "the end at its own time makes no call").toBe(paid);
+    expect((await w.surfaces()).measuredReason).toBe("review_gave_up");
+  });
+
   it("the test reviews' end (W9/D2) asks a measure review whose own time is not past, and ends one whose own time is past with no call", async () => {
     for (const ownTimePast of [false, true]) {
       const w = await world({ plan, run: FIXED_RUN });
