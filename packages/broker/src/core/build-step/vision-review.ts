@@ -5,7 +5,7 @@
 //            it asks the test reviews; the merge job never asks it (the task goes on the `test-reviews` job's due list, `noteReviewsOwed`), and that pass asks it with its own time (`endsAt`, the 50 s pass), its own store
 //            (`paidStore`) and the same time gate as the test reviews (Batch TR: a call is started only when its estimate fits the time left, `reviewCallFits`). While it is owed, a row it could lower reads "being checked"
 //            (`vision-lower.ts`), so a merge never runs ahead of it; it always ends (the pass's W9/D2 end keeps every read still owed as `gave_up`).
-// WHICH      Every requirement with pictures (`pictureCoversOf`: a page-check row, a "for you to judge" look row, with its sub-requirements), ONE call per requirement with all its pictures: the old and the new picture of
+// WHICH      Every requirement with pictures (`coveringPicturesOf`: a page-check row, a measure-check row at its check's screen size, a "for you to judge" look row, with its sub-requirements), ONE call per requirement with all its pictures: the old and the new picture of
 //            each page that covers it, at each screen size the run took (at most `VISION_PICTURES_PER_CALL_MAX`, and at most `VISION_CALL_PICTURE_BYTES_MAX` bytes of them, inside the gateway's body bound).
 // WHO        A separate model call on the model the checking stage's rule picks (`checkingModelOf`), through the install's `tierReviewCall` (the customer's model routing: the gateway, the task's own token and payer;
 //            never a Rovara key). Billed as every tier review is (hosted-tier-review.ts): its own billing run per call (TE2), a cost that is not known held at its worst case and settled at the gateway's figure (TE3).
@@ -22,7 +22,7 @@ import {
   type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionReads, type VisionRowKind, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { pictureCoversOf, proofPicturesOf } from "../proof/proof-pictures.js";
+import { coveringPicturesOf, pictureViewportOf, proofPicturesOf } from "../proof/proof-pictures.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import { visionRowKindOf } from "../proof/vision-lower.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -275,23 +275,24 @@ export async function proofWithVisionAt(store: TaskFlowDeps["store"], workspace:
 /** What one row's check is given: its pages' pictures, old and new, in the order of the screen sizes, at most `VISION_PICTURES_PER_CALL_MAX`. */
 interface RowAsk { claimId: string; text: string; kind: VisionRowKind; pictures: Array<{ side: VisionSide; viewport: VisionViewport; ref: string }> }
 
-/** The rows with pictures, from the plan and the run's pictures (`pictureCoversOf`), each with its pictures. A picture's screen size is its own when the record names one, else desktop (the run's one size today). */
+/**
+ * The rows with pictures, from the plan and the run's pictures (`coveringPicturesOf`: a page-check row, a measure-check row at its check's screen size, a "for you to judge" look row), each with its pictures. A picture's screen
+ * size is its own when the record names one, else desktop (the run's one size today).
+ */
 export function visionRowsOf(proof: Pick<ProofContext, "plan" | "pictures" | "evidence"> | undefined, digest: string | undefined): RowAsk[] {
   const plan = proof?.plan;
   if (plan === undefined) return [];
-  const pictures = proofPicturesOf(proof, digest);
-  const covers = pictureCoversOf(plan, pictures);
-  if (covers === undefined) return [];
+  const covering = coveringPicturesOf(plan, proofPicturesOf(proof, digest));
+  if (covering.size === 0) return [];
   const texts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
-  const viewportOf = (picture: object): VisionViewport => { const named = (picture as { viewport?: unknown }).viewport; return VISION_VIEWPORTS.includes(named as VisionViewport) ? named as VisionViewport : "desktop"; };
   const order = (viewport: VisionViewport): number => VISION_VIEWPORTS.indexOf(viewport);
-  return [...covers].sort(([a], [b]) => a.localeCompare(b)).flatMap(([claimId, pages]) => {
+  return [...covering].sort(([a], [b]) => a.localeCompare(b)).flatMap(([claimId, pictures]) => {
     const text = texts.get(claimId);
     if (text === undefined) return [];
-    const shown = pictures.filter((picture) => pages.includes(picture.page) && picture.after !== "").sort((a, b) => order(viewportOf(a)) - order(viewportOf(b)) || a.page.localeCompare(b.page));
+    const shown = pictures.filter((picture) => picture.after !== "").sort((a, b) => order(pictureViewportOf(a)) - order(pictureViewportOf(b)) || a.page.localeCompare(b.page));
     const asked = shown.flatMap((picture) => [
-      ...(picture.before === undefined || picture.before === "" ? [] : [{ side: "old" as const, viewport: viewportOf(picture), ref: picture.before }]),
-      { side: "new" as const, viewport: viewportOf(picture), ref: picture.after },
+      ...(picture.before === undefined || picture.before === "" ? [] : [{ side: "old" as const, viewport: pictureViewportOf(picture), ref: picture.before }]),
+      { side: "new" as const, viewport: pictureViewportOf(picture), ref: picture.after },
     ]).slice(0, VISION_PICTURES_PER_CALL_MAX);
     return asked.length === 0 ? [] : [{ claimId, text, kind: visionRowKindOf(plan, claimId), pictures: asked }];
   });

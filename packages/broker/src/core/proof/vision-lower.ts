@@ -7,7 +7,7 @@
 //   - a row with no read and nothing owed, a read that did not run, or any other result is left exactly as it was.
 import { NOT_PROVEN_WHY_WORDS, VISION_HELD_REASON, VISION_HELD_WORDS, visionCardWords, visionLoweredResult, visionSignalOf, type PlanClaim, type PlanDocument, type VisionReads, type VisionRowKind } from "@agentx/contracts";
 import type { ProofRow, ProofTable } from "./proof-table.js";
-import { pictureCoversOf } from "./proof-pictures.js";
+import { measurePicturesOf, pictureCoversOf } from "./proof-pictures.js";
 
 const flatClaims = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...flatClaims(claim.children ?? [])]);
 
@@ -54,11 +54,11 @@ export function withVisionReads(table: ProofTable, reads: VisionReads | undefine
 }
 
 /**
- * For the estimate: how many requirements of a plan will get pictures (a page check's requirement and its parts, a look row the plan leaves to a person), so the picture check's calls are priced before the run.
- * Every page check's page is taken as shown (the run shows them all when it can), and a look row is covered by any shown page.
+ * For the estimate: how many requirements of a plan will get pictures (a page check's requirement and its parts, a measure check's at its screen size, a look row the plan leaves to a person), so the picture check's calls are
+ * priced before the run. Every page check's and measure check's page is taken as shown (the run shows them all when it can), and a look row is covered by any shown page.
  */
 export function visionPictureRowsOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck"> | undefined): number {
   if (plan === undefined) return 0;
   const pages = [...new Set([...(plan.pageChecks ?? []).map((check) => check.route), "/"])];
-  return pictureCoversOf(plan, pages.map((page) => ({ page })))?.size ?? 0;
+  return pictureCoversOf(plan, [...pages.map((page) => ({ page })), ...measurePicturesOf(plan)])?.size ?? 0;
 }

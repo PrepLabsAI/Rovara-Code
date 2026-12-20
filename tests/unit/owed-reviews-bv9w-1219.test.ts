@@ -78,12 +78,14 @@ function workflowOf(taskId: string, plan: PlanDocument): WorkflowSnapshot {
 }
 
 type MeasureReply = "agrees" | "host_down" | "no_retry_outage";
-type VisionReply = "agrees" | "no_vision_model";
+type VisionReply = "agrees" | "no_vision_model" | "disagrees" | "host_down" | "malformed";
 /** p1 is the OLD picture, p2 the NEW one: the new one looks as the look row asks. */
 const VISION_AGREES = JSON.stringify({ pictures: [{ id: "p1", verdict: "looks_wrong", reason: "wrong_colour", region: null }, { id: "p2", verdict: "looks_right", reason: "matches_requirement", region: null }] });
+/** The NEW picture looks wrong: the picture check disagrees. */
+const VISION_DISAGREES = JSON.stringify({ pictures: [{ id: "p1", verdict: "looks_wrong", reason: "wrong_colour", region: null }, { id: "p2", verdict: "looks_wrong", reason: "wrong_colour", region: null }] });
 
 /** One task at a verified, open code, its reviews left to the review pass (Lane R), the measure run kept for it and its pictures read. */
-async function world(options: { plan: PlanDocument; run: PageMeasureRun; measure?: MeasureReply; vision?: VisionReply }) {
+async function world(options: { plan: PlanDocument; run: PageMeasureRun; measure?: MeasureReply; vision?: VisionReply; measureAnswers?: readonly string[] }) {
   const store = new MemoryDocumentStore();
   const taskId = randomUUID();
   const calls = { measure: 0, vision: 0 };
@@ -106,12 +108,14 @@ async function world(options: { plan: PlanDocument; run: PageMeasureRun; measure
       if (purpose === "vision_review") {
         calls.vision += 1;
         if (reply.vision === "no_vision_model") throw new TierReviewUnsupported();
-        return VISION_AGREES;
+        if (reply.vision === "host_down") throw new Error("the model host is down");
+        if (reply.vision === "malformed") return "not json";
+        return reply.vision === "disagrees" ? VISION_DISAGREES : VISION_AGREES;
       }
       calls.measure += 1;
       if (reply.measure === "host_down") throw new Error("the model host is down");
       if (reply.measure === "no_retry_outage") throw new TierReviewNoRetry();
-      return JSON.stringify({ answers: [{ id: "1", agrees: true, reason: "the badge is what the requirement names" }] });
+      return JSON.stringify({ answers: (options.measureAnswers ?? ["1"]).map((id) => ({ id, agrees: true, reason: "the badge is what the requirement names" })) });
     },
     tierReviewMeter: async () => true,
   } as never;
@@ -127,7 +131,8 @@ async function world(options: { plan: PlanDocument; run: PageMeasureRun; measure
     const table = proofParts(task.workflow, proof)!.table;
     const summary = buildProofSummary({ table, checkResults: [] });
     const measured = table.rows.find((row) => row.claimId === "1");
-    return { held: reviewPendingCount(summary), pictureOwed: proof?.visionOwed ?? [], measuredReason: measured?.ruleVerdict?.reason, measuredResult: measured?.result, refusal: mergePendingWordsOf(mergeProofStandingOf(summary)), standing: mergeProofStandingOf(summary) };
+    const record = summary.requirements.find((requirement) => requirement.id === "1");
+    return { held: reviewPendingCount(summary), pictureOwed: proof?.visionOwed ?? [], measuredReason: measured?.ruleVerdict?.reason, measuredResult: measured?.result, measuredStatus: record?.status, refusal: mergePendingWordsOf(mergeProofStandingOf(summary)), standing: mergeProofStandingOf(summary), rows: table.rows };
   };
   /** The merge job's verify: how many times it put the task on the review pass's due list. */
   const mergeJob = async (): Promise<number> => {
@@ -181,11 +186,14 @@ describe("BV9W: over every state, a held row always has its task due, and every 
         expect(end.held, label).toBe(0);
         // A row whose attempts were already used ends with no call, whatever the reviewer would say now.
         expect(end.measuredReason, label).toBe(replies.measure === "agrees" && measure < TEST_REVIEW_ATTEMPTS_MAX ? "failed_before_passes_now" : "review_gave_up");
+        // Owner 2026-12-19: a row proven by its measured check (its page shown at its screen size) was picture-checked before it reads Proven (an agreeing read here).
+        if (end.measuredReason === "failed_before_passes_now") expect(end.rows.find((row) => row.claimId === "1")?.vision?.signal, label).toBe("agrees");
         // Nothing held, nothing due for it (with no test review at all, the merge job still notes the code for W9's own bounded end of the test reviews, as before).
         if (tests !== "none") expect(await w.mergeJob(), `${label}: nothing held, nothing due`).toBe(0);
         // The reviewer is paid at most its attempts; the end itself makes no call.
         expect(w.calls.measure, label).toBeLessThanOrEqual(replies.measure === "agrees" ? Math.min(1, TEST_REVIEW_ATTEMPTS_MAX - measure) : TEST_REVIEW_ATTEMPTS_MAX - measure);
-        expect(w.calls.vision, label).toBeLessThanOrEqual(VISION_REVIEW_ATTEMPTS_MAX);
+        // The picture check is one call per row with pictures, each at most its attempts: the look row 2 and (owner 2026-12-19, the check fully on) the measured row 1, whose check's page the run shows.
+        expect(w.calls.vision, label).toBeLessThanOrEqual(VISION_REVIEW_ATTEMPTS_MAX * 2);
       }
     }, 120_000);
   }
@@ -243,6 +251,99 @@ describe("BV9W: over every state, a held row always has its task due, and every 
       expect(w.calls.measure, `own time past: ${String(ownTimePast)}`).toBe(ownTimePast ? 0 : 1);
       expect((await w.surfaces()).measuredReason).toBe(ownTimePast ? "review_gave_up" : "failed_before_passes_now");
     }
+  });
+});
+
+// ---- Owner decision 2026-12-19 (REVIEW-BV9W-2303 F2): the picture check is fully on, so a row proven only by measured browser checks is picture-checked too (its check's page, at its check's screen size). It may only
+// hold or lower that row, never raise it, and its hold runs through the same owed-review mechanism: due while held, and it always ends.
+describe("Owner 2026-12-19: the picture check covers a row proven by measured browser checks", () => {
+  const plan = planOf(VISIBLE_CHECKS);
+  /** One pass that asks the measure review and leaves the picture check owed (an unpaid outage), so the row is seen held on the picture check alone. */
+  async function heldOnPictures(w: World): Promise<void> {
+    await testReviews(w, "settled");
+    w.reply.vision = "host_down";
+    expect(await w.pass()).not.toBe("settled");
+    expect(w.calls.measure).toBe(1);
+    const held = await w.surfaces();
+    expect(held.measuredResult, "measured and reviewed, but held for its picture check").toBe("passed");
+    expect(held.measuredReason).toBe("picture_check_pending");
+    expect(held.pictureOwed).toContain("1");
+    expect(held.standing).toMatchObject({ reviewPending: 1, picturePending: 1 });
+    expect(held.refusal).toBe("Rovara is still checking the screenshots; try again in a few minutes.");
+    expect(await w.mergeJob(), "a held row puts the task on the due list").toBe(1);
+  }
+
+  it("a measure-proven row with pictures is owed a picture read; a measure row at a screen size no picture is taken at is not", async () => {
+    const w = await world({ plan, run: FIXED_RUN });
+    expect((await w.surfaces()).pictureOwed).toEqual(["1", "2"]);
+    const phone = await world({ plan: planOf([{ ...VISIBLE_CHECKS[0]!, viewport: { preset: "phone" } }]), run: FIXED_RUN });
+    expect((await phone.surfaces()).pictureOwed, "the run's pictures are desktop: they do not show the phone screen the check measured").toEqual(["2"]);
+  });
+
+  it("held, then checked: an agreeing read keeps it Proven", async () => {
+    const w = await world({ plan, run: FIXED_RUN });
+    await heldOnPictures(w);
+    w.reply.vision = "agrees";
+    await w.pass();
+    const end = await w.surfaces();
+    expect(end).toMatchObject({ measuredResult: "proven", measuredReason: "failed_before_passes_now", measuredStatus: "proven", held: 0, pictureOwed: [] });
+    expect(end.rows.find((row) => row.claimId === "1")?.vision?.signal).toBe("agrees");
+    expect(await w.mergeJob(), "nothing held, nothing due").toBe(0);
+  });
+
+  it("held, then checked: a disagreeing read lowers it to checked, not proven (never failed)", async () => {
+    const w = await world({ plan, run: FIXED_RUN });
+    await heldOnPictures(w);
+    w.reply.vision = "disagrees";
+    await w.pass();
+    const end = await w.surfaces();
+    expect(end).toMatchObject({ measuredResult: "passed", held: 0, pictureOwed: [] });
+    expect(end.measuredStatus).not.toBe("proven");
+    const row = end.rows.find((entry) => entry.claimId === "1")!;
+    expect(row.notProvenWhy).toBe("picture_check_disagrees");
+    expect(row.ruleVerdict?.result).toBe("checked_not_proven");
+    expect(await w.mergeJob()).toBe(0);
+  });
+
+  it("a failure ends with the row as measured: no vision model (its attempts), an answer that does not read (final at once), its own time (no call)", async () => {
+    for (const failure of ["no_vision_model", "malformed", "own_time"] as const) {
+      const w = await world({ plan, run: FIXED_RUN });
+      await heldOnPictures(w);
+      const paid = w.calls.vision;
+      let passes = 0;
+      if (failure === "own_time") { w.advance(TEST_REVIEW_GIVE_UP_MS); await w.pass(); expect(w.calls.vision, "the end at its own time makes no call").toBe(paid); }
+      else {
+        w.reply.vision = failure;
+        while ((await w.surfaces()).pictureOwed.length > 0) { await w.pass(); passes += 1; expect(passes, failure).toBeLessThanOrEqual(VISION_REVIEW_ATTEMPTS_MAX); }
+      }
+      const end = await w.surfaces();
+      expect(end, failure).toMatchObject({ measuredResult: "proven", measuredReason: "failed_before_passes_now", measuredStatus: "proven", held: 0, pictureOwed: [] });
+      expect(await w.mergeJob(), failure).toBe(0);
+    }
+  });
+
+  it("mixed holds: a row held on its screenshots beside a row still waiting on its browser-check review name both, and each ends", async () => {
+    // Claim 1 is measured at desktop (pictured) and already reviewed; claim 3 is measured on a phone screen (no picture of it) and its review is still owed.
+    const checks: PageMeasureCheck[] = [VISIBLE_CHECKS[0]!, { id: "pm2", proves: ["3"], route: "/", viewport: { preset: "phone" }, expect: [{ kind: "visible", by: badge }] }];
+    const mixed = planDocument({ claims: [{ id: "1", text: MEASURED }, { id: "2", text: LOOK }, { id: "3", text: "The order status shows SHIPPED on a phone" }], decisions: [], pageMeasures: checks, noCheck: { "2": { kind: "appearance", reason: "how it looks" } } as never });
+    const phoneOutcome = { ...FIXED_RUN.outcomes[0]!, id: "pm2.1", viewport: { width: 375, height: 812 } };
+    const run = { ...FIXED_RUN, outcomes: [...FIXED_RUN.outcomes, phoneOutcome] } as PageMeasureRun;
+    const w = await world({ plan: mixed, run, measureAnswers: ["3"] });
+    await testReviews(w, "settled");
+    await w.store.put({ item: { ...pageMeasureReviewsKey(w.workspace, CODE.digest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: pageMeasureReviewDigestOf(mixed)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, attempts: 1, owedSince: now, reviewedAt: now,
+      verdicts: [{ status: "reviewed", claimId: "1", reviewerId: "page-check-review:test/reviewer", policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["pm1"] }, { status: "not_asked", claimId: "3" }] } });
+    const before = await w.surfaces();
+    expect(before.pictureOwed).toEqual(["1", "2"]);
+    expect(before.rows.find((row) => row.claimId === "3")?.ruleVerdict?.reason).toBe("review_not_asked");
+    expect(before.measuredReason).toBe("picture_check_pending");
+    expect(before.standing).toMatchObject({ reviewPending: 2, picturePending: 1, measurePending: 1 });
+    expect(before.refusal).toBe("Rovara is still checking the screenshots and browser checks; try again in a few minutes.");
+    expect(await w.mergeJob()).toBe(1);
+    await w.pass();
+    const end = await w.surfaces();
+    expect(end).toMatchObject({ held: 0, pictureOwed: [], measuredResult: "proven" });
+    expect(end.rows.find((row) => row.claimId === "3")?.result).toBe("proven");
+    expect(await w.mergeJob()).toBe(0);
   });
 });
 
