@@ -1197,6 +1197,36 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
+          "signedInMeasures": {
+            "maxItems": 6,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "claimId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ran",
+                    "not_run"
+                  ]
+                }
+              },
+              "required": [
+                "claimId",
+                "status"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "signedInMeasuresFor": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "measureRun": {
             "type": "object",
             "properties": {
