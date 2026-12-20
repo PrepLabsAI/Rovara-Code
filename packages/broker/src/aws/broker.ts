@@ -1,6 +1,7 @@
 import "./broker-environment-init.js"; import { sourceWiring } from "./source-wiring.js";
 import { companyMembershipFromDynamo, resolveCompany } from "./company-check.js"; // ENV-ROOM: the init first (broker-environment-init.ts; kept first by tests/contract/broker-environment-first.test.ts)
 import { coreKeepPullRequests } from "./slack-core-feedback.js";
+import { packageCacheObjectsFrom } from "./package-cache-objects.js";
 import { INSTALL_COMPANY_KEY } from "../developer/install-company.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
 import { isServerReadRequest, type ChannelMembersInvokeResult } from "./developer-routes.js";
@@ -7450,15 +7451,19 @@ function buildBrokerHandler(callbackSigningKey: string) {
     (credentialRef, repositoryUrl, access) => githubCredentials.resolve(credentialRef, repositoryUrl, access),
   );
   // Lane E2 step 6: the core engine's root. Every new task of a member company starts on it (#1275).
+  // PC2: the environment is read once here and handed to both the root and the package cache wiring.
+  const environment = process.env;
   const coreRoot = createBrokerCoreRoot({
     applicationSource: (repositoryUrl, commit) => githubCredentials.captureE2ESourceSnapshot(repositoryUrl, commit),
-    env: process.env,
+    env: environment,
     documentClient,
     stateTableName: requiredEnvironment("STATE_TABLE_NAME"),
     signInTableName: process.env.DEVELOPER_SIGNIN_TABLE_NAME,
     callbackSigningKey,
     repositoryGrantKey: repositoryGrantSigningKey,
     repositoryCredential: (credentialRef, repositoryUrl, access) => githubCredentials.resolve(credentialRef, repositoryUrl, access),
+    // PC2: the shared package cache bucket, signed with the broker's own identity (the only one its bucket policy lets in). No bucket on this install: undefined, and the callback is not served.
+    packageCache: () => packageCacheObjectsFrom(environment, s3),
     checkTaskPerson: async (task, developerId, admission) => {
       if (signIn === undefined) throw new Error("task person proof is unavailable");
       const deps = developerTaskRouteDependencies({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), developer: signIn, now: Date.now, ...slackCompany },

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { homeCacheEnvironment } from "../../packages/worker/src/home-cache.js";
-import { TASK_RESTORED_ECOSYSTEMS, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+import { TASK_PREFETCHED_ECOSYSTEMS, TASK_RESTORED_ECOSYSTEMS, planDependencies, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
 import { TASK_RESTORED_MANIFESTS, WARM_PREFETCH_SECONDS, dependencyRootOf, warmSandboxFactory, warmTaskDependencies, warmTaskDependenciesIn, type WarmOptions } from "../../packages/worker/src/dependency-warm.js";
 import { roundSandboxFactory } from "../../packages/worker/src/proof-round-wiring.js";
 import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
@@ -250,9 +250,10 @@ describe("a miss that cannot be filled falls back to exactly what happened befor
     expect(full.prefetch[0]!.timeoutSeconds).toBe(15 * 60);
   });
 
-  it("a repository that is not a Composer project is not looked at: no folder, no download, no line", async () => {
+  it("a repository of a stack the warm-up does not restore is not looked at: no folder, no download, no line", async () => {
     const run = spy();
-    const npm = await workspace("npm", { "package.json": "{}\n", "package-lock.json": "{}\n" });
+    // PC2: npm and yarn are restored now (from a saved copy only); Go is not.
+    const npm = await workspace("go", { "go.mod": "module example.test/app\n", "go.sum": "" });
     const log: string[] = [];
     const made: string[] = [];
     expect(await warmTaskDependencies(options(npm, { prefetchFor: run.prefetch(), log, scratch: async (prefix) => { made.push(prefix); return mkdtemp(join(base, prefix)); } }))).toEqual({ restored: [], failed: [] });
@@ -281,8 +282,10 @@ describe("a miss that cannot be filled falls back to exactly what happened befor
 
 describe("what the warm-up is for stays wired", () => {
   it("the manifests it looks for are the manifests of the stacks it warms, and the store folder is the proof round's", () => {
-    expect([...TASK_RESTORED_ECOSYSTEMS]).toEqual(["composer"]);
-    expect(TASK_RESTORED_MANIFESTS).toEqual(["composer.json"]);
+    // PC2: npm and yarn are restored too, from a saved copy only (the store's or Get ready's); Composer alone is prefetched on a miss.
+    expect([...TASK_RESTORED_ECOSYSTEMS]).toEqual(["composer", "npm", "yarn1"]);
+    expect([...TASK_PREFETCHED_ECOSYSTEMS]).toEqual(["composer"]);
+    expect(TASK_RESTORED_MANIFESTS).toEqual(["composer.json", "package.json"]);
     expect(dependencyRootOf({ AGENTX_TOOL_STORE: "/var/lib/rovara-tools" })).toBe("/var/lib/rovara-tools");
     expect(dependencyRootOf({}).endsWith("rovara-dependency-store")).toBe(true);
   });

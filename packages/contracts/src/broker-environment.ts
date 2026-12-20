@@ -132,6 +132,8 @@ export interface BrokerNameSpec {
 export const BROKER_NAMES = {
   stateTable: { code: "ts", variable: "STATE_TABLE_NAME", kind: "name" },
   artifactBucket: { code: "ar", variable: "ARTIFACT_BUCKET_NAME", kind: "name" },
+  /** PC2: the shared package cache bucket (infra/lib/package-cache.ts); absent on an install without it (the `package-cache` callback then answers "not available"). */
+  packageCacheBucket: { code: "pc", variable: "PACKAGE_CACHE_BUCKET_NAME", kind: "name" },
   signInTable: { code: "st", variable: "DEVELOPER_SIGNIN_TABLE_NAME", kind: "name" },
   identityFunction: { code: "id", variable: "DEVELOPER_IDENTITY_FUNCTION_ARN", kind: "lambdaFunctionArn" },
   slackThreadsTable: { code: "sl", variable: "SLACK_THREADS_TABLE_NAME", kind: "name" },

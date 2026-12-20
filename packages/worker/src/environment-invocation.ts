@@ -16,7 +16,9 @@ import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
 import { createSetupSandbox } from "./sandbox-shell.js";
 import { assertSetupIsolation } from "./environment-isolation.js";
 import { setupWorkspaceKey, startRunNetwork } from "./setup-network.js";
-import { TASK_SANDBOX_IMAGE_ENVIRONMENT, gatewayEgressFor, sandboxNetworkFromEnvironment, type TaskShellSelection } from "./task-sandbox.js";
+import { TASK_SANDBOX_IMAGE_ENVIRONMENT, gatewayEgressFor, sandboxNetworkFromEnvironment, taskShellSelection, type TaskShellSelection } from "./task-sandbox.js";
+import { planGetReadyFill } from "./dependency-cache-fill.js";
+import type { PackageCacheCallback } from "./dependency-cache-remote.js";
 import type { RunNetwork } from "./setup-network.js";
 import { modelSpendIsMetered, invocationModelPrice } from "./model-price.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
@@ -36,6 +38,8 @@ export interface SetupInvocationDependencies {
   docker?: DockerCli | undefined;
   taskShell?: TaskShellSelection | undefined;
   environment?: NodeJS.ProcessEnv | undefined;
+  /** PC2: the operation's `package-cache` callback; Get ready saves the project's shareable dependency entries with it (dependency-cache-fill.ts). Absent: nothing is saved. */
+  packageCache?: PackageCacheCallback | undefined;
 }
 
 /**
@@ -107,28 +111,41 @@ export async function runEnvironmentInvocation(
   const testServices = readServicesPlan(environmentRun.testServices);
   const { testServices: _wire, ...environmentRunPlain } = environmentRun;
   void _wire;
-  const result = await runEnvironmentSession({
-    rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
-    environmentRun: testServices === undefined ? environmentRunPlain : { ...environmentRunPlain, testServices }, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall, registryCheck: manifest.registryCheck,
-    ports: {
-      startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
-      createSandbox: (network, spec) => (sharedNetwork !== undefined
-        ? createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment })
-        : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
-      ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
-      callback: dependencies.setupAgent!,
-      // GET READY LOCAL AWS: only a run that carries a services plan (the broker sends one only to a worker that lists the feature) can start any; every other run has no port and runs as it always did.
-      ...(testServices === undefined ? {} : { testServices: createEnvironmentTestServices({ operationId: invocation.operationId, rootPath: canonicalRoot, repositoryPaths: setupRepositoriesOf(canonicalRoot, manifest.repositories).map((repository) => repository.directory) }) }),
-      locations: (repositories) => findPromptLocations(canonicalRoot, repositories), scanRepo: scanClone, appStart: appStartOfClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
-      progress: async (message) => { await events.append("progress", { message }); },
-      reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },
-      register: (control) => dependencies.cancellationController?.register(invocation.operationId, { abort: () => control.abort(), steer: (text: string) => control.steer(text), streaming: () => control.streaming() }) ?? (() => undefined),
-    },
-  });
-  if (dependencies.cancellationController?.isCancelled(invocation.operationId) === true) { await events.flush(); throw new WorkerOperationCancelledError(invocation.operationId, result); }
-  await events.append("result", { status: "SUCCEEDED", conversationId, workflowMode: "SETUP_AGENT" });
-  await events.flush();
-  return { conversationId, reopened: false, ...result } as unknown as SetupInvocationResult;
+  // PC2: the package cache's clean checkouts are made NOW, before any command of the session runs; the entries are made and saved while it runs, and waited for after it (dependency-cache-fill.ts). Never fails the run.
+  const fillStop = new AbortController();
+  const fill = await planGetReadyFill({ shell: dependencies.taskShell ?? taskShellSelection(environment), rootPath: canonicalRoot, taskId: invocation.operationId, packageCache: dependencies.packageCache, signal: fillStop.signal,
+    repositories: manifest.repositories.map((entry) => ({ path: entry.path, commit: entry.checkedOut?.headSha ?? entry.resolvedCommit })),
+    log: (message) => { console.log(JSON.stringify({ component: "worker", event: "package_cache", message })); }, progress: (message) => { void events.append("progress", { message }).catch(() => undefined); } }).catch(() => undefined);
+  const filling = fill?.run().catch(() => undefined);
+  try {
+    const result = await runEnvironmentSession({
+      rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
+      environmentRun: testServices === undefined ? environmentRunPlain : { ...environmentRunPlain, testServices }, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall, registryCheck: manifest.registryCheck,
+      ports: {
+        startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
+        createSandbox: (network, spec) => (sharedNetwork !== undefined
+          ? createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment })
+          : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
+        ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
+        callback: dependencies.setupAgent!,
+        // GET READY LOCAL AWS: only a run that carries a services plan (the broker sends one only to a worker that lists the feature) can start any; every other run has no port and runs as it always did.
+        ...(testServices === undefined ? {} : { testServices: createEnvironmentTestServices({ operationId: invocation.operationId, rootPath: canonicalRoot, repositoryPaths: setupRepositoriesOf(canonicalRoot, manifest.repositories).map((repository) => repository.directory) }) }),
+        locations: (repositories) => findPromptLocations(canonicalRoot, repositories), scanRepo: scanClone, appStart: appStartOfClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
+        progress: async (message) => { await events.append("progress", { message }); },
+        reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },
+        register: (control) => dependencies.cancellationController?.register(invocation.operationId, { abort: () => control.abort(), steer: (text: string) => control.steer(text), streaming: () => control.streaming() }) ?? (() => undefined),
+      },
+    });
+    if (dependencies.cancellationController?.isCancelled(invocation.operationId) === true) { fillStop.abort(); await filling; await events.flush(); throw new WorkerOperationCancelledError(invocation.operationId, result); }
+    await filling;
+    await events.append("result", { status: "SUCCEEDED", conversationId, workflowMode: "SETUP_AGENT" });
+    await events.flush();
+    return { conversationId, reopened: false, ...result } as unknown as SetupInvocationResult;
+  } finally {
+    fillStop.abort();
+    await filling;
+    await fill?.dispose();
+  }
 }
 
 /** The trusted copies of the repositories' `.git` (one worker-scratch folder, made on first use, removed at the end). */

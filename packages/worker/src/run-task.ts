@@ -5,6 +5,7 @@ import { withEvalChangedPromptClassifier } from "./verification/eval-changed-pro
 import { runPromptChecksStep } from "./verification/prompt-check-step.js";
 import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
+import type { PackageCacheCallback } from "./dependency-cache-remote.js";
 import { bindTestServicesToProof, cleanRoundMakerOf, proofRoundFor, stageProof, taskImageOf } from "./proof-round-wiring.js";
 import type { CleanRoundMaker } from "./verification/clean-build-proof.js";
 import { guardedWorkTreeProof, hasCoderEnvironment } from "./work-tree-proof-guard.js";
@@ -301,6 +302,8 @@ export interface TaskInvocationDependencies {
   testServices?: TestServicesConfig;
   /** Test services (slice 3): the run's `fixture-set` callback (callback-client.ts), for a plan with a fake. */
   fixtureSet?: FixtureSetCallback;
+  /** PC2: the shared package cache (`package-cache` callback): proof rounds read it on a local miss; Get ready saves to it. Absent: no package cache. */
+  packageCache?: PackageCacheCallback | undefined;
 }
 
 /** The last line of a stopped run: neutral (a person's Stop, a close and a spending limit all end here), with the cancel's reason after it when the cancel carried one (the words of the limit that stopped it). */
@@ -398,7 +401,7 @@ async function runTask(
   assertWorkspaceArchitecture(manifest);
   // SH14 (the broker sends this mode only while `su` is on, and only to a worker that lists "task.setupAgent.v1"): the setup run that runs commands has its own module; nothing below applies to it.
   if (invocation.payload.workflowMode === "SETUP_AGENT") {
-    return runSetupAgentInvocation(invocation, { rootPath: dependencies.rootPath, model: dependencies.model, piAdapter: dependencies.piAdapter, meteredProxy: dependencies.meteredProxy, eventSink: dependencies.eventSink, cancellationController: dependencies.cancellationController, setupAgent: dependencies.setupAgent, docker: dependencies.docker, taskShell: dependencies.taskShell }, manifest, canonicalRoot);
+    return runSetupAgentInvocation(invocation, { rootPath: dependencies.rootPath, model: dependencies.model, piAdapter: dependencies.piAdapter, meteredProxy: dependencies.meteredProxy, eventSink: dependencies.eventSink, cancellationController: dependencies.cancellationController, setupAgent: dependencies.setupAgent, docker: dependencies.docker, taskShell: dependencies.taskShell, packageCache: dependencies.packageCache }, manifest, canonicalRoot);
   }
   // W3b (the broker sends this mode only to a worker that lists "task.wikiBuild.v1"): the wiki build run reads the pinned commits with read-only tools; nothing below applies to it.
   if (invocation.payload.workflowMode === "WIKI_BUILD") {
@@ -809,7 +812,7 @@ async function runTask(
       cleanRound: workspaceReports === undefined || dependencies.testProofOriginalCode !== undefined ? undefined
         : cleanRoundMakerOf({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
           testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep),
-          progress: (message) => { void events.append("progress", { message }).catch(() => undefined); } }),
+          progress: (message) => { void events.append("progress", { message }).catch(() => undefined); }, packageCache: dependencies.packageCache }),
     }),
   });
 
@@ -1667,7 +1670,7 @@ async function runTask(
           // The page checks are judged only in a clean proof round (never in the sandbox the agent worked in); the pictures as before.
           await saveCodingRunBrowserEvidence({
             cleanRound: () => proofRoundFor({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
-              testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); } }),
+              testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); }, packageCache: dependencies.packageCache }),
             outcome, recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
             discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
             docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
@@ -1910,6 +1913,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       testServices: testServices !== undefined, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidateBefore,
       progress: (message) => { void events.append("progress", { message }).catch(() => undefined); }, say: (message) => events.append("progress", { message }),
       fallback: () => projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell }),
+      packageCache: dependencies.packageCache,
     });
     closeProofRound = () => proof.close();
     // CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds; they mount the clean checkout the proof round makes, or, when this stage cannot make one, their results say they were not on a clean copy.

@@ -1,3 +1,4 @@
+import type { PackageCacheObjects } from "../core/package-cache/callback.js";
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
@@ -365,6 +366,8 @@ export interface BrokerCoreRootInputs {
    * deliberate rollback gives false; a task keeps the version it started on either way (the version is stored with its workflow, and nothing reads this input after the start).
    */
   understandFirst?: boolean;
+  /** PC2: the shared package cache bucket (aws/package-cache-objects.ts), for the worker's `package-cache` callback. Absent, or undefined (no bucket on this install): the callback is not served and workers install as before. */
+  packageCache?: (() => PackageCacheObjects | undefined) | undefined;
   /** The API's own address (a session's link). */
   origin: () => string;
   log: (entry: Record<string, unknown>) => void;
@@ -1962,6 +1965,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           }), env),
           // Test services: the worker's `fixture-set` callback gets a fresh signed address of an APPROVED set its own dispatched plan names (core/test-env/fixture-callback.ts).
           fixtures: { fixtures: hostedFixturesFor(registry, env, now).fixtureStore },
+          // PC2: the shared package cache (signed addresses for one object of the run's own company and project), where the install has its bucket.
+          ...((cache) => (cache === undefined ? {} : { packageCache: cache }))(inputs.packageCache?.()),
           // L4-EVH: the opt-in eval health run's own preparation asks for its plan and posts its one result here (only where a run can really happen).
           ...(evalHealthRunsAvailable({ registry, modelGatewayConfigured: wiring !== undefined }) ? { evalHealth: evalHealthRunDeps({ registry, environment: env, companyId, now: () => now().getTime(), members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }), modelGatewayConfigured: true }) } : {}),
           // Guided onboarding L2-3: a hosted setup run's callback (its journal, website asks, polls and eval report). No person types a command into a hosted run (the command route is

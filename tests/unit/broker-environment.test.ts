@@ -14,6 +14,7 @@ const KEY_ID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789";
 const NAMES = {
   stateTable: "agentx-staging-control-plane-State1C20CC9A-1A2B3C4D5E6F7",
   artifactBucket: "agentx-staging-control-plane-artifacts82dd59a1-1a2b3c4d5e6f",
+  packageCacheBucket: "agentx-staging-control-plane-packagecache1f2e3d4c-1a2b3c4d5e6f",
   signInTable: "agentx-staging-control-plane-DeveloperSignInTable26CE739E-1A2B3C4D5E6F7",
   identityFunction: "agentx-staging-control-DeveloperSignInFunction10B62B05-1A2B3C4D5E",
   slackThreadsTable: "agentx-staging-control-plane-SlackThreads36E14C1E-1A2B3C4D5E6F7",

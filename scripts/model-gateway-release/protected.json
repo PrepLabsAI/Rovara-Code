@@ -50,7 +50,8 @@
       "DeveloperSignInTaskTokenKey10D3ED68": "AWS::KMS::Key",
       "DeveloperSignInPolicyHookKey1CC2C9E2": "AWS::KMS::Key",
       "ChatGptConnectionKey03C49F9D": "AWS::KMS::Key",
-      "EventLogTable9CC67CCE": "AWS::DynamoDB::Table"
+      "EventLogTable9CC67CCE": "AWS::DynamoDB::Table",
+      "PackageCacheBAEF813B": "AWS::S3::Bucket"
     }
   },
   "statefulTypes": [

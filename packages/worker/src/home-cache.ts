@@ -45,6 +45,8 @@ export function homeCacheEnvironment(rootPath: string): Record<string, string> {
     NUGET_PACKAGES: at("nuget"),
     YARN_GLOBAL_FOLDER: at("yarn-berry"),
     npm_config_cache: at("npm"),
+    // PC2: yarn 1's cache, in the folder the dependency store's yarn entry holds (dependency-store.ts `data: ["yarn1"]`), so a restored entry warms the project's own `yarn install` (dependency-warm.ts).
+    YARN_CACHE_FOLDER: at("yarn1"),
     // PC: Composer's package cache (the git mirrors of `--prefer-source` and the downloaded files), in the folder the dependency store's Composer entry holds (dependency-store.ts `data: ["composer"]`), so a preparation can place a
     // stored entry here (dependency-warm.ts) and the project's own `composer install` resumes from it. Composer's HOME (its config and `auth.json`) is still never set: that stays per container.
     COMPOSER_CACHE_DIR: at("composer"),

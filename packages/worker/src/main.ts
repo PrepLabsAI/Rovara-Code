@@ -187,6 +187,8 @@ const state = createWorkerServerState(
           ...bestEffortOf(invocation.payload),
           // F6: the warm-up's first package download says so on the task page (a progress event; nothing new in the contract).
           onProgress: preparationProgressReporter(createWorkerCallbackSinks({ controlPlaneUrl, invocation }).eventSink),
+          // PC2: the warm-up fills the machine's store from the project's package cache (saved at Get ready) on a local miss.
+          packageCache: createWorkerCallbackSinks({ controlPlaneUrl, invocation }).packageCache,
           // START: the clone phase, then the install phase, of a task's own best-effort start (absent = one pass).
           ...preparePhaseOf(invocation.payload),
           // Meta repo lane A3: the project's meta repository, read-only and sparse.

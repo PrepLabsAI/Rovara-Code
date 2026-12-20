@@ -64,6 +64,7 @@ import { openRegistrySession, removeLeftoverRegistryConfigs, type RegistrySessio
 import { RegistryTokenLeakError, wipeWorkspaceForTaint } from "./registry-guard.js";
 import { pruneHomeCache } from "./home-cache-prune.js";
 import { warmTaskDependenciesIn } from "./dependency-warm.js";
+import type { PackageCacheCallback } from "./dependency-cache-remote.js";
 import { clearInstallBaseline, loadOrCaptureBefore, leftOutOutcomeOf, lockfileRuleApplies, recordInstallBaseline } from "./install-baseline-record.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
 import { savedEnvMaterializer, type SavedEnvUseOptions } from "./saved-env/use.js";
@@ -237,6 +238,8 @@ export interface PrepareWorkspaceOptions {
    * only in a task sandbox and only when the project has setup steps; a failure is one diagnostic and the setup runs as before. A test gives its own.
    */
   warmDependencies?: typeof warmTaskDependenciesIn;
+  /** PC2: the operation's `package-cache` callback: the warm-up fills the store from the project's package cache on a local miss (dependency-cache-remote.ts). Absent: no package cache. */
+  packageCache?: PackageCacheCallback | undefined;
   /**
    * START: split the preparation in two. `clone` clones (and the meta repository) and stops, leaving the manifest complete with `installPending` so the reading steps can start at once; `install` finishes it
    * (private install step, setup steps, readiness commands) on that manifest. Absent = one pass, which also finishes a manifest left `installPending`. Best effort only, and never with a dev container (it must exist
@@ -734,6 +737,7 @@ async function warmBeforeSetup(input: { options: PrepareWorkspaceOptions; sandbo
   await (options.warmDependencies ?? warmTaskDependenciesIn)({
     shell: options.taskShell ?? taskShellSelection(), rootPath: canonicalRoot, taskId: options.creationIdentity ?? "agentx-worker", log: say, sandbox,
     ...(options.onProgress === undefined ? {} : { progress: options.onProgress }),
+    ...(options.packageCache === undefined ? {} : { packageCache: options.packageCache }),
     // The commit the workspace holds: a pull request's head when one was checked out over the resolved commit (its composer.json is the one the setup installs).
     repositories: manifest.repositories.map((entry) => ({ path: entry.path, commit: entry.checkedOut?.headSha ?? entry.resolvedCommit })),
   }).catch((error: unknown) => { say(`the package cache could not be prepared (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}); setup runs as it always did`); });
