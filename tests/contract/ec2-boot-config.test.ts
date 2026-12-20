@@ -305,7 +305,7 @@ describe("the baked machine image seeds a new workspace volume's Docker store (M
   const verifier = /^readonly CONTAINED_IMAGE=(\S+)$/m.exec(bootScript)?.[1] ?? "";
   // The images the seed was baked with (bake writes this manifest) and the images the launch passes; equal unless a test says otherwise.
   const baked = [worker, executorImage, verifier];
-  const seeded = (options: { complete?: boolean; existingStore?: "image" | "volumes-only"; failCopy?: boolean; unreadable?: boolean; launch?: string[]; seedKiB?: number } = {}) => {
+  const seeded = (options: { complete?: boolean; existingStore?: "image" | "volumes-only"; failCopy?: boolean; unreadable?: boolean; launch?: string[]; seedKiB?: number; readBytes?: number } = {}) => {
     const root = mkdtempSync(join(tmpdir(), "boot-seed-"));
     const seed = join(root, "seed");
     const data = join(root, "volume", ".docker");
@@ -315,6 +315,8 @@ describe("the baked machine image seeds a new workspace volume's Docker store (M
     if (spawnSync("bash", ["-c", "command -v timeout"]).status !== 0) { writeFileSync(join(bin, "timeout"), '#!/bin/bash\nshift; exec "$@"\n'); chmodSync(join(bin, "timeout"), 0o755); }
     // A seed this large reads too slowly to copy within the budget (the stand-in du reports it; the timed read of the small test seed is what it is).
     if (options.seedKiB !== undefined) { writeFileSync(join(bin, "du"), `#!/bin/bash\nprintf '%s\\t%s\\n' ${String(options.seedKiB)} "$3"\n`); chmodSync(join(bin, "du"), 0o755); }
+    // A fixed timed read: the stand-in tar gives this many bytes, so the rate the gate sees is readBytes / 5 per second.
+    if (options.readBytes !== undefined) { writeFileSync(join(bin, "tar"), `#!/bin/bash\nhead -c ${String(options.readBytes)} /dev/zero\n`); chmodSync(join(bin, "tar"), 0o755); }
     mkdirSync(join(seed, "image", "overlay2"), { recursive: true });
     writeFileSync(join(seed, "image", "overlay2", "repositories.json"), "{}");
     writeFileSync(join(seed, "manifest.json"), `{"schema":1,"images":[${baked.map((ref) => `"${ref}"`).join(",")}]}\n`);
@@ -391,6 +393,15 @@ describe("the baked machine image seeds a new workspace volume's Docker store (M
     expect(ran.status, ran.stderr).toBe(0);
     expect(ran.stderr).toContain("seed skipped: too slow");
     expect(existsSync(data)).toBe(false);
+  });
+  it("holds the copy to its 90 s budget: at 1 MiB/s a 89 MiB seed is copied and a 92 MiB seed is not", () => {
+    const fast = seeded({ seedKiB: 89 * 1024, readBytes: 5 * 1024 * 1024 });
+    expect(fast.ran.status, fast.ran.stderr).toBe(0);
+    expect(fast.ran.stderr).toContain("seeded Docker from the machine image");
+    const slow = seeded({ seedKiB: 92 * 1024, readBytes: 5 * 1024 * 1024 });
+    expect(slow.ran.status, slow.ran.stderr).toBe(0);
+    expect(slow.ran.stderr).toContain("seed skipped: too slow");
+    expect(existsSync(slow.data)).toBe(false);
   });
   it("skips a call that does not name the launch's images (a boot script older than the gate)", () => {
     const root = mkdtempSync(join(tmpdir(), "boot-seed-old-"));
