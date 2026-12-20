@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, VISION_HELD_REASON, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import { allAlreadyFailing, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -251,6 +251,17 @@ function assertionEvidence(verdict: AssertionVerdict, row: ProofRow, link: strin
 const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "proven" ? provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn, signedInStandIn: row.ruleVerdict.signIn?.by === "standin" })
   : provenByOfRuleKinds(["test"], { simulatedSignIn: row.ruleVerdict?.simulatedSignIn }));
 
+/**
+ * The merge gate's structural signal (owner 2026-12-13): the rule says the review of Rovara's test is still being asked, or (BV9P) the row is held while its picture check is owed (`picture_check_pending`), which refuses Merge
+ * the same way; `picturePending` only changes the words that say what Rovara waits on. The words beside them are for display; Merge reads these flags.
+ */
+function pendingOf(row: ProofRow): { reviewPending: boolean; picturePending: boolean } {
+  const verdict = row.ruleVerdict;
+  const reason = verdict === undefined || verdict.result === "proven" ? undefined : verdict.reason;
+  return { picturePending: reason === VISION_HELD_REASON, reviewPending: reason === VISION_HELD_REASON || reason === "review_not_asked" };
+}
+const pendingMarks = (reviewPending: boolean, picturePending: boolean): { reviewPending?: true; picturePending?: true } => ({ ...(reviewPending ? { reviewPending: true as const } : {}), ...(picturePending ? { picturePending: true as const } : {}) });
+
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
   const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);
   const link = input.proofLink ?? "";
@@ -258,14 +269,14 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const verdict = assertionVerdict(row.claimId, text, input);
   // The independent review of Rovara's test goes on the record with the requirement it was asked about, proven or not.
   const testReview = row.ruleVerdict?.review;
-  // The merge gate's structural signal (owner 2026-12-13): the rule says the review of Rovara's test is still being asked. The words beside it are for display; Merge reads this flag.
-  const reviewPending = row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" && row.ruleVerdict.reason === "review_not_asked";
+  // The merge gate's structural signals (`pendingOf`): a test review still being asked, or a row held for its picture check.
+  const { reviewPending, picturePending } = pendingOf(row);
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
     id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
     ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
-    ...(shown !== undefined && reviewPending ? { reviewPending: true as const } : {}),
+    ...(shown === undefined ? {} : pendingMarks(reviewPending, picturePending)),
     ...detailFieldOf(row, shown?.state),
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {

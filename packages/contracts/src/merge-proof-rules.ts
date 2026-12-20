@@ -30,6 +30,8 @@ export type MergeProofStanding = {
   uncheckedChecks?: string[] | undefined;
   /** Requirements whose independent test review is still being asked ("Rovara's test is being reviewed"; absent: none). The merge is refused while any is, on every route (`MERGE_PROOF_WORDS.reviewPending`); the proof is not final until the review lands. */
   reviewPending?: number | undefined;
+  /** BV9P: how many of `reviewPending` wait only on the picture check (absent: none). Merge is refused for them as for any pending review; when every pending requirement is one, the words say screenshots, not tests. */
+  picturePending?: number | undefined;
   /** The plan names no requirement, so nothing is proven (absent: it names some). The same tick accepts it. */
   noRequirements?: true | undefined;
   /** Every requirement is proven but this many checks gave no result (absent: none; a repo with no CI lists its own as `uncheckedChecks`, which this does not count again). The same tick accepts them. */
@@ -102,6 +104,8 @@ export const MERGE_PROOF_WORDS = {
   needsAccept: (count: number, checks = 0, notProven = 0, gaps: MergeAcceptGaps = {}): string => `Tick the box to accept ${[...(count + notProven > 0 || gapWordsOf(gaps).length > 0 ? [`that ${[...(count + notProven > 0 ? [requirementsAccepted(count, notProven, false)] : []), ...gapWordsOf(gaps)].join(" and ")}`] : []), ...(checks > 0 ? [`merging without ${checksWords(checks)} that gave no verdict`] : [])].join(" and ")}, then merge.`,
   /** A test review is still being asked: nothing is merged until it lands, whatever the person ticked (every route: the page, Today, a chat, a ticket, a direct call). */
   reviewPending: "Rovara is still checking the tests; try again in a minute.",
+  /** BV9P: the same refusal while only the picture check is still owed (it runs on the reviews pass, up to a few passes). */
+  picturePending: "Rovara is still checking the screenshots; try again in a few minutes.",
   needsReason: `Say why it is OK to merge with a failed requirement or check (at least ${String(MERGE_FAILED_REASON_MIN)} characters), or ask Rovara to fix it.`,
   /** The typed reason is longer than the record keeps: it is refused, never cut. */
   reasonTooLong: `That reason is too long. Keep it to ${String(MERGE_FAILED_REASON_MAX)} characters or fewer.`,
@@ -132,6 +136,16 @@ export function mergeProofInputsOf(standing: MergeProofStanding | undefined): Pl
 /** What a press carries of the person's answer to those inputs. */
 export type MergeProofAnswer = { acceptUnchecked?: number | undefined; failedReason?: string | undefined };
 
+/** BV9P: what a pending standing waits on, as a count pair (a proof's standing) or as the stored mark (`picturePendingOnly`, the stored standing's counts). */
+export type MergePendingKind = { reviewPending?: number | undefined; picturePending?: number | undefined; picturePendingOnly?: true | undefined };
+/** Whether every pending requirement waits only on the picture check (BV9P): then the words say screenshots, not tests. */
+export const pendingOnlyPictures = (standing: MergePendingKind): boolean =>
+  standing.picturePendingOnly === true || ((standing.picturePending ?? 0) > 0 && (standing.picturePending ?? 0) >= (standing.reviewPending ?? 0));
+/** The words of a pending refusal: the screenshots' when every pending requirement waits only on the picture check (BV9P), else the tests'. */
+export function mergePendingWordsOf(standing: MergePendingKind): string {
+  return pendingOnlyPictures(standing) ? MERGE_PROOF_WORDS.picturePending : MERGE_PROOF_WORDS.reviewPending;
+}
+
 /**
  * Judges a press against the standing now: undefined when it may go on, else the refusal words and its kind (`pending`: a test review is still being asked; `needs_input`: an input is missing; `changed`: the count is not the count now). A tick that names a different count than the
  * count now is `changed`, never accepted; a reason shorter than the minimum (spaces left out at the ends) is missing.
@@ -139,7 +153,7 @@ export type MergeProofAnswer = { acceptUnchecked?: number | undefined; failedRea
 export function mergeProofRefusal(standing: MergeProofStanding | undefined, answer: MergeProofAnswer): { kind: "needs_input" | "changed" | "pending"; words: string } | undefined {
   if (standing === undefined) return undefined;
   // A test review still being asked comes first: the proof is not final, so no tick or reason of the person's can stand for it (they try again in a minute and read the finished proof).
-  if ((standing.reviewPending ?? 0) > 0) return { kind: "pending", words: MERGE_PROOF_WORDS.reviewPending };
+  if ((standing.reviewPending ?? 0) > 0) return { kind: "pending", words: mergePendingWordsOf(standing) };
   const unchecked = uncheckedCount(standing);
   if (unchecked === 0 && answer.acceptUnchecked !== undefined && answer.acceptUnchecked !== 0) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
   if (unchecked > 0) {
