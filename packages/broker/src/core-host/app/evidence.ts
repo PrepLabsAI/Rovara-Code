@@ -1,7 +1,7 @@
 import { workspaceKeys } from "../../core/task-flow/workspace-location.js";
 // Lane L12, slice 3: proof on a laptop. When a task's checks are recorded for a candidate (a coding run's report, or a rerun of the checks), the evidence of that run is assembled and kept (Cloud's
 // `keepEvidenceAfterChecks`, `aws/broker/evidence-wiring.ts`), so the proof page and the pull request have something to show:
-//   - what the worker saved as `evidence-raw.json` for that operation (a rerun of the checks asks for it; a coding run saves none, and the pack then holds only what the broker itself knows: its own verdict for each check);
+//   - what the worker saved as `evidence-raw.json` for that operation (a rerun of the checks asks for it; a coding run saves only the tests its clean proof round reported, when it made one, and otherwise none: the pack then holds only what the broker itself knows, its own verdict for each check);
 //   - the data guard (the verifier's `scanText`) looks at everything before it is kept, and again at the built pack; a pack that fails it is not kept;
 //   - the pack and the output tails go to the `object-storage` point. Objects there are WRITE-ONCE: the tails are content-addressed (writing the same bytes again changes nothing), and the pack is the one object a
 //     re-check of the same code replaces, with the documented opt-in (`overwrite: true` in `evidence-keep.ts`: one pack per task and candidate digest).
