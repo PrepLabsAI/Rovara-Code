@@ -348,7 +348,8 @@ it("the deployed process writes revision-one receipts bound to the connected sou
   await gateway.drain();
   const calls = wire.items(TABLES.ledger).filter(row => String(row.sk).startsWith("CALL#"));
   expect(calls).toHaveLength(1);
-  expect(calls[0]).toMatchObject({ revision: 1, chargeStatus: "awaiting_usage", receipt: { source, billing: "external_provider", status: "awaiting_usage", usageComplete: false } });
+  // BC2-1219 (owner 2026-12-19, F3): the stream broke before visible output on a company Claude key: a never-confirmed estimate of use, not the kept hold.
+  expect(calls[0]).toMatchObject({ revision: 1, receipt: { source, billing: "external_provider", status: "estimated", reason: "missing_usage", neverConfirmed: true, usageComplete: false } });
   expect(wire.items(TABLES.ledger).some(row => String(row.sk).startsWith("ADJUST#"))).toBe(true);
 });
 
