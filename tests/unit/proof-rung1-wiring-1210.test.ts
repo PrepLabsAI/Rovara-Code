@@ -220,6 +220,8 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     expect(proofSummaryOfParts(workflowOf(), parts, stamped, files).requirements.map((entry) => entry.reviewPending)).toEqual([true, true]);
     expect(proofSummaryOfParts(workflowOf(), proofParts(workflowOf(), baseProof, files), baseProof, files).requirements.map((entry) => entry.reviewPending)).toEqual([undefined, undefined]);
     expect(proofSection(workflowOf(), stamped, undefined, files)!(0).join("\n")).not.toContain("Proven: test");
+    // Batch PS review: a row still being checked carries the same ⚠ mark the verdict's couldn't-check count gives it.
+    expect(proofSection(workflowOf(), stamped, undefined, files)!(0).join("\n")).toContain("⚠ Checking");
   });
 
   // Kills: the rules being live only through a kept row: with rules live and no review for a requirement, it must read pending too.

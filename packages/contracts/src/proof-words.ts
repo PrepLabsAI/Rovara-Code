@@ -13,7 +13,10 @@ import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type Pr
  * The four words a person meets on EVERY surface (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211 section 4): Proven (how), Not proven (why), Couldn't check (why), Failed. One spelling: "Couldn't check", never "Could not check". Every internal
  * state maps to one of them (`SHOWN_PROOF_STATE_OF`) and carries its reason as a sentence; the internal codes themselves never change.
  */
-export const PROOF_SHOWN_WORDS: Readonly<Record<ProofShownState, string>> = Object.freeze({ proven: "Proven", not_proven: "Not proven", could_not_check: "Couldn't check", failed: "Failed" });
+export const PROOF_SHOWN_WORDS: Readonly<Record<ProofShownState, string>> = Object.freeze({ proven: "Proven", not_proven: "Not proven", could_not_check: "Couldn't check", failed: "Failed", checking: "Checking" });
+
+/** DEEP-CHECK 1220 Issue 3: the reason a requirement reads Checking while the check results of its code are not in yet (never "couldn't check": nothing has failed to run). */
+export const CHECKS_STILL_RUNNING_WORDS = "its checks are still running";
 
 /**
  * The one table from every internal proof state a surface used to say to the four it says now. The keys are the internal codes of the requirement status (`proven`, `not_proven`, `not_checked`), the proof level (`partly_proven`,
@@ -26,6 +29,8 @@ export const SHOWN_PROOF_STATE_OF: Readonly<Record<string, ProofShownState>> = O
   passed: "not_proven", partly_tested: "not_proven", not_tested: "not_proven", failed: "failed",
   checked_not_proven: "not_proven", could_not_check: "could_not_check",
   fail: "failed", failing_before: "not_proven",
+  // DEEP-CHECK 1220 Issue 3: a result that is not in yet.
+  checking: "checking",
 });
 
 /** The state a person reads for any internal proof state; an unknown one reads Not proven (never a false Proven). */
@@ -157,6 +162,9 @@ export function checkCounts(proof: ProofSummary): Record<CheckResult, number> {
 export function proofRequirementsSentence(proof: ProofSummary): string {
   const consistent = consistentProof(proof);
   const counts = proofCounts(consistent);
+  // DEEP-CHECK 1220 Issue 3: results still coming in are said as that, never "Couldn't check". A failure is final and wins: a failed check or a failed requirement is never hidden behind "Checking".
+  const checking = checkingSentence(consistent);
+  if (checking !== undefined && checkCounts(consistent).fail === 0 && proofShownCounts(consistent).failed === 0) return checking;
   if (consistent.level === "could_not_run") return counts.total === 0 ? "Couldn't check: no check could run." : `Couldn't check: no check could run for ${counts.total} ${noun(counts.total)}.`;
   if (counts.total === 0) return "Not proven: the plan names no requirement to prove.";
   if (consistent.level === "proven") return `Proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`;
@@ -172,6 +180,19 @@ export function proofRequirementsSentence(proof: ProofSummary): string {
   }
   return missingWords(counts).join(" ");
 }
+
+/**
+ * "Still checking: results for 6 of 8 requirements; 4 proven." (`stillCheckingWords`, the one form every surface builds) while any requirement's result is not in yet (`proofShownCounts().checking`); undefined when every result is in. Fixed words and numbers.
+ */
+export function checkingSentence(proof: ProofSummary): string | undefined {
+  const counts = proofShownCounts(proof);
+  const checking = counts.checking ?? 0;
+  if (checking === 0) return undefined;
+  return `${stillCheckingWords(counts.total - checking, counts.total)}${counts.proven > 0 ? `; ${String(counts.proven)} proven` : ""}.`;
+}
+
+/** The one form of "results are still coming in" (owner wording 12-20): "Still checking: results for 6 of 8 requirements". The sentence, the count line and the safe sentence all build it here. */
+export const stillCheckingWords = (arrived: number, total: number): string => `Still checking: results for ${String(arrived)} of ${lines(total)}`;
 
 /** A missing-words sentence without its own leading "Not proven:", for after a sentence that already says the state ("Not proven: 1 of 3 requirements proven. No check covers 2 requirements."). */
 const lowerLead = (words: string): string => words.replace(/^Not proven: (.)/u, (_all, first: string) => first.toUpperCase());
@@ -264,6 +285,28 @@ export function mergeBoxProofWords(proof: ProofSummary): { sentence: string; can
   return { sentence: proofRequirementsSentence(consistent), canAskForChecks: true };
 }
 
+/** HOW a requirement was proven, short, for after "by" in a count line ("Proven 6 of 8 by test"). The full words stay `PROVEN_BY_WORDS`. */
+export const PROVEN_BY_SHORT_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze({
+  "browser-signed-in": "signed-in browser check", "browser-signed-in-standin": "signed-in browser check (stand-in sign-in)", "browser-signed-out": "browser check (signed out)",
+  "test-simulated-sign-in": "test (sign-in simulated)", test: "test", "prompt-check": "prompt check", "run-record": "the run", "file-read": "reading the file",
+});
+
+/**
+ * DEEP-CHECK 1220 Issue 3 (for the compact line): the counts in one line with HOW folded into the proven count, so no bare "Proven: test." stands beside it. "Proven 6 of 8 by test · 2 not proven"; while results are still coming in,
+ * "Still checking: results for 6 of 8 requirements · 4 proven by test · 2 not proven". No method is named beside a failed check (nothing is "proven by" anything then). Fixed words and numbers.
+ */
+export function proofCountLine(proof: ProofSummary): string {
+  const counts = proofShownCounts(proof);
+  const checking = counts.checking ?? 0;
+  if (counts.total === 0) return "No requirement to prove";
+  const methods = checkCounts(proof).fail > 0 ? [] : distinctProvenBy(consistentProof(proof).requirements.flatMap((requirement) => (requirement.status === "proven" && requirement.provenBy !== undefined ? [requirement.provenBy] : [])));
+  const by = methods.length === 0 ? "" : ` by ${methods.map((method) => PROVEN_BY_SHORT_WORDS[method]).join(" and ")}`;
+  const rest = [
+    ...(counts.notProven > 0 ? [`${String(counts.notProven)} not proven`] : []), ...(counts.couldNotCheck > 0 ? [`${String(counts.couldNotCheck)} couldn't check`] : []), ...(counts.failed > 0 ? [`${String(counts.failed)} failed`] : []),
+  ];
+  if (checking === 0) return [`Proven ${String(counts.proven)} of ${String(counts.total)}${by}`, ...rest].join(" · ");
+  return [stillCheckingWords(counts.total - checking, counts.total), ...(counts.proven > 0 ? [`${String(counts.proven)} proven${by}`] : []), ...rest].join(" · ");
+}
 
 // ---- the summary box (ONE-PLAN 1210 mock 06): the four counts and the two sentences, from fixed parts
 
@@ -278,7 +321,17 @@ export function proofShownCounts(proof: ProofSummary): ProofShownCounts {
   const requirements = consistentProof(proof).requirements;
   const states = requirements.map((requirement) => (requirement.status !== "proven" && requirementShownState(requirement) === "proven" ? "not_proven" : requirementShownState(requirement)));
   const count = (state: ProofShownState): number => states.filter((entry) => entry === state).length;
-  return { total: requirements.length, proven: count("proven"), notProven: count("not_proven"), couldNotCheck: count("could_not_check"), failed: count("failed") };
+  // `checking` only when there is one, so a record with every result in reads exactly as it always did.
+  return { total: requirements.length, proven: count("proven"), notProven: count("not_proven"), couldNotCheck: count("could_not_check"), failed: count("failed"), ...(count("checking") > 0 ? { checking: count("checking") } : {}) };
+}
+
+/**
+ * The counts Merge reads (DEEP-CHECK 1220 Issue 3): `proofShownCounts` with the requirements still being checked counted as Couldn't check, exactly as they were counted before Checking existed. A result that is not in yet can never
+ * make the merge ask less: it asks the same tick (and a pending review refuses Merge on its own flag), so the merge gate does not move.
+ */
+export function proofMergeCounts(proof: ProofSummary): ProofShownCounts {
+  const { checking, ...counts } = proofShownCounts(proof);
+  return { ...counts, couldNotCheck: counts.couldNotCheck + (checking ?? 0) };
 }
 
 /**
@@ -295,7 +348,7 @@ export const detailNotDeciding = (requirement: Pick<ProofRequirement, "status" |
  * the merge standing (the door, the tick, the merge core) take, so they cannot disagree. Every row still reads its own state on the page; only what Merge asks changes.
  */
 export function mergeDecidingCounts(proof: ProofSummary): ProofShownCounts & { detailsNotProven: number; detailIds: string[] } {
-  const shown = proofShownCounts(proof);
+  const shown = proofMergeCounts(proof);
   const details = consistentProof(proof).requirements.filter(detailNotDeciding);
   const notProven = details.filter((requirement) => requirementShownState(requirement) === "not_proven").length;
   const couldNotCheck = details.filter((requirement) => requirementShownState(requirement) === "could_not_check").length;
@@ -324,7 +377,7 @@ export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: bool
     const ready = standingOfCounts(proof, deciding, options);
     if (uncheckedCount(ready) === 0 && ready.failed === 0 && (ready.reviewPending ?? 0) === 0) return { ...ready, detailsNotProven: deciding.detailsNotProven, detailIds: deciding.detailIds.slice(0, MERGE_DETAIL_IDS_MAX) };
   }
-  return standingOfCounts(proof, proofShownCounts(proof), options);
+  return standingOfCounts(proof, proofMergeCounts(proof), options);
 }
 
 /** The standing for these requirement counts (`mergeProofStandingOf`): the checks, the no-CI lines, the pending reviews and the gaps are read from the record. */
@@ -393,6 +446,8 @@ export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine
     return { tone: "blocked", sentence: `Not safe to merge yet: ${what}.` };
   }
   if (counts.total === 0) return { tone: "check", sentence: "Look before you merge: the plan names no requirement, so nothing was proven." };
+  // DEEP-CHECK 1220 Issue 3: results still coming in: never "safe", never "couldn't be checked".
+  if ((counts.checking ?? 0) > 0) return { tone: "check", sentence: `${stillCheckingWords(counts.total - counts.checking!, counts.total)}. Wait for the rest before you merge.` };
   // A check that gave no verdict (it couldn't run, or was already failing) is no pass: never "Safe to merge" beside it, whatever a repo with CI does about it at Merge.
   if (counts.proven === counts.total) return allProvenSentence(proof, counts.total);
   const onlyDetails = onlyDetailsSentence(proof);
