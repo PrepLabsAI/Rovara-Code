@@ -29,7 +29,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -596,7 +596,7 @@ async function testReviewsStateOfTable(deps: TaskFlowDeps, task: TaskRecord, inp
 
 /**
  * Issue 5: a code whose test reviews W9 ended (`testReviewGaveUp`) can still hold a row on a test review: one an older end never saw (it read only the picture and measure holds), or one that came to the review after the end.
- * W9's time is past, so it is ended the same way, with no call, and the end is marked again only once nothing is held (`endOwedTestReviews`); otherwise the owed reviews of the other kinds are asked (`owedReviewsAfterTests`).
+ * Its looks are used up or W9's time is past (either sets the mark), so it is ended the same way, with no call, and the end is marked again only once nothing is held (`endOwedTestReviews`); otherwise the owed reviews of the other kinds are asked (`owedReviewsAfterTests`).
  */
 async function afterTestsEnded(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<OwedReviewsOutcome> {
   try {
@@ -660,9 +660,21 @@ async function endOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
   if (outcome !== "reviewed" && outcome !== "already" && outcome !== "not_applicable") return outcome;
   // BV9P review F1, BV9W: the combined outcome reads "reviewed" when the test reviews ended even if an owed review could not be ended (its claim held elsewhere, no time, a read that failed). Marking the end then took the task
   // off the pass for good while a row stayed held. The end is marked only once no owed review holds a row; a later sweep ends it (`owedReviewsAfterTests`).
-  if (await reviewsOwedNow(deps, task, input)) return "waiting";
+  if (await reviewsOwedNow(deps, task, input) && (await endTableHeldTests(deps, task, input) === 0 || await reviewsOwedNow(deps, task, input))) return "waiting";
   await countOnVerifiedRow(deps, input, ["testReviewGaveUp", true]);
   return "ended";
+}
+
+/** REVIEW-LB-2318: the end's last word on a test review the table still holds under keys its asker did not write (`endHeldTestReviews`, no call), on the store the pass is built on. Never throws (0: nothing kept). */
+async function endTableHeldTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<number> {
+  try {
+    const { proof } = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest);
+    const kept = await endHeldTestReviews({ ...deps, store: input.pass.paidStore ?? deps.store }, input.location.workspaceKey, input.workflow, proof, keptReadOf(input.kept));
+    if (kept > 0) log(deps, { event: "test_review.held_ended", taskId: task.taskId, kept });
+    return kept;
+  } catch {
+    return 0;
+  }
 }
 
 /** Whether the publication verified this code at least `TEST_REVIEW_QUIET_MS` ago (the review is its to ask until then); a row with no time of its own never is. */

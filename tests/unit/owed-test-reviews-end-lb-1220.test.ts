@@ -211,4 +211,37 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
     expect((await w.surfaces()).held).toBe(0);
     expect(await w.mergeJob()).toBe(0);
   });
+
+  // REVIEW-LB-2318 (the PR's residual risk): an end whose asker's "couldn't check" does not reach the keys the table reads (on beta: an asker and a table that disagree on a held row's check keys) left the task due for good, each look
+  // a proof read with no call and "Checking" on the card. The end now also keeps `gave_up` under the checks the plan links each held row to, so the hold ends at that end, with no call.
+  it("an end whose asker's answers never reach the keys the table holds still ends the hold, with no call, and the task leaves the list", async () => {
+    const w = await world("passes");
+    await seed(w, "unasked");
+    w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
+    // The asker's end (its first write of `gave_up` answers) is lost to the table: its answer ops are dropped, the rest of the write lands.
+    const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
+    const real = store.update.bind(store);
+    let blind = true;
+    store.update = async (input) => {
+      const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
+      if (blind && input.key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) {
+        blind = false;
+        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
+      }
+      return real(input);
+    };
+    expect(await w.mergeJob()).toBe(1);
+    expect(await w.pass()).toBe("ended");
+    expect(blind, "the asker's end was the write lost").toBe(false);
+    expect(w.calls.review).toBe(0);
+    const end = await w.surfaces();
+    expect(end.held).toBe(0);
+    expect(HELD.map((id) => end.reasons[id])).toEqual(HELD.map(() => "review_not_checked"));
+    const row = await readKeptRow(w.deps, w.workspace, CODE.digest);
+    expect(HELD.map((id) => row!.rules.reviews[keyOf(id)])).toEqual(HELD.map(() => ({ ran: false, failure: TEST_REVIEW_GAVE_UP })));
+    // The 5 final answers are kept as they were.
+    for (const id of ASKED) expect(row!.rules.reviews[keyOf(id)]).toEqual({ ran: false, failure: "malformed" });
+    expect((await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))?.["testReviewGaveUp"]).toBe(true);
+    expect(await w.mergeJob()).toBe(0);
+  });
 });

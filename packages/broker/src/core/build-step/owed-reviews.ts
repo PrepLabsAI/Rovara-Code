@@ -13,13 +13,14 @@
 // DEEP-CHECK-FU-1220 Issue 5 (beta BV-17): the review of Rovara's own tests is held to the same rule. Its asker, attempts and end are its own (`test-review-run.ts`, `changed-files.ts` `reviewOwedTests`, W9's time from the verify),
 // but whether a row waits on it is read from the same table (`testReviewHeldOf`), never from the kept row alone: a kept row whose answers are all settled said "settled" while the table still held 2 requirements on keys no asker had
 // asked or noted, so the task was never due and W9's end never ran.
-import type { DocumentKey, WorkflowSnapshot } from "@agentx/contracts";
+import { testReviewKeyForRequirement, type DocumentKey, type WorkflowSnapshot } from "@agentx/contracts";
 import { proofParts, type ProofContext } from "../proof/proof-section.js";
+import { planRuleCheckProves } from "../proof/proof-table.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { pageMeasureOwedOf, pageMeasureOwedSince, runPageMeasureReviews, runSignedInMeasureReviews, signedInMeasureOwedOf } from "./page-check-review-run.js";
-import type { TestReviewRunOutcome } from "./test-review-run.js";
+import { claimTextsOf, isSettledIn, keepReview, proofRulesOf, readKeptRow, requirementTextDigest, TEST_REVIEW_GAVE_UP, type TestReviewRunOutcome } from "./test-review-run.js";
 import { runVisionReviews, visionOwedSince } from "./vision-review.js";
 
 /** What one owed review is run with on the reviews pass. */
@@ -88,3 +89,28 @@ export const testReviewHeldOf = (workflow: WorkflowSnapshot, proof: ProofContext
 
 /** Whether the table holds any row on an owed review of any kind: a test review (`testReviewHeldOf`), a measure review or a picture check (`anyReviewOwed`). */
 export const anyReviewHeld = (workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): boolean => anyReviewOwed(proof) || testReviewHeldOf(workflow, proof, read).length > 0;
+
+/**
+ * REVIEW-LB-2318 (the residual risk of Issue 5's fix): W9's end keeps a final "couldn't check" only under the keys its asker owes (`test-review-run.ts` `owedTestChecks`). Were the asker and the table ever to disagree about the
+ * check keys a held row reads, that end could not write them, and the task stayed due for good, read on every pass with no call. So, ending, every requirement the table still holds on a test review is also kept as `gave_up`
+ * under each check the plan links it to (`planRuleCheckProves`: a superset of the rule's own `backedChecksOf`), for the words it has now: one `ran: false` answer is enough for the rule to read "couldn't check", never
+ * "being reviewed" (`reviewVerdict`). No call is made; a key with a settled answer is left as it is; nothing is written without a readable kept row (the row's test text is kept as it is). Returns how many keys it kept.
+ */
+export async function endHeldTestReviews(deps: TaskFlowDeps, workspace: DocumentKey, workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): Promise<number> {
+  const digest = workflow.candidate?.digest;
+  const held = testReviewHeldOf(workflow, proof, read);
+  if (held.length === 0 || digest === undefined || proof?.plan === undefined) return 0;
+  const texts = claimTextsOf(proof.plan);
+  const kept = await readKeptRow(deps, workspace, digest, proofRulesOf(proof.testProof), texts);
+  if (kept === undefined) return 0;
+  const linked = Object.entries(planRuleCheckProves(proof.plan));
+  const answers = held.flatMap((claimId) => {
+    const text = texts?.get(claimId);
+    if (text === undefined) return [];
+    const keys = linked.filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => testReviewKeyForRequirement(checkId, claimId)).filter((key) => !isSettledIn(kept, key));
+    return keys.map((key) => ({ key, outcome: { ran: false as const, failure: TEST_REVIEW_GAVE_UP }, attempts: kept.attempts[key] ?? 1, asked: requirementTextDigest(text) }));
+  });
+  if (answers.length === 0) return 0;
+  await keepReview(deps, workspace, digest, { answers, testSources: [...kept.rules.testSources], ...(kept.stale === true ? { stale: true as const } : {}) });
+  return answers.length;
+}
