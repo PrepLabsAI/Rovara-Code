@@ -40,7 +40,7 @@ const PLAN: PlanDocument = {
 };
 const TEST_PATCH = ["@@ -0,0 +1,6 @@", "+import { app } from '../src/app';", "+test('GET /status', async () => {", "+  const response = await app.inject('/status');", "+  expect(response.statusCode).toBe(200);", "+  expect(response.json().service).toBe('fx');", "+});"].join("\n");
 const PATCHED = [{ path: "test/status.test.ts", status: "added", patch: TEST_PATCH, additions: 6, deletions: 0 }, { path: "src/app.ts", status: "modified", patch: "@@ -1 +1,2 @@\n+app.get('/status', () => ({ service: 'fx' }))", additions: 1, deletions: 0 }];
-const FILES = { files: [{ repository: "fx-web", path: "src/app.ts", added: 1, removed: 0 }, { repository: "fx-web", path: "test/status.test.ts", added: 6, removed: 0, fileAdded: true }], complete: true };
+const FILES = { files: [{ repository: "fx-web", path: "src/app.ts", added: 1, removed: 0 }, { repository: "fx-web", path: "test/status.test.ts", added: 6, removed: 0 }], complete: true };
 const TEST_PROOF = {
   schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
   items: [{ checkId: "readiness:0", label: SUITE.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }],

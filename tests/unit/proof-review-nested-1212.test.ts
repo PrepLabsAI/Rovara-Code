@@ -246,7 +246,8 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     await verifyPublishedChanges(w.deps, taskOf(w));
     expect(w.prompts).toHaveLength(0);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
-    expect(Object.values((await readKeptTestRules(w.deps, workspace, CODE.digest))?.reviews ?? {}).every((outcome) => outcome.ran === false && outcome.failure === TEST_REVIEW_GAVE_UP)).toBe(true);
+    expect(Object.values((await readKeptTestRules(w.deps, workspace, CODE.digest))?.reviews ?? {})).toEqual(expect.arrayContaining([{ ran: false, failure: TEST_REVIEW_GAVE_UP }]));
+    expect(new Set(Object.values((await readKeptTestRules(w.deps, workspace, CODE.digest))?.reviews ?? {}).map((outcome) => JSON.stringify(outcome)))).toEqual(new Set([JSON.stringify({ ran: false, failure: TEST_REVIEW_GAVE_UP })]));
   });
 
   // Kills: the sweep bound applied only with no kept row: a kept row with an open entry the rule no longer owes (an older row's requirement-id key) is read on every sweep for ever.
