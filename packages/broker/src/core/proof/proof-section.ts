@@ -14,7 +14,7 @@ import type { VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import type { KeptTestServices } from "./kept-test-services.js";
-import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf } from "./proof-table.js";
+import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf, placedFieldsOf } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -114,7 +114,7 @@ const provenWordsOf = (row: ProofRow): string | undefined => {
   // THE one mapping (`provenByOfRuleKinds`): the kinds the rule says proved it, weakest label first; the same function the proof record uses, so the table and every surface say the same.
   if (row.ruleVerdict?.result === "proven") {
     const method = provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn, signedInStandIn: row.ruleVerdict.signIn?.by === "standin" });
-    if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn }])}`;
+    if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn, ...placedFieldsOf(row.ruleVerdict) }])}`;
     // A requirement to keep, proven by a test that passes before and after: still "Proven: test", and says what the test showed.
     if (row.ruleVerdict.reason === "test_unchanged_passes_both") return `✅ ${PROVEN_BY_WORDS.test} (behaviour unchanged, passes before and after)`;
     // The plan said the test would fail on the unchanged code; it passed there, and the requirement is that behaviour stays: said, never hidden.
@@ -295,12 +295,26 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
  * FALSE PROVEN 1213: what the run-record rule needs to show a process or suite-pass requirement by the project's whole-suite run: the change's complete file list (a change to how the suite runs is never shown by it), the tests each check's
  * per-test report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it), and the test files the change deletes or skips (Fable 1213B P1-1: a weakened suite is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
  */
-function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles"> {
+function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "suiteTestNames" | "changeFileStates"> {
   const pack = boundEvidence(proof?.evidence, workflow.candidate?.digest);
   const passed = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, check.tests.passed] as const])));
+  // DEEP-CHECK-1220 Issue 2: each check's per-test report for this very code (a name the pack marks `unlisted` is no test id and is left out), for a run-inclusion requirement.
+  const names = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, (check.tests.names ?? []).filter((name) => name.unlisted !== true).map((name) => ({ name: name.name, status: name.status }))] as const])));
   // Fable 1213B P1-1: the test files the change deletes or skips, read even from an incomplete list (a weakening it shows is a weakening).
   const weakened = testsWeakenedOf(changedFiles?.files);
-  return { ...(weakened.length === 0 ? {} : { weakenedTestFiles: weakened }), ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }) };
+  return { ...(weakened.length === 0 ? {} : { weakenedTestFiles: weakened }), ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }), ...(names.size === 0 ? {} : { suiteTestNames: names }), ...changeFileStatesOf(changedFiles) };
+}
+
+/**
+ * DEEP-CHECK-1220 Issue 2: how the change touches each file (added: the diff's own "new file" line, `fileAdded`; removed: a deleted file; else edited), from the COMPLETE list only. A renamed file is edited under its new name and removed
+ * under its old one. Absent when the list is not complete: a run-inclusion or placement requirement is then never Proven.
+ */
+function changeFileStatesOf(changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileStates"> {
+  if (changedFiles?.complete !== true) return {};
+  return { changeFileStates: changedFiles.files.flatMap((file) => [
+    { repository: file.repository, path: file.path, state: file.fileDeleted === true ? "removed" as const : file.fileAdded === true ? "added" as const : "edited" as const },
+    ...(file.renamedFrom === undefined ? [] : [{ repository: file.repository, path: file.renamedFrom, state: "removed" as const }]),
+  ]) };
 }
 
 /** The proof table of an approved plan: the one read of the workflow's checks, scenarios and kept evidence that the description's section and the drawers both use. */

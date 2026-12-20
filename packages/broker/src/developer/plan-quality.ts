@@ -1,10 +1,11 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
   DEFAULT_PAGE_MEASURE_POLICY, isPositivePageExpectation, isPositivePageMeasureKind, pageMeasureCheckPolicyIssues, pageMeasureChecksWithUnnamedWidth, pageViewportSizeOf, pageWidthsNamedIn, type PageMeasureCheck,
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, REQUIREMENT_KINDS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, REQUIREMENT_KINDS, isKeepBehaviourRequirement, isProcessRequirement, isRunInclusionRequirement, placementPathsOf, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles, requirementIsAboutFileText,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type RequirementKind, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
+import { wholeSuiteRunsOf } from "../core/proof/proof-table.js";
 import { kindsAreDocuments } from "../core/proof/content-only.js";
 import { planFullCharacters } from "./plan-one-screen.js";
 import { planChangedFiles } from "../core/decisions/plan-facts.js";
@@ -585,6 +586,9 @@ function leafClaimIds(claims: PlanDocument["claims"]): string[] {
   return claims.flatMap((claim) => ((claim.children ?? []).length === 0 ? [claim.id] : leafClaimIds(claim.children ?? [])));
 }
 
+/** Every claim (any depth) as the plan holds it (its tag too), in document order. */
+const flatPlanClaims = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...flatPlanClaims(claim.children ?? [])]);
+
 /** Every claim (any depth) with its text, in document order. */
 function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: string }> {
   return claims.flatMap((claim) => [{ id: claim.id, text: claim.text }, ...allClaims(claim.children ?? [])]);
@@ -793,7 +797,9 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
     const covered = { reading, oneOff, runtime }[coverageKindOf(check.command, suite)];
     for (const id of (plan.checks?.proves[check.id] ?? []).flatMap((claim) => [...withAncestors(claim), ...(suite ? claimsUnder(plan.claims, claim) : [])])) covered.add(id);
   }
-  const open = subjects.filter((id) => !runtime.has(id) && !oneOff.has(id));
+  // A placement claim has no check by design: the change's own list of files proves it (`placement-claim-mismapped` reads its links).
+  const placed = new Set(flatPlanClaims(plan.claims).filter((claim) => claim.kind === "placement").map((claim) => claim.id));
+  const open = subjects.filter((id) => !runtime.has(id) && !oneOff.has(id) && !placed.has(id));
   const notCovered = open.filter((id) => !reading.has(id)).slice(0, CLAIM_FINDING_IDS_MAX);
   // A Not changing item is proved by its text staying, and a documentation task has nothing to run: a file check is the honest proof there, so neither is called static-only.
   const claimText = new Map(allClaims(plan.claims).map((claim) => [claim.id, claim.text]));
@@ -844,6 +850,8 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...implementationClaimFindings(plan),
     ...structureClaimFindings(plan),
     ...requirementKindFindings(plan),
+    ...runInclusionFindings(plan),
+    ...placementFindings(plan),
   ];
 }
 
@@ -1036,7 +1044,8 @@ const FILE_PATH_IN_TEXT = /(?<![\w:/.-])(?:(?:[\w@.-]+\/)+[\w.-]+\.[A-Za-z][A-Za
  */
 function claimNamesPathFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.docsOnly === true) return [];
-  const naming = plan.claims.filter((claim) => FILE_PATH_IN_TEXT.test(claim.text.replace(/\bhttps?:\/\/\S+/giu, ""))).map((claim) => claim.id);
+  // A placement claim names its path on purpose (`placement-claim-mismapped` reads it); a run-inclusion claim may name the new test file.
+  const naming = plan.claims.filter((claim) => claim.kind !== "placement" && claim.kind !== "run-inclusion" && FILE_PATH_IN_TEXT.test(claim.text.replace(/\bhttps?:\/\/\S+/giu, ""))).map((claim) => claim.id);
   return naming.length === 0 ? [] : [planQualityFinding({ code: "claim-names-path", claimIds: naming.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
@@ -1080,7 +1089,8 @@ function kindContradictsLinks(claim: PlanClaim, top: boolean, links: ReturnType<
  */
 export function kindsLinksAccept(plan: PlanDocument, claim: PlanClaim, top: boolean): RequirementKind[] {
   const links = kindLinksOf(plan, claim.id);
-  return REQUIREMENT_KINDS.filter((kind) => !kindContradictsLinks({ ...claim, kind }, top, links));
+  // Run-inclusion and placement are judged by their own rules (`runInclusionFindings`, `placementFindings`), never offered as a tag that clears this one.
+  return REQUIREMENT_KINDS.filter((kind) => kind !== "run-inclusion" && kind !== "placement" && !kindContradictsLinks({ ...claim, kind }, top, links));
 }
 
 /** Every part under a claim, at any depth. */
@@ -1097,6 +1107,41 @@ function requirementKindFindings(plan: PlanDocument): PlanQualityFinding[] {
   };
   visit(plan.claims, true);
   return flagged.length === 0 ? [] : [planQualityFinding({ code: "requirement-kind-mismatch", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/** Every check, browser, scenario and AI behaviour check id that names a claim in its proves (the plan's own links). */
+function linksOfClaim(plan: PlanDocument, id: string): { checks: string[]; other: boolean } {
+  const checks = Object.entries(plan.checks?.proves ?? {}).filter(([, claimIds]) => claimIds.includes(id)).map(([checkId]) => checkId);
+  const other = [...(plan.pageChecks ?? []), ...(plan.pageMeasures ?? []), ...(plan.signedInChecks ?? []), ...(plan.promptChecks ?? [])].some((check) => check.proves.includes(id))
+    || Object.values(plan.scenarioProves ?? {}).some((proves) => proves.includes(id)) || (plan.provesTests?.[id] ?? []).length > 0;
+  return { checks, other };
+}
+
+/**
+ * `run-inclusion-claim-mismapped` (DEEP-CHECK-1220 Issue 2, owner 12-20): a run-inclusion requirement mapped to a rule that can never prove it. Deterministic, from the plan's own tags, links and the run-record rule's own reading of the words
+ * (`isRunInclusionRequirement`, the one the proof table uses): a claim in those words tagged another kind (the behaviour rule needs a test that fails today, and none can), a claim tagged run-inclusion in words the rule does not read, or
+ * one named in proves by any check that is not one of the project's own whole-suite runs (`wholeSuiteRunsOf`). Not changing entries are left out.
+ */
+function runInclusionFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const whole = wholeSuiteRunsOf(plan);
+  const flagged = flatPlanClaims(plan.claims).filter((claim) => {
+    const words = isRunInclusionRequirement(claim.text);
+    const tagged = claim.kind === "run-inclusion";
+    if (!words && !tagged) return false;
+    const links = linksOfClaim(plan, claim.id);
+    return (words && claim.kind !== undefined && !tagged) || (tagged && !words) || links.other || links.checks.some((checkId) => !whole.has(checkId));
+  }).map((claim) => claim.id);
+  return flagged.length === 0 ? [] : [planQualityFinding({ code: "run-inclusion-claim-mismapped", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/** `placement-claim-mismapped` (DEEP-CHECK-1220 Issue 2d, owner 12-20): a claim the planner tagged placement that names no file path (`placementPathsOf`, the proof rule's own reading) or that any check names in its proves. */
+function placementFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const flagged = flatPlanClaims(plan.claims).filter((claim) => {
+    if (claim.kind !== "placement") return false;
+    const links = linksOfClaim(plan, claim.id);
+    return placementPathsOf(claim.text).length === 0 || links.other || links.checks.length > 0;
+  }).map((claim) => claim.id);
+  return flagged.length === 0 ? [] : [planQualityFinding({ code: "placement-claim-mismapped", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** `plan-too-big`: the plan would not read on one screen. Shown on the card, never revised by itself, never blocks; the same plan always gives the same finding. */

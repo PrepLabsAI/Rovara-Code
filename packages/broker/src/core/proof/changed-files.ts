@@ -297,6 +297,12 @@ function noteInlineTest(found: Set<ChangedFileEntry>, file: ChangedFileEntry, li
 }
 
 /** X3 Rust: a source file (not a test path) that adds tests beside its code counts as a test added. */
+/** DEEP-CHECK-1220 Issue 2: whether the file is new or deleted, from the diff's own mode lines (or Git's untracked list) only. A rename is neither: its old name was there. */
+function markAddedOrDeleted(file: ChangedFileEntry, created: ReadonlySet<ChangedFileEntry>, deleted: ReadonlySet<ChangedFileEntry>): void {
+  if (created.has(file) && file.renamedFrom === undefined) file.fileAdded = true;
+  if (deleted.has(file)) file.fileDeleted = true;
+}
+
 function markInlineTests(file: ChangedFileEntry, found: ReadonlySet<ChangedFileEntry>): void {
   if (found.has(file) && !isTestPath(file.path)) file.inlineTestsAdded = true;
 }
@@ -387,6 +393,7 @@ export function parseChangedFiles(text: string): ParsedChangedFiles {
   }
   // What a change does to the tests it touches (Plan 6 Task 16): a test file deleted, moved out of the test paths, or losing more lines than it gains; a line added that skips or focuses a test; the test command changed.
   for (const file of tracked) {
+    markAddedOrDeleted(file, created, deleted);
     markCommentsOnly(file, codeLines.get(file));
     if (testCommand.has(file)) file.testCommandChanged = true;
     if (ciScript.has(file)) file.ciScriptChanged = true;
@@ -410,6 +417,7 @@ export function parseChangedFiles(text: string): ParsedChangedFiles {
   for (const file of all) {
     const names = [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])];
     const added = (created.has(file) || untrackedOnly.has(file)) && file.renamedFrom === undefined;
+    markAddedOrDeleted(file, untrackedOnly, new Set());
     if (names.some(isTestConfigPath)) file.testConfigChanged = true;
     if (!added && names.some(isSnapshotPath)) file.snapshotChanged = true;
     if (!added && names.some(isFixturePath)) file.fixtureChanged = true;

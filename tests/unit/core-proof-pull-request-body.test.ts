@@ -166,8 +166,9 @@ describe("parseChangedFiles", () => {
       { repository: "payments", path: "src/a.ts", added: 3, removed: 2 },
       { repository: "payments", path: "img/logo.png" },
       { repository: "payments", path: "bin/run.sh" },
-      { repository: "payments", path: "src/big.ts" },
-      { repository: "payments", path: "src/other.ts" },
+      // DEEP-CHECK-1220 Issue 2: a file Git does not track yet is new.
+      { repository: "payments", path: "src/big.ts", fileAdded: true },
+      { repository: "payments", path: "src/other.ts", fileAdded: true },
     ]);
   });
 

@@ -7,7 +7,7 @@
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
 import { ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, VISION_HELD_REASON, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
-import { allAlreadyFailing, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
+import { allAlreadyFailing, placedFieldsOf, PLACEMENT_EVIDENCE_LABEL, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
 const TEXT_MAX = 300;
@@ -194,7 +194,7 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
   return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
-    kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
+    kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" || (row.ruleVerdict?.kind === "change" && item.label === PLACEMENT_EVIDENCE_LABEL) ? ("file" as const) : ("check" as const),
     // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
     label: clean(item.label, NAME_MAX), link,
   }));
@@ -277,7 +277,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   // The merge gate's structural signals (`pendingOf`): a test review still being asked, or a row held for its picture check.
   const pending = pendingOf(row);
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
-    id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
+    id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(provenBy === "change-files" && row.ruleVerdict !== undefined ? placedFieldsOf(row.ruleVerdict) : {}), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
     ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),

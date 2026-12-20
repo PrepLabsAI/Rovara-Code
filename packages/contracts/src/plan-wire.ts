@@ -56,7 +56,7 @@ type WireEvidence = z.infer<typeof WireEvidenceSchema>;
 const WireClaimSchema = z.object({
   id: words("the claim's number: 1, 2 ... at the top level; 1.1, 1.2 under claim 1; 1.1.1 under claim 1.1"),
   text: z.string(),
-  kind: z.enum(REQUIREMENT_KINDS).optional().describe("coding plan: behaviour (new or changed behaviour, its test fails today), keep (behaviour that stays the same, its test passes today and after), detail (how the code is written), file-text (the text of a file)"),
+  kind: z.enum(REQUIREMENT_KINDS).optional().describe("coding plan: behaviour (new or changed behaviour, its test fails today), keep (behaviour that stays the same, its test passes today and after), detail (how the code is written), file-text (the text of a file), run-inclusion (the new tests are part of the project's own test run), placement (where the request asks code or tests to go, by exact path)"),
   kindReason: z.string().optional().describe("with kind: one short line saying why"),
   evidence: z.array(WireEvidenceSchema).optional(),
 }).strict();

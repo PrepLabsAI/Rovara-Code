@@ -211,6 +211,13 @@ export const EXPECTED_TEST_CHANGES_GUIDANCE = "Existing tests this change affect
 export const REQUIREMENT_KIND_GUIDANCE = "Requirement kinds: give every claim object a `kind` member and a `kindReason` member (one short line, at most 160 characters, saying why). `kind` is one of: \"behaviour\" (new or changed behaviour: its test fails on the code as it is today and passes after your change, so its check has `expectOnBase` \"fail\"); \"keep\" (behaviour that stays as it is, such as a refactor, a move or a rename: a test of today's behaviour passes before and after your change, so its check has `expectOnBase` \"pass\"); \"file-text\" (the text of a file: a document or README line, a comment, a docstring, a constant: a file check that reads the file proves it); \"detail\" (how the code is written: which file, a helper, where something sits). Write a detail only as a sub-claim, never link it to a test, and prefer leaving it out (the how goes in filesChanged or decisions). Never make where code or a test is placed, which file it goes in, or its style or naming into a claim of any kind: put it in filesChanged or decisions, unless the request itself asks for it (then it is a file-text or behaviour claim with a check of its own). Rovara shows details apart and never counts them in \"N of M proven\". Rovara checks each kind against the claim's own checks and sends the plan back when they do not match: a behaviour claim needs a check that runs code and fails today, a keep claim a check that runs today's tests and passes today, a file-text claim a check that reads the file, and a detail claim is never a top-level claim and has only details under it. The kind never makes a claim proven: its checks still have to show it.";
 
 /**
+ * DEEP-CHECK-1220 Issue 2 (owner 12-20): two more kinds, each proved by Rovara's own record, never by a check of the plan: "run-inclusion" (the change's new tests are part of the project's own test run: the run record shows it) and "placement"
+ * (where the request asks code or tests to go: the change's own list of files shows it). The plan check (`run-inclusion-claim-mismapped`, `placement-claim-mismapped`) sends back a plan that maps either to a check. Asked only of a worker that
+ * lists "task.requirementKinds.v2" (`withoutNewRequirementKindsText`): an older worker's plan parser refuses a kind it does not know. Exported so the wording stays pinned by a test.
+ */
+export const NEW_REQUIREMENT_KINDS_GUIDANCE = "Two more requirement kinds, each proved by Rovara itself, never by a check you write. \"run-inclusion\": the request asks that the new tests are part of the project's own test run (\"the clamp tests run as part of npm test\"). Word such a claim \"The tests in <the new test file> run as part of the project's test command\", put the new tests in a NEW test file the project's test command already picks up, never change the project's test command or its config for it, and name only the project's own test-suite check for it in proves (one of the project's checks Rovara lists, never a check you propose) or no check: Rovara shows it from that run, unchanged, listing passing tests from the new file. A test of the code never shows it, so never link it to one. \"placement\": the request itself asks where code or tests go (\"put the tests in test/clamp.test.js\"). Write it as a sub-claim that names the exact file path from the repository root and says nothing else (\"The tests are in test/clamp.test.js\"), with no check at all and in no proves or provesTests list: Rovara shows it from the change's own list of files. Use placement only when the request asks for the path; otherwise leave where code goes out of the claims, as above.";
+
+/**
  * Per-test proof (owner 2026-12-13): which of the change's tests proves which requirement. A requirement with links is proven only by ITS OWN tests failing on the unchanged code and passing after (and the independent review of
  * exactly those tests); one with none is matched by the reviewer and says so. Asked only of a worker that lists "task.provesTests.v1" (`withoutProvesTestsText`). Exported so the wording stays pinned by a test.
  */
@@ -314,6 +321,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   `- ${PROOF_IN_WORDS_GUIDANCE}`,
   `- ${PROVES_TESTS_GUIDANCE}`,
   `- ${REQUIREMENT_KIND_GUIDANCE}`,
+  `- ${NEW_REQUIREMENT_KINDS_GUIDANCE}`,
   "- Mocks: when the pinned E2E context lists a mock fixture usable on a target (`requestedTargetIds`), give `mockFixtureRefs` one entry for every requested target whose scenarios run the app, and never list that component in `requiredRealComponentIds` on a target where you mock it.",
   "- Every claim is proved: each level 1 claim of code behaviour needs a check that runs the app or its code (the change's own test, run with the project's test runner, or a call), never one that reads a code file (`grep`, `cat`, `test`, `file-contains`); a Not changing item, a claim about a comment or a constant, and any claim of a documentation-only change, is proved by a file check of the text (`file-contains`, `file-ends-with` or `file-not-contains`). Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
   `- Changed files: ${CHANGED_FILES_GUIDANCE}`,
@@ -383,8 +391,16 @@ export const asksForProvesTests = (prompt: string): boolean => prompt.includes(P
 
 /** A planning prompt as a worker that does not list "task.requirementKinds.v1" gets it: without the requirement kinds (its strict plan parser would refuse a claim that carried `kind` or `kindReason`). Its rows keep the word reading. */
 export function withoutRequirementKindsText(prompt: string): string {
-  return prompt.replace(`\n- ${REQUIREMENT_KIND_GUIDANCE}`, "");
+  return withoutNewRequirementKindsText(prompt).replace(`\n- ${REQUIREMENT_KIND_GUIDANCE}`, "");
 }
+
+/** A planning prompt as a worker that does not list "task.requirementKinds.v2" gets it: without the run-inclusion and placement kinds (its plan parser refuses a kind it does not know). Those rows keep their other reading. */
+export function withoutNewRequirementKindsText(prompt: string): string {
+  return prompt.replace(`\n- ${NEW_REQUIREMENT_KINDS_GUIDANCE}`, "");
+}
+
+/** Whether a planning prompt asks for the run-inclusion and placement kinds. */
+export const asksForNewRequirementKinds = (prompt: string): boolean => prompt.includes(NEW_REQUIREMENT_KINDS_GUIDANCE);
 
 /** Whether a planning prompt asks for the requirement kinds. */
 export const asksForRequirementKinds = (prompt: string): boolean => prompt.includes(REQUIREMENT_KIND_GUIDANCE);

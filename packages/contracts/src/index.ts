@@ -281,6 +281,7 @@ export * from "./scenario-proof.js";
 export * from "./proof-notes.js";
 export * from "./requirement-proof-rule.js";
 export * from "./run-record-proof.js";
+export * from "./placement-proof.js";
 export * from "./proof-ledger.js";
 export * from "./proof-reports.js";
 export * from "./rovara-check.js";
