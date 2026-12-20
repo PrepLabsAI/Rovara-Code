@@ -182,6 +182,12 @@ const WirePageMeasureSchema = z.object({
   expect: z.array(WireMeasureExpectSchema),
 }).strict();
 
+/** BVW2: a signed-in measure check on the wire: a measure check read as one test role (`sm1`...), the same flat members. */
+const WireSignedInMeasureSchema = WirePageMeasureSchema.extend({
+  id: z.string().describe("sm1, sm2 and so on"),
+  role: z.string().describe("admin or member: the test role the page is read as, after the sign-in"),
+}).strict();
+
 /** One pass rule of an AI behaviour check, flat: `text` goes with contains, not_contains, regex and rubric; `max` with max_chars; json_valid has neither. */
 const WirePromptRuleSchema = z.object({
   kind: z.enum(["rubric", "contains", "not_contains", "regex", "json_valid", "max_chars"]).describe("rubric: a sentence a judge reads; the others are exact rules checked in code"),
@@ -273,6 +279,7 @@ const planShape = {
   signUpSetup: WireSignUpSetupSchema.optional().describe("only when the prompt asks for the sign-up setup of the signed-in checks: how each test account is made"),
   pageChecks: z.array(WirePageCheckSchema).optional().describe("only when the prompt asks for page checks: what a page of the running app must show, tied to the requirements it proves"),
   pageMeasures: z.array(WirePageMeasureSchema).optional().describe("only when the prompt asks for measure checks: what a page of the running app must measure (a style, a position, a fit at a screen size, a state), tied to the requirements it proves"),
+  signedInMeasures: z.array(WireSignedInMeasureSchema).optional().describe("only when the prompt asks for signed-in measure checks: what a page measures for an admin and for a member after the sign-in, tied to the requirements it proves"),
   promptChecks: z.array(WirePromptCheckSchema).optional().describe("only when the prompt asks for AI behaviour checks: inputs for the app's AI feature and the rules an answer must pass, run on the old and the new prompt"),
   promptRunner: WirePromptRunnerSchema.optional().describe("with promptChecks: the one command that makes the app answer one input"),
 };
@@ -295,7 +302,7 @@ function present(entry: Json): Json {
 }
 
 /** The optional lists a strict provider may fill with an empty list to say "none": an empty one is the same as one left out (the reader wants at least one entry in each). */
-const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "pageMeasures", "signedInChecks", "promptChecks"];
+const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "pageMeasures", "signedInMeasures", "signedInChecks", "promptChecks"];
 /** The plan's own `risks` is required (it may hold "None"); only the design's `risks` is optional. */
 const isOptionalList = (key: string, inside: string | undefined): boolean => OPTIONAL_LISTS.includes(key) && (key !== "risks" || inside === "design");
 
@@ -487,6 +494,7 @@ export function planFromWire(args: unknown): Json {
   set("signUpSetup", signUpSetupOf(wire["signUpSetup"]));
   set("pageChecks", Array.isArray(wire["pageChecks"]) ? (wire["pageChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["pageChecks"]);
   set("pageMeasures", listMapped(wire["pageMeasures"], pageMeasureOf));
+  set("signedInMeasures", listMapped(wire["signedInMeasures"], (check) => ({ ...pageMeasureOf(check), ...(check["role"] === undefined ? {} : { role: check["role"] }) })));
   for (const [member, value] of Object.entries(promptMembersOf(wire))) set(member, value);
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);

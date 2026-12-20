@@ -22,7 +22,7 @@ async function approvedPlanOfWorkflow(deps: Pick<TaskFlowDeps, "artifacts">, wor
 export async function browserNotSentOf(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence" | "artifacts">, task: TaskRecord, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions"> | undefined): Promise<BrowserNotSent> {
   try {
     const plan = await approvedPlanOfWorkflow(deps, workflow ?? task.workflow);
-    const kinds = [...((plan?.pageChecks?.length ?? 0) + (plan?.pageMeasures?.length ?? 0) > 0 ? ["page_check" as const] : []), ...((plan?.signedInChecks?.length ?? 0) > 0 ? ["signed_in_check" as const] : [])];
+    const kinds = [...((plan?.pageChecks?.length ?? 0) + (plan?.pageMeasures?.length ?? 0) > 0 ? ["page_check" as const] : []), ...((plan?.signedInChecks?.length ?? 0) + (plan?.signedInMeasures?.length ?? 0) > 0 ? ["signed_in_check" as const] : [])];
     if (kinds.length === 0) return {};
     let reason: CouldntRunReason | undefined;
     if (deps.keepEvidence === undefined) reason = "capture_off";
@@ -57,6 +57,8 @@ export async function ledgerPartOf(deps: Pick<TaskFlowDeps, "keepEvidence" | "br
     // BV: a measure check is a signed-out browser check (ledger kind `page_check`), withheld for the same reasons.
     rows.push(...notSentRows(plan?.pageMeasures, "page_check", notSent.page_check, payload["browserEvidencePageMeasures"]));
     rows.push(...notSentRows(plan?.signedInChecks, "signed_in_check", notSent.signed_in_check, payload["browserEvidenceSignedIn"]));
+    // BVW2: a signed-in measure check is a signed-in check (ledger kind `signed_in_check`), withheld for the same reasons.
+    rows.push(...notSentRows(plan?.signedInMeasures, "signed_in_check", notSent.signed_in_check, payload["browserEvidenceSignedIn"]));
   } catch { /* informational: no rows */ }
   return { ledger: { rows, commands } };
 }

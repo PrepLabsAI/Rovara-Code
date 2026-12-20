@@ -103,6 +103,10 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
       if (task.companyId !== options.companyId) return undefined;
       return evidence.signedInRowsOf(task, candidateDigest, signedInChecksDigest);
     },
+    async signedInMeasureRowsOf(task, candidateDigest, measuresDigest) {
+      if (task.companyId !== options.companyId) return undefined;
+      return evidence.signedInMeasureRowsOf(task, candidateDigest, measuresDigest);
+    },
     async signedInApp(task) {
       if (task.companyId !== options.companyId) return undefined;
       return signedInAppOf(await readProjectProfile(options.store, options.companyId, task.project));

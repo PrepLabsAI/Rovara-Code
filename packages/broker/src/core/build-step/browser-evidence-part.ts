@@ -5,7 +5,7 @@
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was. The approved plan's page checks ride with that recipe too (`pageChecksMember`), so a task with no CHECKS rerun still gets a verdict
 //     for each of them from the capture it already takes; a worker that cannot take them is sent the run without them (`withoutUnsupportedPageChecks`).
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch, PAGE_MEASURES_FEATURE, PageMeasureChecksSchema, type PageMeasureCheck } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SIGNED_IN_MEASURES_FEATURE, SignedInDispatchSchema, SignedInMeasureChecksSchema, type PageCheck, type SignedInDispatch, PAGE_MEASURES_FEATURE, PageMeasureChecksSchema, type PageMeasureCheck } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
@@ -77,15 +77,23 @@ export function pageMeasuresMember(recipe: BrowserEvidenceRecipe | undefined, pl
  * (the proof then says "Couldn't check"), or what would be sent does not read.
  */
 async function signedInMember(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): Promise<{ browserEvidenceSignedIn?: SignedInDispatch }> {
-  const checks = plan?.signedInChecks;
-  if (mode !== "CHECKS" || recipe === undefined || recipe.signIn !== undefined || checks === undefined || checks.length === 0) return {};
+  const checks = plan?.signedInChecks !== undefined && plan.signedInChecks.length > 0 ? plan.signedInChecks : undefined;
+  // BVW2: the APPROVED plan's signed-in measure checks ride in the same dispatch (read through their schema: a value that does not read is not sent); the delivery strips them for a worker without the feature.
+  const measured = SignedInMeasureChecksSchema.safeParse(plan?.signedInMeasures);
+  const measures = plan?.signedInMeasures !== undefined && measured.success ? measured.data : undefined;
+  if (mode !== "CHECKS" || recipe === undefined || recipe.signIn !== undefined || (checks === undefined && measures === undefined)) return {};
   const found = await deps.browserEvidence?.signedInApp?.(task).catch(() => undefined);
   if (found === undefined) return {};
-  const linked = new Set(checks.flatMap((check) => check.proves));
-  const claims = flatClaims(plan?.claims ?? []).filter((claim) => linked.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text.replace(/\s+/gu, " ").trim().slice(0, 500) }));
+  const claims = signedInClaimsOf(plan, [...(checks ?? []), ...(measures ?? [])]);
   // Path b: the APPROVED plan's sign-up setup rides along (the plan is read from the recorded approval, so what runs is what the person approved).
-  const parsed = SignedInDispatchSchema.safeParse({ schemaVersion: "signed-in-dispatch/v1", checks, claims, app: found.app, auth: found.auth, ...(plan?.signUpSetup === undefined ? {} : { signUp: plan.signUpSetup }) });
+  const parsed = SignedInDispatchSchema.safeParse({ schemaVersion: "signed-in-dispatch/v1", ...(checks === undefined ? {} : { checks }), ...(measures === undefined ? {} : { measures }), claims, app: found.app, auth: found.auth, ...(plan?.signUpSetup === undefined ? {} : { signUp: plan.signUpSetup }) });
   return parsed.success ? { browserEvidenceSignedIn: parsed.data } : {};
+}
+
+/** The requirements these signed-in checks prove, in the plan's words (one plain line each, cut to the dispatch's bound). */
+function signedInClaimsOf(plan: Pick<PlanDocument, "claims"> | undefined, checks: ReadonlyArray<{ proves: readonly string[] }>): Array<{ claimId: string; text: string }> {
+  const linked = new Set(checks.flatMap((check) => check.proves));
+  return flatClaims(plan?.claims ?? []).filter((claim) => linked.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text.replace(/\s+/gu, " ").trim().slice(0, 500) }));
 }
 
 export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence" | "artifacts">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", workflow?: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<BrowserEvidencePart> {
@@ -149,9 +157,20 @@ export function withoutUnsupportedSignedInChecks(payload: Record<string, unknown
     log({ event: "browser_evidence_signed_in_dropped_unsupported_worker" });
     return;
   }
+  // BVW2: a worker that does not list `task.signedInMeasures.v1` is sent no signed-in measure checks (an older one's strict parse would refuse the member, and an older executor image the step plan's `measures`); they read
+  // "Couldn't check". With no page checks left, nothing signed-in is sent at all.
+  if (typeof signedIn === "object" && signedIn !== null && "measures" in signedIn && !features.includes(SIGNED_IN_MEASURES_FEATURE)) {
+    const { measures: _measures, ...rest } = signedIn as Record<string, unknown> & { checks?: ReadonlyArray<{ proves: readonly string[] }>; claims?: ReadonlyArray<{ claimId: string }> };
+    void _measures;
+    log({ event: "browser_evidence_signed_in_measures_dropped_unsupported_worker" });
+    if (rest.checks === undefined) { delete payload["browserEvidenceSignedIn"]; return; }
+    const linked = new Set(rest.checks.flatMap((check) => check.proves));
+    payload["browserEvidenceSignedIn"] = { ...rest, claims: (rest.claims ?? []).filter((claim) => linked.has(claim.claimId)) };
+  }
+  const kept = payload["browserEvidenceSignedIn"];
   // Path b: a worker that runs signed-in checks but not the sign-up setup would refuse the `signUp` member (its strict parse); the checks are sent without it and path b reads "Couldn't check".
-  if (typeof signedIn === "object" && signedIn !== null && "signUp" in signedIn && !features.includes(SIGNED_IN_SIGN_UP_FEATURE)) {
-    const { signUp: _setup, ...rest } = signedIn as Record<string, unknown>;
+  if (typeof kept === "object" && kept !== null && "signUp" in kept && !features.includes(SIGNED_IN_SIGN_UP_FEATURE)) {
+    const { signUp: _setup, ...rest } = kept as Record<string, unknown>;
     void _setup;
     payload["browserEvidenceSignedIn"] = rest;
     log({ event: "browser_evidence_sign_up_setup_dropped_unsupported_worker" });

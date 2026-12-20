@@ -503,8 +503,8 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return pageMeasureInvalidSentences(input);
     case "role-contrast-mismatch":
       return {
-        owner: `For ${claimWords(input.claimIds)}, the check that the member does not see it looks at a different page from the one where the admin sees it, so it shows nothing about that page.`,
-        planner: `role-contrast-mismatch: for ${idList(input.claimIds)}, the member's \`hidden\` expectation is not on the \`route\` of the admin's positive. Put the member's \`hidden\` on the same route as the admin's positive (and after the same steps, in a check with the admin's steps); the member's own positive goes in a separate check with no steps.`,
+        owner: `For ${claimWords(input.claimIds)}, the check that the member does not see it looks at a different page from the one where the admin sees it, or reaches it by different steps, so it shows nothing about what the admin sees.`,
+        planner: `role-contrast-mismatch: for ${idList(input.claimIds)}, the member's \`hidden\` expectation is not on the \`route\` of the admin's positive, or (a signed-in measure check) not after the same \`steps\`. Put the member's \`hidden\` on the same route as the admin's positive; in \`signedInMeasures\`, put it in a check with exactly the admin's steps, and the member's own positive in a separate check with no steps.`,
       };
     case "page-check-not-naming":
       return {

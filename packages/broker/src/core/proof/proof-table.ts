@@ -9,7 +9,7 @@
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -215,6 +215,11 @@ export interface ProofTableInput {
    * a signed-in check that did not run reads "Couldn't check: <reason>", never Proven and never missing. Absent: nothing signed-in was planned.
    */
   signedIn?: readonly SignedInRequirementVerdict[] | undefined;
+  /**
+   * BVW2: the verdicts of the plan's signed-in MEASURE checks (`signedInMeasureInputOf`), one per requirement one is linked to. Evidence of the `signed_in` kind too, ranked by the same weakest-wins rule; Proven only through
+   * `signedInMeasureProofOf` (both sides measured, the role contrast on the same route after the same steps, the canary and the independent review). Absent: none planned.
+   */
+  signedInMeasures?: readonly SignedInMeasureRequirementVerdict[] | undefined;
   /** Used only when its `candidateDigest` equals `candidateDigest`; otherwise ignored, as if absent. */
   testProof: TestProof | undefined;
   candidateDigest: string | undefined;
@@ -406,6 +411,53 @@ export function signedInInputOf(plan: Pick<PlanDocument, "claims" | "signedInChe
     return reason === undefined ? verdict : { ...verdict, reason };
   });
   return verdicts.length === 0 ? {} : { signedIn: verdicts };
+}
+
+/** BVW2: the plan's signed-in measure checks (`signedInMeasures`), read through their schema: none when the plan has none, or a value that does not read (it then proves nothing). */
+export function planSignedInMeasuresOf(plan: object): SignedInMeasureCheck[] {
+  const parsed = SignedInMeasureChecksSchema.safeParse((plan as { signedInMeasures?: unknown }).signedInMeasures);
+  return parsed.success ? parsed.data : [];
+}
+
+export interface SignedInMeasureTableInput {
+  /** The runner's rows for exactly this code and these checks, or undefined when none were kept (every linked requirement then reads "couldn't check"). */
+  rows: readonly SignedInMeasureUnitRow[] | undefined;
+  /** The independent `sm` reviews, or undefined when none were asked ("not reviewed": couldn't check). */
+  reviews: readonly PageMeasureReviewVerdict[] | undefined;
+  /** The builder's and the planner's model-call ids: their word never counts as a review. */
+  notReviewers: readonly string[];
+  policy: PageMeasurePolicy;
+}
+
+/**
+ * BVW2: the signed-in measure part of `ProofTableInput` for a plan: its signed-in measure checks judged by `signedInMeasureRequirementProofOf` over the runner's rows and the independent reviews, units counted after the plan's
+ * signed-in page units. Nothing for a plan with none. A pure function: no row, no review or a run under other rules reads "couldn't check", never Proven. A unit with no row says why no run took it (the ledger's reason).
+ */
+export function signedInMeasureInputOf(plan: Pick<PlanDocument, "claims" | "signedInChecks">, input: SignedInMeasureTableInput, ledger?: ReadonlyMap<string, CouldntRunReason>): { signedInMeasures?: readonly SignedInMeasureRequirementVerdict[] } {
+  const checks = planSignedInMeasuresOf(plan);
+  if (checks.length === 0) return {};
+  const claims = flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text }));
+  const judged = signedInMeasureRequirementProofOf({ checks, claims, pageUnits: signedInUnitsOf(plan.signedInChecks, claims).length, rows: input.rows, reviews: input.reviews, notReviewers: input.notReviewers, policy: input.policy });
+  const verdicts = judged.map((verdict): SignedInMeasureRequirementVerdict => {
+    if (verdict.reason !== "measure_no_verdict") return verdict;
+    const reason = ledgerVerdictReasonFor(ledger, checks.filter((check) => check.proves.includes(verdict.claimId)).map((check) => check.id));
+    return reason === undefined ? verdict : { ...verdict, reason };
+  });
+  return verdicts.length === 0 ? {} : { signedInMeasures: verdicts };
+}
+
+/** BVW2: the label of a signed-in measure check's evidence: Proven in rung 3's one fixed phrase; anything else in the measure rule's fixed words. A check that ran adds the network note, as a signed-in check does. */
+const SIGNED_IN_MEASURE_LABEL = "Browser check signed in (measured)";
+const signedInMeasureEvidenceLabel = (verdict: SignedInMeasureRequirementVerdict): string => {
+  const words = verdict.result === "proven" ? signedInProvenLabel(verdict.signIn) : `${SIGNED_IN_MEASURE_LABEL}: ${requirementProofWords({ kind: "signed_in", reason: verdict.reason, review: undefined }).replace(/^(?:Couldn't check|Not proven|Browser check|Proven)\s*[:·-]\s*/u, "")}`;
+  return verdict.result === "could_not_check" ? words : `${words}; ${SIGNED_IN_NETWORK_NOTE}`;
+};
+
+/** BVW2: the signed-in measure evidence of the requirements in `covered`: one row per verdict. One that could not run beside other evidence that proved the requirement is set aside (a note), as a signed-in check's is. */
+function signedInMeasureEvidenceFor(verdicts: readonly SignedInMeasureRequirementVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "signed_in") => boolean): ProofEvidence[] {
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "signed_in"))).map((verdict): ProofEvidence => ({
+    kind: "signed_in", label: signedInMeasureEvidenceLabel(verdict), state: SIGNED_IN_STATE[verdict.result],
+  }));
 }
 
 const READINESS_ID = /^readiness:(0|[1-9]\d{0,5})$/u;
@@ -1362,6 +1414,11 @@ const withoutKinds = (plan: PlanDocument): PlanDocument => {
   return { ...plan, claims: strip(plan.claims) };
 };
 
+/** Rung 3's verdicts, and (BVW2) the plan's signed-in measure checks', which are the same `signed_in` kind with their own reasons: the rule's `signedIn` input (an empty list when there are none). */
+function signedInRuleInputOf(input: Pick<ProofTableInput, "signedIn" | "signedInMeasures">): Array<{ claimId: string; result: SignedInRequirementVerdict["result"]; reason: SignedInRequirementVerdict["reason"] | SignedInMeasureRequirementVerdict["reason"]; signIn: SignInMark | undefined }> {
+  return [...(input.signedIn ?? []), ...(input.signedInMeasures ?? [])].map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
+}
+
 function ruleVerdictsWith(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument): ReadonlyMap<string, RequirementProofVerdict> {
   const tests = testRequirementInputOf(input, proof, keepPlan);
   // Rung 2: the plan's signed-out page checks are evidence of the `page` kind of the same rule, ranked by the same weakest-wins order; with no test rules live they are the only kind it judges.
@@ -1369,7 +1426,7 @@ function ruleVerdictsWith(input: ProofTableInput, proof: TestProof | undefined, 
   const pageVerdicts = [...(input.pageChecks ?? []), ...(input.pageMeasures ?? [])];
   const pages = pageVerdicts.length === 0 ? undefined : pageVerdicts.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // Rung 3: the plan's signed-in checks are evidence of the `signed_in` kind of the same rule, ranked by the same weakest-wins order.
-  const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
+  const signedIn = signedInRuleInputOf(input);
   // AI behaviour checks: evidence of the `prompt` kind of the same rule.
   const prompts = input.promptChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // A requirement that asks for a process, or says only that the tests pass, is judged by the run record alone (`runRecordProofOf`): the rule's one kind that can show it.
@@ -1644,6 +1701,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     evidence.push(...pageMeasureEvidenceFor(input.pageMeasures, covered, setAside));
     // Rung 3: a signed-in browser check (or a signed-in scenario that has none to run) linked to this requirement or one under it.
     evidence.push(...signedInEvidenceFor(input.signedIn, covered, setAside));
+    // BVW2: a signed-in measure check linked to this requirement or one under it.
+    evidence.push(...signedInMeasureEvidenceFor(input.signedInMeasures, covered, setAside));
     // AI behaviour checks: old and new prompt on the plan's inputs, linked to this requirement or one under it.
     evidence.push(...promptCheckEvidenceFor(input.promptChecks, covered, setAside));
     notes.push(...promptNotesOf(input, covered));

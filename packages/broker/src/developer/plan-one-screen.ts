@@ -154,7 +154,8 @@ const isSignedInPlanned = (item: unknown): boolean => {
 /** Rung 3: a signed-in browser check of the plan (`signedInChecks`) names this requirement or one under it. */
 const signedInChecksProve = (plan: PlanDocument, claim: PlanClaim): boolean => {
   const ids = new Set(descendantIds(claim));
-  return (plan.signedInChecks ?? []).some((check) => check.proves.some((id) => ids.has(id)));
+  // BVW2: a signed-in measure check is a signed-in browser check too.
+  return [...(plan.signedInChecks ?? []), ...(plan.signedInMeasures ?? [])].some((check) => check.proves.some((id) => ids.has(id)));
 };
 
 function signedInOf(plan: PlanDocument, claim: PlanClaim): boolean {

@@ -20,7 +20,7 @@ import { PageChecksSchema, type PageCheck } from "./page-checks.js";
 import { PageMeasureChecksSchema, type PageMeasureCheck } from "./page-measures.js";
 import { pageMeasureCheckLine } from "./page-measure-words.js";
 import { PromptChecksSchema, PromptRunnerSchema, type PromptCheck, type PromptRunner } from "./prompt-checks.js";
-import { SignedInChecksSchema, type SignedInCheck } from "./signed-in-plan.js";
+import { SignedInChecksSchema, SignedInMeasureChecksSchema, type SignedInCheck, type SignedInMeasureCheck } from "./signed-in-plan.js";
 import { SIGN_UP_SETUP_AGENT_WORDS, SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_TITLE, SignUpSetupSchema, signUpSetupLines, type SignUpSetup } from "./signed-in-sign-up-setup.js";
 import { PlanDesignSchema, designIssues, planDesignLines, type PlanDesign } from "./plan-design.js";
 import { REQUIREMENT_KINDS, REQUIREMENT_KIND_REASON_MAX_CHARS, type RequirementKind } from "./requirement-kind.js";
@@ -113,6 +113,11 @@ export interface PlanDocument {
   pageMeasures?: PageMeasureCheck[] | undefined;
   /** Rung 3: signed-in page checks, each as a role (see `signed-in-plan.ts`); run on the base code and on the change as that role, and proven only by the signed-in rule. */
   signedInChecks?: SignedInCheck[] | undefined;
+  /**
+   * Coding plans only (BVW2, wiring item 7): signed-in MEASURE checks (`signed-in-plan.ts`, ids `sm1`...): a measure check read as one test role, with typed steps after the sign-in. Proven only by the signed-in measure rule
+   * (`signedInMeasureProofOf`: the role contrast on the same route after the same steps, the canary and the independent review). Asked only of a planner whose install runs them (`SIGNED_IN_MEASURES_FEATURE`); absent: none.
+   */
+  signedInMeasures?: SignedInMeasureCheck[] | undefined;
   /** Path b (SIGNEDIN-SIGNUP): how each test account of the signed-in checks is made, for an app whose sign-in is its own sign-up form (see `signed-in-sign-up-setup.ts`). Approved with the plan and frozen with its digest. Absent: the plan has none. */
   signUpSetup?: SignUpSetup | undefined;
   /**
@@ -307,6 +312,7 @@ const planBodyShape = {
   pageChecks: PageChecksSchema.optional(),
   pageMeasures: PageMeasureChecksSchema.optional(),
   signedInChecks: SignedInChecksSchema.optional(),
+  signedInMeasures: SignedInMeasureChecksSchema.optional(),
   signUpSetup: SignUpSetupSchema.optional(),
   promptChecks: PromptChecksSchema.optional(),
   promptRunner: PromptRunnerSchema.optional(),
@@ -440,8 +446,10 @@ function signedInChecksIssues(plan: PlanDocument): string[] {
 /** Plain-English problems in `signUpSetup`: it goes with signed-in checks, and every role it names is a role those checks use. (A missing or unusable setup is the plan check's finding, not a parse error.) */
 function signUpSetupIssues(plan: PlanDocument): string[] {
   if (plan.signUpSetup === undefined) return [];
-  if (plan.signedInChecks === undefined || plan.signedInChecks.length === 0) return ["signUpSetup: it belongs with signedInChecks, and the plan has none"];
-  const used = new Set(plan.signedInChecks.map((check) => check.role));
+  // BVW2: the signed-in measure checks sign in the same way, so the setup may serve them too.
+  const signedIn = [...(plan.signedInChecks ?? []), ...(plan.signedInMeasures ?? [])];
+  if (signedIn.length === 0) return ["signUpSetup: it belongs with signedInChecks, and the plan has none"];
+  const used = new Set(signedIn.map((check) => check.role));
   return plan.signUpSetup.roles.filter((entry) => !used.has(entry.role)).map((entry) => `signUpSetup: the ${shortLabel(entry.role)} setup is for a role no signed-in check uses`);
 }
 
@@ -457,6 +465,13 @@ function pageMeasuresIssues(plan: PlanDocument): string[] {
   if (plan.pageMeasures === undefined) return [];
   const claimIds = new Set(planClaimIds(plan));
   return plan.pageMeasures.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `pageMeasures: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
+}
+
+/** BVW2: plain-English problems in `signedInMeasures`: every requirement a signed-in measure check proves must be a claim of the plan. */
+function signedInMeasuresIssues(plan: PlanDocument): string[] {
+  if (plan.signedInMeasures === undefined) return [];
+  const claimIds = new Set(planClaimIds(plan));
+  return plan.signedInMeasures.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `signedInMeasures: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
 }
 
 /** Plain-English problems in `promptChecks`: every requirement a case speaks to must be a claim of the plan, and the checks need their runner. */
@@ -663,6 +678,7 @@ const KIND_ONLY_MEMBERS: ReadonlyArray<{ member: string; kind: PlanDocumentKind;
   { member: "pageChecks", kind: "plan", message: "the plan: page checks belong only in the coding plan" },
   { member: "pageMeasures", kind: "plan", message: "the plan: measure checks belong only in the coding plan" },
   { member: "signedInChecks", kind: "plan", message: "the plan: signed-in checks belong only in the coding plan" },
+  { member: "signedInMeasures", kind: "plan", message: "the plan: signed-in measure checks belong only in the coding plan" },
   { member: "signUpSetup", kind: "plan", message: "the plan: the sign-up setup belongs only in the coding plan" },
   { member: "promptChecks", kind: "plan", message: "the plan: AI behaviour checks belong only in the coding plan" },
   { member: "promptRunner", kind: "plan", message: "the plan: the AI behaviour runner belongs only in the coding plan" },
@@ -710,7 +726,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   if (Object.hasOwn(json, "scenarioProves") && input.kind !== "plan") errors.push("the plan: scenarioProves belongs only in the coding plan");
   else errors.push(...scenarioProvesIssues(plan));
   errors.push(...proofWordsIssues(plan));
-  errors.push(...pageChecksIssues(plan), ...pageMeasuresIssues(plan), ...signedInChecksIssues(plan), ...signUpSetupIssues(plan), ...promptChecksIssues(plan));
+  errors.push(...pageChecksIssues(plan), ...pageMeasuresIssues(plan), ...signedInChecksIssues(plan), ...signedInMeasuresIssues(plan), ...signUpSetupIssues(plan), ...promptChecksIssues(plan));
   if (errors.length > 0) return { ok: false, errors: capErrors(errors) };
 
   if (input.kind !== "plan" || input.checks === undefined) return { ok: true, plan };
@@ -736,7 +752,7 @@ export function readCanonicalPlan(json: string): PlanDocument | undefined {
   if (!isRecord(raw) || rawClaimDepth(raw["claims"]) > PLAN_CLAIM_DEPTH_MAX) return undefined;
   const parsed = PlanDocumentSchema.safeParse(raw);
   if (!parsed.success) return undefined;
-  return treeIssues(parsed.data, undefined).length === 0 && checksIssues(parsed.data).length === 0 && scenarioProvesIssues(parsed.data).length === 0 && proofWordsIssues(parsed.data).length === 0 && pageChecksIssues(parsed.data).length === 0 && pageMeasuresIssues(parsed.data).length === 0 && signedInChecksIssues(parsed.data).length === 0 && designIssues(parsed.data, new Set(planClaimIds(parsed.data))).length === 0 ? parsed.data : undefined;
+  return treeIssues(parsed.data, undefined).length === 0 && checksIssues(parsed.data).length === 0 && scenarioProvesIssues(parsed.data).length === 0 && proofWordsIssues(parsed.data).length === 0 && pageChecksIssues(parsed.data).length === 0 && pageMeasuresIssues(parsed.data).length === 0 && signedInChecksIssues(parsed.data).length === 0 && signedInMeasuresIssues(parsed.data).length === 0 && designIssues(parsed.data, new Set(planClaimIds(parsed.data))).length === 0 ? parsed.data : undefined;
 }
 
 export function planClaimCount(plan: PlanDocument): number {
@@ -1169,7 +1185,7 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
   out.push("## Not changing", ...plan.notChanging.map((entry) => `- ${line(entry)}`));
   out.push(...expectedTestChangeLines(plan));
   out.push(...notInPlanLines(plan));
-  out.push(...pageCheckLines(plan), ...pageMeasureLines(plan), ...signedInCheckLines(plan), ...signUpSetupSectionLines(plan), ...promptCheckLines(plan));
+  out.push(...pageCheckLines(plan), ...pageMeasureLines(plan), ...signedInCheckLines(plan), ...signedInMeasureLines(plan), ...signUpSetupSectionLines(plan), ...promptCheckLines(plan));
   out.push("## Risks", ...plan.risks.map((entry) => `- ${line(entry)}`));
   out.push(...ownerCommentLines(owner?.comments ?? []));
   return `${out.join("\n")}\n`;
@@ -1190,6 +1206,10 @@ export const pageMeasureLines = (plan: PlanDocument): string[] => (plan.pageMeas
 /** The plan's "Signed-in browser checks" section (rung 3): each page as the role that opens it, what it must show and the requirements it proves, or nothing. Frozen with the plan's digest like the page checks. */
 export const signedInCheckLines = (plan: PlanDocument): string[] => (plan.signedInChecks === undefined || plan.signedInChecks.length === 0 ? []
   : ["## Signed-in browser checks", ...plan.signedInChecks.map((check) => `- ${line(check.id)} as ${line(check.role)} on ${line(check.route)} (proves ${check.proves.map((id) => line(id)).join(", ")}): ${check.expect.map((entry) => `${entry.kind} ${"name" in entry.by ? `${entry.by.role} named "${line(entry.by.name)}"` : `text "${line(entry.by.text)}"`}${entry.equals === undefined ? "" : ` equal to "${line(entry.equals)}"`}`).join("; ")}`)]);
+
+/** BVW2: the plan's "Signed-in browser measurements" section: each signed-in measure check as its role, in the measure checks' fixed words. Frozen with the plan's digest. Nothing when the plan has none. */
+export const signedInMeasureLines = (plan: PlanDocument): string[] => (plan.signedInMeasures === undefined || plan.signedInMeasures.length === 0 ? []
+  : ["## Signed-in browser measurements", ...plan.signedInMeasures.map((check) => `- ${line(`${pageMeasureCheckLine(check)} (as ${check.role})`)}`)]);
 
 /** The plan's "Sign-up setup" section (path b): how each test account is made, in the setup's own fixed words, then what approving it does. Frozen with the plan's digest. Nothing when the plan has none. */
 export const signUpSetupSectionLines = (plan: PlanDocument): string[] => (plan.signUpSetup === undefined ? []

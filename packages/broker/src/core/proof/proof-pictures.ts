@@ -3,7 +3,7 @@
 // of an image ever reaches a public description.
 import { DEFAULT_PAGE_MEASURE_POLICY, VISION_VIEWPORTS, browserEvidenceOutcomeOfPack, pageViewportSizeOf, type EvidencePackRead, type PageMeasureCheck, type PlanClaim, type PlanDocument, type VisionViewport } from "@agentx/contracts";
 import type { ProofPictureInput } from "./proof-summary.js";
-import { planPageMeasuresOf } from "./proof-table.js";
+import { planPageMeasuresOf, planSignedInMeasuresOf } from "./proof-table.js";
 
 /**
  * A page whose run kept no trace has no failed-request count to report: it reads 0 and 0 and carries NO `trace`, so the record never claims a page "made more failed requests" it did not measure. A page that has a trace carries the trace
@@ -73,12 +73,18 @@ function measureViewportOf(check: Pick<PageMeasureCheck, "viewport">): VisionVie
 }
 
 /**
+ * The plan's measured checks a picture can cover: its signed-out measure checks and (BVW2) its signed-in measure checks. A signed-in measure check is covered exactly the same way, and only by pictures at exactly its screen
+ * size (`measureViewportOf`): never by a picture of another size, so a picture never stands in for a screen the check did not measure.
+ */
+const measureChecksOf = (plan: Pick<PlanDocument, "claims">): Array<Pick<PageMeasureCheck, "route" | "viewport" | "proves">> => [...planPageMeasuresOf(plan), ...planSignedInMeasuresOf(plan)];
+
+/**
  * Owner decision 2026-12-19 (the picture check fully on, REVIEW-BV9W-2303 F2): each requirement a measure check proves is covered by the pictures of that check's page at that check's screen size, when the run took one, for the
  * requirement and its sub-requirements, exactly as a page check's. The picture check then reads (and may hold or lower) a row proven only by measured browser checks; it can never raise one.
  */
 function measureCovers(plan: Pick<PlanDocument, "claims">, pictures: readonly CoverPicture[]): PictureCover[] {
   const byId = claimsById(plan.claims);
-  return planPageMeasuresOf(plan).flatMap((check) => {
+  return measureChecksOf(plan).flatMap((check) => {
     const viewport = measureViewportOf(check);
     if (viewport === undefined || !pictures.some((picture) => picture.page === check.route && pictureViewportOf(picture) === viewport)) return [];
     return check.proves.flatMap((claimId) => withParts(byId, claimId).map((id) => ({ claimId: id, page: check.route, viewport })));
@@ -87,7 +93,7 @@ function measureCovers(plan: Pick<PlanDocument, "claims">, pictures: readonly Co
 
 /** For the estimate: the picture each measure check would be covered by when the run shows its page (its page at its screen size); none for a check at a size no picture is taken at. */
 export function measurePicturesOf(plan: Pick<PlanDocument, "claims">): Array<{ page: string; viewport: VisionViewport }> {
-  return planPageMeasuresOf(plan).flatMap((check) => { const viewport = measureViewportOf(check); return viewport === undefined ? [] : [{ page: check.route, viewport }]; });
+  return measureChecksOf(plan).flatMap((check) => { const viewport = measureViewportOf(check); return viewport === undefined ? [] : [{ page: check.route, viewport }]; });
 }
 
 function coversOf(plan: CoverPlan, pictures: readonly CoverPicture[]): PictureCover[] {

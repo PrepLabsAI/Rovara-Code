@@ -290,6 +290,13 @@ export const ROLE_CONTRAST_ROUTE_RULE = "The member's `hidden` expectation contr
 export const SIGNED_IN_CHECKS_GUIDANCE = "Signed-in checks: this project's app starts and Rovara can sign in to it in its sandbox, so a requirement about a page or an action BEHIND SIGN-IN (what an admin sees and a member does not) can be proved in a browser as a test admin and a test member. For each such requirement write `signedInChecks`, a top-level array (at most 6 entries, for at most 3 requirements), each { \"id\": \"sc1\" (then sc2, sc3...), \"proves\": [\"<claim ID>\"], \"role\": \"admin\" | \"member\" (the test account that looks at the page; not an ARIA role), \"route\": \"/orders\", \"expect\": [...] }, with `expect` written exactly as in `pageChecks`. One requirement is ONE unit of exactly two checks, the admin's and the member's, and each role has one to four positive expectations (`visible` or `text`) and exactly one `hidden` expectation. The admin's positive is the thing the requirement names (the Export CSV button), and it must FAIL on the code as it is today and pass after your change; the member's `hidden` expectation is the SAME element (the same role and name, or the same text), so the member does not see it. Give the admin a `hidden` expectation of something no signed-in person should see on that page (an access-denied message), and give the member a positive expectation of something the member does see on that page today (its main heading), so the member's sign-in is shown to work. Name what the requirement names in the admin's positive (words of the requirement itself, not the page's own title and not a common word such as \"the\" or \"page\"), taken from the repository, exactly as for `pageChecks`. Use signedInChecks instead of a signed-in scenario (`sessionPath` and `role`) for a requirement that only needs a page to show or hide something; keep a signed-in scenario for what needs clicks or typing, and never plan both for the same requirement. A requirement about a signed-out page keeps `pageChecks`. The server half of a permission (a member who calls it directly is refused) stays a test, never a page. Give every requirement a signed-in check proves its `proofInWords` sentence (for example \"shows the orders page to an admin and finds the button, and to a member and finds none\"). " + ROLE_CONTRAST_ROUTE_RULE;
 
 /**
+ * BVW2 (wiring item 7): signed-in MEASURE checks, asked only with the signed-in checks AND the measure checks (its expectations are written exactly as `pageMeasures`), and only of a planner whose install runs them
+ * (`signedInMeasures` in `planDocumentInstructions`; the delivery takes it out for a worker that does not list `task.signedInMeasures.v1`). The member is the plan's `signedInMeasures` (packages/contracts/src/signed-in-plan.ts). It
+ * carries the WHOLE role-contrast rule (`ROLE_CONTRAST_RULE`, route and steps: BV6 finding 3), because these checks take steps; the plan check (`role-contrast-mismatch`) compares both. Exported so the guidance stays pinned.
+ */
+export const SIGNED_IN_MEASURES_GUIDANCE = "Signed-in measure checks: for a requirement BEHIND SIGN-IN that a number or a state decides, or that needs a click or a key press first (a dialog an admin can open and a member cannot, a colour or a state only an admin's page has), write `signedInMeasures`, a top-level array (at most 6 entries; together with `signedInChecks` at most 3 requirements), each { \"id\": \"sm1\" (then sm2, sm3...), \"role\": \"admin\" | \"member\" (the test account; not an ARIA role), \"proves\": [\"<claim ID>\"], \"route\", \"viewport\", \"steps\", \"expect\" }, with every member written exactly as in `pageMeasures` and read after that role signs in. One requirement is ONE unit of two to four roles, and each role has one to four positive expectations and exactly one `hidden` expectation across its checks. The admin's positive measures what the requirement names and must FAIL on the code as it is today and pass after your change; the member's `hidden` expectation is the SAME element (the same role and name, or the same text), so the member does not see it. " + ROLE_CONTRAST_RULE + " A member who cannot take the admin's step (the opener is not there for them) still reads `hidden` as true. Keep `signedInChecks` for a requirement that only needs a page to show or hide something, and never plan both for the same requirement. Give every requirement a signed-in measure check proves its `proofInWords` sentence (for example \"signs in as an admin, opens the settings dialog and checks it keeps focus; as a member, finds no way to open it\").";
+
+/**
  * Sign-up setup (path b, SIGNEDIN-SIGNUP): asked only when the signed-in checks are, and the project's app signs in through its own sign-up form. The member is the plan's `signUpSetup`
  * (packages/contracts/src/signed-in-sign-up-setup.ts): how each test account is made. The person approves it with the plan; it runs only in Rovara's sandbox. Exported so the wording stays pinned by a test.
  */
@@ -299,7 +306,7 @@ export const SIGN_UP_SETUP_GUIDANCE = "Sign-up setup: this project's app signs p
  * Asked only of a worker that lists the plan-quality feature (it also parses the members named here), for every coding plan, Quick and Full alike:
  * Rovara runs the same checks on a Quick plan as on a Full one and sends the plan back to the planner once when they find a problem.
  */
-const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = [], signUpSetup = false, promptChecks = false, pageMeasures = false): string => [
+const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = [], signUpSetup = false, promptChecks = false, pageMeasures = false, signedInMeasures = false): string => [
   PLAN_QUALITY_OPEN,
   "Rovara checks every coding plan before the owner sees it, and sends it back once if a check finds a problem. A quick plan is held to the same standard as a full one. Before you answer, go through this list.",
   "- Cover every ask: before you write the claims, list what the request asks for (each change, deliverable, command to run, text to paste somewhere). Every ask is a claim of the plan, or an entry in `notInPlan`: a top-level array of up to 5 strings, each \"<what was asked>: <why this plan does not do it>\", which the owner sees as \"Not in this plan\". Never leave an ask out without saying so; leave `notInPlan` out when the plan covers every ask.",
@@ -316,6 +323,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   ...(pageChecks ? [`- ${pageMeasures ? PAGE_CHECKS_WITH_MEASURES : PAGE_CHECKS_GUIDANCE}${appPages.length === 0 ? "" : ` The app's pages, from the project profile: ${appPages.join(", ")}. A requirement about what shows on the page the request names, or on one of these, needs its page check even when its own words name no path.`}`] : []),
   ...(pageChecks && pageMeasures ? [`- ${PAGE_MEASURES_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks ? [`- ${SIGNED_IN_CHECKS_GUIDANCE}`] : []),
+  ...(pageChecks && signedInChecks && pageMeasures && signedInMeasures ? [`- ${SIGNED_IN_MEASURES_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks && signUpSetup ? [`- ${SIGN_UP_SETUP_GUIDANCE}`] : []),
   ...(promptChecks ? [`- ${PROMPT_CHECKS_GUIDANCE}`] : []),
   `- ${CHECK_RUNNABLE_GUIDANCE}`,
@@ -334,15 +342,24 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
  * not asked for `signedInChecks` unless the executing worker lists `task.signedInRunner.v1`.
  */
 export function withoutSignedInChecksText(prompt: string): string {
-  return withoutSignUpSetupText(prompt).replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
+  return withoutSignedInMeasuresText(withoutSignUpSetupText(prompt)).replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
 }
+
+/** BVW2: a planning prompt as a worker that does not list `task.signedInMeasures.v1` gets it: without the signed-in measure checks guidance (its runner or executor cannot read them; an older strict parser would refuse the member). */
+export function withoutSignedInMeasuresText(prompt: string): string {
+  return prompt.replace(`\n- ${SIGNED_IN_MEASURES_GUIDANCE}`, "");
+}
+
+/** BVW2: whether a planning prompt asks for signed-in measure checks. */
+export const asksForSignedInMeasures = (prompt: string): boolean => prompt.includes(SIGNED_IN_MEASURES_GUIDANCE);
 
 /**
  * BV (wiring item 4): a planning prompt as a worker that does not list `task.browserEvidenceMeasures.v1` gets it: without the measure checks guidance, and with the page-check line's two styling sentences back to `noCheck`
  * "appearance" (`PAGE_CHECKS_GUIDANCE`). Such a worker's executor cannot read them (a plan that carried them would keep every measure row "Couldn't check"), and an older worker's strict plan parser would refuse the member.
  */
 export function withoutPageMeasuresText(prompt: string): string {
-  return prompt.replace(`\n- ${PAGE_MEASURES_GUIDANCE}`, "").replace(`- ${PAGE_CHECKS_WITH_MEASURES}`, `- ${PAGE_CHECKS_GUIDANCE}`);
+  // BVW2: the signed-in measure checks are written as measure checks, so they go with them.
+  return withoutSignedInMeasuresText(prompt).replace(`\n- ${PAGE_MEASURES_GUIDANCE}`, "").replace(`- ${PAGE_CHECKS_WITH_MEASURES}`, `- ${PAGE_CHECKS_GUIDANCE}`);
 }
 
 /** Whether a planning prompt asks for measure checks. */
@@ -518,6 +535,8 @@ export function planDocumentInstructions(input: {
   pageMeasures?: boolean;
   /** Rung 3: with `pageChecks`, the profile also has auth facts Rovara can sign in with, so the coding plan is asked for `signedInChecks` too. Absent: not mentioned. */
   signedInChecks?: boolean;
+  /** BVW2: with `signedInChecks` and `pageMeasures`, the install's workers run signed-in measure checks, so the coding plan is also asked for `signedInMeasures`. Absent: not mentioned. */
+  signedInMeasures?: boolean;
   /** Path b: with `signedInChecks`, the app's sign-in is its own sign-up form, so the coding plan is also asked for `signUpSetup`. Absent: not mentioned. */
   signUpSetup?: boolean;
   /** AI behaviour checks: the coding plan is asked for `promptChecks` and `promptRunner` (only with `planQuality`). Absent: the prompt does not mention them. */
@@ -552,7 +571,7 @@ export function planDocumentInstructions(input: {
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
     ...designPartsOf(input).rules,
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),
-    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages, input.signUpSetup === true, input.promptChecks === true, input.pageMeasures === true)] : []),
+    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages, input.signUpSetup === true, input.promptChecks === true, input.pageMeasures === true, input.signedInMeasures === true)] : []),
     ...(e2eContext === undefined ? [] : [
       "E2EFeaturePlanIntent has exactly these members: { schemaVersion: 1, requestedTargetIds: string[], portableOperationRefs?: { operationId, applicationId, requestedTargetIds, packageExportSubpath, moduleSpecifier, callableSelector: { kind: \"default\" } | { kind: \"named\", exportName } }[], mockFixtureRefs?: { componentId, requestedTargetId, operationId, sourcePath, sourceSha256 }[], accountContextRefs: { applicationId, profileId, sourcePath, sourceSha256 }[], scenarios: { scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence: \"source\" | \"mock-contract\" | \"runtime\" | \"external-live\", requiredRealComponentIds: string[], steps: E2EStep[], assertions: E2EAssertion[] }[], semanticExportDeltas: { applicationId, operationId, requestedTargetIds, expectedExportNames: string[], reason }[] }. Each scenario needs at least one assertion; `invoke-contract` steps must use a listed operation and a target listed on that operation.",
       e2eContext.status === "available"

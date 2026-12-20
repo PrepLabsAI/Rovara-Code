@@ -20,6 +20,7 @@ import { AuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
 import { SignUpSetupSchema } from "./signed-in-sign-up-setup.js";
+import type { SignedInRoleMeasureAssertion } from "./signed-in-measure.js";
 import { SIGNED_IN_ASSERTIONS_MAX, SIGNED_IN_ROLE_POSITIVES_MAX, SIGNED_IN_WORDS, SignedInSideSchema, signedInProofOf, signedInRoleCheckIssues, type SignedInProofInput, type SignedInReason, type SignedInRole, type SignedInRoleCheck, SessionPathSchema } from "./signed-in-check.js";
 
 /** Most signed-in checks a plan holds, and most units (requirements) a task runs: each unit starts the app on both sides. */
@@ -59,7 +60,8 @@ export const SignedInMeasureChecksSchema = z.array(SignedInMeasureCheckSchema).m
 
 // ---- units
 
-export type SignedInUnit = Readonly<{ claimId: string; claimText: string; roles: SignedInRole[]; assertions: PageAssertion[]; roleChecks: SignedInRoleCheck[]; checkIds: string[] }>;
+/** `measures` (BVW2): the signed-in measure assertions of a measure unit (`signedInMeasureRunUnitOf`); such a unit has no page assertions and no role checks. Absent on a page unit. */
+export type SignedInUnit = Readonly<{ claimId: string; claimText: string; roles: SignedInRole[]; assertions: PageAssertion[]; roleChecks: SignedInRoleCheck[]; checkIds: string[]; measures?: SignedInRoleMeasureAssertion[] }>;
 export type SignedInUnitEntry = Readonly<{ claimId: string; claimText: string; /** Undefined when the checks linked to the requirement are not the shape the runner needs. */ unit: SignedInUnit | undefined }>;
 
 /** The assertion id of the nth expectation (from 1) of the nth check (from 1): the runner's own id shape, never the check's. */
@@ -105,15 +107,23 @@ export const SignedInDispatchAppSchema = z.object({
 }).strict();
 export const SignedInDispatchSchema = z.object({
   schemaVersion: z.literal("signed-in-dispatch/v1"),
-  checks: SignedInChecksSchema,
+  /** The plan's signed-in page checks. BVW2: may be absent when the dispatch carries signed-in measure checks only (an older worker is never sent such a dispatch: the measures are stripped for it, and nothing is left to send). */
+  checks: SignedInChecksSchema.optional(),
+  /**
+   * BVW2: the APPROVED plan's signed-in measure checks (`signedInMeasures`), run by the same runner, one unit per requirement after the page units. Sent only to a worker whose /ping lists `task.signedInMeasures.v1` (its runner and
+   * executor image read them); the dispatcher strips them for any other worker, and they then read "Couldn't check".
+   */
+  measures: SignedInMeasureChecksSchema.optional(),
   /** The requirements the checks prove, in the plan's own words (a requirement's text names what the check must name; the worker's runner reads it). The broker recomputes every verdict from the plan, never from these. */
-  claims: z.array(z.object({ claimId: ClaimRef, text: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]*$/u, "one plain line") }).strict()).min(1).max(SIGNED_IN_CHECKS_MAX),
+  claims: z.array(z.object({ claimId: ClaimRef, text: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]*$/u, "one plain line") }).strict()).min(1).max(SIGNED_IN_CHECKS_MAX * 2),
   app: SignedInDispatchAppSchema,
   /** The named auth fields only (`AuthFactsSchema` drops an extra key): an extra key of the profile is dropped here, not sent to the worker. */
   auth: AuthFactsSchema,
   /** Path b: how each test account is made, from the APPROVED plan's `signUpSetup`. Sent only to a worker that lists `SIGNED_IN_SIGN_UP_FEATURE`; absent for any other plan. */
   signUp: SignUpSetupSchema.optional(),
-}).strict();
+}).strict().superRefine((dispatch, context) => {
+  if (dispatch.checks === undefined && dispatch.measures === undefined) context.addIssue({ code: "custom", path: ["checks"], message: "a signed-in dispatch carries signed-in checks, signed-in measure checks, or both" });
+});
 export type SignedInDispatch = z.infer<typeof SignedInDispatchSchema>;
 /** What the broker reads from the profile for a dispatch: the verified app and its sign-in facts. */
 export type SignedInDispatchApp = Pick<SignedInDispatch, "app" | "auth">;

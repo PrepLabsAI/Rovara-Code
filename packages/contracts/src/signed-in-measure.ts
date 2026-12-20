@@ -10,7 +10,8 @@
 //   5. Canary: every assertion of a kind the policy asks the live canary for had it caught on the change.
 //   6. Contrast: a witness of rule 4 is about the element another role's `hidden` says that role does not see ("the admin sees it, the member does not"), read on the same route after the same steps.
 //   7. Review: BV1's independent review (lane BV4 asks it) agreed, for exactly the unit's checks, under this policy, from a reviewer that is not the builder or the planner. It replaces rung 3's naming word list for these kinds.
-// A vision model has no input here. Wiring this into the plan document, the dispatch and the proof table is a later lane (the proof-table hook belongs to BV4); until then nothing reads it, so it cannot carry a proof.
+// A vision model has no input here. BVW2 wires it: the plan's `signedInMeasures`, the dispatch's `measures` (only to a worker that lists `SIGNED_IN_MEASURES_FEATURE`), one runner row per unit (`SignedInMeasureUnitRow`, below),
+// the `sm` review (BV4's reviewer, its own kept row) and the proof table (`signedInMeasureRequirementProofOf`, below).
 // Browser-safe and pure.
 import { z } from "zod";
 import { isBrowserEvidenceRoute } from "./browser-evidence.js";
@@ -21,8 +22,11 @@ import {
   PAGE_MEASURE_CANARY_RESULTS, PAGE_MEASURE_STEPS_MAX, PageMeasureExpectationSchema, PageMeasureSideSchema, PageMeasureStepSchema, PageViewportRefSchema, isPositivePageMeasureKind, pageMeasureCheckPolicyIssues,
   type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureSide,
 } from "./page-measures.js";
-import { SIGNED_IN_ROLE_POSITIVES_MAX, SIGNED_IN_ROLES_MAX, SIGNED_IN_WORDS } from "./signed-in-check.js";
-import type { SignedInMeasureCheck } from "./signed-in-plan.js";
+import { SIGNED_IN_ROLE_POSITIVES_MAX, SIGNED_IN_ROLES_MAX, SIGNED_IN_WORDS, SessionPathSchema } from "./signed-in-check.js";
+import { SIGNED_IN_ROW_NOT_RUN_REASONS, SIGNED_IN_UNITS_MAX, signedInProofWords, type SignedInMeasureCheck, type SignedInRowNotRunReason, type SignedInUnit } from "./signed-in-plan.js";
+import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
+import type { ScenarioProofResult } from "./scenario-proof.js";
+import type { LedgerVerdictReason } from "./proof-ledger.js";
 
 /** The worker feature that says its signed-in step program reads measure checks after the sign-in. The planner is asked for signed-in measure checks only for a worker that lists it (an older step refuses the plan's field). */
 export const SIGNED_IN_MEASURES_FEATURE = "task.signedInMeasures.v1" as const;
@@ -111,7 +115,7 @@ const locatorKey = (by: PageMeasureLocator): string => ("role" in by ? `role:${b
 // ---- the rule
 
 export const SIGNED_IN_MEASURE_REASONS = [
-  "proven", "check_shape", "app_did_not_start", "egress_attempted", "sign_in_failed", "policy_mismatch", "unknown_policy_term", "assertion_not_run", "candidate_fails", "passes_without_the_change", "canary_not_caught", "canary_not_run",
+  "proven", "check_shape", "app_did_not_start", "egress_attempted", "sign_in_failed", "policy_mismatch", "unknown_policy_term", "needs_sign_in", "assertion_not_run", "candidate_fails", "passes_without_the_change", "canary_not_caught", "canary_not_run",
   "no_role_contrast", "review_disagrees", "review_not_asked", "review_not_set_up", "review_gave_up",
 ] as const;
 export type SignedInMeasureReason = (typeof SIGNED_IN_MEASURE_REASONS)[number];
@@ -126,6 +130,7 @@ export const SIGNED_IN_MEASURE_WORDS: Readonly<Record<SignedInMeasureReason, str
   sign_in_failed: SIGNED_IN_WORDS.sign_in_failed,
   policy_mismatch: PAGE_MEASURE_PROOF_WORDS.policy_mismatch,
   unknown_policy_term: PAGE_MEASURE_PROOF_WORDS.unknown_policy_term,
+  needs_sign_in: "Couldn't check: needs sign-in. The test account was signed out during the measured browser check, so what it sees could not be read.",
   assertion_not_run: "Couldn't check: a signed-in measurement could not be read on one side.",
   candidate_fails: SIGNED_IN_WORDS.candidate_fails,
   passes_without_the_change: SIGNED_IN_WORDS.passes_without_the_change,
@@ -177,13 +182,18 @@ function sidesVerdict(input: SignedInMeasureProofInput, unit: SignedInMeasureUni
   return undefined;
 }
 
+/** BVW2: why a side could not be read: a session that ended during the visit says so (`needs_sign_in`, BV6-2's own reason), any other is "a measurement could not be read". Both are "couldn't check", never a pass or a failure. */
+function notRead(sides: ReadonlyArray<Judged["before"]>): SignedInMeasureProof {
+  return sides.some((side) => side.verdict === "could_not_check" && "reason" in side && side.reason === "needs_sign_in") ? verdict("couldnt_check", "needs_sign_in") : verdict("couldnt_check", "assertion_not_run");
+}
+
 /** Rules 3 to 5: the witnesses (positives that failed on the base), once the change passed everywhere and every canary kind was caught. */
 function witnessesOf(judged: readonly Judged[], policy: PageMeasurePolicy): SignedInMeasureProof | Judged[] {
   if (judged.some((entry) => entry.after.verdict === "fail")) return verdict("not_proven", "candidate_fails");
-  if (judged.some((entry) => entry.after.verdict !== "pass")) return verdict("couldnt_check", "assertion_not_run");
+  if (judged.some((entry) => entry.after.verdict !== "pass")) return notRead(judged.map((entry) => entry.after));
   const positives = judged.filter((entry) => isPositivePageMeasureKind(entry.assertion.expectation.kind));
   const witnesses = positives.filter((entry) => entry.before.verdict === "fail");
-  if (witnesses.length === 0) return positives.some((entry) => entry.before.verdict !== "pass") ? verdict("couldnt_check", "assertion_not_run") : verdict("not_proven", "passes_without_the_change");
+  if (witnesses.length === 0) return positives.some((entry) => entry.before.verdict !== "pass") ? notRead(positives.map((entry) => entry.before)) : verdict("not_proven", "passes_without_the_change");
   // Every assertion of a canary kind, witness or not (BV1's rule): a check that cannot tell the difference makes the requirement "not proven".
   const needsCanary = judged.filter((entry) => (policy.canaryRequiredFor as readonly string[]).includes(entry.assertion.expectation.kind));
   if (needsCanary.some((entry) => entry.canary === "not_caught")) return verdict("not_proven", "canary_not_caught");
@@ -251,4 +261,98 @@ export function signedInMeasureReviewInputOf(input: { unit: SignedInMeasureUnit;
       return [{ id: assertion.id, role: assertion.role, viewport, before: before?.side ?? NOT_RUN, after: after?.side ?? NOT_RUN, ...(after?.canary === undefined ? {} : { canary: after.canary }) }];
     }),
   };
+}
+
+// ---- BVW2: the runner's rows and the verdict of a requirement
+
+/**
+ * One row per signed-in measure unit, as the worker's runner kept it: both sides (numbers, booleans and enums per role; never page text), or the fixed reason the unit could not run. Read back only through this schema, and only for
+ * the measure checks the broker sent (`signedInMeasuresFor`). `signIn` is REQUIRED on a "ran" row, as on a page unit's row: a stand-in run never reads as the app's own sign-in.
+ */
+export const SignedInMeasureUnitRowSchema = z.discriminatedUnion("status", [
+  z.object({ claimId: z.string().min(1).max(60), status: z.literal("ran"), sessionPath: SessionPathSchema, signIn: SignInMarkSchema, sides: z.object({ base: SignedInMeasureSideSchema, candidate: SignedInMeasureSideSchema }).strict() }).strict(),
+  z.object({ claimId: z.string().min(1).max(60), status: z.literal("not_run"), reason: z.enum(SIGNED_IN_ROW_NOT_RUN_REASONS) }).strict(),
+]);
+export type SignedInMeasureUnitRow = z.infer<typeof SignedInMeasureUnitRowSchema>;
+
+/**
+ * The index a signed-in measure unit is counted at against `SIGNED_IN_UNITS_MAX`: AFTER the page units (each unit starts the app on both sides, and one task runs at most that many, page and measure units together). The worker and
+ * the proof count the same way, so a unit the worker did not run for the cap reads `too_many_checks` on both.
+ */
+export const signedInMeasureUnitIndexOf = (pageUnits: number, index: number): number => pageUnits + index;
+
+/** Why a requirement's signed-in measure verdict reads as it does: the rule's own reason, a row's not-run reason, or this wiring's. Two of the rule's reasons share a name with rung 3's and not its words, so they are renamed here. */
+export type SignedInMeasureRequirementReason =
+  | Exclude<SignedInMeasureReason, "check_shape" | "assertion_not_run"> | "measure_check_shape" | "measure_not_run" | "measure_too_many" | "measure_no_verdict" | `measure_row_${SignedInRowNotRunReason}`;
+/** `reason` may also be the ledger's (P1: a unit no run took says why), whose words are rung 3's (`signedInProofWords`). */
+export interface SignedInMeasureRequirementVerdict { claimId: string; result: ScenarioProofResult; reason: SignedInMeasureRequirementReason | LedgerVerdictReason; /** The checks of the witnesses, for a proven verdict. */ checkIds?: string[]; signIn?: SignInMark }
+
+const MEASURE_OWN_WORDS: Readonly<Record<"measure_check_shape" | "measure_not_run" | "measure_too_many" | "measure_no_verdict", string>> = {
+  measure_check_shape: SIGNED_IN_MEASURE_WORDS.check_shape,
+  measure_not_run: SIGNED_IN_MEASURE_WORDS.assertion_not_run,
+  measure_too_many: "Couldn't check: there were more signed-in checks than Rovara runs at once.",
+  measure_no_verdict: "Couldn't check: the signed-in browser measurement did not run for this change.",
+};
+const SIGNED_IN_MEASURE_REQUIREMENT_REASONS: ReadonlySet<string> = new Set([
+  ...SIGNED_IN_MEASURE_REASONS.filter((reason) => reason !== "check_shape" && reason !== "assertion_not_run"), ...Object.keys(MEASURE_OWN_WORDS), ...SIGNED_IN_ROW_NOT_RUN_REASONS.map((reason) => `measure_row_${reason}`),
+]);
+/** Whether a reason is one of a signed-in measure verdict's ONLY (the rule's measure reasons, and this wiring's); a reason rung 3 has too (`sign_in_failed`, `candidate_fails`) is rung 3's, with the same words. */
+export const isSignedInMeasureRequirementReason = (reason: string): reason is SignedInMeasureRequirementReason => SIGNED_IN_MEASURE_REQUIREMENT_REASONS.has(reason);
+/** The fixed sentence of a signed-in measure verdict. No page text, account or value of the run is in one. */
+export function signedInMeasureProofWords(reason: SignedInMeasureRequirementReason): string {
+  if (reason in MEASURE_OWN_WORDS) return MEASURE_OWN_WORDS[reason as keyof typeof MEASURE_OWN_WORDS];
+  if (reason.startsWith("measure_row_")) return signedInProofWords(reason.slice("measure_row_".length) as SignedInRowNotRunReason);
+  return SIGNED_IN_MEASURE_WORDS[reason as SignedInMeasureReason];
+}
+
+const RESULT_OF: Readonly<Record<SignedInMeasureStatus, ScenarioProofResult>> = { proven: "proven", not_proven: "checked_not_proven", couldnt_check: "could_not_check" };
+const requirementReasonOf = (reason: SignedInMeasureReason): SignedInMeasureRequirementReason => (reason === "check_shape" ? "measure_check_shape" : reason === "assertion_not_run" ? "measure_not_run" : reason);
+
+export interface SignedInMeasureRequirementInput {
+  /** The approved plan's signed-in measure checks (frozen with its digest). */
+  checks: readonly SignedInMeasureCheck[] | undefined;
+  claims: ReadonlyArray<{ claimId: string; text: string }>;
+  /** How many page units (rung 3's `signedInUnitsOf`) the plan has: they are run first, and count against the same cap. */
+  pageUnits: number;
+  /** The worker's rows, already read for exactly this code and exactly these checks; undefined: none were kept (every unit reads "Couldn't check"). */
+  rows: readonly SignedInMeasureUnitRow[] | undefined;
+  reviews: readonly PageMeasureReviewVerdict[] | undefined;
+  notReviewers: readonly string[];
+  policy: PageMeasurePolicy;
+}
+
+/** BVW2: a measure unit as the signed-in runner takes it (a `SignedInUnit` with no page assertions or role checks, and the unit's measure assertions): one run of the runner per unit, every role signed in on both sides. */
+export function signedInMeasureRunUnitOf(unit: SignedInMeasureUnit): SignedInUnit {
+  return { claimId: unit.claimId, claimText: unit.claimText, roles: unit.roles.map((role) => ({ profileId: role, roleRef: role, tenantRef: "rovara" })), assertions: [], roleChecks: [], checkIds: [...unit.checkIds], measures: [...unit.assertions] };
+}
+
+/** The verdict of one unit from its row: the rule over both sides, never the worker's word. */
+function verdictOfMeasureRow(entry: SignedInMeasureUnitEntry & { unit: SignedInMeasureUnit }, row: SignedInMeasureUnitRow | undefined, input: SignedInMeasureRequirementInput): Omit<SignedInMeasureRequirementVerdict, "claimId"> {
+  if (row === undefined) return { result: "could_not_check", reason: "measure_no_verdict" };
+  if (row.status === "not_run") return { result: "could_not_check", reason: `measure_row_${row.reason}` };
+  const proof = signedInMeasureProofOf({ unit: entry.unit, checks: input.checks ?? [], base: row.sides.base, candidate: row.sides.candidate, reviews: input.reviews, notReviewers: input.notReviewers, policy: input.policy });
+  const result = proof.status === "not_proven" && proof.reason === "candidate_fails" ? "failed" : RESULT_OF[proof.status];
+  return { result, reason: requirementReasonOf(proof.reason), ...(proof.checkIds === undefined ? {} : { checkIds: proof.checkIds }), ...(proof.status === "proven" && row.signIn.by === "standin" ? { signIn: row.signIn } : {}) };
+}
+
+/**
+ * One verdict per requirement a signed-in measure check is linked to, in the order of `claims`. A unit of the wrong shape, past the cap (counted after the page units), with no row, or with a row that did not run reads "Couldn't
+ * check" with its reason; Proven only through `signedInMeasureProofOf` (both sides measured, the role contrast on the same route after the same steps, every canary caught, an agreeing independent review). Pure.
+ */
+export function signedInMeasureRequirementProofOf(input: SignedInMeasureRequirementInput): SignedInMeasureRequirementVerdict[] {
+  return signedInMeasureUnitsOf(input.checks, input.claims).map((entry, index): SignedInMeasureRequirementVerdict => {
+    if (entry.unit === undefined) return { claimId: entry.claimId, result: "could_not_check", reason: "measure_check_shape" };
+    if (signedInMeasureUnitIndexOf(input.pageUnits, index) >= SIGNED_IN_UNITS_MAX) return { claimId: entry.claimId, result: "could_not_check", reason: "measure_too_many" };
+    return { claimId: entry.claimId, ...verdictOfMeasureRow({ ...entry, unit: entry.unit }, input.rows?.find((row) => row.claimId === entry.claimId), input) };
+  });
+}
+
+/** The review input of every requirement whose verdict waits on the review alone (the rule reads it `review_not_asked` with no review), in the order of `claims`. Pure. */
+export function signedInMeasureReviewInputsOf(input: Omit<SignedInMeasureRequirementInput, "reviews" | "notReviewers">): PageMeasureReviewInput[] {
+  const waiting = new Set(signedInMeasureRequirementProofOf({ ...input, reviews: [], notReviewers: [] }).filter((verdict) => verdict.reason === "review_not_asked").map((verdict) => verdict.claimId));
+  return signedInMeasureUnitsOf(input.checks, input.claims).flatMap((entry) => {
+    const row = input.rows?.find((held) => held.claimId === entry.claimId);
+    if (!waiting.has(entry.claimId) || entry.unit === undefined || row?.status !== "ran") return [];
+    return [signedInMeasureReviewInputOf({ unit: entry.unit, checks: input.checks ?? [], base: row.sides.base, candidate: row.sides.candidate, policy: input.policy })];
+  });
 }

@@ -11,7 +11,7 @@
 //   6. Stops the stand-in whatever happened and removes its files.
 // The app container's own docker flags (`--env-file`, `--add-host`, the CA) are `handle.appDockerArgs()`, for the host to add to the app's `docker run`; the build commands' are `handle.buildDockerArgs`.
 // Nothing is written outside the run's own directory, and nothing to the customer's repo.
-import { APP_SIGN_IN, signedInStandInWords, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck, type SignInMark } from "@agentx/contracts";
+import { APP_SIGN_IN, signedInStandInWords, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck, type SignedInRoleMeasureAssertion, type SignInMark } from "@agentx/contracts";
 import { HOSTED_PROVIDER_IDS, type HostedProviderId, type SignedInVerdict, type PreparedStandIn, type StandInAccountInput } from "../hosted-auth/standin-contract.js";
 import { standInProviderFor } from "../hosted-auth/standin-registry.js";
 import { checkStandInEnvironment, prepareStandIn, type StandInSlotInput } from "../hosted-auth/standin-slot.js";
@@ -41,6 +41,8 @@ export type HostedSignedInInput<Session> = Readonly<{
   recipe: SignedInRecipe;
   assertions: readonly SignedInPageAssertion[];
   roleChecks: readonly SignedInRoleCheck[];
+  /** BVW2: the unit's signed-in measure assertions, read after the page assertions of each role. Absent: none. */
+  measures?: readonly SignedInRoleMeasureAssertion[] | undefined;
   claimText: string;
   material: SignedInRunMaterial;
   secrets: SignedInSecrets;
@@ -125,7 +127,7 @@ export async function runHostedSignedInCheck<Session>(input: HostedSignedInInput
       async signIn(arg) { const done = await inner.signIn(arg); await registerIssued(); return done; },
       async stopApp(side) { await inner.stopApp(side); await registerIssued(); },
     };
-    const result = await runSignedInCheck<Session>({ recipe: input.recipe, assertions: input.assertions, roleChecks: input.roleChecks, claimText: input.claimText, appEnv: input.appEnv, serviceHosts, secrets: input.secrets, driver, signal: input.signal, signIn });
+    const result = await runSignedInCheck<Session>({ recipe: input.recipe, assertions: input.assertions, roleChecks: input.roleChecks, ...(input.measures === undefined ? {} : { measures: input.measures }), claimText: input.claimText, appEnv: input.appEnv, serviceHosts, secrets: input.secrets, driver, signal: input.signal, signIn });
     // Stopped here (not only in `finally`) so that the last credentials are registered and the output is scanned once more with them before it is returned.
     stopAsked = true;
     const ledger = await standIn.stop(stopped.signal).catch(() => undefined);

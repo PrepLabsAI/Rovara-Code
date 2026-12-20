@@ -1,7 +1,8 @@
 // BV9W (review BVW F1, one mechanism for BV9P F2 and the measure reviews): the reviews the reviews pass owes a code beside the reviews of Rovara's own tests, each of which can hold a row (the merge gate's pending flag)
 // while it is owed:
 //   - the picture check (`vision-review.ts`): a proven row with pictures and no settled read is held as `picture_check_pending`;
-//   - the independent review of the plan's measure checks (`page-check-review-run.ts`): a row the measure rule reads as `review_not_asked` is held.
+//   - the independent review of the plan's measure checks (`page-check-review-run.ts`): a row the measure rule reads as `review_not_asked` is held;
+//   - BVW2: the independent review of the plan's SIGNED-IN measure checks (the same runner's `sm` family): a row the signed-in measure rule reads as `review_not_asked` is held the same way, and ends the same way.
 //
 // THE RULE    A held row always has its task due, and every hold ends:
 //   - OWED      `owedOf(proof)` reads the held rows from the proof every surface reads (`descriptionInputsOf` -> `proofWithKeptTestRules`), so the merge job's note and the pass see exactly the rows the table holds (`changed-files.ts`
@@ -13,7 +14,7 @@ import type { DocumentKey, WorkflowSnapshot } from "@agentx/contracts";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
-import { pageMeasureOwedOf, pageMeasureOwedSince, runPageMeasureReviews } from "./page-check-review-run.js";
+import { pageMeasureOwedOf, pageMeasureOwedSince, runPageMeasureReviews, runSignedInMeasureReviews, signedInMeasureOwedOf } from "./page-check-review-run.js";
 import type { TestReviewRunOutcome } from "./test-review-run.js";
 import { runVisionReviews, visionOwedSince } from "./vision-review.js";
 
@@ -34,7 +35,7 @@ export interface OwedReviewRunInput {
 /** One kind of owed review. */
 export interface OwedReviewKind {
   /** For logs only. */
-  readonly name: "picture_check" | "measure_review";
+  readonly name: "picture_check" | "measure_review" | "signed_in_measure_review";
   /** The requirement ids the proof still owes this review (every row the table holds on it is among them). */
   owedOf(proof: ProofContext | undefined): readonly string[];
   /** Since when (ms) this code's review has been owed, or undefined when it was never noted. Never throws. */
@@ -60,8 +61,16 @@ export const MEASURE_REVIEW: OwedReviewKind = {
   run: (deps, task, input) => runPageMeasureReviews(deps, task, input),
 };
 
+/** BVW2: the signed-in measure checks' review: the same runner, its own row and claim, the same bounds (its attempts, its own time from `owedSince`, a final `gave_up` with no call). */
+export const SIGNED_IN_MEASURE_REVIEW: OwedReviewKind = {
+  name: "signed_in_measure_review",
+  owedOf: (proof) => signedInMeasureOwedOf(proof),
+  owedSince: (store, workspace, input) => pageMeasureOwedSince(store, workspace, { ...input, family: "sm" }),
+  run: (deps, task, input) => runSignedInMeasureReviews(deps, task, input),
+};
+
 /** Every owed review kind, in the order the pass asks them (after the test and kind reviews). */
-export const OWED_REVIEW_KINDS: readonly OwedReviewKind[] = [MEASURE_REVIEW, PICTURE_CHECK_REVIEW];
+export const OWED_REVIEW_KINDS: readonly OwedReviewKind[] = [MEASURE_REVIEW, SIGNED_IN_MEASURE_REVIEW, PICTURE_CHECK_REVIEW];
 
 /** Whether the proof still owes any of them a row. */
 export const anyReviewOwed = (proof: ProofContext | undefined): boolean => OWED_REVIEW_KINDS.some((kind) => kind.owedOf(proof).length > 0);
