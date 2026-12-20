@@ -61,6 +61,8 @@ export type ProofRequirement = {
    * what Rovara waits on (`mergePendingWordsOf`). Absent: not waiting on a picture check.
    */
   picturePending?: true | undefined;
+  /** BV9W: the requirement is held because the independent review of its browser (measure) checks is still owed. Always set WITH `reviewPending`; only changes the words (`mergePendingWordsOf`). Absent: not waiting on it. */
+  measurePending?: true | undefined;
   /**
    * The requirement is an implementation detail its parent's decision left out (owner 2026-12-14; the table's `ProofRow.implementationDetail`, set only beside the note "implementation detail: does not decide the parent"). Set only on a
    * requirement that is not proven and did not fail. The merge gate reads this flag, never the note (`mergeDecidingCounts`): such a row does not keep the pull request from "Ready to merge". Absent: it decides as any other.
@@ -125,7 +127,7 @@ export type ProofRecord = ProofSummary;
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)), reviewPending: maybe(z.literal(true)), picturePending: maybe(z.literal(true)), implementationDetail: maybe(z.literal(true)) });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)), reviewPending: maybe(z.literal(true)), picturePending: maybe(z.literal(true)), measurePending: maybe(z.literal(true)), implementationDetail: maybe(z.literal(true)) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048), coversNoRequirement: maybe(z.literal(true)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)) });
 const PictureTraceSchema: z.ZodType<ProofPictureTrace, unknown> = z.looseObject({ before: BrowserTraceSchema, after: BrowserTraceSchema });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({

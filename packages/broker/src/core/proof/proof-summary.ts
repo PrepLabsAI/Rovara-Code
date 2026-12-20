@@ -255,12 +255,16 @@ const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "
  * The merge gate's structural signal (owner 2026-12-13): the rule says the review of Rovara's test is still being asked, or (BV9P) the row is held while its picture check is owed (`picture_check_pending`), which refuses Merge
  * the same way; `picturePending` only changes the words that say what Rovara waits on. The words beside them are for display; Merge reads these flags.
  */
-function pendingOf(row: ProofRow): { reviewPending: boolean; picturePending: boolean } {
+function pendingOf(row: ProofRow): { reviewPending: boolean; picturePending: boolean; measurePending: boolean } {
   const verdict = row.ruleVerdict;
   const reason = verdict === undefined || verdict.result === "proven" ? undefined : verdict.reason;
-  return { picturePending: reason === VISION_HELD_REASON, reviewPending: reason === VISION_HELD_REASON || reason === "review_not_asked" };
+  // BV9W: a measure check's own "not reviewed yet" (the rule's `page` kind with `review_not_asked`) waits on the review of the browser checks, not on a test's.
+  const measurePending = reason === "review_not_asked" && verdict?.kind === "page";
+  return { picturePending: reason === VISION_HELD_REASON, measurePending, reviewPending: reason === VISION_HELD_REASON || reason === "review_not_asked" };
 }
-const pendingMarks = (reviewPending: boolean, picturePending: boolean): { reviewPending?: true; picturePending?: true } => ({ ...(reviewPending ? { reviewPending: true as const } : {}), ...(picturePending ? { picturePending: true as const } : {}) });
+const pendingMarks = (pending: ReturnType<typeof pendingOf>): { reviewPending?: true; picturePending?: true; measurePending?: true } => ({
+  ...(pending.reviewPending ? { reviewPending: true as const } : {}), ...(pending.picturePending ? { picturePending: true as const } : {}), ...(pending.measurePending ? { measurePending: true as const } : {}),
+});
 
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
   const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);
@@ -270,13 +274,13 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   // The independent review of Rovara's test goes on the record with the requirement it was asked about, proven or not.
   const testReview = row.ruleVerdict?.review;
   // The merge gate's structural signals (`pendingOf`): a test review still being asked, or a row held for its picture check.
-  const { reviewPending, picturePending } = pendingOf(row);
+  const pending = pendingOf(row);
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
     id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
     ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
-    ...(shown === undefined ? {} : pendingMarks(reviewPending, picturePending)),
+    ...(shown === undefined ? {} : pendingMarks(pending)),
     ...detailFieldOf(row, shown?.state),
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {

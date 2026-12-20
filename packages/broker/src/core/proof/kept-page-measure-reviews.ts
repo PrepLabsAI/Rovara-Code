@@ -37,10 +37,11 @@ export function pageMeasureReviewDigestOf(plan: Pick<PlanDocument, "claims">): s
 }
 
 /** What a kept row holds: the verdicts, how many times they were asked, and what they were asked for. */
-export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number }
+export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number; /** BV9W: when the review was first noted as owed (ISO), from which its own time runs; absent on a row an earlier build wrote. */ owedSince?: string | undefined }
 
 const RowSchema = z.object({
   candidateDigest: z.string(), measuresDigest: z.string(), policyId: z.string(), attempts: z.number().int().min(0).max(100), verdicts: z.array(PageMeasureReviewVerdictSchema).max(200),
+  owedSince: z.string().max(40).optional(),
 }).passthrough();
 
 /** The kept reviews of exactly this code, these measure checks and requirement words (`measuresDigest`: `pageMeasureReviewDigestOf`) and this policy; undefined when there are none, they were asked for something else, or the row does not read. Never throws. */
@@ -49,7 +50,7 @@ export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store
     const parsed = RowSchema.safeParse(await deps.store.get(pageMeasureReviewsKey(workspace, at.candidateDigest)));
     if (!parsed.success) return undefined;
     const row = parsed.data;
-    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId ? { verdicts: row.verdicts, attempts: row.attempts } : undefined;
+    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId ? { verdicts: row.verdicts, attempts: row.attempts, ...(row.owedSince === undefined ? {} : { owedSince: row.owedSince }) } : undefined;
   } catch {
     return undefined;
   }

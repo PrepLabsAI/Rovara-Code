@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { STATUS_LINES } from "./task-words.js";
 import { behavioursProvenWords, checkCounts, mergeDecidingCounts, mergeProofStandingOf, proofShownCounts } from "./proof-words.js";
-import { mergePendingWordsOf } from "./merge-proof-rules.js";
+import { mergePendingWordsOf, type MergePendingKindName } from "./merge-proof-rules.js";
 import { MERGE_NOT_READY_MESSAGES } from "./merge-messages.js";
 import type { ProofShownCounts, ProofSummary } from "./proof-record.js";
 import type { MergeProofStanding } from "./merge-proof-rules.js";
@@ -97,7 +97,7 @@ export const FAILED_CHECK_ASK = "A check failed";
 const MERGE_NO_RECORD_WORDS = "Rovara has no proof record for this change";
 
 /** The numbers a merge headline is made of. `undefined` counts mean the proof could not be read. */
-export type MergeAskCounts = { total: number; proven: number; couldNotCheck: number; failed: number; /** Checks that failed or gave no result, beside the requirements. */ failedChecks: number; noResultChecks: number; /** Requirements whose test review is still being asked (absent: none). */ reviewPending?: number | undefined; /** BV9P: how many of them wait only on the picture check (absent: none). */ picturePending?: number | undefined; /** BV9P: the stored standing's mark that only the picture check is pending (`rovaraProofOf`). */ picturePendingOnly?: true | undefined;
+export type MergeAskCounts = { total: number; proven: number; couldNotCheck: number; failed: number; /** Checks that failed or gave no result, beside the requirements. */ failedChecks: number; noResultChecks: number; /** Requirements whose test review is still being asked (absent: none). */ reviewPending?: number | undefined; /** BV9P: how many of them wait only on the picture check (absent: none). */ picturePending?: number | undefined; /** BV9W: how many wait only on the review of their browser checks (absent: none). */ measurePending?: number | undefined; /** BV9W: the stored standing's mark of what a pending review waits on, when it is not the tests alone (`rovaraProofOf`). */ pendingKinds?: readonly MergePendingKindName[] | undefined;
   /** Implementation-detail requirements not proven that do not decide the merge (owner 2026-12-14; absent: none). `total` and `proven` leave them out. */ detailsNotProven?: number | undefined };
 
 const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
@@ -144,8 +144,9 @@ export function mergeHeadlineOf(state: MergeProofState, counts: MergeAskCounts |
 const mergeCountsOf = (proof: ProofSummary, standing: MergeProofStanding): ProofShownCounts => ((standing.detailsNotProven ?? 0) > 0 ? mergeDecidingCounts(proof) : proofShownCounts(proof));
 
 /** The pending reviews a standing carries into the counts (BV9P: and how many of them wait only on the picture check). */
-const pendingCountsOf = (standing: MergeProofStanding): Pick<MergeAskCounts, "reviewPending" | "picturePending"> => ({
+const pendingCountsOf = (standing: MergeProofStanding): Pick<MergeAskCounts, "reviewPending" | "picturePending" | "measurePending"> => ({
   ...(standing.reviewPending === undefined ? {} : { reviewPending: standing.reviewPending }), ...(standing.picturePending === undefined ? {} : { picturePending: standing.picturePending }),
+  ...(standing.measurePending === undefined ? {} : { measurePending: standing.measurePending }),
 });
 
 /** The state of a proof record (`undefined`: the record could not be read, which is never "proven"). `noCi`: a repo with no CI, where a check that gave no verdict also keeps the work from fully proven. */

@@ -37,6 +37,11 @@ export const PageMeasureReviewVerdictSchema = z.discriminatedUnion("status", [
   }).strict(),
   z.object({ status: z.literal("not_asked"), claimId: ClaimRef }).strict(),
   z.object({ status: z.literal("not_set_up"), claimId: ClaimRef }).strict(),
+  /**
+   * BV9W: the review owed for this requirement ended with no answer: its attempts were used (`TEST_REVIEW_ATTEMPTS_MAX`, each an outage, a cap, a timeout or a reply that did not read) or its own time passed. Final: it is
+   * never asked again for this code, and the requirement reads "Couldn't check" (`review_gave_up`), not "being reviewed", so Merge is no longer held on it. Written with no call.
+   */
+  z.object({ status: z.literal("gave_up"), claimId: ClaimRef }).strict(),
 ]);
 export type PageMeasureReviewVerdict = z.infer<typeof PageMeasureReviewVerdictSchema>;
 
@@ -67,7 +72,7 @@ export function pageMeasureReviewInputOf(input: { claim: { claimId: string; text
 
 export const PAGE_MEASURE_PROOF_REASONS = [
   "failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "base_not_run", "needs_sign_in", "app_not_started", "no_page_to_open", "policy_mismatch", "unknown_policy_term",
-  "canary_not_caught", "canary_not_run", "review_disagrees", "review_not_asked", "review_not_set_up",
+  "canary_not_caught", "canary_not_run", "review_disagrees", "review_not_asked", "review_not_set_up", "review_gave_up",
 ] as const;
 export type PageMeasureProofReason = (typeof PAGE_MEASURE_PROOF_REASONS)[number];
 
@@ -89,6 +94,8 @@ export const PAGE_MEASURE_PROOF_WORDS: Readonly<Record<PageMeasureProofReason, s
   review_disagrees: "Not proven: an independent review found the check does not say what the requirement says",
   review_not_asked: "Couldn't check: the browser check was not reviewed",
   review_not_set_up: "Couldn't check: the review of browser checks is not set up",
+  // BV9W: the owed review ended with no answer (its attempts or its time): final, never "being reviewed" for good.
+  review_gave_up: "Couldn't check: the browser check could not be reviewed",
 };
 
 // ---- the rule
@@ -171,7 +178,8 @@ function reviewVerdict(claimId: string, linkedIds: readonly string[], input: Pag
   const qualifying = mine.flatMap((review) => (review.status === "reviewed" && review.policyId === input.policy.id && !input.notReviewers.includes(review.reviewerId) && [...new Set(review.checkIds)].sort().join(",") === wanted ? [review] : []));
   if (qualifying.some((review) => review.verdict === "disagrees")) return { result: "checked_not_proven", reason: "review_disagrees" };
   if (new Set(qualifying.map((review) => review.reviewerId)).size >= input.policy.review.reviewsRequired) return undefined;
-  return mine.some((review) => review.status === "not_set_up") ? { result: "could_not_check", reason: "review_not_set_up" } : { result: "could_not_check", reason: "review_not_asked" };
+  if (mine.some((review) => review.status === "not_set_up")) return { result: "could_not_check", reason: "review_not_set_up" };
+  return mine.some((review) => review.status === "gave_up") ? { result: "could_not_check", reason: "review_gave_up" } : { result: "could_not_check", reason: "review_not_asked" };
 }
 
 function verdictOfClaim(claim: { claimId: string; text: string }, linked: readonly PageMeasureCheck[], input: PageMeasureProofInput): Verdict {

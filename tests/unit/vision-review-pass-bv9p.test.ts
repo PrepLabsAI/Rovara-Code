@@ -82,8 +82,9 @@ describe("the picture check can only flag, hold or lower a row", () => {
     const standing = mergeProofStandingOf(summary);
     expect(standing).toMatchObject({ reviewPending: 1, picturePending: 1 });
     expect(mergeProofRefusal(standing, {})).toEqual({ kind: "pending", words: "Rovara is still checking the screenshots; try again in a few minutes." });
-    // Beside a test review still being asked, the words stay the tests' (the screenshots are not all it waits on).
-    expect(mergePendingWordsOf({ reviewPending: 2, picturePending: 1 })).toBe(MERGE_PROOF_WORDS.reviewPending);
+    // BV9W: beside a test review still being asked, the words name both (the screenshots are not all it waits on); the tests alone keep their exact words.
+    expect(mergePendingWordsOf({ reviewPending: 2, picturePending: 1 })).toBe("Rovara is still checking the tests and screenshots; try again in a few minutes.");
+    expect(mergePendingWordsOf({ reviewPending: 2 })).toBe(MERGE_PROOF_WORDS.reviewPending);
     // A row that is not proven has nothing the check could lower: it is never held.
     expect(applied(before, plainRow("passed"))).toEqual(plainRow("passed"));
     await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });

@@ -112,7 +112,7 @@ const locatorKey = (by: PageMeasureLocator): string => ("role" in by ? `role:${b
 
 export const SIGNED_IN_MEASURE_REASONS = [
   "proven", "check_shape", "app_did_not_start", "egress_attempted", "sign_in_failed", "policy_mismatch", "unknown_policy_term", "assertion_not_run", "candidate_fails", "passes_without_the_change", "canary_not_caught", "canary_not_run",
-  "no_role_contrast", "review_disagrees", "review_not_asked", "review_not_set_up",
+  "no_role_contrast", "review_disagrees", "review_not_asked", "review_not_set_up", "review_gave_up",
 ] as const;
 export type SignedInMeasureReason = (typeof SIGNED_IN_MEASURE_REASONS)[number];
 export type SignedInMeasureStatus = "proven" | "not_proven" | "couldnt_check";
@@ -135,6 +135,7 @@ export const SIGNED_IN_MEASURE_WORDS: Readonly<Record<SignedInMeasureReason, str
   review_disagrees: PAGE_MEASURE_PROOF_WORDS.review_disagrees,
   review_not_asked: PAGE_MEASURE_PROOF_WORDS.review_not_asked,
   review_not_set_up: PAGE_MEASURE_PROOF_WORDS.review_not_set_up,
+  review_gave_up: PAGE_MEASURE_PROOF_WORDS.review_gave_up,
 });
 
 export type SignedInMeasureProof = Readonly<{ status: SignedInMeasureStatus; reason: SignedInMeasureReason; sentence: string; /** The checks of the witnesses, for a proven result. */ checkIds?: string[] }>;
@@ -212,7 +213,8 @@ function reviewVerdict(unit: SignedInMeasureUnit, input: SignedInMeasureProofInp
   const qualifying = mine.flatMap((review) => (review.status === "reviewed" && review.policyId === input.policy.id && !input.notReviewers.includes(review.reviewerId) && [...new Set(review.checkIds)].sort().join(",") === wanted ? [review] : []));
   if (qualifying.some((review) => review.verdict === "disagrees")) return verdict("not_proven", "review_disagrees");
   if (new Set(qualifying.map((review) => review.reviewerId)).size >= input.policy.review.reviewsRequired) return undefined;
-  return mine.some((review) => review.status === "not_set_up") ? verdict("couldnt_check", "review_not_set_up") : verdict("couldnt_check", "review_not_asked");
+  if (mine.some((review) => review.status === "not_set_up")) return verdict("couldnt_check", "review_not_set_up");
+  return mine.some((review) => review.status === "gave_up") ? verdict("couldnt_check", "review_gave_up") : verdict("couldnt_check", "review_not_asked");
 }
 
 /** The proof of one requirement from the two sides of one signed-in measure run. Pure. See the top of this file for the seven rules. */

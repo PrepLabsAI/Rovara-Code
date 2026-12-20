@@ -330,9 +330,10 @@ function standingOfCounts(proof: ProofSummary, counts: ProofShownCounts, options
   const noResult = allProven ? Math.max(0, noResultCheckCount(proof) - unchecked.length) : 0;
   const pending = reviewPendingCount(proof);
   const pictures = pending > 0 ? picturePendingCount(proof) : 0;
+  const measures = pending > 0 ? measurePendingCount(proof) : 0;
   return {
     couldNotCheck: counts.couldNotCheck, ...(counts.notProven > 0 ? { notProvenCount: counts.notProven } : {}), failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}),
-    ...(pending > 0 ? { reviewPending: pending } : {}), ...(pictures > 0 ? { picturePending: pictures } : {}), ...(counts.total === 0 && counts.failed + checks === 0 ? { noRequirements: true as const } : {}), ...(noResult > 0 ? { noResultChecks: noResult } : {}),
+    ...(pending > 0 ? { reviewPending: pending } : {}), ...(pictures > 0 ? { picturePending: pictures } : {}), ...(measures > 0 ? { measurePending: measures } : {}), ...(counts.total === 0 && counts.failed + checks === 0 ? { noRequirements: true as const } : {}), ...(noResult > 0 ? { noResultChecks: noResult } : {}),
   };
 }
 
@@ -349,6 +350,11 @@ export function noResultCheckCount(proof: ProofSummary): number {
 export function reviewPendingCount(proof: ProofSummary): number {
   const asked = TEST_REQUIREMENT_WORDS.review_not_asked;
   return consistentProof(proof).requirements.filter((requirement) => requirement.status !== "proven" && (requirement.reviewPending === true || requirement.reason?.trim().replace(/\.$/u, "") === asked)).length;
+}
+
+/** BV9W: how many requirements wait only on the review of their browser (measure) checks (`ProofRequirement.measurePending`, never without `reviewPending`): a subset of `reviewPendingCount`, read only for the words. */
+export function measurePendingCount(proof: ProofSummary): number {
+  return consistentProof(proof).requirements.filter((requirement) => requirement.status !== "proven" && requirement.reviewPending === true && requirement.measurePending === true).length;
 }
 
 /** BV9P: how many requirements wait only on the picture check (`ProofRequirement.picturePending`, never without `reviewPending`): a subset of `reviewPendingCount`, read only for the words. */

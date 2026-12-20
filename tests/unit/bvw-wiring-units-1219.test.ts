@@ -135,13 +135,15 @@ describe("the reviewer id and the kept row", () => {
     expect(pageReviewerIdOf({ model: undefined, sameModelAsChecked: true })).toBe("page-check-review:install");
   });
 
-  it("a row is settled only when every requirement awaiting review has a final verdict, or it was asked three times", () => {
+  // BV9W (review BVW F1): three attempts no longer settle a row by themselves: a row with "not asked" left is ended by the runner, which keeps those requirements as `gave_up` (final, no call), so the pending flag drops.
+  it("a row is settled only when every requirement awaiting review has a final verdict (reviewed, not set up, or given up)", () => {
     const reviewed = { status: "reviewed" as const, claimId: "1", reviewerId: "r", policyId: "p", verdict: "agrees" as const, checkIds: ["pm1"] };
     expect(pageMeasureReviewsSettled(undefined, ["1"])).toBe(false);
     expect(pageMeasureReviewsSettled({ verdicts: [reviewed], attempts: 1 }, ["1"])).toBe(true);
     expect(pageMeasureReviewsSettled({ verdicts: [{ status: "not_set_up", claimId: "1" }], attempts: 1 }, ["1"])).toBe(true);
     expect(pageMeasureReviewsSettled({ verdicts: [{ status: "not_asked", claimId: "1" }], attempts: 1 }, ["1"])).toBe(false);
-    expect(pageMeasureReviewsSettled({ verdicts: [{ status: "not_asked", claimId: "1" }], attempts: 3 }, ["1"])).toBe(true);
+    expect(pageMeasureReviewsSettled({ verdicts: [{ status: "not_asked", claimId: "1" }], attempts: 3 }, ["1"]), "attempts alone settle nothing: the row still reads 'being reviewed'").toBe(false);
+    expect(pageMeasureReviewsSettled({ verdicts: [{ status: "gave_up", claimId: "1" }], attempts: 3 }, ["1"])).toBe(true);
     expect(pageMeasureReviewsSettled({ verdicts: [reviewed], attempts: 1 }, ["1", "2"])).toBe(false);
   });
 });
