@@ -691,11 +691,17 @@ function roleContrastFindings(plan: PlanDocument): PlanQualityFinding[] {
   return claimIds.length === 0 ? [] : [planQualityFinding({ code: "role-contrast-mismatch", claimIds: claimIds.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
-/** How a check reaches the view it reads: its page and its typed steps (none for a check that takes none; today's signed-in page checks take none, so for them this is the page alone). */
-const wayOfCheck = (check: { route: string; steps?: unknown }): string => JSON.stringify([check.route, check.steps ?? []]);
+/**
+ * How a check reaches the view it reads: its page, its typed steps (none for a check that takes none; today's signed-in page checks take none) and (review BVW2-1) its screen size (the default for a check that names none, as
+ * signed-in page checks do), so a member's `hidden` read at another width is a mismatch.
+ */
+const wayOfCheck = (check: { route: string; steps?: unknown; viewport?: { preset: string } | { width: number } | undefined }): string => {
+  const size = pageViewportSizeOf(check.viewport, DEFAULT_PAGE_MEASURE_POLICY);
+  return JSON.stringify([check.route, check.steps ?? [], size === undefined ? null : [size.width, size.height]]);
+};
 
 /** The requirements whose member `hidden` is read on no view (route and steps) where an admin positive of the same requirement is read. */
-function contrastMismatchClaimIds(checks: ReadonlyArray<{ role: string; route: string; steps?: unknown; proves: readonly string[]; expect: ReadonlyArray<{ kind: string }> }>, isPositive: (kind: string) => boolean): string[] {
+function contrastMismatchClaimIds(checks: ReadonlyArray<{ role: string; route: string; steps?: unknown; viewport?: { preset: string } | { width: number } | undefined; proves: readonly string[]; expect: ReadonlyArray<{ kind: string }> }>, isPositive: (kind: string) => boolean): string[] {
   return [...new Set(checks.flatMap((check) => check.proves))].filter((claimId) => {
     const linked = checks.filter((check) => check.proves.includes(claimId));
     const adminWays = new Set(linked.filter((check) => check.role === "admin" && check.expect.some((entry) => isPositive(entry.kind))).map(wayOfCheck));

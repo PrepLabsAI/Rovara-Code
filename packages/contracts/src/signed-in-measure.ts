@@ -8,7 +8,7 @@
 //   3. New code: every assertion of every role passed, recomputed from the measured reads (`judgePageMeasureSide`) at the screen size its check names.
 //   4. Old code: at least one POSITIVE assertion failed on the base, recomputed the same way. A crash, a blank page, a sign-in wall, a step that could not be taken, an unstable read or a band is "couldn't check".
 //   5. Canary: every assertion of a kind the policy asks the live canary for had it caught on the change.
-//   6. Contrast: a witness of rule 4 is about the element another role's `hidden` says that role does not see ("the admin sees it, the member does not"), read on the same route after the same steps.
+//   6. Contrast: a witness of rule 4 is about the element another role's `hidden` says that role does not see ("the admin sees it, the member does not"), read on the same route after the same steps at the same screen size.
 //   7. Review: BV1's independent review (lane BV4 asks it) agreed, for exactly the unit's checks, under this policy, from a reviewer that is not the builder or the planner. It replaces rung 3's naming word list for these kinds.
 // A vision model has no input here. BVW2 wires it: the plan's `signedInMeasures`, the dispatch's `measures` (only to a worker that lists `SIGNED_IN_MEASURES_FEATURE`), one runner row per unit (`SignedInMeasureUnitRow`, below),
 // the `sm` review (BV4's reviewer, its own kept row) and the proof table (`signedInMeasureRequirementProofOf`, below).
@@ -22,7 +22,7 @@ import {
   PAGE_MEASURE_CANARY_RESULTS, PAGE_MEASURE_STEPS_MAX, PageMeasureExpectationSchema, PageMeasureSideSchema, PageMeasureStepSchema, PageViewportRefSchema, isPositivePageMeasureKind, pageMeasureCheckPolicyIssues,
   type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureSide,
 } from "./page-measures.js";
-import { SIGNED_IN_ROLE_POSITIVES_MAX, SIGNED_IN_ROLES_MAX, SIGNED_IN_WORDS, SessionPathSchema } from "./signed-in-check.js";
+import { SIGNED_IN_REASONS, SIGNED_IN_ROLE_POSITIVES_MAX, SIGNED_IN_ROLES_MAX, SIGNED_IN_WORDS, SessionPathSchema } from "./signed-in-check.js";
 import { SIGNED_IN_ROW_NOT_RUN_REASONS, SIGNED_IN_UNITS_MAX, signedInProofWords, type SignedInMeasureCheck, type SignedInRowNotRunReason, type SignedInUnit } from "./signed-in-plan.js";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
@@ -201,18 +201,24 @@ function witnessesOf(judged: readonly Judged[], policy: PageMeasurePolicy): Sign
   return witnesses;
 }
 
-/** The same page reached the same way: the route and the typed steps. */
-const sameWay = (left: SignedInRoleMeasureAssertion, right: SignedInRoleMeasureAssertion): boolean => left.route === right.route && JSON.stringify(left.steps) === JSON.stringify(right.steps);
+/**
+ * The same page reached the same way: the route, the typed steps and (review BVW2-1) the screen size. A step target shown only at one width (an opener folded into a menu on a phone) is `absent` at another, a pass for `hidden`,
+ * so a member's `hidden` read at another size says nothing about what the member sees at the admin's.
+ */
+const sameWay = (left: SignedInRoleMeasureAssertion, right: SignedInRoleMeasureAssertion, policy: PageMeasurePolicy): boolean => {
+  const size = pageViewportSizeOf(right.viewport, policy);
+  return left.route === right.route && JSON.stringify(left.steps) === JSON.stringify(right.steps) && size !== undefined && sameSize(pageViewportSizeOf(left.viewport, policy), size);
+};
 
 /**
- * Rule 6: the witnesses another role's `hidden` contrasts ("the admin sees it, the member does not"). The `hidden` must be read on the same route after the same steps as the witness: a dialog the admin opened by a click is
+ * Rule 6: the witnesses another role's `hidden` contrasts ("the admin sees it, the member does not"). The `hidden` must be read on the same route after the same steps, at the same screen size, as the witness: a dialog the admin opened by a click is
  * hidden for every role that never clicked, so a `hidden` read without the click says nothing about the member. A member who cannot take the step (its target is not there for them) reads `absent`, a pass for `hidden`.
  */
-function contrasted(witnesses: readonly Judged[], unit: SignedInMeasureUnit): Judged[] {
+function contrasted(witnesses: readonly Judged[], unit: SignedInMeasureUnit, policy: PageMeasurePolicy): Judged[] {
   return witnesses.filter((entry) => {
     const subject = measureSubjectOf(entry.assertion.expectation);
     if (subject === undefined) return false;
-    return unit.assertions.some((other) => other.role !== entry.assertion.role && other.expectation.kind === "hidden" && locatorKey(other.expectation.by) === locatorKey(subject) && sameWay(other, entry.assertion));
+    return unit.assertions.some((other) => other.role !== entry.assertion.role && other.expectation.kind === "hidden" && locatorKey(other.expectation.by) === locatorKey(subject) && sameWay(other, entry.assertion, policy));
   });
 }
 
@@ -240,7 +246,7 @@ export function signedInMeasureProofOf(input: SignedInMeasureProofInput): Signed
   });
   const witnesses = witnessesOf(judged, input.policy);
   if (!Array.isArray(witnesses)) return witnesses;
-  const carrying = contrasted(witnesses, unit);
+  const carrying = contrasted(witnesses, unit, input.policy);
   if (carrying.length === 0) return verdict("not_proven", "no_role_contrast");
   const review = reviewVerdict(unit, input);
   if (review !== undefined) return review;
@@ -293,8 +299,10 @@ const MEASURE_OWN_WORDS: Readonly<Record<"measure_check_shape" | "measure_not_ru
   measure_too_many: "Couldn't check: there were more signed-in checks than Rovara runs at once.",
   measure_no_verdict: "Couldn't check: the signed-in browser measurement did not run for this change.",
 };
+// Review BVW2-2: a reason rung 3 has too (`proven`, `candidate_fails`, ...) is left out, so that rung 3's verdicts keep rung 3's words (its Proven row never says "measured").
 const SIGNED_IN_MEASURE_REQUIREMENT_REASONS: ReadonlySet<string> = new Set([
-  ...SIGNED_IN_MEASURE_REASONS.filter((reason) => reason !== "check_shape" && reason !== "assertion_not_run"), ...Object.keys(MEASURE_OWN_WORDS), ...SIGNED_IN_ROW_NOT_RUN_REASONS.map((reason) => `measure_row_${reason}`),
+  ...SIGNED_IN_MEASURE_REASONS.filter((reason) => reason !== "check_shape" && reason !== "assertion_not_run" && !(SIGNED_IN_REASONS as readonly string[]).includes(reason)), ...Object.keys(MEASURE_OWN_WORDS),
+  ...SIGNED_IN_ROW_NOT_RUN_REASONS.map((reason) => `measure_row_${reason}`),
 ]);
 /** Whether a reason is one of a signed-in measure verdict's ONLY (the rule's measure reasons, and this wiring's); a reason rung 3 has too (`sign_in_failed`, `candidate_fails`) is rung 3's, with the same words. */
 export const isSignedInMeasureRequirementReason = (reason: string): reason is SignedInMeasureRequirementReason => SIGNED_IN_MEASURE_REQUIREMENT_REASONS.has(reason);

@@ -70,6 +70,13 @@ describe("the plan check: the whole role-contrast rule (BV6-3), and coverage onl
     expect(mismatch(settingsPlan({ signedInMeasures: [admin(), memberHidden({ route: "/team" }), memberSees] }))?.plannerLine).toContain("after the same `steps`");
   });
 
+  it("review BVW2-1: flags a member's hidden read at another screen size than the admin's positive; the default and `desktop` are the same size", () => {
+    expect(mismatch(settingsPlan({ signedInMeasures: [admin(), memberHidden({ viewport: { preset: "phone" } }), memberSees] }))).toMatchObject({ claimIds: ["1"] });
+    expect(mismatch(settingsPlan({ signedInMeasures: [admin({ viewport: { width: 414 } }), memberHidden(), memberSees] }))).toMatchObject({ claimIds: ["1"] });
+    expect(mismatch(settingsPlan({ signedInMeasures: [admin(), memberHidden({ viewport: { preset: "desktop" } }), memberSees] }))).toBeUndefined();
+    expect(mismatch(settingsPlan({ signedInMeasures: [admin({ viewport: { preset: "phone" } }), memberHidden({ viewport: { preset: "phone" } }), memberSees] }))).toBeUndefined();
+  });
+
   it("a signed-in measure check counts as coverage only where the planner was asked for them", () => {
     const uncovered = (needs: object) => planQualityFindings(settingsPlan(), { kind: "plan", needs }).find((finding) => finding.code === "claim-not-covered")?.claimIds ?? [];
     expect(uncovered({})).not.toContain("1");
