@@ -89,7 +89,7 @@ it("never echoes failures from workspace, session or deleter reads", async () =>
   const machine = await world.machinesFor(COMPANY_A).start({ companyId: COMPANY_A, machineKey: workspace });
   await world.settle();
   const fail = async (): Promise<never> => { throw new Error("private-resource-canary"); };
-  const sessions = (replace: Record<string, unknown>) => ({ sessions: { get: world.sessions.get.bind(world.sessions), deleteSession: world.sessions.deleteSession.bind(world.sessions), requestStop: world.sessions.requestStop.bind(world.sessions), ...replace } as never });
+  const sessions = (replace: Record<string, unknown>) => ({ sessions: { get: world.sessions.get.bind(world.sessions), deleteSession: world.sessions.deleteSession.bind(world.sessions), requestStop: world.sessions.requestStop.bind(world.sessions), releaseForResume: world.sessions.releaseForResume.bind(world.sessions), ...replace } as never });
   const words = { code: "unavailable", message: "the broker could not read or cancel the worker session" };
   for (const [override, call] of [
     [{ documentClient: { send: fail } }, "stop"],
@@ -97,6 +97,8 @@ it("never echoes failures from workspace, session or deleter reads", async () =>
     [sessions({ requestStop: fail }), "stop"],
     [{ documentClient: { send: fail } }, "terminate"],
     [sessions({ deleteSession: fail }), "terminate"],
+    [{ documentClient: { send: fail } }, "releaseVolume"],
+    [sessions({ releaseForResume: fail }), "releaseVolume"],
   ] as const) {
     const deps = brokerCoreWorkerMachines({ ...{ sessions: world.sessions, documentClient: world.db, tableName: TABLE }, ...override });
     const a = new SessionWorkerFleet(deps).forCompany(COMPANY_A);

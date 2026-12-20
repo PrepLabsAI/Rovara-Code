@@ -68,6 +68,12 @@ function fleetDeps(): NonNullable<CodeModuleDeps["workerMachines"]> {
   };
 }
 
+/** The session operations with `releaseForResume` left out, the others bound to the same manager. */
+function withoutRelease(sessions: NonNullable<CodeModuleDeps["workerMachines"]>["sessions"]): never {
+  const { get, ensureSession, deleteSession, claimStop, requestStop, markStopped } = sessions;
+  return { get: get.bind(sessions), ensureSession: ensureSession.bind(sessions), deleteSession: deleteSession.bind(sessions), claimStop: claimStop.bind(sessions), requestStop: requestStop.bind(sessions), markStopped: markStopped.bind(sessions) } as never;
+}
+
 const context = () => ({ now: () => new Date("2026-11-15T10:00:00.000Z"), env: {}, clients: {}, log: () => undefined });
 
 describe("Code's AWS adapter modules", () => {
@@ -113,7 +119,9 @@ describe("Code's AWS adapter modules", () => {
       [{ codeHost: { provider: new GitHubFixtureProvider(new FakeHostModel({ url: "https://github.com/example/demo.git", id: "1", fullName: "example/demo" })), options: { credentialRef: "" } } }, /codeHost input is hollow/],
       [{ checkRunner: { githubActions: {} as never } }, /checkRunner\.githubActions input is hollow/],
       [{ workerMachines: { ...fleetDeps(), sign: undefined as never } }, /workerMachines input is hollow: sign/],
-      [{ workerMachines: { ...fleetDeps(), sessions: { get: async () => undefined } as never } }, /workerMachines\.sessions input is hollow: ensureSession, deleteSession, claimStop, requestStop, markStopped/],
+      [{ workerMachines: { ...fleetDeps(), sessions: { get: async () => undefined } as never } }, /workerMachines\.sessions input is hollow: ensureSession, deleteSession, claimStop, requestStop, markStopped, releaseForResume/],
+      // A wiring that cannot give a parked workspace's machine and volume back is refused at create (the broker's once left it out, and every release failed).
+      [{ workerMachines: { ...fleetDeps(), sessions: withoutRelease(fleetDeps().sessions) } }, /workerMachines\.sessions input is hollow: releaseForResume missing/],
     ];
     for (const [override, words] of cases) {
       await expect(buildCoreRegistry({ modules: modulesWithOwed(awsWorld(override)), context: context(), areas: ["flow", "build", "merge"] }), words.source).rejects.toThrow(words);
