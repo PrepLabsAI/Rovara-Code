@@ -1233,19 +1233,20 @@ function addedTestFilesFor(text: string, states: RunRecordFacts["changeFileState
 function tiedTestFilesOf(claim: PlanClaim, plan: PlanDocument): ReadonlySet<string> {
   const ids = new Set(flatClaims([claim]).map((entry) => entry.id));
   const tied = new Set<string>();
-  const add = (folder: string, word: string): void => {
+  for (const [folder, word] of [...linkedCheckWordsOf(ids, plan), ...[...ids].flatMap((id) => (plan.provesTests?.[id] ?? []).map((test) => ["", test] as const)),
+    ...flatClaims(claim.children ?? []).flatMap((part) => placementPathsOf(part.text).map((path) => ["", path] as const))]) {
     const path = normalFolder(word.replace(/::.*$/u, "").replace(/:\d+$/u, ""));
     if (path !== "" && isTestPath(path)) tied.add(normalFolder(folder === "" ? path : `${folder}/${path}`));
-  };
-  const checks = [...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])];
-  for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
-    if (!claimIds.some((id) => ids.has(id))) continue;
-    const check = checks.find((entry) => entry.id === checkId);
-    if (check !== undefined) for (const word of argWordsOf(check.command.args)) add(insideRepository(check.command.cwd), word);
   }
-  for (const id of ids) for (const test of plan.provesTests?.[id] ?? []) add("", test);
-  for (const part of flatClaims(claim.children ?? [])) for (const path of placementPathsOf(part.text)) add("", path);
   return tied;
+}
+/** Every argument word of the checks the plan links (`proves`) to one of `ids`, with the check's folder inside its repository. */
+function linkedCheckWordsOf(ids: ReadonlySet<string>, plan: PlanDocument): Array<readonly [string, string]> {
+  const checks = new Map([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].map((check) => [check.id, check] as const));
+  return Object.entries(plan.checks?.proves ?? {}).filter(([, claimIds]) => claimIds.some((id) => ids.has(id))).flatMap(([checkId]) => {
+    const check = checks.get(checkId);
+    return check === undefined ? [] : argWordsOf(check.command.args).map((word) => [insideRepository(check.command.cwd), word] as const);
+  });
 }
 /**
  * The added test files a run-inclusion requirement is about (R7): the ones its words name; else, when the change adds ONE test file, that file; else (several, none named) only those the plan ties to it (`tiedTestFilesOf`), so the clamp

@@ -117,6 +117,12 @@ interface CheckParts {
   migrations?: NonNullable<EvidenceRaw["checks"][number]["migrations"]>;
 }
 
+/** A check's tests in id form: the report its own command names, else (DEEP-CHECK-1220 Issue 2) Rovara's runner report of the same run (`CollectEvidenceInput.runnerReports`). */
+async function checkTestsOf(input: CollectEvidenceInput, command: ProjectCommand, checkId: string): Promise<ReturnType<typeof parsedRunnerReport>> {
+  const own = await readCheckTests(input.reportRootPath ?? input.rootPath, command, { idRootPath: input.rootPath });
+  return own?.report ?? parsedRunnerReport(input.runnerReports?.get(checkId));
+}
+
 /** The raw evidence, or undefined when there is nothing to say (no check named a readable report and none failed). Never throws. */
 export async function collectEvidenceRaw(input: CollectEvidenceInput): Promise<EvidenceRaw | undefined> {
   try {
@@ -144,7 +150,7 @@ export async function collectEvidenceRaw(input: CollectEvidenceInput): Promise<E
       const entry = entryOf(index);
       if (entry === undefined) continue;
       // The tests in ID form (contracts `test-id.ts`), the same strings the nightly run and the known-failing marks use (one reader, shared with the flaky rerun). The report is read where the round wrote it (`reportRootPath`); the ids resolve against the workspace.
-      const parsed = (await readCheckTests(input.reportRootPath ?? input.rootPath, command, { idRootPath: input.rootPath }))?.report ?? parsedRunnerReport(input.runnerReports?.get(entry.id));
+      const parsed = await checkTestsOf(input, command, entry.id);
       const partial: CheckParts = { index, entry };
       // The skips among untouched tests before and now, and the tests that ran before and are gone (TE-B3), need the run on the ORIGINAL code, which comes after this file is written: they come from test-proof.json
       // (`weakening`, test-proof.ts) and the broker joins them to this part when it keeps the pack (evidence-keep.ts), so `skippedOutside` is not given here.
@@ -334,7 +340,7 @@ export async function saveEvidenceRaw(input: {
       selection: input.selection, coveragePaths: input.coveragePaths,
       ...(input.testServices === undefined ? {} : { testServices: input.testServices }),
       ...(input.flaky === undefined ? {} : { flaky: input.flaky }),
-      ...(input.runnerReports === undefined || input.runnerReports.length === 0 ? {} : { runnerReports: runnerReportsByCheck(input.runnerReports) }),
+      runnerReports: runnerReportsByCheck(input.runnerReports),
       ...(input.baselineClaim === undefined ? {} : { baseline: input.baselineClaim }),
       ...(input.baselineClaims === undefined ? {} : { baselines: input.baselineClaims }),
       ...(input.repositoryEdges === undefined || (input.repositoryEdges.edges.length === 0 && input.repositoryEdges.notes.length === 0) ? {} : { repositoryEdges: input.repositoryEdges }),

@@ -41,7 +41,7 @@ const CHANGE: Record<string, string> = {
   [NEW_FILE]: `import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { clamp } from "../lib/clamp.mjs";\n${NEW_NAMES.map((name) => `test(${JSON.stringify(name)}, () => { assert.equal(clamp(5, 0, 10), 5); });`).join("\n")}\n`,
 };
 const BROKEN: Record<string, string> = { [NEW_FILE]: `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("clamp below", () => { assert.equal(1, 2); });\ntest("clamp above", () => {});\n` };
-const NPM_TEST: ProjectCommand = { cwd: ".", executable: "npm", args: ["run", "test"], timeoutSeconds: 120 } as ProjectCommand;
+const NPM_TEST: ProjectCommand = { cwd: ".", executable: "npm", args: ["run", "test"], timeoutSeconds: 120 };
 
 let scratch = "";
 async function project(name: string, ...layers: Record<string, string>[]): Promise<string> {
@@ -51,7 +51,7 @@ async function project(name: string, ...layers: Record<string, string>[]): Promi
 }
 /** The side's runner, as the round runs a project command: its program, its arguments and its folder exactly as given, with the command's own variables over the worker's. */
 const localRun = (root: string) => async (command: ProjectCommand): Promise<RunOutput> => {
-  const env = { ...process.env, PATH: `${NODE_BIN}:${process.env["PATH"] ?? ""}`, ...(command.env ?? {}) };
+  const env: Record<string, string | undefined> = { ...process.env, PATH: `${NODE_BIN}:${process.env["PATH"] ?? ""}`, ...(command.env ?? {}) };
   delete env["NODE_OPTIONS"]; // the test runner's own options never reach the fixture
   if (command.env?.["NODE_OPTIONS"] !== undefined) env["NODE_OPTIONS"] = command.env["NODE_OPTIONS"];
   try {
@@ -112,7 +112,7 @@ describe.skipIf(NODE_MAJOR < 20)("node:test for real: the beta shape (5 tests be
     expect(ids.filter((id) => id.startsWith("test/math.test.mjs::"))).toHaveLength(5);
 
     // The worker's evidence file: the check names no report of its own, so Rovara's runner report of the same run is read.
-    const entry: CheckEntry = { id: "readiness:0", label: "npm run test", source: "project", before: "passed", after: "passed", class: "passing", output: head.result.stdout, durationMs: 900, exitCode: 0 } as CheckEntry;
+    const entry: CheckEntry = { id: "readiness:0", label: "npm run test", source: "project", before: "passed", after: "passed", class: "passing", output: head.result.stdout, durationMs: 900, exitCode: 0 };
     const raw = await collectEvidenceRaw({ rootPath: join(scratch, "beta-head"), commands: [NPM_TEST], entries: [entry], candidateDigest: DIGEST, repositories: [], runnerReports: runnerReportsByCheck([head.row]) });
     expect(EvidenceRawSchema.safeParse(raw).success).toBe(true);
     const tests = raw?.checks.find((check) => check.checkId === "readiness:0")?.tests;
@@ -212,7 +212,7 @@ describe("several added test files: only a file the plan ties to the requirement
   it("a linked check that names the file, a part that names it, or a test the plan names for it ties it", () => {
     expect(inclusionRow(two(planOf(inclusionClaims(), { "required-1": ["3"], "proposed-1": ["3"] }))).ruleVerdict).toMatchObject({ result: "proven", reason: "run_includes_new_tests" });
     expect(inclusionRow(two(planOf(inclusionClaims([{ id: "3.1", text: `The tests are in ${NEW_FILE}.`, kind: "placement" }])))).ruleVerdict).toMatchObject({ result: "proven" });
-    expect(inclusionRow(two({ ...planOf(inclusionClaims()), provesTests: { "3": [`${NEW_FILE}::clamp below`] } } as PlanDocument)).ruleVerdict).toMatchObject({ result: "proven" });
+    expect(inclusionRow(two({ ...planOf(inclusionClaims()), provesTests: { "3": [`${NEW_FILE}::clamp below`] } })).ruleVerdict).toMatchObject({ result: "proven" });
     const tiedToNegative = planOf(inclusionClaims(), { "required-1": ["3"], "proposed-2": ["3"] }, [{ id: "proposed-2", args: ["--test", OTHER] }]);
     const noNegativePass = two(tiedToNegative);
     expect(inclusionRow({ ...noNegativePass, suiteTestNames: new Map([["required-1", names.filter((name) => !name.name.startsWith(OTHER))]]) }).ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "run_inclusion_not_in_run" });
