@@ -73,9 +73,12 @@ ts_withhold() {
 }
 
 # Docker's own networks never take 172.29/16 (setup runs), 172.30/16 (run networks) or 10/8: /24s from 172.18-172.28 and 192.168/16 only. Docker is restarted
-# before anything uses a network (only images were pulled), then the container firewall is put back (a restart rebuilds Docker's chains).
+# before anything uses a network (only images were pulled), then the container firewall is put back (a restart rebuilds Docker's chains). A boot script that
+# already gave Docker these pools at its first start (CS-1219) makes the restart unnecessary.
 ts_address_pools() {
   local pools='[{"base":"172.18.0.0/15","size":24},{"base":"172.20.0.0/14","size":24},{"base":"172.24.0.0/14","size":24},{"base":"172.28.0.0/16","size":24},{"base":"192.168.0.0/16","size":24}]'
+  # CS-1219: boot.sh (ensure_docker) already started Docker on exactly this file, and ran the container firewall after that start: no second restart, nothing to put back.
+  if [[ $(cat /etc/docker/daemon.json 2>/dev/null) == "$(printf '{"data-root": "%s", "default-address-pools": %s}' "$DOCKER_DATA_ROOT" "$pools")" ]] && ts_docker_ready; then return 0; fi
   # The old file is kept: if Docker does not come back with the new one, the old one is put back and Docker restarted on it (the worker still needs Docker), and the stage withholds.
   cp -p /etc/docker/daemon.json /etc/docker/daemon.json.before-test-services 2>/dev/null || return 1
   printf '{"data-root": "%s", "default-address-pools": %s}\n' "$DOCKER_DATA_ROOT" "$pools" >/etc/docker/daemon.json || { mv -f /etc/docker/daemon.json.before-test-services /etc/docker/daemon.json; return 1; }

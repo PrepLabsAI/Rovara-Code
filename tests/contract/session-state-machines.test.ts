@@ -3,13 +3,14 @@ import { describe, expect, it } from "vitest";
 import { WORKER_AMI_ID_PATTERN } from "../../packages/broker/src/aws/worker-ami.js";
 import { INSTANCE_LAUNCH_STATES, provisionerRecordInstancePayload } from "../support/session-provisioner-payload.js";
 import {
+  LAUNCH_WAITS,
   PROBE_ATTEMPTS,
   PROBE_INTERVAL_SECONDS,
   deleterDefinition,
   provisionerDefinition,
 } from "../../infra/lib/session-state-machines.js";
 
-type State = { Type: string; Next?: string; Default?: string; Choices?: Array<{ Next: string }>; Catch?: Array<{ Next: string }>; Retry?: unknown[]; Resource?: string; Arguments?: Record<string, unknown>; Assign?: Record<string, unknown> };
+type State = { Type: string; Next?: string; Default?: string; Choices?: Array<{ Next: string; Condition?: string }>; Catch?: Array<{ Next: string }>; Retry?: unknown[]; Resource?: string; Arguments?: Record<string, unknown>; Assign?: Record<string, unknown> };
 type Definition = { StartAt: string; QueryLanguage: string; States: Record<string, State> };
 
 const props = { stepsFunctionArn: "arn:aws:lambda:us-east-1:111122223333:function:steps", workspaceKeyArn: "arn:aws:kms:us-east-1:111122223333:key/k", environmentTag: "production", resourcePrefix: "agentx-production", workerAmiParameterName: "/agentx/production/worker-qualified-ami" };
@@ -83,12 +84,28 @@ describe("provisioner", () => {
     expect(states.AttachVolume!.Arguments).toMatchObject({ Device: "/dev/sdf" });
   });
 
-  it("probes /ping every 10 seconds for up to 10 minutes before marking ready", () => {
-    expect([PROBE_INTERVAL_SECONDS, PROBE_ATTEMPTS]).toEqual([10, 60]);
-    expect(states.WaitToProbe).toMatchObject({ Type: "Wait", Seconds: 10, Next: "ProbePing" });
-    expect(JSON.stringify(states.WorkerHealthy)).toContain("$probes < 60");
+  it("probes /ping every 3 seconds for up to 10 minutes before marking ready (CS-1219: was every 10 s)", () => {
+    expect([PROBE_INTERVAL_SECONDS, PROBE_ATTEMPTS]).toEqual([3, 200]);
+    expect(states.WaitToProbe).toMatchObject({ Type: "Wait", Seconds: 3, Next: "ProbePing" });
+    expect(JSON.stringify(states.WorkerHealthy)).toContain("$probes < 200");
     expect(states.WorkerHealthy!.Choices![0]!.Next).toBe("MarkReady");
     expect(JSON.stringify(states.ProbeTimedOut)).toContain("within 10 minutes");
+    // The same 10 minute window as before: a slow boot is not cut off sooner.
+    expect(PROBE_ATTEMPTS * PROBE_INTERVAL_SECONDS).toBe(600);
+  });
+
+  // CS-1219: shorter waits between the launch's state checks, each with as many more checks, so every state keeps the time it had before the launch gives up.
+  it.each([
+    ["WaitForVolume", "VolumeAvailable", "volume", 2, 300],
+    ["WaitForRunning", "InstanceRunning", "instance", 2, 300],
+    ["WaitForAttachment", "VolumeAttached", "attachment", 1, 180],
+  ] as const)("waits %s seconds between checks and still gives the state its whole window", (wait, choice, key, seconds, windowSeconds) => {
+    expect(LAUNCH_WAITS[key]).toEqual({ seconds, windowSeconds });
+    expect(states[wait]).toMatchObject({ Type: "Wait", Seconds: seconds });
+    const loop = states[choice]!.Choices!.find((c) => c.Next === wait);
+    expect(loop?.Condition).toContain(`$waits < ${windowSeconds / seconds}`);
+    // Every check is a few history events; the longest wait loop stays far under Step Functions' 25,000-event history limit.
+    expect((windowSeconds / seconds) * 10).toBeLessThan(25_000 / 4);
   });
 
   // #211: the probe step throws when a failed boot reports itself on /ping. That error must reach
