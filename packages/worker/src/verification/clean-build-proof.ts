@@ -11,7 +11,7 @@
 // FALLBACK: whenever the clean path cannot give an answer at least as good as today's, the caller runs the comparison on the agent's sandbox as before, and the reason is recorded (the task's timeline). That is: no round could be made (no sandbox
 // image, a dev container, an unsupported stack, an install that failed), a check that passed in the workspace did not pass on the clean copy, the time cap ran out, or the original code could not be shown on a clean copy.
 // What never changes: a report the AGENT could have written is never trusted (that path keeps `untrustedReports`), and a failed or unconfirmed run never upgrades a verdict.
-import { redactText, type CheckEntry, type TestProof } from "@agentx/contracts";
+import { redactText, type CheckEntry, type CommandRun, type TestProof } from "@agentx/contracts";
 import type { ProofRound } from "../proof-round.js";
 import type { CandidateRepositoryIdentity } from "./candidate.js";
 import { runChecks, withCheckIds, type CheckPlan } from "./checks.js";
@@ -29,7 +29,8 @@ const RERUN_SHARE = 0.4;
 export type CleanRoundMaker = (candidate: readonly CandidateRepositoryIdentity[]) => { round: Pick<ProofRound, "runners" | "reports" | "notes" | "close"> } | { reason: string };
 
 export type CleanBuildOutcome =
-  | { kind: "proof"; proof: TestProof; notes: string[] }
+  /** `reports`: what the clean round's own runners reported, per command run on it (`round.reports()`, read before the round is closed): Rovara's reports of the clean copy, never the agent's. */
+  | { kind: "proof"; proof: TestProof; notes: string[]; reports: CommandRun[] }
   /**
    * The comparison goes on in the agent's sandbox. `reason` is undefined when there was nothing to run again (nothing to say). `notes` are the round's own notes (what its install came from, and so on), when a round was made: they are kept
    * with the reason so the timeline and the proof record say WHY the clean re-run did not run (redacted, one line each, bounded).
@@ -204,5 +205,5 @@ async function attemptOn(round: Pick<ProofRound, "runners" | "reports" | "notes"
     const reason = "the original code could not be shown on a clean copy";
     return seen.failedClean ? { kind: "no_comparison", reason } : fallback(reason);
   }
-  return { kind: "proof", proof, notes: round.notes() };
+  return { kind: "proof", proof, notes: round.notes(), reports: round.reports() };
 }

@@ -109,7 +109,7 @@ import { runTestProof, serializeTestProof, withCleanRerunNote, withGeneralFakeFa
 import { generalFakesFactsCollector, generalFakesPlanFor, mergeGeneralFakeFacts, withGeneralFakesRound, type GeneralFakeFacts } from "./general-fakes-round.js";
 import { hostedFakesLauncherFor } from "./general-fakes-hosted.js";
 import { checkRoundBudgetMs } from "./verification/selection.js";
-import { saveEvidenceRaw } from "./verification/evidence-raw.js";
+import { saveCleanRoundTests, saveEvidenceRaw } from "./verification/evidence-raw.js";
 import { flakyRerunFileFor, flakyRerunFileOf, rerunFlaky, type ReportedFlaky } from "./verification/flaky-rerun.js";
 import { findBaselineAncestor, findBaselineAncestors } from "./verification/baseline-ancestry.js";
 import { CommandRecorder } from "./verification/recorder.js";
@@ -131,7 +131,7 @@ import { PART_SCOPE_SENTENCE, SERIAL_SCOPE_SENTENCE, approvedPlanFacts, itemScop
 import { stubContextEvent } from "./context-sources/events.js";
 import type { ContextMcpSession } from "./context-sources/pi-mcp.js";
 import { createSourceTextGuard, guardArtifactSink, guardEventSink, type SourceTextGuard } from "./context-sources/text-guard.js";
-import { isContextSourceStage, type ContextToolCatalog } from "@agentx/contracts";
+import { isContextSourceStage, type CheckEntry, type CommandRun, type ContextToolCatalog } from "@agentx/contracts";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { localBashOperations, taskSandboxFor, taskShellSelection, type TaskSandbox, type TaskShellSelection } from "./task-sandbox.js";
 import { withMultiRepoReportLifetime, type MultiRepoChecks } from "./multi-repo-checks.js";
@@ -738,6 +738,8 @@ async function runTask(
   let reportedChecksCandidate: CandidateRepository[] | undefined;
   // Beta 1211: the build's own "fail before, pass after" comparison, saved beside the check report it belongs to (`test-proof.json`) so the broker's proof table can read which check failed on the original code.
   let buildTestProof: TestProof | undefined;
+  /** DEEP-CHECK-FU-1220 Issue 2a: the clean proof round's own per-command reports of the comparison behind `buildTestProof` (undefined: it was made in the agent's sandbox, or none). Kept and cleared with it. */
+  let buildCleanReports: readonly CommandRun[] | undefined;
   /** Why the last clean re-run of the passing test checks did not give the comparison (undefined: it did, or none ran); kept in the proof pack's `round.cleanRerunNote`. */
   let cleanRerunNote: string | undefined;
   let candidateCheckDrift = false;
@@ -802,9 +804,9 @@ async function runTask(
     ...newTestsOption(invocation, {
       manifest, canonicalRoot, candidateSweep, checkRunners, workspaceReports, testProofOriginalCode: dependencies.testProofOriginalCode, readiness,
       toolCallsRemaining: () => loopGuard.callsRemaining,
-      onTurn: () => { reportedChecks = undefined; buildTestProof = undefined; },
+      onTurn: () => { reportedChecks = undefined; buildTestProof = undefined; buildCleanReports = undefined; },
       onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
-      onProof: (proof) => { buildTestProof = proof; },
+      onProof: (proof, cleanReports) => { buildTestProof = proof; buildCleanReports = cleanReports; },
       onCleanFallback: (note) => { cleanRerunNote = note; },
       // A project whose checks use test services gets no clean round yet: the timeline and the proof pack say so instead of staying silent.
       cleanNotMade: cleanNotMadeOf(testServices !== undefined, dependencies.testProofOriginalCode !== undefined),
@@ -1159,10 +1161,19 @@ async function runTask(
         const fakes = codingFakesPlan === undefined ? undefined : { unknown: true, checks: [] };
         try { await artifactSink({ name: TEST_PROOF_ARTIFACT, mediaType: "application/json", content: serializeTestProof(withCleanRerunNote(withGeneralFakeFacts(withScriptedReplyFacts(buildTestProof, "project", replies), fakes), cleanRerunNote)) }); }
         catch { await events.append("progress", { message: "Rovara could not save its check of the new tests against the original code." }).catch(() => undefined); }
+        await publishCleanRoundTests(buildTestProof, finalReport.checks);
       }
       // TE-C6: what the broker may excuse as flaky, only when the report that stands came from the round that reran (an extra turn clears it: `firstRoundChecks` is then the report).
       const flakyFile = flakyRerunFileFor(reportedChecks, flakyOfReport);
       if (flakyFile !== undefined) await artifactSink({ name: flakyFile.name, mediaType: "application/json", content: flakyFile.content });
+    };
+    // DEEP-CHECK-FU-1220 Issue 2a: a normal task has no CHECKS stage, so the clean round's per-test reports (Rovara's own, for the code the comparison was made on) are kept here as `evidence-raw.json` for the broker's proof. Only for exactly
+    // the code those checks ran on; a fault is only a missing file.
+    const publishCleanRoundTests = async (proof: TestProof, entries: readonly CheckEntry[]): Promise<void> => {
+      const readiness = checkPlan?.source === "project" ? checkPlan.readiness : undefined;
+      if (buildCleanReports === undefined || readiness === undefined || reportedChecksCandidate === undefined) return;
+      await saveCleanRoundTests({ sink: artifactSink, commands: readiness, entries, reports: buildCleanReports, comparedDigest: proof.candidateDigest,
+        repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidateBefore: reportedChecksCandidate });
     };
     const runCompletedPrefixProjectChecks = async (
       repositories: readonly CandidateRepositoryInput[],
@@ -2812,7 +2823,7 @@ function newTestsOption(
   stage: {
     manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners; workspaceReports: WorkspaceReports | undefined;
     testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
-    toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void; onProof: (proof: TestProof) => void;
+    toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void; onProof: (proof: TestProof, cleanReports?: readonly CommandRun[]) => void;
     /** Why a clean re-run did not give the comparison, or undefined when it did (kept for the proof pack). */
     onCleanFallback?: ((note: string | undefined) => void) | undefined;
     /** CLEAN BUILD PROOF: makes the proof round the comparison runs the passing test checks in, or says why not (verification/clean-build-proof.ts). Absent: the agent's sandbox only. */

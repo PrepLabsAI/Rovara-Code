@@ -300,6 +300,14 @@ async function placeLineCoverage(text: string, rootPath: string, cwd: string, re
   return lineCoverageAsParsed(text, repository, { paths, goModules: () => readGoModuleRoots({ paths, read: (path) => readRepositoryFile(repository.directory, path) }) });
 }
 
+/** The task's repositories as the proof reads them: each with its start commit and the checked tree, and only those that have both (a repository with neither is not placed). */
+function placedRepositories(repositories: ReadonlyArray<{ repositoryId: string; directory: string; baseCommitSha?: string | undefined }>, candidateBefore: ReadonlyArray<CandidateRepository>): TestProofRepository[] {
+  return repositories.map((repository) => ({
+    repositoryId: repository.repositoryId, directory: repository.directory, startCommit: repository.baseCommitSha ?? "",
+    candidateTreeSha: candidateBefore.find((entry) => entry.repositoryId === repository.repositoryId)?.treeSha ?? "",
+  })).filter((repository) => COMMIT_OR_TREE.test(repository.startCommit) && repository.candidateTreeSha !== "");
+}
+
 export async function saveEvidenceRaw(input: {
   sink: ArtifactSink; rootPath: string; plan: CheckPlan; entries: readonly CheckEntry[];
   repositories: ReadonlyArray<{ repositoryId: string; directory: string; baseCommitSha?: string | undefined }>; candidateBefore: ReadonlyArray<CandidateRepository>;
@@ -325,10 +333,7 @@ export async function saveEvidenceRaw(input: {
 }): Promise<boolean> {
   try {
     if (input.plan.source !== "project" || input.plan.readiness === undefined) return false;
-    const placed = input.repositories.map((repository) => ({
-      repositoryId: repository.repositoryId, directory: repository.directory, startCommit: repository.baseCommitSha ?? "",
-      candidateTreeSha: input.candidateBefore.find((entry) => entry.repositoryId === repository.repositoryId)?.treeSha ?? "",
-    })).filter((repository) => COMMIT_OR_TREE.test(repository.startCommit) && repository.candidateTreeSha !== "");
+    const placed = placedRepositories(input.repositories, input.candidateBefore);
     // Showing the original code in only some repositories would mix two states: the baseline needs every repository's start commit (as the test proof does).
     const complete = placed.length === input.repositories.length;
     const baseline = input.baseline;
@@ -359,6 +364,50 @@ export async function saveEvidenceRaw(input: {
         if (content !== undefined && Buffer.byteLength(content, "utf8") <= FAILURE_CAUSES_FILE_MAX_BYTES) await input.sink({ name: FAILURE_CAUSES_ARTIFACT, mediaType: "application/json", content });
       }
     } catch { /* informational */ }
+    return true;
+  } catch (error) {
+    // The one fault that must stop the task: the agent's files are not back.
+    if (isWorkspaceUnsafe(error)) throw error;
+    return false;
+  }
+}
+
+/** The tests of each check the clean round reported, in id form: only a check that ended (a timed-out, stopped or never-run check may have left an older report behind), each under its own check. */
+function cleanRoundChecks(input: { commands: readonly ProjectCommand[]; entries: readonly CheckEntry[]; reports: ReadonlyMap<string, Extract<CommandRunReport, { state: "read" }>>; changedTestPaths: readonly string[] }): EvidenceRaw["checks"] {
+  const checks: EvidenceRaw["checks"] = [];
+  for (const index of input.commands.keys()) {
+    const entry = input.entries.find((candidate) => candidate.id === `readiness:${String(index)}`);
+    const parsed = entry?.after === "passed" || entry?.after === "failed" ? parsedRunnerReport(input.reports.get(entry.id)) : undefined;
+    if (entry !== undefined && parsed !== undefined) checks.push({ checkId: entry.id, tests: evidenceTests(parsed, { changedTestPaths: input.changedTestPaths }) });
+  }
+  return checks;
+}
+
+/**
+ * DEEP-CHECK-FU-1220 Issue 2a: what a CODING run keeps of its clean proof round's per-test reports, as `evidence-raw.json`. A normal task has no CHECKS stage (that stage runs only when e2e checks are required), so without this the broker's proof
+ * had no per-test file names for it and a run-inclusion requirement could never read Proven. It holds ONLY the tests of the checks the clean round ran again, and the trust rules of the CHECKS stage's fallback read stay as they are:
+ * Rovara's own report only (`runnerReportsByCheck`: the head side, a report that was read, the first run of each check), whole reports only (`parsedRunnerReport`: a cut report gives nothing), and never a report file the agent's workspace holds.
+ * No coverage, findings, migrations, output or selection is written here: those would be read from the agent's own workspace. Informational: a fault, or nothing to say, is only a missing file. Never throws.
+ */
+export async function saveCleanRoundTests(input: {
+  sink: ArtifactSink; commands: readonly ProjectCommand[]; entries: readonly CheckEntry[]; reports: readonly CommandRun[];
+  repositories: ReadonlyArray<{ repositoryId: string; directory: string; baseCommitSha?: string | undefined }>; candidateBefore: ReadonlyArray<CandidateRepository>;
+  /** The digest of the code the comparison (and so these reports) was made on: a file is written only when it is the code the checks ran on (`candidateBefore`). */
+  comparedDigest: string;
+}): Promise<boolean> {
+  try {
+    const digest = createCandidateManifest(input.candidateBefore).digest;
+    const reports = runnerReportsByCheck(input.reports);
+    if (digest !== input.comparedDigest || reports.size === 0) return false;
+    const changedTestPaths: string[] = [];
+    for (const repository of placedRepositories(input.repositories, input.candidateBefore)) {
+      try { changedTestPaths.push(...(await changedTestFiles(repository)).present); } catch { /* a repository that cannot be read: its tests are not marked new */ }
+    }
+    const checks = cleanRoundChecks({ commands: input.commands, entries: input.entries, reports, changedTestPaths });
+    const raw = EvidenceRawSchema.safeParse({ schemaVersion: 1, candidateDigest: digest, checks });
+    const content = raw.success && checks.length > 0 ? JSON.stringify(raw.data) : undefined;
+    if (content === undefined || Buffer.byteLength(content, "utf8") > EVIDENCE_RAW_MAX_BYTES) return false;
+    await input.sink({ name: EVIDENCE_RAW_ARTIFACT, mediaType: "application/json", content });
     return true;
   } catch (error) {
     // The one fault that must stop the task: the agent's files are not back.
