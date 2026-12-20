@@ -19,10 +19,11 @@ import type { ScenarioProofResult } from "./scenario-proof.js";
  *      project's whole suite in the record reads `passed` as in R1 (so the command is the project's own verified one and unchanged: a change to how the suite runs is R4, a weakened suite R1a, a failure R2), the change ADDED a test file
  *      (so the run on the unchanged code could hold none of its tests), and a run's per-test report names that file for tests that PASSED. When a trusted control run of the same check on the unchanged code says how many tests passed
  *      there, the change's run passed more. A report that names no test's file (node:test's JUnit names none) is Couldn't check, never Proven; a report that names files and none of the new file's is Not proven.
+ *      When the change adds several test files and the requirement names none, only a file the plan ties to it counts (its linked checks' files, its parts' paths); with none tied it is Couldn't check (review TP-2309 follow-up 2).
  * The weakest run wins, like every other kind.
  */
 export const RUN_RECORD_REASONS = ["run_passed", "run_failed", "run_failed_before", "run_suite_weakened", "run_not_run", "run_setup_changed", "run_setup_unknown", "run_no_tests_shown", "run_not_recorded", "run_pass_not_recorded", "run_not_shown",
-  "run_includes_new_tests", "run_inclusion_no_new_file", "run_inclusion_no_file_names", "run_inclusion_not_in_run", "run_inclusion_not_more", "run_inclusion_not_recorded"] as const;
+  "run_includes_new_tests", "run_inclusion_no_new_file", "run_inclusion_no_file_names", "run_inclusion_not_in_run", "run_inclusion_not_more", "run_inclusion_not_recorded", "run_inclusion_not_tied"] as const;
 export type RunRecordReason = (typeof RUN_RECORD_REASONS)[number];
 
 /** The fixed sentences. Plain words with no check output, command or requirement text in them. */
@@ -44,6 +45,7 @@ export const RUN_RECORD_WORDS: Readonly<Record<RunRecordReason, string>> = {
   run_inclusion_not_in_run: "Not proven: the project's test command ran, but its report shows no passing test from the test file the change adds",
   run_inclusion_not_more: "Not proven: the project's test command passed no more tests on the change than on the unchanged code",
   run_inclusion_not_recorded: "Couldn't check: only the project's own run of its test command can show the new tests are part of it, and the run record has none",
+  run_inclusion_not_tied: "Couldn't check: the change adds several test files and nothing in the plan says which of them this is about",
 };
 
 /** How one run of the project's whole test suite stands in the task's run record. */
@@ -74,6 +76,8 @@ export interface RunInclusionRun {
 export interface RunInclusionFacts {
   /** How many test files the change ADDED (that the requirement names, when it names one). 0: no test file is new, so the run cannot tell its new tests from old ones. */
   addedTestFiles: number;
+  /** The change adds several test files, the requirement names none, and the plan ties none of them to it: nothing says which file it is about, so no run can show it (`run_inclusion_not_tied`). */
+  untied?: boolean | undefined;
   /** One per run in `runs`, same order. */
   runs: readonly RunInclusionRun[];
 }
@@ -97,6 +101,7 @@ const ORDER: readonly [RunRecordState, ScenarioProofResult, RunRecordReason][] =
  */
 function inclusionOfPassedRuns(facts: RunInclusionFacts): [ScenarioProofResult, RunRecordReason] {
   if (facts.addedTestFiles === 0) return ["could_not_check", "run_inclusion_no_new_file"];
+  if (facts.untied === true) return ["could_not_check", "run_inclusion_not_tied"];
   if (facts.runs.some((run) => run.moreThanBefore === false)) return ["checked_not_proven", "run_inclusion_not_more"];
   if (facts.runs.some((run) => run.report === "read" && run.newFilePassed > 0)) return ["proven", "run_includes_new_tests"];
   if (facts.runs.some((run) => run.report !== "read")) return ["could_not_check", "run_inclusion_no_file_names"];

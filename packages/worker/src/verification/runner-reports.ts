@@ -7,9 +7,9 @@
 //            the flag does so at once), is run once more without it and THAT run is the check's result; a command whose run timed out is never run again. `go test -json`'s output is turned back into the text `go test` prints, so every
 //            other reader of the check's output sees what it always saw.
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { STACK_ROWS, type CommandLike, type RunnerRow, type SideFiles } from "@agentx/stacks";
+import { STACK_ROWS, type CommandLike, type ReportRow, type RunnerRow, type SideFiles } from "@agentx/stacks";
 import { isValidTestId, redactText, testIdOf, totalsOf, COMMAND_RUN_TESTS_MAX, TEST_RESULT_MESSAGE_MAX, type CommandRunReport, type ProjectCommand, type ReportNoneReason, type TestResult, type TestResultStatus } from "@agentx/contracts";
 import { goEventsAsText, readBuildFolders, readGoJson, readReportFileOf, readReportFolderOf, reportFoldersOf, snapshotOf, type FolderSnapshot, type Read } from "./runner-report-readers.js";
 import type { ParsedTestReport, ReportedTest } from "./test-report.js";
@@ -132,7 +132,12 @@ async function flaggedRun(input: ReportRunInput, runner: RunnerRow): Promise<Rep
   const nonceDir = join(folders.reportsRoot, (input.nonce ?? (() => randomBytes(8).toString("hex")))());
   const realRoot = await realpath(folders.reportsRoot).catch(() => undefined);
   const made = realRoot !== undefined && await mkdir(nonceDir, { mode: 0o755 }).then(() => true, () => false);
-  if (realRoot === undefined || !made) return { result: await input.run(command), report: noReport("flag_not_added") };
+  // A reporter of Rovara's own that the flag loads (node:test's, which names each test's file) is written first; one that cannot be written means no flag at all.
+  const wrote = made && await writeRowFiles(nonceDir, row.files);
+  if (realRoot === undefined || !made || !wrote) {
+    if (made) await rm(nonceDir, { recursive: true, force: true }).catch(() => undefined);
+    return { result: await input.run(command), report: noReport("flag_not_added") };
+  }
   try {
     const flagged = withLike(command, row.apply(likeOf(command), nonceDir));
     const changed = JSON.stringify([flagged.args, flagged.env]) !== JSON.stringify([command.args, command.env]);
@@ -152,6 +157,16 @@ async function flaggedRun(input: ReportRunInput, runner: RunnerRow): Promise<Rep
   } finally {
     await rm(nonceDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** The row's own files (`ReportRow.files`), each written new into the run's report folder, readable by the side's user. False when any cannot be written. */
+async function writeRowFiles(nonceDir: string, files: ReportRow["files"]): Promise<boolean> {
+  for (const [name, text] of Object.entries(files ?? {})) {
+    if (!/^[\w.-]+$/u.test(name) || name.startsWith(".")) return false;
+    const ok = await writeFile(join(nonceDir, name), text, { flag: "wx", mode: 0o644 }).then(() => true, () => false);
+    if (!ok) return false;
+  }
+  return true;
 }
 
 /** `go test -json` (the flag Rovara added) stands in the check's output as the text `go test` prints. */

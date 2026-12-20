@@ -1214,7 +1214,7 @@ function runRecordClaimsOf(input: Pick<ProofTableInput, "plan" | "checkResults">
   const wholeChecks = [...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => whole.has(check.id));
   const runs = wholeChecks.map((check) => runStateOf(check, results.get(check.id), input, proof));
   return claims.map((claim) => ({ claimId: claim.id, suiteRun: isWholeSuiteRequirement(claim.text), ...(isSuitePassRequirement(claim.text) ? { suitePass: true } : {}), runs,
-    ...(isRunInclusionRequirement(claim.text) ? { inclusion: inclusionFactsOf(claim.text, wholeChecks, input, proof) } : {}) }));
+    ...(isRunInclusionRequirement(claim.text) ? { inclusion: inclusionFactsOf(claim, wholeChecks, input, proof) } : {}) }));
 }
 
 /**
@@ -1226,11 +1226,47 @@ function addedTestFilesFor(text: string, states: RunRecordFacts["changeFileState
   const named = placementPathsOf(text).filter((path) => isTestPath(path));
   return named.length === 0 ? added : added.filter((file) => named.includes(normalFolder(file.path)));
 }
-/** The file part of a test id (`file::name`), when it names a file (a path or a name with an extension): node:test's JUnit class `test` names none. */
+/**
+ * Review TP-2309 follow-up 2 (owner 12-20): the test files the plan TIES to a requirement, as paths from the repository root: the test files named by the commands of the checks the plan links to it or to a part of it (`proves`: the beta
+ * plan's `node --test test/clamp.test.js` for "the clamp tests run as part of npm test"), the files of the tests it names for them (`provesTests`), and the test paths its parts' own words name ("The tests are in test/clamp.test.js").
+ */
+function tiedTestFilesOf(claim: PlanClaim, plan: PlanDocument): ReadonlySet<string> {
+  const ids = new Set(flatClaims([claim]).map((entry) => entry.id));
+  const tied = new Set<string>();
+  for (const [folder, word] of [...linkedCheckWordsOf(ids, plan), ...[...ids].flatMap((id) => (plan.provesTests?.[id] ?? []).map((test) => ["", test] as const)),
+    ...flatClaims(claim.children ?? []).flatMap((part) => placementPathsOf(part.text).map((path) => ["", path] as const))]) {
+    const path = normalFolder(word.replace(/::.*$/u, "").replace(/:\d+$/u, ""));
+    if (path !== "" && isTestPath(path)) tied.add(normalFolder(folder === "" ? path : `${folder}/${path}`));
+  }
+  return tied;
+}
+/** Every argument word of the checks the plan links (`proves`) to one of `ids`, with the check's folder inside its repository. */
+function linkedCheckWordsOf(ids: ReadonlySet<string>, plan: PlanDocument): Array<readonly [string, string]> {
+  const checks = new Map([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].map((check) => [check.id, check] as const));
+  return Object.entries(plan.checks?.proves ?? {}).filter(([, claimIds]) => claimIds.some((id) => ids.has(id))).flatMap(([checkId]) => {
+    const check = checks.get(checkId);
+    return check === undefined ? [] : argWordsOf(check.command.args).map((word) => [insideRepository(check.command.cwd), word] as const);
+  });
+}
+/**
+ * The added test files a run-inclusion requirement is about (R7): the ones its words name; else, when the change adds ONE test file, that file; else (several, none named) only those the plan ties to it (`tiedTestFilesOf`), so the clamp
+ * file never shows "the negative tests run in npm test". `untied`: the change adds several, the words name none and the plan ties none, so nothing says which file the requirement is about.
+ */
+function inclusionFilesFor(claim: PlanClaim, plan: PlanDocument, states: RunRecordFacts["changeFileStates"]): { files: { repository: string; path: string }[]; untied: boolean } {
+  const files = addedTestFilesFor(claim.text, states);
+  if (files.length <= 1 || placementPathsOf(claim.text).some((path) => isTestPath(path))) return { files, untied: false };
+  const tied = tiedTestFilesOf(claim, plan);
+  const kept = files.filter((file) => tied.has(normalFolder(file.path)));
+  return { files: kept, untied: kept.length === 0 };
+}
+/**
+ * The file part of a test id (`file::name`), when it names a test FILE: a test path with an extension. node:test's JUnit class `test` names none, nor does Go's package path or a Java class (`com/acme/FooTest`), so such a report is
+ * "no file names" (Couldn't check), never a report that names files and shows none of the new one (Not proven).
+ */
 const testFileOfId = (id: string): string | undefined => {
   const at = id.indexOf("::");
   const file = at > 0 ? normalFolder(id.slice(0, at)) : "";
-  return /[./]/u.test(file) ? file : undefined;
+  return /\.[A-Za-z0-9]+$/u.test(file.slice(file.lastIndexOf("/") + 1)) && isTestPath(file) ? file : undefined;
 };
 /**
  * A report's file is the added file, EXACTLY: the same path from the repository root, from the check's own folder, or from the workspace root (`repo/<name>/<path>`), in the check's own repository. The worker writes a test id relative to
@@ -1255,9 +1291,10 @@ function inclusionRunOf(check: { id: string; command: { cwd: string } }, added: 
   const newFilePassed = files.filter((entry) => entry.status === "passed" && entry.file !== undefined && added.some((file) => reportFileIsAdded(entry.file!, check.command.cwd, file))).length;
   return { report: "read", newFilePassed, ...moreThanBefore };
 }
-function inclusionFactsOf(text: string, wholeChecks: readonly { id: string; command: { cwd: string } }[], input: RunRecordFacts, proof: TestProof | undefined): NonNullable<RunRecordClaim["inclusion"]> {
-  const added = addedTestFilesFor(text, input.changeFileStates);
-  return { addedTestFiles: added.length, runs: wholeChecks.map((check) => inclusionRunOf(check, added, input, proof)) };
+function inclusionFactsOf(claim: PlanClaim, wholeChecks: readonly { id: string; command: { cwd: string } }[], input: RunRecordFacts & Pick<ProofTableInput, "plan">, proof: TestProof | undefined): NonNullable<RunRecordClaim["inclusion"]> {
+  const all = addedTestFilesFor(claim.text, input.changeFileStates);
+  const { files, untied } = inclusionFilesFor(claim, input.plan, input.changeFileStates);
+  return { addedTestFiles: all.length, ...(untied ? { untied: true } : {}), runs: wholeChecks.map((check) => inclusionRunOf(check, files, input, proof)) };
 }
 
 /** A process requirement leaves out a test planned for it when some check linked to it (or a part of it) is not one of the plan's whole-suite runs. */
