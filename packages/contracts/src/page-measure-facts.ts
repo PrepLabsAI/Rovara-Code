@@ -37,6 +37,13 @@ const STYLE_WORDS: Readonly<Record<PageStyleProperty, string>> = {
   "text-decoration-line": "text decoration", "font-style": "font style", "display": "display", "visibility": "visibility", "cursor": "pointer",
 };
 
+type StateExpectation = Extract<PageMeasureExpectation, { kind: "state" }>;
+type AccessibleExpectation = Extract<PageMeasureExpectation, { kind: "accessible" }>;
+const ACCESSIBLE_WORDS: Readonly<Record<Exclude<AccessibleExpectation["test"]["op"], "axeRulePasses">, string>> = { contrastAtLeast: "contrast", targetAtLeast: "target size", hasName: "name matches", hasRole: "role matches" };
+
+const stateSubjectOf = (test: StateExpectation["test"]): string => (test.op === "urlIs" ? "Page address matches" : `${locatorWords(test.by)} ${test.op === "focusWithin" ? "holds focus" : test.op}`);
+const accessibleSubjectOf = (test: AccessibleExpectation["test"]): string => (test.op === "axeRulePasses" ? `Accessibility rule ${test.rule}` : `${locatorWords(test.by)} ${ACCESSIBLE_WORDS[test.op]}`);
+
 /** What the assertion is about, in words: its element and what of it was measured. */
 function subjectOf(expectation: PageMeasureExpectation): string {
   switch (expectation.kind) {
@@ -45,8 +52,8 @@ function subjectOf(expectation: PageMeasureExpectation): string {
     case "style": return `${locatorWords(expectation.by)} ${STYLE_WORDS[expectation.property]}`;
     case "layout": return `${locatorWords(expectation.by)} position`;
     case "fits": return "Page width";
-    case "state": return expectation.test.op === "urlIs" ? "Page address matches" : `${locatorWords(expectation.test.by)} ${expectation.test.op === "focusWithin" ? "holds focus" : expectation.test.op}`;
-    case "accessible": return expectation.test.op === "axeRulePasses" ? `Accessibility rule ${expectation.test.rule}` : `${locatorWords(expectation.test.by)} ${expectation.test.op === "contrastAtLeast" ? "contrast" : expectation.test.op === "targetAtLeast" ? "target size" : expectation.test.op === "hasName" ? "name matches" : "role matches"}`;
+    case "state": return stateSubjectOf(expectation.test);
+    case "accessible": return accessibleSubjectOf(expectation.test);
     case "focusTrap": return `${locatorWords(expectation.dialog)} focus trap`;
   }
 }
@@ -70,26 +77,33 @@ const boxWords = (box: PageBox): string => `at ${round(box.x)}, ${round(box.y)},
 
 const keywordsOf = (property: PageStyleProperty): readonly string[] => { const spec: PageStyleValueType = PAGE_STYLE_PROPERTIES[property]; return spec.type === "keyword" ? spec.keywords : []; };
 
+type Measured<T extends PageMeasuredValue["type"]> = Extract<PageMeasuredValue, { type: T }>;
+const ABSENT_WORDS: Readonly<Record<Measured<"absent">["what"], string>> = { page: "no such page", step_target: "a step's target was not there", element: "not there" };
+
+/** A number with the unit its property is measured in (px for a size, none for a weight or an opacity). */
+function numberWords(value: Measured<"number">, expectation: PageMeasureExpectation): string {
+  const unit = expectation.kind === "style" ? (PAGE_STYLE_PROPERTIES[expectation.property] as { unit?: string }).unit ?? "" : expectation.kind === "accessible" ? "px" : "";
+  return `${round(value.value, 2)}${unit === "" ? "" : ` ${unit}`}`;
+}
+const overflowWords = (value: Measured<"overflow">): string => { const wider = value.scrollWidth - value.clientWidth; return wider > 0 ? `${round(wider)} px wider than the screen` : "fits the screen"; };
+const axeWords = (value: Measured<"axe">): string => `${String(value.violations)} problem${value.violations === 1 ? "" : "s"}${value.incomplete > 0 ? `, ${String(value.incomplete)} unsure` : ""}`;
+const focusTrapWords = (value: Measured<"focusTrap">): string => [value.stayedInside ? "focus stays inside" : "focus leaves", value.escapeClosed ? "Escape closes it" : "Escape does not close it", value.focusReturned ? "focus goes back" : "focus does not go back"].join(", ");
+// Only a keyword of the property's own allow-list is printed: the wire allows any short lowercase word, so anything else (from an executor that answered oddly) reads "other", never a word of its own on the card.
+const keywordWords = (value: Measured<"keyword">, expectation: PageMeasureExpectation): string => (expectation.kind === "style" && keywordsOf(expectation.property).includes(value.value) ? value.value : "other");
+
 function valueWords(value: PageMeasuredValue, expectation: PageMeasureExpectation, policy: PageMeasurePolicy): string {
   switch (value.type) {
-    case "absent": return value.what === "page" ? "no such page" : value.what === "step_target" ? "a step's target was not there" : "not there";
+    case "absent": return ABSENT_WORDS[value.what];
     case "flag": return value.value ? "yes" : "no";
     case "colour": return colourWords(value.colour, policy);
     case "colourPair": return `${colourWords(value.subject, policy)} against ${colourWords(value.other, policy)}`;
     case "contrast": return `${round(pageContrastRatio(value.foreground, value.background), 2)} to 1`;
-    case "number": {
-      const unit = expectation.kind === "style" ? (PAGE_STYLE_PROPERTIES[expectation.property] as { unit?: string }).unit ?? "" : expectation.kind === "accessible" ? "px" : "";
-      return `${round(value.value, 2)}${unit === "" ? "" : ` ${unit}`}`;
-    }
-    // Only a keyword of the property's own allow-list is printed: the wire allows any short lowercase word, so anything else (from an executor that answered oddly) reads "other", never a word of its own on the card.
-    case "keyword": return expectation.kind === "style" && keywordsOf(expectation.property).includes(value.value) ? value.value : "other";
+    case "number": return numberWords(value, expectation);
+    case "keyword": return keywordWords(value, expectation);
     case "boxes": return boxWords(value.subject);
-    case "overflow": {
-      const wider = value.scrollWidth - value.clientWidth;
-      return wider > 0 ? `${round(wider)} px wider than the screen` : "fits the screen";
-    }
-    case "axe": return `${String(value.violations)} problem${value.violations === 1 ? "" : "s"}${value.incomplete > 0 ? `, ${String(value.incomplete)} unsure` : ""}`;
-    case "focusTrap": return [value.stayedInside ? "focus stays inside" : "focus leaves", value.escapeClosed ? "Escape closes it" : "Escape does not close it", value.focusReturned ? "focus goes back" : "focus does not go back"].join(", ");
+    case "overflow": return overflowWords(value);
+    case "axe": return axeWords(value);
+    case "focusTrap": return focusTrapWords(value);
   }
 }
 

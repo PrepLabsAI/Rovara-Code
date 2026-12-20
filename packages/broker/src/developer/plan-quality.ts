@@ -49,7 +49,10 @@ export interface PlanQualityNeeds {
   verifiedTests?: ReadonlyArray<{ command: string; path: string }>;
   /** The project's app signs in through its own sign-up form (path b) and its worker runs a sign-up setup: a plan with signed-in checks needs `signUpSetup`, and one without it, or with one that cannot tell the roles apart, is flagged. Absent or false: not asked, not flagged. */
   signUp?: boolean;
-  /** BV3: the planner was also asked for measure checks (`pageMeasures`), so the page-check line points a look requirement at them rather than at `noCheck` "appearance". */
+  /**
+   * BV3: the planner was also asked for measure checks (`pageMeasures`), so the page-check line points a look requirement at them rather than at `noCheck` "appearance". `false` (the plan check of a planner that was NOT asked, BV3-1):
+   * a measure check it wrote anyway covers nothing (nothing on that host would run it, so it must not quiet `page-check-missing` or `claim-not-covered`). Absent (a reading outside the plan check, such as the proof table's): counted.
+   */
   pageMeasures?: boolean;
 }
 
@@ -635,12 +638,15 @@ function browserCheckCoverage(plan: PlanDocument): string[] {
   }).flatMap(withAncestors);
 }
 
+/** BV3-1: the plan's measure checks that count as coverage: none when the plan check knows the planner was not asked for them (nothing on that host would run them), all of them otherwise. */
+const countedMeasureChecks = (plan: PlanDocument, needs: PlanQualityNeeds): PageMeasureCheck[] => (needs.pageMeasures === false ? [] : plan.pageMeasures ?? []);
+
 /**
  * The requirements (and the ones above them) a measure check covers (BV3): a check with a positive expectation runs the app on both sides. The naming word list is not applied to measure checks: their independent review replaces it (B2),
  * and a check the review rejects reads "Not proven", never Proven.
  */
-function measureCheckCoverage(plan: PlanDocument): string[] {
-  return (plan.pageMeasures ?? []).filter((check) => check.expect.some((expectation) => isPositivePageMeasureKind(expectation.kind))).flatMap((check) => check.proves.flatMap(withAncestors));
+function measureCheckCoverage(plan: PlanDocument, needs: PlanQualityNeeds): string[] {
+  return countedMeasureChecks(plan, needs).filter((check) => check.expect.some((expectation) => isPositivePageMeasureKind(expectation.kind))).flatMap((check) => check.proves.flatMap(withAncestors));
 }
 
 /**
@@ -757,7 +763,7 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
     }
   }
   browserCheckCoverage(plan).forEach((id) => runtime.add(id));
-  measureCheckCoverage(plan).forEach((id) => runtime.add(id));
+  measureCheckCoverage(plan, needs).forEach((id) => runtime.add(id));
   for (const check of coverageChecksOf(plan)) {
     // A run of the project's test suite planned for a requirement runs the tests of the criteria under it too (a parent's suite run is not "a check that only reads files" for its children); any other check covers a claim and the claims above it.
     const suite = isTestSuiteRun(check);
@@ -912,7 +918,7 @@ const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authentica
  */
 function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.appStarts !== true) return [];
-  const proved = new Set([...(plan.pageChecks ?? []), ...(plan.pageMeasures ?? []), ...(plan.signedInChecks ?? [])].flatMap((check) => check.proves.flatMap(withAncestors)));
+  const proved = new Set([...(plan.pageChecks ?? []), ...countedMeasureChecks(plan, needs), ...(plan.signedInChecks ?? [])].flatMap((check) => check.proves.flatMap(withAncestors)));
   const appPages = needs.appPages ?? [];
   const planNamesPage = planPages(plan).length > 0;
   const aboutAPage = (claim: PlanClaim): boolean => planPages({ claims: [{ ...claim, children: [] }] }).length > 0 || (!planNamesPage && appPages.length > 0 && isVisualRequirement(claim.text));

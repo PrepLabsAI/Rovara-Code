@@ -16,7 +16,7 @@ import { PAGE_ASSERTION_ID, PAGE_ASSERTIONS_MAX, PageAssertionSchema, PageChecks
 import { SignedInDispatchSchema, SignedInUnitRowSchema, type SignedInUnitRow } from "./signed-in-plan.js";
 import { PageViewportSizeSchema } from "./page-measure-policy.js";
 import { readPageMeasureRun } from "./page-measure-facts.js";
-import { PAGE_MEASURE_ASSERTION_ID, PAGE_MEASURE_ASSERTIONS_MAX, PAGE_MEASURE_CANARY_RESULTS, PAGE_MEASURE_STEPS_MAX, PageMeasureExpectationSchema, PageMeasureSideSchema, PageMeasureStepSchema, PageMeasuredValueSchema, PageViewportRefSchema } from "./page-measures.js";
+import { PAGE_MEASURE_ASSERTION_ID, PAGE_MEASURE_ASSERTIONS_MAX, PAGE_MEASURE_CANARY_RESULTS, PAGE_MEASURE_STEPS_MAX, PageMeasureChecksSchema, PageMeasureExpectationSchema, PageMeasureSideSchema, PageMeasureStepSchema, PageMeasuredValueSchema, PageViewportRefSchema } from "./page-measures.js";
 import { BrowserTraceSchema, readHeldTrace, traceErrorCounts, traceField, tracePanelRows, tracesField, type BrowserTracePair, type BrowserTracePanelRow } from "./browser-evidence-trace.js";
 import type { ArtifactRef, EvidencePackV2, EvidencePackV2Read } from "./evidence.js";
 
@@ -48,6 +48,17 @@ export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL = "io.rovara.browser-eviden
 export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE = "v1" as const;
 /** The approved plan's `pageChecks`, as the dispatch carries them (the plan's own words, frozen with its digest). Needs the recipe beside it, and a recipe with no sign-in: assertions are for signed-out pages only. */
 export const BrowserEvidencePageChecksPayloadSchema = PageChecksSchema;
+/**
+ * BV (wiring): the label the executor image carries when its capture program reads the plan's MEASURE checks (BV2's `page-measure.ts`, with the pinned axe-core 4.14.1 it loads into an isolated world). The worker lists
+ * `PAGE_MEASURES_FEATURE` (`page-measures.ts`) only while the image on its host has it: a new worker with an older image would otherwise send a plan that image refuses whole (its strict parse) and lose the pictures too (BV5-4).
+ */
+export const BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL = "io.rovara.browser-evidence.measures" as const;
+export const BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE = "v1" as const;
+/**
+ * The approved plan's `pageMeasures` (typed browser assertions), as the dispatch carries them: the plan's own words, frozen with its digest (`pageMeasuresDigestOfDispatch`). The same rule as the page checks: only beside a recipe
+ * with no sign-in (signed-out pages), in a verification run or a coding run that takes the pictures (judged there only in a clean proof round). Sent only to a worker that lists `PAGE_MEASURES_FEATURE`.
+ */
+export const BrowserEvidencePageMeasuresPayloadSchema = PageMeasureChecksSchema;
 /** Rung 3: the approved plan's signed-in checks with the verified app and its auth facts (names only), as the dispatch carries them. Needs the recipe beside it, as the page checks do. */
 export const BrowserEvidenceSignedInPayloadSchema = SignedInDispatchSchema;
 /** The invocation payload's field: the project's recipe, as the owner set it. Strict, so a worker that reads it reads exactly what was validated. */

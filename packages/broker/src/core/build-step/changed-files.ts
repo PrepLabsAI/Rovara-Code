@@ -29,7 +29,8 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js";
+import { runPageMeasureReviews } from "./page-check-review-run.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { runKindReviews } from "./kind-review-run.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -319,7 +320,9 @@ async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: Te
   const tests = await runTestReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // P3 (owner D3, D4): the kind review of the detail and file-text rows no test carries, kept in the same row (so the sweep's "settled" counts it); asked after the test reviews, which clear a row kept under older rules first.
   const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
-  const reviewed = combinedReviewOutcome(tests, kinds);
+  // BV (wiring item 5): the independent review of the plan's measure checks, kept in its own row (`proofWithKeptTestRules` reads it for every page that words the proof).
+  const measures = await runPageMeasureReviews(deps, task, { workflow: input.workflow, proof: input.proof, paidStore: pass.paidStore });
+  const reviewed = combinedReviewOutcome(combinedReviewOutcome(tests, kinds), measures);
   if (reviewed === "waiting") pass.onReviewWaiting?.();
   if (reviewed === "reviewed") pass.onReviewAsked?.();
   return reviewed;
@@ -699,7 +702,7 @@ export interface DescriptionInputs {
 export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string): Promise<DescriptionInputs> {
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   // Rung 1: the reviews of Rovara's own tests kept for this code (none yet on the pass that asks for them), so every page words a requirement the same way.
-  const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan), await promptChecksOfTask(deps, task, candidateDigest), await browserNotRunOfTask(deps, task, candidateDigest), await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan)));
+  const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan), await promptChecksOfTask(deps, task, candidateDigest), await browserNotRunOfTask(deps, task, candidateDigest), await browserPicturesOfTask(deps, task, candidateDigest), await proofLedgerOfTask(deps, task, candidateDigest, plan), await pageMeasureRunOfTask(deps, task, candidateDigest, plan)));
   const secondLines = deps.secondReview?.prLines(task, candidateDigest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidateDigest, workflow.acceptedFindings);
   const linearIssueKey = await ticketIssueKeyOf(deps, task);
   // Who accepted which finding is shown when it can be read; a read that fails leaves it out of the description (logged by error name only).

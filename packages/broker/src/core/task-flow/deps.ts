@@ -24,6 +24,7 @@ import type {
   BrowserEvidenceAssertionRow,
   SignedInDispatchApp,
   SignedInUnitRow,
+  PageMeasureRun,
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
@@ -506,6 +507,8 @@ export interface TaskFlowDeps {
     notRunOf?(task: TaskRecord, candidateDigest: string): Promise<BrowserEvidenceNotRunReason | undefined>;
     /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept (an older keeper, another code). A fault is no answer. Read only. */
     ledgerOf?(task: TaskRecord, candidateDigest: string): Promise<ProofLedgerRecord | undefined>;
+    /** BV: the measure run (typed sides only) on exactly this code and exactly the measure checks with this digest, under the default measure policy, or undefined when the run kept none for them. A fault is no answer. Read only. */
+    pageMeasureRunOf?(task: TaskRecord, candidateDigest: string, pageMeasuresDigest: string | undefined): Promise<PageMeasureRun | undefined>;
     /** Rung 3: the signed-in units' rows (verdicts only) on exactly this code and exactly the signed-in checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
     signedInRowsOf?(task: TaskRecord, candidateDigest: string, signedInChecksDigest: string | undefined): Promise<readonly SignedInUnitRow[] | undefined>;
     /** Rung 3: the project's verified app and what the scan read of its sign-in (names only), or undefined when the profile has no app whose start was verified. Asked only for a plan with signed-in checks. */

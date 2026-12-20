@@ -62,5 +62,8 @@ ENV NODE_ENV=production
 LABEL io.rovara.e2e.session-sync="v1"
 # This image's browser evidence capture program evaluates the approved plan's page assertions (rung 2). The worker lists task.browserEvidenceAssertions.v1 only while its image has this label.
 LABEL io.rovara.browser-evidence.assertions="v1"
+# This image's capture program reads the approved plan's measure checks (typed browser assertions, packages/verifier/src/executor/page-measure.ts) with the pinned axe-core 4.14.1 from the root lockfile (the smoke check
+# refuses an image without it). The worker lists task.browserEvidenceMeasures.v1 only while its image has this label.
+LABEL io.rovara.browser-evidence.measures="v1"
 USER node
 CMD ["node", "/opt/agentx/packages/verifier/dist/executor/entry.js"]

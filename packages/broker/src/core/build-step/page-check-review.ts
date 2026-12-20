@@ -18,6 +18,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
+import { pageReviewerIdOfModel } from "../proof/kept-page-measure-reviews.js";
 import { callWithDeadline, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** Most requirements, and most characters of review input, one call is shown; a longer list goes over more calls, and a requirement is never cut. */
@@ -25,7 +26,7 @@ export const PAGE_REVIEW_PER_CALL_MAX = 8;
 export const PAGE_REVIEW_PER_CALL_MAX_CHARS = 24_000;
 
 /** The reviewer id a verdict carries: the model that answered, so two calls on one model count as ONE reviewer when a policy asks for more than one. */
-export const pageReviewerIdOf = (model: CheckingModel): string => `page-check-review:${model.model === undefined ? "install" : `${model.model.provider}/${model.model.modelId}`}`;
+export const pageReviewerIdOf = (model: CheckingModel): string => pageReviewerIdOfModel(model.model);
 
 export interface PageMeasureClaimsInput {
   checks: readonly PageMeasureCheck[];
@@ -55,9 +56,26 @@ const SHOWN_KEYWORDS: ReadonlySet<string> = new Set(["other", ...Object.values(P
 const shownSideOf = (side: PageMeasureSide): PageMeasureSide => (side.result === "could_not_check" ? side
   : { ...side, reads: side.reads.map((read) => (read.type === "keyword" && !SHOWN_KEYWORDS.has(read.value) ? { ...read, value: "other" } : read)) });
 
-/** The review inputs as one call shows them: the requirement redacted and escaped (it is the plan's words, which may quote what a person pasted), the measured keywords held to the allow-lists, everything else typed data as given. */
+/** The most characters of one plan word (a locator's name or text, a text to equal, a value a step types) the reviewer is shown. The contract already bounds them; this holds the review's own bound whatever a later contract allows. */
+export const PAGE_REVIEW_WORD_MAX_CHARS = 200;
+
+/** Every string of a check's typed data as the reviewer sees it: redacted (BV4-N2: a secret a person pasted into a `fill` value or a locator must not reach the reviewer model) and bounded. Numbers, booleans and structure as given. */
+function shownWordsOf(value: unknown): unknown {
+  if (typeof value === "string") return redactText(value).slice(0, PAGE_REVIEW_WORD_MAX_CHARS);
+  if (Array.isArray(value)) return value.map(shownWordsOf);
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, shownWordsOf(entry)]));
+  return value;
+}
+
+/** A check as the reviewer sees it: its page, screen size and expectations with every plan word redacted and bounded (`shownWordsOf`). */
+export const shownCheckOf = (check: PageMeasureReviewInput["checks"][number]): PageMeasureReviewInput["checks"][number] => shownWordsOf(check) as PageMeasureReviewInput["checks"][number];
+
+/**
+ * The review inputs as one call shows them: the requirement redacted and escaped (it is the plan's words, which may quote what a person pasted), the checks' plan words (locators, texts, typed values) redacted and bounded, the
+ * measured keywords held to the allow-lists, everything else typed data as given.
+ */
 const shownOf = (reviewInput: PageMeasureReviewInput) => ({
-  id: reviewInput.claimId, requirement: escapedForPrompt(redactText(reviewInput.requirement)), checks: reviewInput.checks,
+  id: reviewInput.claimId, requirement: escapedForPrompt(redactText(reviewInput.requirement)), checks: reviewInput.checks.map(shownCheckOf),
   measured: reviewInput.measured.map((entry) => ({ ...entry, before: shownSideOf(entry.before), after: shownSideOf(entry.after) })),
 });
 

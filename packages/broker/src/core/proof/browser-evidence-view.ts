@@ -4,7 +4,7 @@
 //   - The rows go on the pack's version 1 form (`loadEvidencePack`, which leaves the `visual` check out, so a picture never reads as a passed check). The pictures are served by the evidence file route only while this view names them.
 //   - BV5: the measured rows of the same pack (`measuredRowsOfPack`): one line of measured facts per measure assertion, the screen size it was read at, and the measured element's boxes to outline on the page's pictures, for the
 //     card. Only for a run bound to exactly the plan's measure checks (`measureRunFor`, the broker's own digest of the checks it sent). Evidence for a person: the verdict is BV1's proof rule, never these rows.
-import { DEFAULT_PAGE_MEASURE_POLICY, EVIDENCE_SCENARIOS_MAX, browserEvidenceOutcomeOfPack, pageMeasureFactRows, readPageMeasureRun, type EvidencePack, type EvidencePackRead, type PageMeasureCheck, type PageMeasureFactRow, type PageMeasurePolicy } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, EVIDENCE_SCENARIOS_MAX, browserEvidenceOutcomeOfPack, pageMeasureFactRows, readPageMeasureRun, type EvidencePack, type EvidencePackRead, type PageMeasureCheck, type PageMeasureFactRow, type PageMeasurePolicy, type PageMeasureRun } from "@agentx/contracts";
 import { evidencePackOfRead } from "./evidence-keep.js";
 import { pageMeasuresDigestOf } from "./page-checks-digest.js";
 
@@ -31,4 +31,16 @@ export function measuredRowsOfPack(read: EvidencePackRead | undefined, candidate
   const run = readPageMeasureRun(outcome?.measureRun);
   if (run === undefined || outcome?.measureRunFor !== pageMeasuresDigestOf(checks) || run.policyId !== policy.id) return [];
   return pageMeasureFactRows({ checks, run, policy });
+}
+
+/**
+ * BV (wiring item 6): the measure run of the task's current pack, for the proof: only for exactly this code (`browserEvidenceOutcomeOfPack`), only when the broker bound it to exactly these measure checks (`measureRunFor` equals
+ * `measuresDigest`, the digest of the approved plan's checks), and only when it was measured under `policy` (the rule would read another policy's run "couldn't check" anyway). Undefined otherwise: the rule then reads every
+ * linked requirement "couldn't check", never Proven.
+ */
+export function pageMeasureRunOfPack(read: EvidencePackRead | undefined, candidateDigest: string | undefined, measuresDigest: string | undefined, policy: PageMeasurePolicy = DEFAULT_PAGE_MEASURE_POLICY): PageMeasureRun | undefined {
+  if (read?.status !== "v2" || measuresDigest === undefined) return undefined;
+  const outcome = browserEvidenceOutcomeOfPack(read.pack, candidateDigest);
+  const run = readPageMeasureRun(outcome?.measureRun);
+  return run === undefined || outcome?.measureRunFor !== measuresDigest || run.policyId !== policy.id ? undefined : run;
 }

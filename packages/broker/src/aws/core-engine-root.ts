@@ -1268,6 +1268,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // Rung 3: the EC2 delivery takes the signed-in checks guidance out of a planning prompt for a worker that does not list `task.signedInRunner.v1`, so the planner may be asked.
       signedInChecksPerWorker: true,
+      // BV (wiring item 4): the same delivery takes the measure checks guidance out of a planning prompt for a worker that does not list `task.browserEvidenceMeasures.v1`, and the dispatch sends a plan's `pageMeasures` only to one
+      // that does (`withoutUnsupportedPageMeasures`), so the planner may be asked for them.
+      pageMeasuresPerWorker: true,
       // TE-H1 browser evidence (DEC 241): a project's saved recipe is the switch (none saved: nothing is asked and nothing changes); its pictures ride the pack kept above, and the pull request description gets text lines about them.
       browserEvidence: hostedBrowserEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, webAppOrigin: originOf, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // The reviewers' summary of what the checks showed reads the same pack back (read only).

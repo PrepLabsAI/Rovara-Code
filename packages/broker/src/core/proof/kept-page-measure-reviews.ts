@@ -1,0 +1,71 @@
+// BV (wiring item 5 and 6): the independent reviews of the approved plan's MEASURE checks, as kept for one code, and who may never be one of those reviewers. The runner that asks them is
+// `build-step/page-check-review-run.ts`; this module is only the row and its reading, so every page that words the proof (the description, the "Rovara" Check, the task page) reads the same verdicts through
+// `proofWithKeptTestRules`.
+//
+// THE ROW     One per code (`PAGE_MEASURE_REVIEWS#<candidate digest>`), holding the verdicts with the digest of the measure checks they were asked for and the measure policy id. A row asked for other checks (the plan was
+//             approved again with changed measure checks on the same code) or under another policy is read as no review at all, so the new checks are asked again; it is never read for them.
+// NOT A REVIEWER (BV4-N1, decided here) A model never reviews its own plan or its own build: `pageMeasureNotReviewersOf` lists, in the reviewer-id form `pageReviewerIdOf` gives (`page-check-review:<provider>/<model>`), the
+//             model of every planning run (PLAN) and every coding run (IMPLEMENT) of the task (`install` when a run recorded no model choice: it ran on the install's one model). The proof rule (`pageMeasureProofOf`) counts no
+//             verdict from those ids, and the runner does not even ask such a model (it records "not set up": no independent reviewer is set up for this task). Independence is by MODEL, not only by call: a fresh call to the
+//             builder's own model would still be the builder judging its own work.
+import { PageMeasureReviewVerdictSchema, type DocumentKey, type PageMeasureReviewVerdict, type WorkflowSnapshot } from "@agentx/contracts";
+import { z } from "zod";
+import type { TaskFlowDeps } from "../task-flow/deps.js";
+import type { TaskRecord } from "../task-flow/records.js";
+import { workspaceOperations } from "../task-flow/reads.js";
+import { workspaceKeys } from "../task-flow/workspace-location.js";
+import type { ProofContext } from "./proof-section.js";
+
+/** Where the measure-check reviews of one code are kept. */
+export const pageMeasureReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `PAGE_MEASURE_REVIEWS#${candidateDigest}` });
+
+/** What a kept row holds: the verdicts, how many times they were asked, and what they were asked for. */
+export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number }
+
+const RowSchema = z.object({
+  candidateDigest: z.string(), measuresDigest: z.string(), policyId: z.string(), attempts: z.number().int().min(0).max(100), verdicts: z.array(PageMeasureReviewVerdictSchema).max(200),
+}).passthrough();
+
+/** The kept reviews of exactly this code, these measure checks (`measuresDigest`) and this policy; undefined when there are none, they were asked for something else, or the row does not read. Never throws. */
+export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string }): Promise<KeptPageMeasureReviews | undefined> {
+  try {
+    const parsed = RowSchema.safeParse(await deps.store.get(pageMeasureReviewsKey(workspace, at.candidateDigest)));
+    if (!parsed.success) return undefined;
+    const row = parsed.data;
+    return row.candidateDigest === at.candidateDigest && row.measuresDigest === at.measuresDigest && row.policyId === at.policyId ? { verdicts: row.verdicts, attempts: row.attempts } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The reviewer id of a model as `pageReviewerIdOf` writes it (`page-check-review:<provider>/<model>`, or `page-check-review:install` for the install's one model). */
+export const pageReviewerIdOfModel = (model: { provider: string; modelId: string } | undefined): string => `page-check-review:${model === undefined ? "install" : `${model.provider}/${model.modelId}`}`;
+
+/** The reviewer ids that never count as a measure-check review for this task: the models of its planning and coding runs (see the top of this file). Fails closed: a store that cannot say gives `undefined`. */
+export async function pageMeasureNotReviewersOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string): Promise<string[] | undefined> {
+  try {
+    const operations = await workspaceOperations(deps, workspaceId);
+    const authors = operations.filter((operation) => operation.workflowMode === "PLAN" || operation.workflowMode === "IMPLEMENT");
+    return [...new Set(authors.map((operation) => pageReviewerIdOfModel(operation.modelChoice?.model)))].sort();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `proof` with the kept measure-check reviews of its code and the reviewer ids that never count, for every read that words the proof. Only for a proof that holds a measure run (with none, every measure row reads "couldn't check"
+ * before any review is read). A read that fails leaves the reviews out ("not reviewed": couldn't check); a list of non-reviewers that cannot be read leaves the reviews out too, so no review is ever counted without it.
+ */
+export async function withKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate">, proof: ProofContext | undefined, at: { measuresDigest: string | undefined; policyId: string }): Promise<ProofContext | undefined> {
+  const candidateDigest = workflow.candidate?.digest;
+  if (proof?.pageMeasureRun === undefined || candidateDigest === undefined || at.measuresDigest === undefined) return proof;
+  try {
+    const notReviewers = await pageMeasureNotReviewersOf(deps, task.workspaceId);
+    if (notReviewers === undefined) return proof;
+    const location = await workspaceKeys(deps, task.workspaceId);
+    const kept = await readKeptPageMeasureReviews(deps, location.workspaceKey, { candidateDigest, measuresDigest: at.measuresDigest, policyId: at.policyId });
+    return kept === undefined ? { ...proof, pageMeasureNotReviewers: notReviewers } : { ...proof, pageMeasureReviews: kept.verdicts, pageMeasureNotReviewers: notReviewers };
+  } catch {
+    return proof;
+  }
+}
