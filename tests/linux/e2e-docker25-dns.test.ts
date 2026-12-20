@@ -3,8 +3,8 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateWebApiProbeObservation } from "../../packages/contracts/src/index.js";
 import { installedExecutorSeccompProfilePath } from "../../packages/verifier/src/host/executor-seccomp.js";
-import { WEB_API_BUILD_IMAGE, createWebApiProbeRunner } from "../../packages/verifier/src/host/web-api-probe-runner.js";
-import { ciImage, ensureLocalImage } from "../support/ci-images.js";
+import { createWebApiProbeRunner } from "../../packages/verifier/src/host/web-api-probe-runner.js";
+import { NODE_BUILD_LOCAL, NODE_BUILD_UPSTREAM, ciImage, ensureLocalImage } from "../support/ci-images.js";
 import { DOCKER_25_DIND_IMAGE, startDind, type Dind } from "../support/linux-dind.js";
 import { EXECUTOR_IMAGE } from "../support/linux-runtime.js";
 import { collectOnThisHost } from "../support/linux-web-api-probes.js";
@@ -15,7 +15,7 @@ import { webApiChallenge } from "../support/web-api-qualification.js";
 // `api-egress-denial-v1`. This file starts a Docker 25 daemon of its own (Docker-in-Docker, its own network namespace) and runs the production host against it. It runs where the other
 // Linux tests run (ROVARA_DOCKER=1, with the executor image provided), and needs a Docker that can start a privileged container; elsewhere it skips.
 const DIND_IMAGE = ciImage("docker-dind", DOCKER_25_DIND_IMAGE);
-const BUILD_IMAGE = ciImage("node-build", WEB_API_BUILD_IMAGE);
+const BUILD_IMAGE = ciImage("node-build", NODE_BUILD_LOCAL);
 describe.runIf(process.env.ROVARA_DOCKER === "1")("the production Docker host on a Docker 25 daemon", () => {
   let root = "";
   let dind: Dind;
@@ -36,7 +36,7 @@ describe.runIf(process.env.ROVARA_DOCKER === "1")("the production Docker host on
     await ensureLocalImage(DIND_IMAGE, DOCKER_25_DIND_IMAGE);
     dind = await startDind(DIND_IMAGE, [{ path: root }, { path: dirname(installedExecutorSeccompProfilePath()), readOnly: true }]);
     await dind.load(EXECUTOR_IMAGE);
-    await dind.load(BUILD_IMAGE, WEB_API_BUILD_IMAGE);
+    await dind.load(BUILD_IMAGE, NODE_BUILD_UPSTREAM);
   }, 900_000);
   afterAll(async () => {
     await dind?.stop();

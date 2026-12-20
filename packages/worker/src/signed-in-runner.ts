@@ -8,7 +8,10 @@
 // the sign-in issued), the app stops and its files are put back. The host's `runSignedInOnHost` (the guards, the register, the rule) is unchanged: this file only gives it a driver whose `startApp` runs the whole side and whose
 // `signIn`/`evaluate` read what the side kept. Path a uses the accounts Rovara seeds into the run's own folder in the sandbox; path c a cookie the sandbox's helper minted. A hosted provider (Clerk, Auth0, Supabase, Firebase) is served by Rovara's stand-in on the sandbox's own loopback (`signed-in-stand-in.ts`); path b (sign-up) is "couldn't check" here.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
-import { ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, shellCommandWords, signedInRoleAssertionIdsOf, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
+import {
+  ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, shellCommandWords, signedInRoleAssertionIdsOf, type AppCapability, type AppCapabilityEntry, type PageMeasuredValue, type SignedInMeasureAssertion, type SignedInMeasureRead, type SignedInPageAssertion,
+  type SignedInRecipe, type SignedInUnit,
+} from "@agentx/contracts";
 import {
   SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck, signUpCommandsOf, SIGNED_IN_INBOX_ENTRY,
   verifyExecutorSeccompProfile, type HostedDriverPart, type RepoLoginRunner, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
@@ -125,18 +128,34 @@ export function sandboxRunnerOver(work: BrowserEvidenceWorkInput, cwd: string, s
 }
 
 /** One step's container: run, read its lines strictly, and always remove it (the docker CLI being killed does not stop it). Undefined when no answer could be read. */
-async function runStepContainer(admitted: Admitted, input: { name: string; plan: string; secret: string; runMs: number; assertionIds: readonly string[]; signal: AbortSignal }): Promise<SignedInStepOutput | undefined> {
+async function runStepContainer(admitted: Admitted, input: { name: string; plan: string; secret: string; runMs: number; assertionIds: readonly string[]; measureIds?: readonly string[]; signal: AbortSignal }): Promise<SignedInStepOutput | undefined> {
   try {
     const run = await admitted.docker.execBytes(signedInStepArgs({ image: admitted.executorImage, sandbox: admitted.sandboxName, name: input.name, seccompProfile: admitted.seccompPath, plan: input.plan }),
       { signal: input.signal, timeoutMs: input.runMs + START_MARGIN_MS, maxStdoutBytes: SIGNED_IN_STEP_OUTPUT_MAX_BYTES, env: { [SIGNED_IN_STEP_SECRET_ENV]: input.secret } });
-    return run.exitCode === 0 && run.tooLarge !== true && run.timedOut !== true && run.aborted !== true ? parseSignedInStepOutput(run.stdout, input.assertionIds) : undefined;
+    return run.exitCode === 0 && run.tooLarge !== true && run.timedOut !== true && run.aborted !== true ? parseSignedInStepOutput(run.stdout, input.assertionIds, input.measureIds ?? []) : undefined;
   } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return undefined; } finally {
     await admitted.docker.run(["rm", "--force", input.name], { timeoutMs: STOP_MS }).catch(() => undefined);
   }
 }
 
 type RoleOutcome = Readonly<{ output: SignedInStepOutput | undefined; unavailable?: true }>;
-type Session = Readonly<{ verdicts: ReadonlyMap<string, "pass" | "fail" | "not_run"> }>;
+/** `measures` and `policyId` (BVW2): the role's signed-in measure reads the step printed, and the policy it measured them under. */
+type Session = Readonly<{ verdicts: ReadonlyMap<string, "pass" | "fail" | "not_run">; measures: ReadonlyMap<string, SignedInMeasureRead>; policyId: string | undefined }>;
+
+/** BVW2: one role's signed-in measure assertions of the unit, as the step program takes them (none for a page unit). */
+export function roleMeasuresOf(unit: Pick<SignedInUnit, "measures">, profileId: string): SignedInMeasureAssertion[] {
+  return (unit.measures ?? []).filter((measure) => measure.role === profileId).map(({ id, route, viewport, steps, expectation }) => ({ id, route, ...(viewport === undefined ? {} : { viewport }), steps, expectation }) as SignedInMeasureAssertion);
+}
+
+/** BVW2: the base side's first read of each of the role's measure assertions, for the change's side only (its canary plants the old value first). Numbers and enums only; nothing on the base side. */
+export function measureBaseOf(side: SignedInSideName, base: SignedInStepOutput | undefined, measures: readonly SignedInMeasureAssertion[]): { measureBase?: Array<{ id: string; read: PageMeasuredValue }> } {
+  if (side !== "candidate" || base === undefined || measures.length === 0) return {};
+  const reads = measures.flatMap((measure) => {
+    const held = base.measures.get(measure.id)?.side;
+    return held === undefined || held.result === "could_not_check" || held.reads[0] === undefined ? [] : [{ id: measure.id, read: held.reads[0] }];
+  });
+  return reads.length === 0 ? {} : { measureBase: reads };
+}
 
 /** The app capability of the verified profile, or undefined when it is not one (the host refuses those itself; this only reads the port, the start command and the ready path). */
 const appValueOf = (app: AppCapabilityEntry): AppCapability | undefined => (app.state === "verified" ? app.value : undefined);
@@ -150,6 +169,10 @@ function mailEnvOf(mail: { hostEnv?: string | undefined; portEnv?: string | unde
   if (mail.urlEnv !== undefined) return { [mail.urlEnv]: `smtp://127.0.0.1:${String(smtpPort)}` };
   return { ...(mail.hostEnv === undefined ? {} : { [mail.hostEnv]: "127.0.0.1" }), ...(mail.portEnv === undefined ? {} : { [mail.portEnv]: String(smtpPort) }) };
 }
+
+/** What a role's step reads: its page unit's assertions (at least two, every id found), or, in a measure unit (no role check), its measure assertions. */
+const roleReads = (check: unknown, ids: readonly string[], assertions: readonly SignedInPageAssertion[], measures: readonly SignedInMeasureAssertion[]): boolean =>
+  check === undefined ? measures.length > 0 : ids.length >= 2 && assertions.length === ids.length;
 
 /** The production runner. */
 export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): SignedInRunnerFor {
@@ -204,6 +227,12 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       const assertionById = new Map<string, SignedInPageAssertion>(unit.assertions.map((assertion) => [assertion.id, assertion]));
       const readyPath = /^\/[\x21-\x7e]{0,255}$/u.test(appSide.health) ? appSide.health : "/";
 
+      /** BVW2: the step's measure members for one role: its measure assertions, and on the change's side the base side's first reads (`measureBaseOf`). Nothing for a role with none. */
+      function measuresPart(side: SignedInSideName, profileId: string, measures: readonly SignedInMeasureAssertion[]): { measures?: SignedInMeasureAssertion[]; measureBase?: Array<{ id: string; read: PageMeasuredValue }> } {
+        if (measures.length === 0) return {};
+        return { measures: [...measures], ...measureBaseOf(side, outcomes.get("base")?.get(profileId)?.output, measures) };
+      }
+
       /** Path c: the sandbox's own helper makes the cookie (the minter tells the register before it returns). No minter: this role cannot be signed in here; a helper that fails: its sign-in failed. */
       async function mintCookie(role: (typeof recipe.roles)[number], account: (typeof material.accounts)[number]): Promise<{ name: string; value: string } | "unavailable" | "failed"> {
         const minter = hooks?.minter;
@@ -218,8 +247,9 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const role = recipe.roles.find((item) => item.profileId === profileId);
         const ids = check === undefined ? [] : signedInRoleAssertionIdsOf(check);
         const assertions = ids.flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
+        const measures = roleMeasuresOf(unit, profileId);
         const unavailable: RoleOutcome = { output: undefined, unavailable: true };
-        if (account === undefined || role === undefined || ids.length < 2 || assertions.length !== ids.length || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return unavailable;
+        if (account === undefined || role === undefined || !roleReads(check, ids, assertions, measures) || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return unavailable;
         // Path c: the session the stand-in made for this role when the app signs in through a hosted provider (none for a role it does not know), else the cookie the sandbox's own helper makes.
         const standInSession = hosted === undefined || recipe.sessionPath !== "c" ? undefined : hosted.standIn.mintSignIn(role.roleRef);
         if (standInSession === null) return unavailable;
@@ -228,7 +258,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         if (minted === "failed") return { output: undefined } satisfies RoleOutcome;
         const repo = await repoLoginParts(side, role.roleRef, deadline);
         if (typeof repo === "string" || "output" in repo) return repo;
-        return { account, assertions, path: recipe.sessionPath, minted, standInSession, ...repo };
+        return { account, assertions, measures, path: recipe.sessionPath, minted, standInSession, ...repo };
       }
 
       /** Path a through the repo's own login: its command runs in the sandbox (once per side, while the app is up), and the browser gets what it left: a seed's credential to type, or the saved browser state to load. Nothing for any other path. */
@@ -249,10 +279,11 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const runMs = Math.min(STEP_MS, deadline - now() - CLEANUP_RESERVE_MS - START_MARGIN_MS);
         if (runMs < 1_000) return "time_limit";
         const name = options.newName?.() ?? `rovara-si-${randomBytes(6).toString("hex")}`;
-        const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: parts.path, recipe, roleProfileId: profileId, assertions: parts.assertions, runMs, ...standInPlanPart(hosted?.standIn) });
+        const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: parts.path, recipe, roleProfileId: profileId, assertions: parts.assertions, runMs, ...standInPlanPart(hosted?.standIn),
+          ...measuresPart(side, profileId, parts.measures) });
         const secret = encodeSignedInStepSecret({ account: { email: parts.account.email, password: parts.account.password }, ...(parts.minted === undefined ? {} : { minted: parts.minted }), ...standInSecretPart(parts.standInSession),
           ...(parts.login === undefined ? {} : { login: parts.login }), ...(parts.storageState === undefined ? {} : { storageState: parts.storageState }) });
-        const parsed = await runStepContainer(sandboxSide, { name, plan, secret, runMs, assertionIds: parts.assertions.map((assertion) => assertion.id), signal });
+        const parsed = await runStepContainer(sandboxSide, { name, plan, secret, runMs, assertionIds: parts.assertions.map((assertion) => assertion.id), measureIds: parts.measures.map((measure) => measure.id), signal });
         if (parsed === undefined) return { output: undefined };
         blocked += parsed.blocked;
         // A real provider's host the page asked for is the stand-in's contact: the run ends "egress_attempted" whatever the sides said.
@@ -262,12 +293,14 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       }
 
       /** One container of path b: the sign-up stage or the sign-in stage of one role. Undefined when no answer could be read. */
-      async function signUpContainer(side: SignedInSideName, input: { profileId: string; stage: "sign_up" | "sign_in"; account: { email: string; password: string }; assertions: SignedInPageAssertion[]; form: { path: string; fields: ReadonlyArray<{ label: string; value: string }> }; mail: boolean; runMs: number }): Promise<SignedInStepOutput | undefined> {
+      async function signUpContainer(side: SignedInSideName, input: { profileId: string; stage: "sign_up" | "sign_in"; account: { email: string; password: string }; assertions: SignedInPageAssertion[]; measures: SignedInMeasureAssertion[]; form: { path: string; fields: ReadonlyArray<{ label: string; value: string }> }; mail: boolean; runMs: number }): Promise<SignedInStepOutput | undefined> {
         const name = options.newName?.() ?? `rovara-si-${randomBytes(6).toString("hex")}`;
+        // BVW2: the role's measure assertions ride in both stages, as its page assertions do (the sign-up stage reads none of them; the step program ends it before any read).
+        const measures = input.measures;
         const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: "b", recipe, roleProfileId: input.profileId, assertions: input.assertions, runMs: input.runMs,
-          signUp: { stage: input.stage, paths: [input.form.path], fields: input.form.fields.map((field) => ({ label: field.label, value: field.value })), ...(input.mail ? { mail: { baseUrl: inboxUrl } } : {}) } });
+          signUp: { stage: input.stage, paths: [input.form.path], fields: input.form.fields.map((field) => ({ label: field.label, value: field.value })), ...(input.mail ? { mail: { baseUrl: inboxUrl } } : {}) }, ...measuresPart(side, input.profileId, measures) });
         const secret = encodeSignedInStepSecret({ account: { email: input.account.email, password: input.account.password } });
-        return runStepContainer(sandboxSide, { name, plan, secret, runMs: input.runMs, assertionIds: input.assertions.map((assertion) => assertion.id), signal });
+        return runStepContainer(sandboxSide, { name, plan, secret, runMs: input.runMs, assertionIds: input.assertions.map((assertion) => assertion.id), measureIds: measures.map((measure) => measure.id), signal });
       }
 
       /** One stage of path b with its own time: a container, the count of requests it was refused, and why it ended when it did not give a usable answer. */
@@ -288,9 +321,10 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const role = recipe.roles.find((item) => item.profileId === profileId);
         const ids = check === undefined ? [] : signedInRoleAssertionIdsOf(check);
         const assertions = ids.flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
+        const measures = roleMeasuresOf(unit, profileId);
         const sign = hooks?.signUpParts;
-        if (account === undefined || role === undefined || ids.length < 2 || assertions.length !== ids.length || sign === undefined || signUpPlan === undefined || !sign.plan(role, account).ok) return undefined;
-        return { account, role, assertions, sign, form: signUpPlan.forms[role.roleRef] };
+        if (account === undefined || role === undefined || !roleReads(check, ids, assertions, measures) || sign === undefined || signUpPlan === undefined || !sign.plan(role, account).ok) return undefined;
+        return { account, role, assertions, measures, sign, form: signUpPlan.forms[role.roleRef] };
       }
 
       /**
@@ -300,20 +334,20 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       async function signUpStep(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
         const parts = signUpRoleOf(profileId);
         if (parts === undefined) return { output: undefined, unavailable: true };
-        const { account, role, assertions, sign, form } = parts;
+        const { account, role, assertions, measures, sign, form } = parts;
         const failed = (issued: SignedInStepOutput["issued"]): RoleOutcome => ({ output: { signIn: "failed", issued, verdicts: new Map(), blocked: 0, contact: [], measures: new Map() } });
         // A command that makes the account runs first, in the sandbox, with the app up (a seed may need its data folder).
         if (!(await appAnswers(Math.min(deadline, now() + APP_WAIT_MS)))) return "app_did_not_start";
         if (!(await sign.before(role, account))) return failed([]);
         let earlier: SignedInStepOutput["issued"] = [];
         if (form !== undefined) {
-          const made = await signUpStage(side, deadline, { profileId, stage: "sign_up", account, assertions, form, mail: form.confirmByEmail });
+          const made = await signUpStage(side, deadline, { profileId, stage: "sign_up", account, assertions, measures, form, mail: form.confirmByEmail });
           if ("ended" in made) return made.ended;
           earlier = made.output.issued;
           if (made.output.signIn !== "ok") return failed(earlier);
         }
         if (!(await sign.after(role, account, form?.confirmByEmail === true))) return failed(earlier);
-        const entered = await signUpStage(side, deadline, { profileId, stage: "sign_in", account, assertions, form: form ?? { path: "/", fields: [] }, mail: false });
+        const entered = await signUpStage(side, deadline, { profileId, stage: "sign_in", account, assertions, measures, form: form ?? { path: "/", fields: [] }, mail: false });
         return "ended" in entered ? entered.ended : { output: { ...entered.output, issued: [...earlier, ...entered.output.issued] } };
       }
 
@@ -436,10 +470,12 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
           if (outcome.unavailable === true) return { status: "unavailable" as const };
           const output = outcome.output;
           if (output === undefined) return { status: "failed" as const };
-          if (output.signIn === "ok") return { status: "ok" as const, session: { verdicts: output.verdicts }, issued: output.issued };
+          if (output.signIn === "ok") return { status: "ok" as const, session: { verdicts: output.verdicts, measures: output.measures, policyId: output.measurePolicyId }, issued: output.issued };
           return { status: output.signIn === "unavailable" ? "unavailable" as const : "failed" as const, issued: output.issued };
         },
         async evaluate(session: Session, assertion) { return session.verdicts.get(assertion.id) ?? "not_run"; },
+        // BVW2: what the role's step measured signed in; an assertion it printed no read for has none ("couldn't check" for the rule).
+        async measureRole(session: Session) { return { policyId: session.policyId, reads: session.measures }; },
         async closeSession() { /* the step's browser is gone with its container */ },
       });
       };

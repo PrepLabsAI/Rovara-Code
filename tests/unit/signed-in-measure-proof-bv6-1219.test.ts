@@ -92,7 +92,8 @@ describe("the rule", () => {
   });
   it("a base that needed sign-in, a step that could not be taken, or a read at another screen size is couldn't check, never a failure", () => {
     for (const side of [{ result: "could_not_check", reason: "needs_sign_in" }, { result: "could_not_check", reason: "step_not_actionable" }] as PageMeasureSide[]) {
-      expect(proofOf({ base: sideOf({ ...BASE_READS, "sm1.1": read(side), "sm1.2": read(side) }) }), side.result).toMatchObject({ status: "couldnt_check", reason: "assertion_not_run" });
+      // BVW2: a session that ended during the visit says so ("needs sign-in"); any other read that could not be taken is "a measurement could not be read". Both couldn't check.
+      expect(proofOf({ base: sideOf({ ...BASE_READS, "sm1.1": read(side), "sm1.2": read(side) }) }), side.result).toMatchObject({ status: "couldnt_check", reason: side.result === "could_not_check" && side.reason === "needs_sign_in" ? "needs_sign_in" : "assertion_not_run" });
     }
     expect(proofOf({ candidate: sideOf({ ...CANDIDATE_READS, "sm1.1": read(twice(flag(true)), { viewport: { width: 375, height: 812 } }) }) })).toMatchObject({ status: "couldnt_check", reason: "assertion_not_run" });
   });

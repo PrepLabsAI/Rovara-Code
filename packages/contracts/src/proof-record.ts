@@ -29,20 +29,23 @@ export type ProofTestReview = TestReviewOutcome;
  * HOW a requirement was proven (owner 2026-12-10): every "Proven" says it, on every surface, in the words of `PROVEN_BY_WORDS`. A real browser check run signed in, a real browser check run signed out, a test that renders as a role with a mocked
  * session ("sign-in simulated"), a plain test, or (the WEAKEST, last) reading the file's contents for a requirement about a document's or file's text. Written once by the code that proves the requirement, so the words
  * come from data. The order is strongest first. `browser-signed-in-standin` is a signed-in browser check that signed in through a Rovara stand-in for a hosted sign-in service (the requirement then carries `signIn`): weaker than a
- * real signed-in check, and it says so.
+ * real signed-in check, and it says so. `change-files` (DEEP-CHECK-1220 Issue 2d, owner 12-20) is a placement requirement shown by the change's own file list ("Proven: the change adds <path>", the path from `placedPaths`): it says only where a
+ * file is, so it sits just above reading a file's contents, which stays the weakest. A reader built before it drops the unknown method, and the requirement then reads not proven (never a false Proven).
  */
-export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "prompt-check", "run-record", "file-read"] as const;
+export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "prompt-check", "run-record", "change-files", "file-read"] as const;
 export type ProvenBy = (typeof PROVEN_BY)[number];
 
 /**
  * The four states a person meets on every surface (ONE-PLAN 1210 UX): Proven (how), Not proven (why), Couldn't check (why), Failed. Every internal state maps to one of them (`shownProofStateOf`, proof-words.ts); the internal codes
  * (`status`, the proof levels, the table's results) are unchanged. Defined here so the record can carry it; the words and the mapping are in proof-words.ts.
+ * DEEP-CHECK 1220 Issue 3: a fifth, `checking`, is a requirement whose result is not in yet (its checks are still running, or the review or picture check it waits on has not landed). It is never a final outcome: Couldn't check is
+ * said only once a check could not run. Its `status` stays what it was (never `proven`), so a reader that does not know `checking` (the tolerant read drops it) reads the status, never a false Proven; Merge counts it as it always did.
  */
-export const PROOF_SHOWN_STATES = ["proven", "not_proven", "could_not_check", "failed"] as const;
+export const PROOF_SHOWN_STATES = ["proven", "not_proven", "could_not_check", "failed", "checking"] as const;
 export type ProofShownState = (typeof PROOF_SHOWN_STATES)[number];
 
 export type ProofRequirement = {
-  id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; /** How it was proven; required for `proven` (a proven requirement that does not say how reads as not proven). */ provenBy?: ProvenBy | undefined; /** How the signed-in check signed in, when one proved it (the stand-in mark is data, never a remembered sentence). */ signIn?: SignInMark | undefined; testReview?: ProofTestReview | undefined;
+  id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; /** How it was proven; required for `proven` (a proven requirement that does not say how reads as not proven). */ provenBy?: ProvenBy | undefined; /** `change-files` only: the paths the change adds or edits that the placement requirement names (data for "Proven: the change adds <path>"). */ placedPaths?: string[] | undefined; /** `change-files` only: a named file was there before the change, so the change edits it ("Proven: the change edits <path>"). */ placedEdited?: true | undefined; /** How the signed-in check signed in, when one proved it (the stand-in mark is data, never a remembered sentence). */ signIn?: SignInMark | undefined; testReview?: ProofTestReview | undefined;
   /** The state a person reads, one of four (`PROOF_SHOWN_STATES`): `not_checked` and `not_proven` are both "Not proven" with their own reason; a check that could not run is "Couldn't check"; a check that failed is "Failed". Absent: read it from `status`. */
   state?: ProofShownState | undefined;
   /** Why it is not proven, could not be checked or failed, as one plain sentence, so the row carries its own reason (the pull request table does). Absent for a proven requirement. */
@@ -87,7 +90,9 @@ export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction |
 export type ProofCandidate = { repos: string[]; files: number; plus: number; minus: number; setupFilesExcluded: number };
 
 /** How many requirements are in each of the four states a person reads. `total` counts EVERY numbered line of the plan (1, 1.1 and 2 are three), so the card's "covers all N", the proof and the pull request say one number. */
-export type ProofShownCounts = { total: number; proven: number; notProven: number; couldNotCheck: number; failed: number };
+export type ProofShownCounts = { total: number; proven: number; notProven: number; couldNotCheck: number; failed: number;
+  /** Requirements still being checked (DEEP-CHECK 1220 Issue 3): their results are not in yet. Absent: none (a record an older Code wrote never has it). The five always add up to `total`. */
+  checking?: number | undefined };
 /**
  * The proof summary box (ONE-PLAN 1210 mock 06): the four counts, one sentence on what changed and one on why it is, or is not, safe to merge. Built by Code from fixed parts and numbers (`proofSummaryLineOf`, proof-words.ts), never by a model.
  * `tone`: `safe` (every requirement proven, nothing failed), `check` (something could not be checked or is not proven: look before you merge) or `blocked` (a requirement or a check failed: Merge needs a reason).
@@ -127,7 +132,7 @@ export type ProofRecord = ProofSummary;
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)), reviewPending: maybe(z.literal(true)), picturePending: maybe(z.literal(true)), measurePending: maybe(z.literal(true)), implementationDetail: maybe(z.literal(true)) });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), placedPaths: maybe(z.array(shortText(200)).max(5)), placedEdited: maybe(z.literal(true)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)), reviewPending: maybe(z.literal(true)), picturePending: maybe(z.literal(true)), measurePending: maybe(z.literal(true)), implementationDetail: maybe(z.literal(true)) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048), coversNoRequirement: maybe(z.literal(true)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)) });
 const PictureTraceSchema: z.ZodType<ProofPictureTrace, unknown> = z.looseObject({ before: BrowserTraceSchema, after: BrowserTraceSchema });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({
@@ -135,7 +140,7 @@ const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({
   signedInAs: maybe(shortText(80)), bytes: maybe(beforeAfter), capturedAt: maybe(z.string().max(64)), trace: maybe(PictureTraceSchema),
 });
 const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });
-const ShownCountsSchema: z.ZodType<ProofShownCounts, unknown> = z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count });
+const ShownCountsSchema: z.ZodType<ProofShownCounts, unknown> = z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count, checking: maybe(count) });
 export const SummaryLineSchema: z.ZodType<ProofSummaryLine, unknown> = z.looseObject({ counts: ShownCountsSchema, changed: maybe(shortText(300)), safe: shortText(400), tone: z.enum(["safe", "check", "blocked"]) });
 const CandidateSchema: z.ZodType<ProofCandidate, unknown> = z.looseObject({ repos: listOf(z.string().max(256), 50), files: count, plus: count, minus: count, setupFilesExcluded: count });
 

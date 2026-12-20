@@ -38,7 +38,7 @@ export const TaskRowViewSchema: z.ZodType<TaskRowView, unknown> = z.looseObject(
   pullRequestOpen: maybe(z.enum(PULL_REQUEST_OPEN_KINDS)),
   queue: maybe(z.looseObject({ place: z.number().int().positive(), words: maybe(shortText(300)) })),
   adminWait: maybe(TaskAdminWaitSchema),
-  rowProof: maybe(z.looseObject({ level: z.enum(PROOF_LEVELS), counts: z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count }) })),
+  rowProof: maybe(z.looseObject({ level: z.enum(PROOF_LEVELS), counts: z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count, checking: maybe(count) }) })),
 });
 
 /** Reads a row's view; `undefined` when its required core does not read (a row then shows the old status, or "Status unavailable"). */

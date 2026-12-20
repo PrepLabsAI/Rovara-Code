@@ -469,7 +469,7 @@ describe("rung 3 needs a real runner: no runner, no signed-in guidance", () => {
     expect(SIGNED_IN_RUNNER_FEATURE).toBe("task.signedInRunner.v1");
     expect(WORKER_INVOCATION_FEATURES).toContain(SIGNED_IN_RUNNER_FEATURE);
     expect(signedInRunnerFeatures(undefined)).toEqual([]);
-    expect(signedInRunnerFeatures({})).toEqual([SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE]);
+    expect(signedInRunnerFeatures({})).toEqual([SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, "task.signedInMeasures.v1"]);
     // Parsing the checks (task.browserEvidenceSignedIn.v1) is not running them.
     expect(WORKER_IMPLEMENTED_FEATURES as readonly string[]).not.toContain(SIGNED_IN_RUNNER_FEATURE);
   });

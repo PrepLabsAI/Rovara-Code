@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { PLAN_DRY_RUN_FEATURE, WorkerInvocationSchema, agentXError, taskGraphDigest, workflowPublicationContext, workflowPublicationContextDigest, type Ec2RuntimeBinding, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { PLAN_DRY_RUN_FEATURE, WorkerInvocationSchema, planQualityFinding, agentXError, taskGraphDigest, workflowPublicationContext, workflowPublicationContextDigest, type Ec2RuntimeBinding, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import { createDispatcherHandler, workerPingFeatures } from "../../packages/broker/src/aws/dispatcher.js";
 import { guardTaskDispatch as coreGuardTaskDispatch } from "../../packages/broker/src/aws/task-dispatch-access.js";
 import { machineFallbackMessage, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
 import { PROVES_TESTS_GUIDANCE, REQUIREMENT_KIND_GUIDANCE, planDocumentInstructions, withoutProvesTestsText, withoutRequirementKindsText } from "../../packages/broker/src/aws/broker-shared.js";
 import type { DurableOutboxRecord, Ec2OutboxRecord } from "../../packages/broker/src/aws/lambda.js";
+import { planRevisionPrompt } from "../../packages/broker/src/developer/plan-self-check.js";
 import { verifyInvokeAuthorization, invocationMatchesClaims, invokePublicKey } from "../../packages/worker/src/invoke-auth.js";
 import { COMPANY_A, createSessionMachinesWorld } from "../support/session-machines-world.js";
 
@@ -411,6 +412,24 @@ describe("ec2-ebs delivery", () => {
       const capable = delivery({ workerFeatures: async () => [...base, "task.requirementKinds.v1"] });
       expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
       expect(postedPayload(capable.post).prompt).toContain(REQUIREMENT_KIND_GUIDANCE);
+    });
+
+    // Batch TP2 (review TP-2309 follow-up 1): a plan revision's must-fix lines for the run-inclusion and placement kinds go as written only to a worker that lists task.requirementKinds.v2; an older one is asked for the same fix without
+    // the new tag (its plan parser refuses it), and never sees the placement line.
+    it("sends a revision that asks for the new requirement kinds only to a worker that lists task.requirementKinds.v2", async () => {
+      const revision = planRevisionPrompt([planQualityFinding({ code: "run-inclusion-claim-mismapped", claimIds: ["3"] }), planQualityFinding({ code: "placement-claim-mismapped", claimIds: ["3.1"] }), planQualityFinding({ code: "claim-not-covered", claimIds: ["2"] })]);
+      const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt: revision });
+      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.provesTests.v1", "task.requirementKinds.v1"];
+      const older = delivery({ workerFeatures: async () => base });
+      expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
+      const sent = postedPayload(older.post).prompt;
+      expect(sent).not.toContain("placement-claim-mismapped");
+      expect(sent).not.toContain('`kind` "run-inclusion"');
+      expect(sent).toContain("Leave out `kind` and `kindReason`");
+      expect(sent).toContain("claim-not-covered");
+      const capable = delivery({ workerFeatures: async () => [...base, "task.requirementKinds.v2"] });
+      expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(capable.post).prompt).toBe(revision);
     });
 
     it("asks a planning run for signed-in checks only on a worker that lists task.signedInRunner.v1; any other is sent the prompt without that guidance", async () => {

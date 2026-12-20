@@ -9,7 +9,7 @@
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -121,6 +121,8 @@ export interface ProofRuleVerdict {
   scenarioSignedIn?: boolean;
   /** The signed-in check that proves it signed in through a Rovara stand-in for a hosted service (the mark, as data): it is then proven by the weaker `browser-signed-in-standin`. */
   signIn?: SignInMark | undefined;
+  /** A placement row (`change` kind): the paths its words name, as data for "Proven: the change adds <path>" on every surface (`ProofRequirement.placedPaths`). */
+  paths?: string[] | undefined;
 }
 
 /**
@@ -215,6 +217,11 @@ export interface ProofTableInput {
    * a signed-in check that did not run reads "Couldn't check: <reason>", never Proven and never missing. Absent: nothing signed-in was planned.
    */
   signedIn?: readonly SignedInRequirementVerdict[] | undefined;
+  /**
+   * BVW2: the verdicts of the plan's signed-in MEASURE checks (`signedInMeasureInputOf`), one per requirement one is linked to. Evidence of the `signed_in` kind too, ranked by the same weakest-wins rule; Proven only through
+   * `signedInMeasureProofOf` (both sides measured, the role contrast on the same route after the same steps, the canary and the independent review). Absent: none planned.
+   */
+  signedInMeasures?: readonly SignedInMeasureRequirementVerdict[] | undefined;
   /** Used only when its `candidateDigest` equals `candidateDigest`; otherwise ignored, as if absent. */
   testProof: TestProof | undefined;
   candidateDigest: string | undefined;
@@ -245,6 +252,16 @@ export interface ProofTableInput {
    * (`testsWeakenedOf`). A whole-suite run in a folder that holds one never shows the suite passing: "the change removed or skipped tests". Absent or empty: none known.
    */
   weakenedTestFiles?: readonly { repository: string; path: string }[] | undefined;
+  /**
+   * DEEP-CHECK-1220 Issue 2: the per-test report each check kept for this very code (test id `file::name` and its status, from the evidence pack), keyed by the plan's check id. Read only for a run-inclusion requirement
+   * (`isRunInclusionRequirement`): which tests of the project's own run came from a test file the change added. Absent for a check: it kept no per-test report.
+   */
+  suiteTestNames?: ReadonlyMap<string, readonly { name: string; status: string }[]> | undefined;
+  /**
+   * DEEP-CHECK-1220 Issue 2: the change's files with how it touches each (added, edited, removed), from the host's COMPLETE list only (`fileAdded` on the diff's own "new file" line). Read for a run-inclusion requirement (a test file the
+   * change ADDED could have no test in the run on the unchanged code) and a placement requirement (`placement-proof.ts`). Absent: not known, and neither is ever Proven.
+   */
+  changeFileStates?: readonly { repository: string; path: string; state: PlacementFileState }[] | undefined;
 }
 
 /** The label of a page check's evidence. A proven one says so in the one fixed phrase; any other says what it showed in a fixed short phrase (never a page's or a check's own words). */
@@ -406,6 +423,53 @@ export function signedInInputOf(plan: Pick<PlanDocument, "claims" | "signedInChe
     return reason === undefined ? verdict : { ...verdict, reason };
   });
   return verdicts.length === 0 ? {} : { signedIn: verdicts };
+}
+
+/** BVW2: the plan's signed-in measure checks (`signedInMeasures`), read through their schema: none when the plan has none, or a value that does not read (it then proves nothing). */
+export function planSignedInMeasuresOf(plan: object): SignedInMeasureCheck[] {
+  const parsed = SignedInMeasureChecksSchema.safeParse((plan as { signedInMeasures?: unknown }).signedInMeasures);
+  return parsed.success ? parsed.data : [];
+}
+
+export interface SignedInMeasureTableInput {
+  /** The runner's rows for exactly this code and these checks, or undefined when none were kept (every linked requirement then reads "couldn't check"). */
+  rows: readonly SignedInMeasureUnitRow[] | undefined;
+  /** The independent `sm` reviews, or undefined when none were asked ("not reviewed": couldn't check). */
+  reviews: readonly PageMeasureReviewVerdict[] | undefined;
+  /** The builder's and the planner's model-call ids: their word never counts as a review. */
+  notReviewers: readonly string[];
+  policy: PageMeasurePolicy;
+}
+
+/**
+ * BVW2: the signed-in measure part of `ProofTableInput` for a plan: its signed-in measure checks judged by `signedInMeasureRequirementProofOf` over the runner's rows and the independent reviews, units counted after the plan's
+ * signed-in page units. Nothing for a plan with none. A pure function: no row, no review or a run under other rules reads "couldn't check", never Proven. A unit with no row says why no run took it (the ledger's reason).
+ */
+export function signedInMeasureInputOf(plan: Pick<PlanDocument, "claims" | "signedInChecks">, input: SignedInMeasureTableInput, ledger?: ReadonlyMap<string, CouldntRunReason>): { signedInMeasures?: readonly SignedInMeasureRequirementVerdict[] } {
+  const checks = planSignedInMeasuresOf(plan);
+  if (checks.length === 0) return {};
+  const claims = flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text }));
+  const judged = signedInMeasureRequirementProofOf({ checks, claims, pageUnits: signedInUnitsOf(plan.signedInChecks, claims).length, rows: input.rows, reviews: input.reviews, notReviewers: input.notReviewers, policy: input.policy });
+  const verdicts = judged.map((verdict): SignedInMeasureRequirementVerdict => {
+    if (verdict.reason !== "measure_no_verdict") return verdict;
+    const reason = ledgerVerdictReasonFor(ledger, checks.filter((check) => check.proves.includes(verdict.claimId)).map((check) => check.id));
+    return reason === undefined ? verdict : { ...verdict, reason };
+  });
+  return verdicts.length === 0 ? {} : { signedInMeasures: verdicts };
+}
+
+/** BVW2: the label of a signed-in measure check's evidence: Proven in rung 3's one fixed phrase; anything else in the measure rule's fixed words. A check that ran adds the network note, as a signed-in check does. */
+const SIGNED_IN_MEASURE_LABEL = "Browser check signed in (measured)";
+const signedInMeasureEvidenceLabel = (verdict: SignedInMeasureRequirementVerdict): string => {
+  const words = verdict.result === "proven" ? signedInProvenLabel(verdict.signIn) : `${SIGNED_IN_MEASURE_LABEL}: ${requirementProofWords({ kind: "signed_in", reason: verdict.reason, review: undefined }).replace(/^(?:Couldn't check|Not proven|Browser check|Proven)\s*[:·-]\s*/u, "")}`;
+  return verdict.result === "could_not_check" ? words : `${words}; ${SIGNED_IN_NETWORK_NOTE}`;
+};
+
+/** BVW2: the signed-in measure evidence of the requirements in `covered`: one row per verdict. One that could not run beside other evidence that proved the requirement is set aside (a note), as a signed-in check's is. */
+function signedInMeasureEvidenceFor(verdicts: readonly SignedInMeasureRequirementVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "signed_in") => boolean): ProofEvidence[] {
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "signed_in"))).map((verdict): ProofEvidence => ({
+    kind: "signed_in", label: signedInMeasureEvidenceLabel(verdict), state: SIGNED_IN_STATE[verdict.result],
+  }));
 }
 
 const READINESS_ID = /^readiness:(0|[1-9]\d{0,5})$/u;
@@ -1176,7 +1240,7 @@ function weakensSuiteFiles(cwd: string, weakened: readonly { repository: string;
 /** The test proof's run on the original code shows this very check lost tests it ran there, or skips more of the tests the change did not touch (TE-B3 `weakening`): fewer tests run now than on the unchanged code. */
 const proofShowsWeakened = (checkId: string, proof: TestProof | undefined, recorded: readonly string[] | undefined): boolean =>
   proof !== undefined && proofMatchesRecorded(proof, recorded) && (proof.weakening ?? []).some((entry) => checkIdOfProofItem(entry.checkId, recorded) === checkId && (entry.absentOnNewCount > 0 || entry.skippedAfter > entry.skippedBefore));
-type RunRecordFacts = Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "recordedCheckIds">;
+type RunRecordFacts = Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "recordedCheckIds" | "suiteTestNames" | "changeFileStates">;
 /**
  * What the run record says of one whole-suite run (`RunRecordState`): a failure that was already there is said as such, never "could not run". A pass after the change WEAKENED the suite (Fable 1213B P1-1: a test file deleted, a skip added,
  * fewer tests than on the original code) is `weakened`, whatever else is known, so a suite made green by taking its failing tests out never reads Proven.
@@ -1199,8 +1263,90 @@ function runRecordClaimsOf(input: Pick<ProofTableInput, "plan" | "checkResults">
   if (claims.length === 0) return [];
   const results = new Map(input.checkResults.map((result) => [result.checkId, result]));
   const whole = wholeSuiteRunsOf(input.plan);
-  const runs = [...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => whole.has(check.id)).map((check) => runStateOf(check, results.get(check.id), input, proof));
-  return claims.map((claim) => ({ claimId: claim.id, suiteRun: isWholeSuiteRequirement(claim.text), ...(isSuitePassRequirement(claim.text) ? { suitePass: true } : {}), runs }));
+  const wholeChecks = [...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => whole.has(check.id));
+  const runs = wholeChecks.map((check) => runStateOf(check, results.get(check.id), input, proof));
+  return claims.map((claim) => ({ claimId: claim.id, suiteRun: isWholeSuiteRequirement(claim.text), ...(isSuitePassRequirement(claim.text) ? { suitePass: true } : {}), runs,
+    ...(isRunInclusionRequirement(claim.text) ? { inclusion: inclusionFactsOf(claim, wholeChecks, input, proof) } : {}) }));
+}
+
+/**
+ * R7 (DEEP-CHECK-1220 Issue 2): the test files the change ADDED (repository and path), and of those the ones the requirement names when it names a test file ("the tests in test/clamp.test.js run as part of npm test"). From the complete
+ * list only: an unknown list adds nothing, so the rule reads Couldn't check.
+ */
+function addedTestFilesFor(text: string, states: RunRecordFacts["changeFileStates"]): { repository: string; path: string }[] {
+  const added = (states ?? []).filter((file) => file.state === "added" && isTestPath(file.path));
+  const named = placementPathsOf(text).filter((path) => isTestPath(path));
+  return named.length === 0 ? added : added.filter((file) => named.includes(normalFolder(file.path)));
+}
+/**
+ * Review TP-2309 follow-up 2 (owner 12-20): the test files the plan TIES to a requirement, as paths from the repository root: the test files named by the commands of the checks the plan links to it or to a part of it (`proves`: the beta
+ * plan's `node --test test/clamp.test.js` for "the clamp tests run as part of npm test"), the files of the tests it names for them (`provesTests`), and the test paths its parts' own words name ("The tests are in test/clamp.test.js").
+ */
+function tiedTestFilesOf(claim: PlanClaim, plan: PlanDocument): ReadonlySet<string> {
+  const ids = new Set(flatClaims([claim]).map((entry) => entry.id));
+  const tied = new Set<string>();
+  for (const [folder, word] of [...linkedCheckWordsOf(ids, plan), ...[...ids].flatMap((id) => (plan.provesTests?.[id] ?? []).map((test) => ["", test] as const)),
+    ...flatClaims(claim.children ?? []).flatMap((part) => placementPathsOf(part.text).map((path) => ["", path] as const))]) {
+    const path = normalFolder(word.replace(/::.*$/u, "").replace(/:\d+$/u, ""));
+    if (path !== "" && isTestPath(path)) tied.add(normalFolder(folder === "" ? path : `${folder}/${path}`));
+  }
+  return tied;
+}
+/** Every argument word of the checks the plan links (`proves`) to one of `ids`, with the check's folder inside its repository. */
+function linkedCheckWordsOf(ids: ReadonlySet<string>, plan: PlanDocument): Array<readonly [string, string]> {
+  const checks = new Map([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].map((check) => [check.id, check] as const));
+  return Object.entries(plan.checks?.proves ?? {}).filter(([, claimIds]) => claimIds.some((id) => ids.has(id))).flatMap(([checkId]) => {
+    const check = checks.get(checkId);
+    return check === undefined ? [] : argWordsOf(check.command.args).map((word) => [insideRepository(check.command.cwd), word] as const);
+  });
+}
+/**
+ * The added test files a run-inclusion requirement is about (R7): the ones its words name; else, when the change adds ONE test file, that file; else (several, none named) only those the plan ties to it (`tiedTestFilesOf`), so the clamp
+ * file never shows "the negative tests run in npm test". `untied`: the change adds several, the words name none and the plan ties none, so nothing says which file the requirement is about.
+ */
+function inclusionFilesFor(claim: PlanClaim, plan: PlanDocument, states: RunRecordFacts["changeFileStates"]): { files: { repository: string; path: string }[]; untied: boolean } {
+  const files = addedTestFilesFor(claim.text, states);
+  if (files.length <= 1 || placementPathsOf(claim.text).some((path) => isTestPath(path))) return { files, untied: false };
+  const tied = tiedTestFilesOf(claim, plan);
+  const kept = files.filter((file) => tied.has(normalFolder(file.path)));
+  return { files: kept, untied: kept.length === 0 };
+}
+/**
+ * The file part of a test id (`file::name`), when it names a test FILE: a test path with an extension. node:test's JUnit class `test` names none, nor does Go's package path or a Java class (`com/acme/FooTest`), so such a report is
+ * "no file names" (Couldn't check), never a report that names files and shows none of the new one (Not proven).
+ */
+const testFileOfId = (id: string): string | undefined => {
+  const at = id.indexOf("::");
+  const file = at > 0 ? normalFolder(id.slice(0, at)) : "";
+  return /\.[A-Za-z0-9]+$/u.test(file.slice(file.lastIndexOf("/") + 1)) && isTestPath(file) ? file : undefined;
+};
+/**
+ * A report's file is the added file, EXACTLY: the same path from the repository root, from the check's own folder, or from the workspace root (`repo/<name>/<path>`), in the check's own repository. The worker writes a test id relative to
+ * the check's folder or the workspace root (`test-ids.ts` `relativeFile`), so an absolute path is a file outside the workspace and never the added one. Never a path that only ENDS like it (review TP-2309: an existing
+ * `packages/a/test/clamp.test.js` passing read as the added root `test/clamp.test.js` running).
+ */
+function reportFileIsAdded(file: string, cwd: string, added: { repository: string; path: string }): boolean {
+  const repositoryName = /^repo\/([^/]+)/u.exec(normalFolder(cwd))?.[1];
+  if (repositoryName !== undefined && added.repository.split("/").pop() !== repositoryName) return false;
+  const path = normalFolder(added.path);
+  const folder = insideRepository(cwd);
+  return file === path || (folder !== "" && `${folder}/${file}` === path) || (repositoryName !== undefined && file === `repo/${repositoryName}/${path}`);
+}
+/** What one whole-suite run's per-test report shows of the added test files (`RunInclusionRun`). */
+function inclusionRunOf(check: { id: string; command: { cwd: string } }, added: readonly { repository: string; path: string }[], input: RunRecordFacts, proof: TestProof | undefined): RunInclusionRun {
+  const names = input.suiteTestNames?.get(check.id);
+  const control = (proof?.controlRuns ?? []).find((run) => run.command === "check" && run.tests === "read" && proof !== undefined && proofMatchesRecorded(proof, input.recordedCheckIds) && checkIdOfProofItem(run.checkId, input.recordedCheckIds) === check.id);
+  const moreThanBefore = control === undefined ? {} : { moreThanBefore: control.headPassedCount > control.controlPassedCount };
+  if (names === undefined || names.length === 0) return { report: "no_report", newFilePassed: 0, ...moreThanBefore };
+  const files = names.map((entry) => ({ file: testFileOfId(entry.name), status: entry.status }));
+  if (files.every((entry) => entry.file === undefined)) return { report: "no_file_names", newFilePassed: 0, ...moreThanBefore };
+  const newFilePassed = files.filter((entry) => entry.status === "passed" && entry.file !== undefined && added.some((file) => reportFileIsAdded(entry.file!, check.command.cwd, file))).length;
+  return { report: "read", newFilePassed, ...moreThanBefore };
+}
+function inclusionFactsOf(claim: PlanClaim, wholeChecks: readonly { id: string; command: { cwd: string } }[], input: RunRecordFacts & Pick<ProofTableInput, "plan">, proof: TestProof | undefined): NonNullable<RunRecordClaim["inclusion"]> {
+  const all = addedTestFilesFor(claim.text, input.changeFileStates);
+  const { files, untied } = inclusionFilesFor(claim, input.plan, input.changeFileStates);
+  return { addedTestFiles: all.length, ...(untied ? { untied: true } : {}), runs: wholeChecks.map((check) => inclusionRunOf(check, files, input, proof)) };
 }
 
 /** A process requirement leaves out a test planned for it when some check linked to it (or a part of it) is not one of the plan's whole-suite runs. */
@@ -1214,11 +1360,22 @@ function testPlannedForProcess(processClaim: boolean, checkOrder: readonly strin
 const checksOfClaim = (processClaim: boolean, checkOrder: readonly string[], wholeSuiteRuns: ReadonlySet<string>, failed: (checkId: string) => boolean): readonly string[] => processClaim ? checkOrder.filter((checkId) => wholeSuiteRuns.has(checkId) || failed(checkId)) : checkOrder;
 /** What a process requirement's row is (undefined for any other requirement), before its parts: proven only by the run record's rule, otherwise passed when a run passed. */
 const processBaseOf = (processClaim: boolean, ruled: RequirementProofVerdict | undefined, passed: boolean): ProofResult | undefined => !processClaim ? undefined : ruled?.kind === "run" && ruled.result === "proven" ? "proven" : passed ? "passed" : "not_tested";
+/** What a placement row is (undefined for any other row): its file-list verdict alone (`placement-proof.ts`); a verdict that is not Proven reads checked, not proven, with the rule's own reason. */
+const placementBaseOf = (ruled: RequirementProofVerdict | undefined): ProofResult | undefined => (ruled?.kind !== "change" ? undefined : ruled.result === "proven" ? "proven" : "passed");
+/** DEEP-CHECK-1220 Issue 2d: a placement row's paths, and whether the change edits (not adds) one, for "Proven: the change adds <path>" (`provenByWordFor`). Empty for any other row. */
+export const placedFieldsOf = (verdict: Pick<ProofRuleVerdict, "kind" | "reason" | "paths">): { placedPaths?: string[]; placedEdited?: true } =>
+  verdict.kind !== "change" || verdict.paths === undefined || verdict.paths.length === 0 ? {} : { placedPaths: verdict.paths, ...(verdict.reason === "placement_edited" ? { placedEdited: true as const } : {}) };
+/** A row only a rule of Rovara's own record reads (a run-record requirement, a placement row): its base result, or undefined for any other row. */
+const ruleOnlyBaseOf = (processClaim: boolean, ruled: RequirementProofVerdict | undefined, passed: boolean): ProofResult | undefined => processBaseOf(processClaim, ruled, passed) ?? placementBaseOf(ruled);
+/** A proven placement row's one piece of evidence: the change's own list of files. None for any other row. */
+const placementEvidenceOf = (ruled: RequirementProofVerdict | undefined): ProofEvidence[] => (ruled?.kind === "change" && ruled.result === "proven" ? [{ kind: "check", label: PLACEMENT_EVIDENCE_LABEL, state: "proven" }] : []);
+/** The label of a proven placement row's evidence: the change's own file list, never a check. */
+export const PLACEMENT_EVIDENCE_LABEL = "The change's list of files";
 /** The runs of the whole suite are a process requirement's evidence even when the plan did not name them for it (they are the process it asks for): added to `checksUsed`, `evidence` and `notes` in place. */
 function addProcessEvidence(part: { processClaim: boolean; claim: PlanClaim; wholeSuiteRuns: ReadonlySet<string>; checksUsed: string[]; evidence: ProofEvidence[]; notes: string[]; leftOutTest: boolean; labelOf: (checkId: string) => string; stateOf: (checkId: string) => ProofEvidenceState }): void {
   const { processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf, stateOf } = part;
   if (!processClaim) return;
-  for (const checkId of isWholeSuiteRequirement(claim.text) ? wholeSuiteRuns : []) {
+  for (const checkId of isWholeSuiteRequirement(claim.text) || isRunInclusionRequirement(claim.text) ? wholeSuiteRuns : []) {
     if (checksUsed.includes(checkId)) continue;
     checksUsed.push(checkId);
     evidence.push({ kind: "check", label: labelOf(checkId), state: stateOf(checkId) });
@@ -1298,6 +1455,31 @@ export const pageProvenClaimIdsOf = (verdicts: readonly PageCheckProofVerdict[] 
   new Set([...(verdicts ?? []), ...(measures ?? [])].filter((verdict) => verdict.result === "proven" && verdict.reason === "failed_before_passes_now").map((verdict) => verdict.claimId));
 
 /** `keepPlan`: the plan whose rows' keep reading the claims carry (default the plan itself; `ruleVerdictsOf` passes the plan without its kind tags for the words' second reading). */
+/**
+ * DEEP-CHECK-1220 Issue 2d (owner 12-20): the rows the planner tagged placement AND the independent kind review read as placement (`confirmedKindOf`, owner D3). Only these are judged by the change's file list: a tag the reviewer did
+ * not confirm (or disputed) keeps the row's other reading, so a behaviour row tagged placement is never Proven by a file being in the change.
+ */
+function confirmedPlacementIdsOf(input: Pick<ProofTableInput, "plan" | "testRules">): ReadonlySet<string> {
+  const reviewed = reviewedKindsOf(input.testRules?.reviews);
+  return new Set(flatClaims(input.plan.claims).filter((claim) => tagOf(claim) === "placement" && confirmedKindOf(claim, reviewed) === "placement").map((claim) => claim.id));
+}
+/** The placement rule's input (`placementProofOf`): the confirmed placement rows and the change's file list by exact path (undefined when the complete list is not known). Undefined when the plan has no confirmed placement row. */
+function placementInputOf(input: ProofTableInput): PlacementInput | undefined {
+  const placed = confirmedPlacementIdsOf(input);
+  if (placed.size === 0) return undefined;
+  const claims = flatClaims(input.plan.claims).filter((claim) => placed.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text }));
+  if (input.changeFileStates === undefined) return { claims, changedFiles: undefined };
+  const changedFiles = new Map<string, PlacementFileState>();
+  // A path two repositories both hold reads as the weaker state (removed, then edited, then added), so it is never better than either.
+  const rank: Readonly<Record<PlacementFileState, number>> = { removed: 0, edited: 1, added: 2 };
+  for (const file of input.changeFileStates) {
+    const path = normalFolder(file.path);
+    const was = changedFiles.get(path);
+    if (was === undefined || rank[file.state] < rank[was]) changedFiles.set(path, file.state);
+  }
+  return { claims, changedFiles };
+}
+
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument = input.plan): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
   // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
@@ -1312,10 +1494,14 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   const failedOnOld = failedOnOldChecksOf(proofItemsOf(proof, recorded), recorded);
   // Issue 8a: the requirements a page check of their OWN proved on Rovara's run (each verdict is for a requirement the check's `proves` names; a parent or child of it gets nothing here).
   const pageProven = pageProvenClaimIdsOf(input.pageChecks, input.pageMeasures);
+  // DEEP-CHECK-1220 Issue 2d: a placement row the kind review confirmed is judged by the change's file list (`placementInputOf`), not by a test a parent's check carries (beta 12-20: 3.1 was read by the review of its parent's test). A check the
+  // plan names for the row ITSELF still speaks (the weakest wins), so a failing or unreviewed test linked to it keeps it from Proven (and the plan check sends that mapping back).
+  const directlyLinked = new Set(Object.values(input.plan.checks?.proves ?? {}).flat());
+  const placed = new Set([...confirmedPlacementIdsOf(input)].filter((id) => !directlyLinked.has(id)));
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld), tagOf(flatClaims(keepPlan.claims).find((entry) => entry.id === claim.id)) === "keep") };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), ...(pageProven.has(claim.id) ? { pageProven: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text) || placed.has(claim.id), ...keepFieldsOf(keepReadingOf(keepPlan, checkProves, claim.id, passedOnOld, failedOnOld), tagOf(flatClaims(keepPlan.claims).find((entry) => entry.id === claim.id)) === "keep") };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -1362,6 +1548,11 @@ const withoutKinds = (plan: PlanDocument): PlanDocument => {
   return { ...plan, claims: strip(plan.claims) };
 };
 
+/** Rung 3's verdicts, and (BVW2) the plan's signed-in measure checks', which are the same `signed_in` kind with their own reasons: the rule's `signedIn` input (an empty list when there are none). */
+function signedInRuleInputOf(input: Pick<ProofTableInput, "signedIn" | "signedInMeasures">): Array<{ claimId: string; result: SignedInRequirementVerdict["result"]; reason: SignedInRequirementVerdict["reason"] | SignedInMeasureRequirementVerdict["reason"]; signIn: SignInMark | undefined }> {
+  return [...(input.signedIn ?? []), ...(input.signedInMeasures ?? [])].map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
+}
+
 function ruleVerdictsWith(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument): ReadonlyMap<string, RequirementProofVerdict> {
   const tests = testRequirementInputOf(input, proof, keepPlan);
   // Rung 2: the plan's signed-out page checks are evidence of the `page` kind of the same rule, ranked by the same weakest-wins order; with no test rules live they are the only kind it judges.
@@ -1369,13 +1560,15 @@ function ruleVerdictsWith(input: ProofTableInput, proof: TestProof | undefined, 
   const pageVerdicts = [...(input.pageChecks ?? []), ...(input.pageMeasures ?? [])];
   const pages = pageVerdicts.length === 0 ? undefined : pageVerdicts.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // Rung 3: the plan's signed-in checks are evidence of the `signed_in` kind of the same rule, ranked by the same weakest-wins order.
-  const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
+  const signedIn = signedInRuleInputOf(input);
   // AI behaviour checks: evidence of the `prompt` kind of the same rule.
   const prompts = input.promptChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // A requirement that asks for a process, or says only that the tests pass, is judged by the run record alone (`runRecordProofOf`): the rule's one kind that can show it.
   const runs = runRecordClaimsOf(input, proof);
-  if (tests === undefined && runs.length === 0 && ![pages, signedIn, prompts].some((list) => (list?.length ?? 0) > 0)) return new Map();
-  return new Map(requirementProofOf({ ...(tests === undefined ? {} : { tests }), ...(runs.length === 0 ? {} : { runs }), ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }), ...(pages === undefined || pages.length === 0 ? {} : { pages }), ...(signedIn === undefined || signedIn.length === 0 ? {} : { signedIn }), ...((prompts ?? []).length === 0 ? {} : { prompts }) }).map((verdict) => [verdict.claimId, verdict] as const));
+  // DEEP-CHECK-1220 Issue 2d: confirmed placement rows, read from the change's file list (`placement-proof.ts`).
+  const placements = placementInputOf(input);
+  if (tests === undefined && runs.length === 0 && placements === undefined && ![pages, signedIn, prompts].some((list) => (list?.length ?? 0) > 0)) return new Map();
+  return new Map(requirementProofOf({ ...(tests === undefined ? {} : { tests }), ...(runs.length === 0 ? {} : { runs }), ...(placements === undefined ? {} : { placements }), ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }), ...(pages === undefined || pages.length === 0 ? {} : { pages }), ...(signedIn === undefined || signedIn.length === 0 ? {} : { signedIn }), ...((prompts ?? []).length === 0 ? {} : { prompts }) }).map((verdict) => [verdict.claimId, verdict] as const));
 }
 
 /** Results from weakest to strongest: a requirement is never better than the weakest reading of it (the table's own, the rule's). */
@@ -1418,7 +1611,7 @@ const isPermissionClaim = (plan: Parameters<typeof permissionKindOf>[0], claim: 
 
 function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: string, scenarioSignedIn: boolean, permissionClaim: boolean): ProofRuleVerdict | undefined {
   if (ruled === undefined) return undefined;
-  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: permissionClaim && simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}), ...(ruled.signIn === undefined ? {} : { signIn: ruled.signIn }) };
+  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: permissionClaim && simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}), ...(ruled.signIn === undefined ? {} : { signIn: ruled.signIn }), ...(ruled.paths === undefined ? {} : { paths: ruled.paths }) };
 }
 
 /** The verdicts of the parts that held a requirement back, only when they did (the row then says the part's reason). */
@@ -1584,7 +1777,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const children = claim.children ?? [];
     if (children.length === 0 || own?.reason !== "test_not_among_new") return own;
     // Its behaviour parts only (`decidingParts`): an umbrella has no proof of its own, so one whose parts are all implementation details reads them all.
-    const parts = decidingOf(children.map((child) => ({ child })), false).map((part) => verdictFromParts(part.child));
+    // A placement part (the change's file list) says only where a file is: it never stands in for its parent's behaviour (review TP-2309). With only such parts the parent keeps its own verdict.
+    const parts = decidingOf(children.map((child) => ({ child })), false).map((part) => verdictFromParts(part.child)).filter((part) => part?.kind !== "change");
+    if (parts.length === 0) return own;
     const judged = parts.flatMap((part) => (part === undefined ? [] : [part]));
     const weakest = WEAKEST_RULE_FIRST.flatMap((result) => judged.filter((part) => part.result === result))[0];
     const read = weakest ?? (judged.length === parts.length ? judged[0] : undefined);
@@ -1644,6 +1839,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     evidence.push(...pageMeasureEvidenceFor(input.pageMeasures, covered, setAside));
     // Rung 3: a signed-in browser check (or a signed-in scenario that has none to run) linked to this requirement or one under it.
     evidence.push(...signedInEvidenceFor(input.signedIn, covered, setAside));
+    // BVW2: a signed-in measure check linked to this requirement or one under it.
+    evidence.push(...signedInMeasureEvidenceFor(input.signedInMeasures, covered, setAside));
     // AI behaviour checks: old and new prompt on the plan's inputs, linked to this requirement or one under it.
     evidence.push(...promptCheckEvidenceFor(input.promptChecks, covered, setAside));
     notes.push(...promptNotesOf(input, covered));
@@ -1656,7 +1853,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const ordinaryBase: ProofResult = provenOnEvidence || suiteProves ? "proven"
       : evidence.length > 0 && staticOnly.has(claim.id) ? "not_tested"
         : has("passed") ? "passed" : "not_tested";
-    const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed" : processBaseOf(processClaim, ruled, has("passed")) ?? ordinaryBase;
+    // DEEP-CHECK-1220 Issue 2d: a proven placement row names its evidence, the change's own list of files (never a check that ran).
+    evidence.push(...placementEvidenceOf(ruled));
+    const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed" : ruleOnlyBaseOf(processClaim, ruled, has("passed")) ?? ordinaryBase;
     // Some evidence is not enough to call the whole claim tested: a child that is not (fully) tested, or a linked check or scenario that did not run, leaves it partly tested.
     // Only the behaviour parts decide (owner 2026-12-14, `decidingParts`); the parent needs its own proof when every part is an implementation detail.
     const deciding = decidingOf(childResults, ownProven(claim.id));

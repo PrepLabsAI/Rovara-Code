@@ -456,6 +456,10 @@ type RunResult<Shot, Video = Shot> = {
   signedIn?: BrowserEvidenceSignedInRow[];
   /** Rung 3: the digest of the signed-in checks these rows answer (set by the broker from the dispatch it recorded, never by the worker). */
   signedInFor?: string;
+  /** BVW2: one row per signed-in MEASURE unit, as the worker's runner kept it (`SignedInMeasureUnitRow`: typed sides per role, never page text). Read back only through that schema, and only for the digest in `signedInMeasuresFor`. */
+  signedInMeasures?: BrowserEvidenceSignedInRow[];
+  /** BVW2: the digest of the signed-in measure checks these rows answer (set by the broker from the dispatch it recorded, never by the worker). */
+  signedInMeasuresFor?: string;
   /** BV5: the plan's measure checks, read on both sides of this run (BV1's `PageMeasureRun`: typed sides only). The wire holds a bounded value; it is read strictly by `readPageMeasureRun` (page-measure-facts.ts). */
   measureRun?: BrowserEvidenceMeasureRunWire;
   /** BV5: the digest of the measure checks this run answers (set by the broker from the dispatch it recorded, never by the worker). */
@@ -468,8 +472,11 @@ const MeasureRunWireSchema = z.looseObject({ schemaVersion: z.literal("page-meas
 /** The wire's own bound on a signed-in row: a shape (`claimId`, `status`) and a size; the strict reading is `SignedInUnitRowSchema`, applied by the broker before a row is kept and again before it is believed. */
 export type BrowserEvidenceSignedInRow = { claimId: string; status: "ran" | "not_run"; [member: string]: unknown };
 export const BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX = 6;
+/** BVW2: the wire's bound on one signed-in measure row (typed sides of up to four roles on both sides). */
+export const BROWSER_EVIDENCE_SIGNED_IN_MEASURE_ROW_MAX_CHARS = 12_000;
 export const BROWSER_EVIDENCE_SIGNED_IN_ROW_MAX_CHARS = 6_000;
 const SignedInRowWireSchema = z.looseObject({ claimId: z.string().min(1).max(60), status: z.enum(["ran", "not_run"]) }).refine((row) => JSON.stringify(row).length <= BROWSER_EVIDENCE_SIGNED_IN_ROW_MAX_CHARS, "a signed-in row is verdicts only");
+const SignedInMeasureRowWireSchema = z.looseObject({ claimId: z.string().min(1).max(60), status: z.enum(["ran", "not_run"]) }).refine((row) => JSON.stringify(row).length <= BROWSER_EVIDENCE_SIGNED_IN_MEASURE_ROW_MAX_CHARS, "a signed-in measure row is typed sides only");
 export type BrowserEvidenceCaptured = RunResult<BrowserEvidenceShot>;
 /** What the pack and the pull request are written from: the screenshots (and videos) as stored refs. */
 export type BrowserEvidenceOutcome = RunResult<ArtifactRef>;
@@ -492,6 +499,8 @@ const OutcomeBaseSchema = z.object({
   assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   signedIn: z.array(SignedInRowWireSchema).max(BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX).optional(),
   signedInFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  signedInMeasures: z.array(SignedInMeasureRowWireSchema).max(BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX).optional(),
+  signedInMeasuresFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   measureRun: MeasureRunWireSchema.optional(),
   measureRunFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict();
@@ -511,6 +520,10 @@ const measureRunCheckField = (outcome: Pick<BrowserEvidenceOutcome, "measureRun"
 /** The check's members for the signed-in rows (a copy), or nothing when the run kept none or none are tied to checks. */
 const signedInRowsField = (outcome: Pick<BrowserEvidenceOutcome, "signedIn" | "signedInFor">): { signedIn?: BrowserEvidenceSignedInRow[]; signedInFor?: string } =>
   outcome.signedIn === undefined || outcome.signedInFor === undefined ? {} : { signedIn: outcome.signedIn.map((row) => ({ ...row })), signedInFor: outcome.signedInFor };
+
+/** BVW2: the check's members for the signed-in measure rows (a copy), or nothing when the run kept none or none are tied to checks. */
+const signedInMeasureRowsField = (outcome: Pick<BrowserEvidenceOutcome, "signedInMeasures" | "signedInMeasuresFor">): { signedInMeasures?: BrowserEvidenceSignedInRow[]; signedInMeasuresFor?: string } =>
+  outcome.signedInMeasures === undefined || outcome.signedInMeasuresFor === undefined ? {} : { signedInMeasures: outcome.signedInMeasures.map((row) => ({ ...row })), signedInMeasuresFor: outcome.signedInMeasuresFor };
 
 const INVALID = "browser evidence outcome is not valid";
 
@@ -565,6 +578,8 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     ...(checked.assertions === undefined || checked.assertionsFor === undefined ? {} : { assertionsFor: checked.assertionsFor }),
     // Rung 3: the signed-in units' rows (verdicts only) and the digest of the checks they answer, beside the page assertions. The check's class stays neutral.
     ...signedInRowsField(checked),
+    // BVW2: the signed-in measure units' rows (typed sides only) and the digest of the checks they answer. Absent when none was sent (the pack is then as it was, byte for byte).
+    ...signedInMeasureRowsField(checked),
     // BV5: the measure checks' run (typed sides only) and the digest of the checks it answers. Absent when no measure check was sent (the pack is then as it was, byte for byte). The check's class stays neutral.
     ...measureRunCheckField(checked),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).

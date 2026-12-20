@@ -142,6 +142,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.provesTests.v1",
   // Requirement kinds (Batch B2): this worker's plan parser (contracts plan-wire claim `kind`, `kindReason`) reads the planner's tag of each requirement's kind.
   "task.requirementKinds.v1",
+  // DEEP-CHECK-1220 Issue 2: the plan parser knows the run-inclusion and placement kinds (contracts REQUIREMENT_KINDS).
+  "task.requirementKinds.v2",
   // "Test the tests": a coding run's `mutationCheck` (the project's setting and the broker's facts); the worker decides from the diff, plants up to 8 mistakes in the changed lines and gives the builder one extra turn for survivors (verification/auto-mutation*.ts).
   MUTATION_CHECK_FEATURE,
   // NH-1: the nightly run (nightly-run.ts): the Prove sequence over the approved environment, with one rerun of failures and the coverage map, reported through the nightly action.
@@ -170,7 +172,11 @@ export const WORKER_IMPLEMENTED_FEATURES = [
 ] as const satisfies readonly WorkerInvocationFeature[];
 
 /** The worker features that depend on something this host has been given, not on this build: `task.signedInRunner.v1` is listed only while a real signed-in runner is injected (never inferred from the parser accepting the checks). */
-export const signedInRunnerFeatures = (runner: unknown): readonly ("task.signedInRunner.v1" | "task.signedInSignUp.v1")[] => (runner === undefined ? [] : ["task.signedInRunner.v1", "task.signedInSignUp.v1"]);
+/**
+ * BVW2: `task.signedInMeasures.v1` goes with the runner (it reads the plan's signed-in measure checks in the same step containers), and is withheld while the executor image lacks the measure code and the pinned axe-core
+ * (`io.rovara.browser-evidence.measures`, workflow-e2e-application-runtime.ts), as the signed-out measure checks are.
+ */
+export const signedInRunnerFeatures = (runner: unknown): readonly ("task.signedInRunner.v1" | "task.signedInSignUp.v1" | "task.signedInMeasures.v1")[] => (runner === undefined ? [] : ["task.signedInRunner.v1", "task.signedInSignUp.v1", "task.signedInMeasures.v1"]);
 
 /** The task dependencies a signed-in runner adds: its runner, or nothing (the plan's signed-in rows then read "worker cannot run"). */
 export const signedInRunnerMember = <Runner,>(runner: Runner | undefined): { signedInUnitRunner?: Runner } => (runner === undefined ? {} : { signedInUnitRunner: runner });

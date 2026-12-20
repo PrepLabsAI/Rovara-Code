@@ -76,13 +76,13 @@ const ASK: Rule = { kind: "ask" };
 
 /**
  * Design 4.2 as a table, one entry for EVERY auto-fix code: a new code is a compile error here until it is placed. Codes the table does not list stay today's ask (`ask`, never an environment claim);
- * `executor-result-mismatch` is placed with `executor-failed` (the same machine fault) and is the one extension of the table.
+ * `executor-result-mismatch` and `image-missing` are placed with `executor-failed` (the same machine fault) and are the extensions of the table.
  */
 export const RESULT_RULES: Readonly<Record<AutoFixCode, Rule>> = {
   "build-failed": code("app_failed"), "app-exited": code("app_failed"), "app-unhealthy": code("app_failed"), "seed-failed": code("app_failed"),
   "e2e-assertion-failed": code("e2e_assertion_failed"), "check-failed": code("check_failed"), "new-failing-test": code("new_failing_test"), "regression-found": code("regression_found"), "unplanned-test-change": ASK, "login-bypass-added": ASK, "login-bypass-stopped": ASK, "login-bypass-unchecked": ASK, "round-refused": code("round_refused"),
   "review-findings": { kind: "review" },
-  "deadline-exceeded": env("timed_out"), "executor-failed": env("executor_failed"), "executor-result-mismatch": env("executor_failed"), "mock-unavailable": env("mock_unavailable"),
+  "deadline-exceeded": env("timed_out"), "executor-failed": env("executor_failed"), "executor-result-mismatch": env("executor_failed"), "image-missing": env("executor_failed"), "mock-unavailable": env("mock_unavailable"),
   "check-runner-failed": env("check_runner_failed"), "check-not-started": env("check_could_not_start"), "provider-outage": env("provider_outage"), "runner-busy": env("runner_busy"),
   "setup-failed-in-task": env("setup_failed_in_task"), "host-blocked": env("host_blocked"), "build-host-offline": env("build_host_offline"),
   "runtime-renewed": env("test_machine_renewed"),

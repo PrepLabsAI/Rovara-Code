@@ -170,7 +170,8 @@ function shownOf(parts: NonNullable<LayoutInput["parts"]>, claimId: string): Pic
   const fact = parts.reading?.get(claimId);
   if (fact === undefined || fact.state === "proven") return {};
   const reason = fact.reason === undefined ? undefined : inertLine(fact.reason, 300);
-  return { shown: { state: fact.state, ...(reason === undefined || reason === "" ? {} : { reason }) } };
+  // DEEP-CHECK 1220 Issue 3: the verdict keeps its four states; a requirement still being checked (a review on its way) is counted as it always was, with its own reason ("Rovara's test is being reviewed").
+  return { shown: { state: fact.state === "checking" ? "could_not_check" : fact.state, ...(reason === undefined || reason === "" ? {} : { reason }) } };
 }
 
 /** The requirement table's rows as the verdict counts them; none when there is no table (no plan with claims, a table being updated, or no claim). */

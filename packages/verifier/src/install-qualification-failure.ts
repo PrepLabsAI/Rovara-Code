@@ -73,22 +73,31 @@ export function redactedFailureDetail(error: unknown): string | undefined {
 
 const isCode = (value: unknown): value is string => typeof value === "string" && QUALIFICATION_FAILURE_CODE.test(value) && value.split(":").every((part) => part.length <= MAX_PART_LENGTH);
 
-/** The codes that fit the bounds, in order, reasons before summary: only strings of the grammar, and with the stage at most 16 codes and 2 KB in all. */
+/** The places of the budget that the reasons may not take from the summary: with every probe rejected, the reasons alone would fill it and the summary (which says why) would be dropped. */
+export const QUALIFICATION_SUMMARY_RESERVE = 4;
+
+/**
+ * The codes that fit the bounds, in order, reasons before summary: only strings of the grammar, and with the stage at most 16 codes and 2 KB in all. The first
+ * QUALIFICATION_SUMMARY_RESERVE valid summary codes (the first probes' facts) are kept room for, so the reasons never push out all of the summary.
+ */
 export function boundQualificationCodes(reasons: readonly unknown[], summary: readonly unknown[]): { reasons: string[]; summary: string[] } {
   // The stage is the first code of the report and takes one place of the budget.
   let count = 1; let bytes = 0;
-  const take = (codes: readonly unknown[]): string[] => {
+  const cost = (code: string): number => code.length + 3;
+  const reserved = summary.filter(isCode).slice(0, QUALIFICATION_SUMMARY_RESERVE);
+  const take = (codes: readonly unknown[], held: readonly string[]): string[] => {
     const kept: string[] = [];
+    const heldBytes = held.reduce((sum, code) => sum + cost(code), 0);
     for (const code of codes) {
       if (!isCode(code)) continue;
       // Each code costs its length, its quotes and a comma in the JSON that carries it.
-      if (count >= QUALIFICATION_FAILURE_MAX_CODES || bytes + code.length + 3 > QUALIFICATION_FAILURE_MAX_BYTES) break;
-      kept.push(code); count += 1; bytes += code.length + 3;
+      if (count + held.length >= QUALIFICATION_FAILURE_MAX_CODES || bytes + heldBytes + cost(code) > QUALIFICATION_FAILURE_MAX_BYTES) break;
+      kept.push(code); count += 1; bytes += cost(code);
     }
     return kept;
   };
-  const keptReasons = take(reasons);
-  return { reasons: keptReasons, summary: take(summary) };
+  const keptReasons = take(reasons, reserved);
+  return { reasons: keptReasons, summary: take(summary, []) };
 }
 
 /**
@@ -96,7 +105,7 @@ export function boundQualificationCodes(reasons: readonly unknown[], summary: re
  * adapter's fixed reason codes, and the assertion kinds. The schema types these fields as free strings (a collector error message can reach one), so only a value on
  * these lists is ever reported as itself; any other becomes `other`.
  */
-const KNOWN_UNAVAILABLE = new Set(["build-failed", "app-unhealthy", "app-exited", "deadline-exceeded", "executor-failed", "executor-result-mismatch", "mock-unavailable", "cancelled",
+const KNOWN_UNAVAILABLE = new Set(["build-failed", "app-unhealthy", "app-exited", "deadline-exceeded", "executor-failed", "executor-result-mismatch", "image-missing", "mock-unavailable", "cancelled",
   "collector-unavailable", "application-evidence-floor-unmet", "unmocked-external-call"]);
 const KNOWN_RUN_REASON = new Set([...KNOWN_UNAVAILABLE, "observed-application-test-failure"]);
 const KNOWN_ASSERTION_KINDS = new Set(["text", "visible", "csv", "http-status", "json", "state", "file"]);

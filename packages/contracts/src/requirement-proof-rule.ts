@@ -1,5 +1,6 @@
 import { SCENARIO_PROOF_WORDS, scenarioProofOf, type ScenarioProofInput, type ScenarioProofReason, type ScenarioProofResult } from "./scenario-proof.js";
 import { RUN_RECORD_WORDS, runRecordProofOf, type RunRecordClaim, type RunRecordReason } from "./run-record-proof.js";
+import { placementProofOf, placementProofWords, type PlacementInput, type PlacementReason } from "./placement-proof.js";
 import { testRequirementProofOf, testRequirementSentence, type TestRequirementInput, type TestRequirementReason } from "./test-requirement-proof.js";
 import { proofNote, type CaveatKind } from "./proof-notes.js";
 import type { SignInMark } from "./sign-in-mark.js";
@@ -9,6 +10,7 @@ import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofR
 import { PROMPT_PROOF_WORDS, type PromptProofReason, type PromptProofResult } from "./prompt-checks.js";
 import { PAGE_MEASURE_PROOF_WORDS, type PageMeasureProofReason } from "./page-measure-proof.js";
 import { VISION_HELD_REASON, VISION_HELD_WORDS, type VisionHeldReason } from "./vision-review.js";
+import { isSignedInMeasureRequirementReason, signedInMeasureProofWords, type SignedInMeasureRequirementReason, type SignedInMeasureRequirementVerdict } from "./signed-in-measure.js";
 
 /**
  * One rule for what proves a requirement, over the kinds of evidence that can carry it: a test in the task's own change (`test-requirement-proof.ts`), a browser or API scenario
@@ -25,9 +27,10 @@ import { VISION_HELD_REASON, VISION_HELD_WORDS, type VisionHeldReason } from "./
  * Words are the fixed sentences of the kind that decided the claim. A claim no evidence is linked to has no verdict here.
  */
 
-export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt" | "run";
+/** `change`: the change's own file list, for a placement requirement (`placement-proof.ts`). */
+export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt" | "run" | "change";
 /** BV9P: `VisionHeldReason` is never a verdict of a kind; only the picture check's hold (`vision-lower.ts`) sets it on a proven row while its read is owed. */
-export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | PageMeasureProofReason | SignedInProofReason | PromptProofReason | RunRecordReason | VisionHeldReason;
+export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | PageMeasureProofReason | SignedInProofReason | SignedInMeasureRequirementReason | PromptProofReason | RunRecordReason | PlacementReason | VisionHeldReason;
 
 export interface RequirementProofVerdict {
   claimId: string;
@@ -45,6 +48,8 @@ export interface RequirementProofVerdict {
   couldNotRun?: CouldNotRunNote[] | undefined;
   /** Set when the signed-in check that proves the claim signed in through a Rovara stand-in for a hosted service: the claim is then proven by the weaker `browser-signed-in-standin`. */
   signIn?: SignInMark | undefined;
+  /** The paths a placement requirement names (`placementPathsOf`), when the `change` kind's verdict is shown: data for its sentence ("Proven: the change adds <path>"). */
+  paths?: string[] | undefined;
 }
 
 /** A check that could not run and did not change the claim's verdict: which kind, and the sentence ("the page check couldn't run: the app did not start"). */
@@ -64,20 +69,24 @@ export interface RequirementProofInput {
    */
   pages?: readonly { claimId: string; result: PageCheckProofResult; reason: PageCheckProofReason | PageMeasureProofReason }[] | undefined;
   /** Rung 3: the verdicts of the plan's signed-in page checks (`signedInRequirementProofOf`), ranked by the same weakest-wins rule. A requirement that needed one and has none is "could not check" there, never missing. */
-  signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason; signIn?: SignInMark | undefined }[] | undefined;
+  signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason | SignedInMeasureRequirementVerdict["reason"]; signIn?: SignInMark | undefined }[] | undefined;
   /** AI behaviour checks (`promptCheckProofOf`): old and new prompt on the approved inputs. The same four results and the same weakest-wins order; a run that could not happen is set aside like a page check that could not run. */
   prompts?: readonly { claimId: string; result: PromptProofResult; reason: PromptProofReason }[] | undefined;
   /** Requirements that ask for a PROCESS ("the whole test suite is run and reported"), read from the task's run record (`runRecordProofOf`): the only kind that can prove one. A test of the code is never linked to such a requirement here. */
   runs?: readonly RunRecordClaim[] | undefined;
+  /** Placement requirements (the planner's tag, confirmed by the kind review), read from the change's own file list (`placementProofOf`): the only kind that proves where a file is. */
+  placements?: PlacementInput | undefined;
 }
 
 /** Higher is weaker: the weakest result of a claim's evidence is the claim's. A measurement against the claim (checked, not proven) outranks "could not check", which says nothing about the claim. */
 const WEAKNESS: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, checked_not_proven: 2, could_not_check: 1, proven: 0 };
 
 /** The fixed sentence of a verdict. */
-export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review">): string {
+export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review"> & { paths?: readonly string[] | undefined }): string {
   if (verdict.reason === VISION_HELD_REASON) return VISION_HELD_WORDS;
-  if (verdict.kind === "signed_in") return signedInProofWords(verdict.reason as SignedInProofReason);
+  if (verdict.kind === "change") return placementProofWords(verdict.reason as PlacementReason, verdict.paths ?? []);
+  // BVW2: a signed-in MEASURE verdict comes as the same kind; a reason only it has (the canary, the review, its own couldn't-checks) has only its words, and one it shares with rung 3 has rung 3's.
+  if (verdict.kind === "signed_in") return isSignedInMeasureRequirementReason(verdict.reason) ? signedInMeasureProofWords(verdict.reason) : signedInProofWords(verdict.reason as SignedInProofReason);
   if (verdict.kind === "run") return RUN_RECORD_WORDS[verdict.reason as RunRecordReason];
   if (verdict.kind === "prompt") return PROMPT_PROOF_WORDS[verdict.reason as PromptProofReason];
   // A reason rung 2 and the measure checks share has the same words in both (`PAGE_MEASURE_PROOF_WORDS`); the measure checks' own reasons (the canary, the review) have only theirs.
@@ -94,6 +103,7 @@ export function requirementProofOf(input: RequirementProofInput): RequirementPro
     ...(input.signedIn ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "signed_in" as const, review: undefined, signIn: verdict.signIn })),
     ...(input.prompts ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "prompt" as const, review: undefined, signIn: undefined })),
     ...(input.runs === undefined ? [] : runRecordProofOf(input.runs).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "run" as const, review: undefined, signIn: undefined }))),
+    ...(input.placements === undefined ? [] : placementProofOf(input.placements).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "change" as const, review: undefined, signIn: undefined, paths: verdict.paths }))),
   ];
   const couldNotRun = (candidate: { kind: RequirementEvidenceKind; result: ScenarioProofResult }): boolean => candidate.result === "could_not_check" && (candidate.kind === "page" || candidate.kind === "signed_in" || candidate.kind === "prompt");
   const order = [...new Set(candidates.map((candidate) => candidate.claimId))];
@@ -108,6 +118,7 @@ export function requirementProofOf(input: RequirementProofInput): RequirementPro
     // The weakest reading is the claim's: a failure, then a measurement against it, then "could not check". Ties keep the first (tests, then scenarios, then page checks, then signed-in checks), so the words are stable.
     const weakest = own.reduce((top, next) => (WEAKNESS[next.result] > WEAKNESS[top.result] ? next : top));
     const standIn = weakest.result === "proven" ? own.find((candidate) => candidate.kind === "signed_in" && candidate.signIn?.by === "standin")?.signIn : undefined;
-    return { claimId: weakest.claimId, result: weakest.result, reason: weakest.reason, kind: weakest.kind, review: weakest.review, ...(standIn === undefined ? {} : { signIn: standIn }), ...(setAside.length === 0 ? {} : { couldNotRun: setAside }), ...(weakest.result === "proven" && own.some((candidate) => candidate.kind === "test" && "byReviewer" in candidate && candidate.byReviewer === true) ? { matchedByReviewer: true as const } : {}), provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
+    const paths = "paths" in weakest ? weakest.paths : undefined;
+    return { claimId: weakest.claimId, result: weakest.result, reason: weakest.reason, kind: weakest.kind, review: weakest.review, ...(paths === undefined ? {} : { paths }), ...(standIn === undefined ? {} : { signIn: standIn }), ...(setAside.length === 0 ? {} : { couldNotRun: setAside }), ...(weakest.result === "proven" && own.some((candidate) => candidate.kind === "test" && "byReviewer" in candidate && candidate.byReviewer === true) ? { matchedByReviewer: true as const } : {}), provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
   });
 }

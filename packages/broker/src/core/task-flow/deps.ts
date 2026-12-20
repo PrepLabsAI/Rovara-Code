@@ -24,6 +24,7 @@ import type {
   BrowserEvidenceAssertionRow,
   SignedInDispatchApp,
   SignedInUnitRow,
+  SignedInMeasureUnitRow,
   PageMeasureRun,
   BrowserEvidenceRecipe,
   CheckEntry,
@@ -484,6 +485,11 @@ export interface TaskFlowDeps {
    */
   signedInChecksPerWorker?: boolean;
   /**
+   * BVW2: set by a host whose delivery withholds the signed-in measure checks guidance from a worker that does not list `task.signedInMeasures.v1` (hosted EC2 delivery). The planner is asked for `signedInMeasures` only with this, the signed-in checks
+   * and the measure checks. Absent: never asked.
+   */
+  signedInMeasuresPerWorker?: boolean;
+  /**
    * BV3: set by a host whose workers' executor evaluates measure checks (`PAGE_MEASURES_FEATURE`) and whose dispatch sends a plan's `pageMeasures` to them. Then, and only then, a coding planner of a project whose app starts is
    * also asked for `pageMeasures` (typed browser assertions). Absent: never asked, so styling stays `noCheck` "appearance" and no plan carries a check nothing would run.
    */
@@ -513,6 +519,8 @@ export interface TaskFlowDeps {
     pageMeasureRunOf?(task: TaskRecord, candidateDigest: string, pageMeasuresDigest: string | undefined): Promise<PageMeasureRun | undefined>;
     /** Rung 3: the signed-in units' rows (verdicts only) on exactly this code and exactly the signed-in checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
     signedInRowsOf?(task: TaskRecord, candidateDigest: string, signedInChecksDigest: string | undefined): Promise<readonly SignedInUnitRow[] | undefined>;
+    /** BVW2: the signed-in measure units' rows (typed sides only) on exactly this code and exactly the signed-in measure checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
+    signedInMeasureRowsOf?(task: TaskRecord, candidateDigest: string, measuresDigest: string | undefined): Promise<readonly SignedInMeasureUnitRow[] | undefined>;
     /** Rung 3: the project's verified app and what the scan read of its sign-in (names only), or undefined when the profile has no app whose start was verified. Asked only for a plan with signed-in checks. */
     signedInApp?(task: TaskRecord): Promise<SignedInDispatchApp | undefined>;
   };

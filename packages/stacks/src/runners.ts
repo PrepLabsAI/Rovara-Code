@@ -7,6 +7,7 @@ import {
   NO_EXPORT_NAMED, NO_SUCH_FILE, NOT_A_FUNCTION, NOT_EXPORTED, PYTEST_ASSERT_WHERE, PYTEST_E_ASSERT, PYTEST_FAILED_ASSERTION, PYTHON_IMPORT_ERROR, PYTHON_NAME_NOT_DEFINED, REFERENCE_ERROR, SUITE_FAILED_TO_RUN,
   SYNTAX_ERROR, TESTING_LIBRARY_ELEMENT, TS_ERROR,
 } from "./failure-words.js";
+import { NODE_TEST_REPORTER_FILE, NODE_TEST_REPORTER_SOURCE } from "./node-test-reporter.js";
 import type { CommandLike, FallbackWords, RunnerId, RunnerRow, SideFiles } from "./types.js";
 
 /** The file name of a program (`./gradlew` -> `gradlew`, `/usr/bin/python3.11` -> `python3.11`), lower case, without a Windows suffix. */
@@ -187,13 +188,15 @@ const isNodeTestWords = (words: readonly string[]): boolean => words.includes("-
 
 /**
  * node:test (Node 20 and later). The report is asked for in `NODE_OPTIONS` (an option placed after a script's own words would go to the test file, not to the runner), kept beside the TAP the check always printed (a non-terminal run's default
- * reporter), so every reader of the check's output sees what it always saw. The JUnit file names no test file (its class is `test`), so a test is told by its name. A command or script that names a reporter of its own is left as it is.
+ * reporter), so every reader of the check's output sees what it always saw. A command or script that names a reporter of its own is left as it is.
+ * DEEP-CHECK-1220 Issue 2: Node's own `junit` reporter names no test file (every class is `test`), so the report is written by Rovara's reporter (`node-test-reporter.ts`, written into the run's report folder): the same JUnit XML
+ * with each test case's `file`, so a test's id is `file::name` like every other runner's. Only the reporting is added: the command, its arguments, its tests, its exit code and its stdout stay as they were.
  */
 export const NODE_TEST: RunnerRow = {
   id: "node-test",
   matches: async (command, side) => (programNameOf(command.executable) === "node" && isNodeTestWords(command.args)) || (isPackageManager(command) && NODE_TEST_SCRIPT.test((await packageScript(command, side))?.trim() ?? "")),
   report: {
-    how: "env", read: "junit", file: "node.xml",
+    how: "env", read: "junit", file: "node.xml", files: { [NODE_TEST_REPORTER_FILE]: NODE_TEST_REPORTER_SOURCE },
     allows: async (command, side) => {
       const script = isPackageManager(command) ? await packageScript(command, side) : undefined;
       // The variable reaches every node the script starts, so the script need not be only the runner; it must be this folder's own (a flag that moves the script's package would read the wrong package.json).
@@ -202,7 +205,7 @@ export const NODE_TEST: RunnerRow = {
     },
     apply: (command, nonceDir) => {
       const own = command.env?.["NODE_OPTIONS"];
-      const flags = `--test-reporter=tap --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=${nonceDir}/node.xml`;
+      const flags = `--test-reporter=tap --test-reporter-destination=stdout --test-reporter=${nonceDir}/${NODE_TEST_REPORTER_FILE} --test-reporter-destination=${nonceDir}/node.xml`;
       return { ...command, env: { ...command.env, NODE_OPTIONS: own === undefined || own.trim() === "" ? flags : `${own} ${flags}` } };
     },
   },

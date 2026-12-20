@@ -98,6 +98,17 @@ export const PLAN_QUALITY_CODES = [
    * revises the plan once. Its fix always includes a tag that matches the checks as they are, which no other finding reads, so it never sends the plan back and forth with another one.
    */
   "requirement-kind-mismatch",
+  /**
+   * DEEP-CHECK-1220 Issue 2 (owner 12-20): a requirement that the change's new tests are part of the project's own test run (`isRunInclusionRequirement`, or tagged `run-inclusion`) is mapped to a rule that can never prove it: tagged another kind,
+   * tagged run-inclusion in words the run-record rule does not read, or named in proves by a check other than the project's own whole-suite run (a test of the code passes on the unchanged code too, or never loads there). Only the run record
+   * shows it. Revisable (a must-fix, never a note); its fix is a tag, a wording and a link, which no other finding reads.
+   */
+  "run-inclusion-claim-mismapped",
+  /**
+   * DEEP-CHECK-1220 Issue 2d (owner 12-20): a requirement tagged `placement` names no file path, or is named in proves by a check (or a browser, scenario or AI behaviour check). Only the change's own file list shows where a file is; no check
+   * can. Revisable (a must-fix, never a note).
+   */
+  "placement-claim-mismapped",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -159,6 +170,8 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "implementation-claim-test-linked": true,
   "structure-claim-test-linked": true,
   "requirement-kind-mismatch": true,
+  "run-inclusion-claim-mismapped": true,
+  "placement-claim-mismapped": true,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -212,6 +225,15 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const SHOWN_IDS = 5;
 const SHOWN_PAGES = 5;
 /** IDs as words: an ID with odd characters shows as "(unnamed)"; past five, "and N more". */
+/**
+ * Review TP-2309 follow-up 1 (owner 12-20): the planner line of `run-inclusion-claim-mismapped` for a worker whose plan parser does not know the run-inclusion kind (it does not list "task.requirementKinds.v2" and would refuse a plan that
+ * carried it). The same fix, without the new tag: the claim keeps no kind (the proof reads its words, `isRunInclusionRequirement`). `ids` is the line's own id list as written. The broker's delivery puts this line in place of the v2 one
+ * (`withoutNewRequirementKindsText`); a `placement-claim-mismapped` line is dropped there (only a v2 plan can carry the placement tag).
+ */
+export function runInclusionLineWithoutNewKinds(ids: string): string {
+  return `run-inclusion-claim-mismapped: ${ids} says the new tests are part of the project's own test run. A test of the code cannot show that (it passes, or cannot load, on today's code either way); Rovara shows it from the project's own test command, unchanged, listing passing tests from the new test file. Leave out \`kind\` and \`kindReason\` for each of these claims, word it as "The tests in <the new test file> run as part of the project's test command", name only the project's own test-suite check for it in proves (one of the project's checks, never a proposed one) or no check, and never change the project's test command or its config for it.`;
+}
+
 function idList(ids: readonly string[] | undefined): string {
   const safe = (ids ?? []).map((id) => (SAFE_ID.test(id) ? id : "(unnamed)"));
   if (safe.length === 0) return "(none)";
@@ -503,8 +525,8 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return pageMeasureInvalidSentences(input);
     case "role-contrast-mismatch":
       return {
-        owner: `For ${claimWords(input.claimIds)}, the check that the member does not see it looks at a different page from the one where the admin sees it, so it shows nothing about that page.`,
-        planner: `role-contrast-mismatch: for ${idList(input.claimIds)}, the member's \`hidden\` expectation is not on the \`route\` of the admin's positive. Put the member's \`hidden\` on the same route as the admin's positive (and after the same steps, in a check with the admin's steps); the member's own positive goes in a separate check with no steps.`,
+        owner: `For ${claimWords(input.claimIds)}, the check that the member does not see it looks at a different page from the one where the admin sees it, or reaches it by different steps or at another screen size, so it shows nothing about what the admin sees.`,
+        planner: `role-contrast-mismatch: for ${idList(input.claimIds)}, the member's \`hidden\` expectation is not on the \`route\` of the admin's positive, or (a signed-in measure check) not after the same \`steps\` at the same \`viewport\`. Put the member's \`hidden\` on the same route as the admin's positive; in \`signedInMeasures\`, put it in a check with exactly the admin's steps and screen size, and the member's own positive in a separate check with no steps.`,
       };
     case "page-check-not-naming":
       return {
@@ -548,6 +570,16 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} is tagged as one kind of requirement, but its checks prove another kind. The plan goes back to the planner to match the kind and the checks.`,
         planner: `requirement-kind-mismatch: the kind of ${idList(input.claimIds)} does not match its own checks. A "behaviour" claim needs a check that runs code and fails on today's code (expectOnBase "fail"), or a page, signed-in, scenario or AI behaviour check; a "keep" claim needs a check that runs today's tests and passes today (expectOnBase "pass"); a "file-text" claim needs a check that reads the file (a file check); a "detail" claim is only a sub-claim, and any part under it is a detail too. Change the kind to the one its checks show, or change its checks to prove the kind it has. The kind never makes a claim proven by itself.`,
+      };
+    case "run-inclusion-claim-mismapped":
+      return {
+        owner: `${claimWords(input.claimIds)} says the new tests are part of the project's own test run, but the plan maps it to a check that cannot show that. Only the project's own run of its test command shows it, so the plan goes back to the planner.`,
+        planner: `run-inclusion-claim-mismapped: ${idList(input.claimIds)} says the new tests are part of the project's own test run. A test of the code cannot show that (it passes, or cannot load, on today's code either way); Rovara shows it from the project's own test command, unchanged, listing passing tests from the new test file. Give each of these claims \`kind\` "run-inclusion", word it as "The tests in <the new test file> run as part of the project's test command", name only the project's own test-suite check for it in proves (one of the project's checks, never a proposed one) or no check, and never change the project's test command or its config for it.`,
+      };
+    case "placement-claim-mismapped":
+      return {
+        owner: `${claimWords(input.claimIds)} says where a file goes, but the plan gives it a check or names no file path. Rovara shows where a file is from the change's own list of files, so the plan goes back to the planner.`,
+        planner: `placement-claim-mismapped: ${idList(input.claimIds)} is tagged "placement". A placement claim names the exact file path from the repository root (for example "The tests are in test/clamp.test.js") and is proved only by the change's own list of files: remove it from every proves list, provesTests, page, signed-in, scenario and AI behaviour check, and name the path in its words. If it asks for more than where a file goes, it is not a placement: tag it as the kind its checks prove.`,
       };
     case "proves-tests-missing":
       return {

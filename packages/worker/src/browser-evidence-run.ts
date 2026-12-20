@@ -15,7 +15,7 @@ import {
   browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, traceField, isBrowserEvidenceRoute, pickChangedRoutes, recipeMaskSelectors, BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES,
   type SignedInDispatch, type PageMeasureAssertion, type PageMeasuredValue, type BrowserEvidenceAssertionResult, type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type PageAssertion, type PageCheck, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
-import { executorContainerArgs, runBrowserEvidence, runSignedInUnits, verifyExecutorSeccompProfile, type SignedInUnitRunner, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
+import { executorContainerArgs, runBrowserEvidence, runSignedInMeasureUnits, runSignedInUnits, verifyExecutorSeccompProfile, type SignedInUnitRunner, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
 import { assertionIdsOf, assertionsField, pageChecksRun, takeAssertionLine, verdictsOnPage } from "./browser-evidence-page-checks.js";
 import { firstMeasureReads, measuresOnPage, measuresPlanField, measuresRun, measuresRunField, takeMeasureLine } from "./browser-evidence-measures.js";
 import { seedPreludeOfManifest } from "@agentx/environment";
@@ -459,14 +459,9 @@ export async function saveBrowserEvidence(input: BrowserEvidenceWorkInput & {
 }): Promise<boolean> {
   try {
     const collected = await (input.collect ?? collectBrowserEvidence)(input);
-    // Rung 3: the signed-in checks run after the pictures, each in its own run of the host's runner; their rows ride on the same upload (verdicts only).
-    let fault: Error | undefined;
-    const runner = input.signedInRunner ?? input.signedInRunnerFor?.(input, (error) => { fault ??= error; });
-    const signedIn = input.signedIn === undefined ? undefined : await runSignedInUnits({ dispatch: input.signedIn, run: runner, signal: input.signal });
-    if (fault !== undefined) throw fault;
-    const captured: BrowserEvidenceCaptured = signedIn === undefined ? collected : { ...collected, signedIn };
+    const captured: BrowserEvidenceCaptured = { ...collected, ...(await signedInRowsOf(input)) };
     if (input.sink === undefined) return false;
-    await input.sink(encodeBrowserEvidenceUpload(captured));
+    await input.sink(uploadOf(captured));
     const shown = captured.routes.filter((row) => row.status === "shown").length;
     const clips = captured.routes.filter((row) => row.video !== undefined).length;
     await input.progress(`${shown > 0 ? `Rovara took before and after screenshots of ${String(shown)} changed page${shown === 1 ? "" : "s"} (visual evidence only).` : "Rovara took no screenshots of the changed pages (see the evidence for why)."}${clips > 0 ? ` It kept a video of ${String(clips)} page${clips === 1 ? "" : "s"} that failed.` : ""}`).catch(() => undefined);
@@ -475,6 +470,32 @@ export async function saveBrowserEvidence(input: BrowserEvidenceWorkInput & {
     if (isWorkspaceUnsafe(error)) throw error;
     await input.progress("Rovara could not keep the screenshots of the changed pages.").catch(() => undefined);
     return false;
+  }
+}
+
+/**
+ * Rung 3: the signed-in checks run after the pictures, each in its own run of the host's runner; their rows ride on the same upload (verdicts only). BVW2: the signed-in measure units run after the page units, by the same
+ * runner; their rows ride on the same upload too (typed sides only). A fault that must stop the task is thrown after the runs.
+ */
+async function signedInRowsOf(input: BrowserEvidenceWorkInput): Promise<Pick<BrowserEvidenceCaptured, "signedIn" | "signedInMeasures">> {
+  const dispatch = input.signedIn;
+  if (dispatch === undefined) return {};
+  let fault: Error | undefined;
+  const runner = input.signedInRunner ?? input.signedInRunnerFor?.(input, (error) => { fault ??= error; });
+  const signedIn = await runSignedInUnits({ dispatch, run: runner, signal: input.signal });
+  const signedInMeasures = dispatch.measures === undefined || fault !== undefined ? [] : await runSignedInMeasureUnits({ dispatch, run: runner, signal: input.signal });
+  if (fault !== undefined) throw fault;
+  return { ...(dispatch.checks === undefined ? {} : { signedIn }), ...(signedInMeasures.length === 0 ? {} : { signedInMeasures }) };
+}
+
+/**
+ * BVW2: the upload of a run. Should the signed-in measure rows make it larger than the upload allows (each row is bounded, the header is too), they are kept as "couldn't check" rows instead (`host_failed`), so the pictures, the
+ * page checks and the other rows are never lost for them. Throws only what the upload itself refuses.
+ */
+function uploadOf(captured: BrowserEvidenceCaptured): Uint8Array {
+  try { return encodeBrowserEvidenceUpload(captured); } catch (error) {
+    if (captured.signedInMeasures === undefined) throw error;
+    return encodeBrowserEvidenceUpload({ ...captured, signedInMeasures: captured.signedInMeasures.map((row) => ({ claimId: row.claimId, status: "not_run" as const, reason: "host_failed" })) });
   }
 }
 

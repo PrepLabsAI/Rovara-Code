@@ -1,10 +1,10 @@
 // The per-test report a check's own command wrote, in id form: ONE reader for the evidence file (`evidence-raw.ts`) and the flaky rerun (`flaky-rerun.ts`), so both see the same tests under the same ids.
 // Read through the workspace-contained, link-refusing path (`reportSpecOf` names the file from the command's own arguments). With `notBeforeMs` the file must also have been written at or after that moment (a rerun
 // whose command wrote nothing must not be read as a result): without it the file is read as it stands, as the evidence has always done.
-import type { ProjectCommand } from "@agentx/contracts";
+import type { CommandRun, CommandRunReport, ProjectCommand } from "@agentx/contracts";
 import { readContainedReport } from "./report-file.js";
 import { readCheckReport, reportSpecOf } from "./test-proof.js";
-import { TEST_REPORT_MAX_BYTES, parseTestReport, type ParsedTestReport } from "./test-report.js";
+import { TEST_REPORT_MAX_BYTES, counted, failureTextOf, parseTestReport, type ParsedTestReport, type ReportedTest } from "./test-report.js";
 import { withTestIds } from "./test-ids.js";
 
 export interface CheckTests {
@@ -30,4 +30,32 @@ export async function readCheckTests(rootPath: string, command: ProjectCommand, 
   } catch {
     return undefined;
   }
+}
+
+type ReadRunnerReport = Extract<CommandRunReport, { state: "read" }>;
+const FORMAT_OF: Readonly<Record<ReadRunnerReport["kind"], ParsedTestReport["format"]>> = { junit: "junit", "vitest-json": "json", "jest-json": "json", "go-json": "gotest", trx: "trx", "rspec-json": "json", "libtest-json": "json" };
+const STATUS_OF: Readonly<Record<ReadRunnerReport["tests"][number]["status"], ReportedTest["status"]>> = { passed: "passed", failed: "failed", skipped: "skipped", error: "errored" };
+
+/**
+ * DEEP-CHECK-1220 Issue 2: the head report the project's test runner gave Rovara for each check of the clean round (`runner-reports.ts`: Rovara's flag or reporter, read strictly, agreeing with the exit code), by check id (`readiness:<n>`).
+ * Only a head row of a report that was read. The clean round's reports only (the coding run's own sandbox's are not passed here).
+ */
+export function runnerReportsByCheck(rows: readonly CommandRun[] | undefined): ReadonlyMap<string, ReadRunnerReport> {
+  const map = new Map<string, ReadRunnerReport>();
+  for (const row of rows ?? []) if (row.side === "head" && row.report.state === "read" && !map.has(row.checkId)) map.set(row.checkId, row.report);
+  return map;
+}
+
+/**
+ * A runner report as the evidence reads a check's own report (`ParsedTestReport`), its tests already in id form (`file::name`). Undefined when the report kept only some of its tests (`truncated`): the evidence counts every test it is given,
+ * so a cut list would undercount. A test's id splits at its first `::` into its file and name (an id with none is a name alone), so `testIdOf` gives the same id back.
+ */
+export function parsedRunnerReport(report: ReadRunnerReport | undefined): ParsedTestReport | undefined {
+  if (report === undefined || report.truncated || report.tests.length === 0) return undefined;
+  const tests = report.tests.map((test): ReportedTest => {
+    const at = test.id.indexOf("::");
+    const failureText = test.status === "failed" || test.status === "error" ? failureTextOf(test.message ?? "") : undefined;
+    return { ...(at > 0 ? { file: test.id.slice(0, at), name: test.id.slice(at + 2) } : { name: test.id }), status: STATUS_OF[test.status], ...(failureText === undefined ? {} : { failureText }) };
+  });
+  return counted(FORMAT_OF[report.kind], tests);
 }

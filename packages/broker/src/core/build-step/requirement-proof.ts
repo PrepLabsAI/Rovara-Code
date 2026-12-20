@@ -4,7 +4,7 @@ import { NOT_PROVEN_WHY_WORDS, type EvidencePackRead, provenRequirementCount, re
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
-import { proofCheckResults, proofParts, type ProofContext } from "../proof/proof-section.js";
+import { checkResultsNotInYet, proofCheckResults, proofParts, workflowStopped, type ProofContext } from "../proof/proof-section.js";
 import { testProofLinesOf } from "../proof/proof-table.js";
 import { alreadyFailingForResults, readableFailingTests } from "../proof/verification-result.js";
 import { baselineIdsFor } from "./failing-before.js";
@@ -14,7 +14,7 @@ import { verifiedChangedFiles } from "./changed-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 import { watchedReads } from "./watched-reads.js";
 import { watchUnavailable } from "../read-unavailable.js";
@@ -63,9 +63,9 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     const candidate = workflow?.candidate;
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
-    if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
+    if (checkResultsNotInYet(workflow)) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan)));
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan), await signedInMeasureRowsOfTask(deps, task, candidate.digest, plan)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     // A documents-only change whose changed files the code host has not given yet: the count would read 0 now and change once the list is in (beta 1211), so none is sent until then.
     if (contentOnlyAwaitsFileList(workflow, files)) return undefined;
@@ -96,6 +96,8 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
   const aiBehaviour = promptCheckLineOf(proof?.promptChecks);
   const summary = buildProofSummary({
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
+    // DEEP-CHECK 1220 Issue 3: the one "not in yet" rule `requirementProofOf` reads too, so a requirement whose checks are still running reads Checking here, never Couldn't check.
+    ...(checkResultsNotInYet(workflow) ? { checksPending: true } : {}), ...(workflowStopped(workflow) ? { stopped: true } : {}),
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {
@@ -158,7 +160,7 @@ export async function readProofOfTask(deps: TaskFlowDeps, task: TaskRecord, work
   return await watchUnavailable((source) => { failures.push({ path: source, error: "unavailable" }); }, async () => {
   try {
     const plan = await approvedCodingPlan(watched.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan), await pageMeasureRunOfTask(watched, task, candidate.digest, plan)));
+    const proof = await proofWithKeptTestRules(watched, task, workflow, await proofContextWithBaseRuns(watched.artifacts, workflow, await watched.designReview?.proofContext?.(watched, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(watched, task, candidate.digest, plan), await signedInRowsOfTask(watched, task, candidate.digest, plan), await promptChecksOfTask(watched, task, candidate.digest), await browserNotRunOfTask(watched, task, candidate.digest), await browserPicturesOfTask(watched, task, candidate.digest), await proofLedgerOfTask(watched, task, candidate.digest, plan), await pageMeasureRunOfTask(watched, task, candidate.digest, plan), await signedInMeasureRowsOfTask(watched, task, candidate.digest, plan)));
     const files = await verifiedChangedFiles(watched, task.workspaceId, candidate.digest).catch(() => undefined);
     const baseline = extra.baseline ?? await storedBaselineOf(watched, task, workflow);
     const summary = proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });

@@ -18,14 +18,13 @@ import { join } from "node:path";
 import type { Server } from "node:net";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { WEB_API_BUILD_IMAGE } from "../../packages/verifier/src/host/web-api-probe-runner.js";
 import { assertSecureInstallTmpfs, InstallTmpfsRefused } from "../../packages/worker/src/install-secrets.js";
 import { installContainerArgs, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installRepositoryKey, type InstallContainerInput } from "../../packages/worker/src/private-install-container.js";
 import { renderDerivedNpmrc, renderUserNpmrc, renderYarnrc, userconfigFileOf, yarnrcFileOf } from "../../packages/worker/src/private-install-plan.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER, packageCacheEnvironment } from "../../packages/worker/src/package-cache.js";
 import { e2eSecretSpellings } from "../../packages/contracts/src/index.js";
 import { taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
-import { ensureLocalImage } from "../support/ci-images.js";
+import { NODE_BUILD_UPSTREAM, ensureLocalImage } from "../support/ci-images.js";
 import { assertFirewallInstalled, docker, listenOnAllAddresses, reachScript, sudo } from "../support/linux-network-walls.js";
 import { APP_NODE_IMAGE } from "../support/linux-runtime.js";
 
@@ -39,7 +38,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   const cleanups: Array<() => Promise<unknown>> = [];
   beforeAll(async () => {
     await assertFirewallInstalled();
-    await ensureLocalImage(APP_NODE_IMAGE, WEB_API_BUILD_IMAGE);
+    await ensureLocalImage(APP_NODE_IMAGE, NODE_BUILD_UPSTREAM);
     host = await listenOnAllAddresses();
   }, 300_000);
   afterAll(async () => {

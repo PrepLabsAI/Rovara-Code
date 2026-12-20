@@ -6,8 +6,8 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, VISION_HELD_REASON, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
-import { allAlreadyFailing, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
+import { ALREADY_FAILING_WORDS, CHECKS_STILL_RUNNING_WORDS, PICTURE_ONLY_WORDS, VISION_HELD_REASON, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { NOT_TESTED_REASONS, allAlreadyFailing, placedFieldsOf, PLACEMENT_EVIDENCE_LABEL, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
 const TEXT_MAX = 300;
@@ -69,6 +69,13 @@ export interface ProofSummaryInput {
   /** Gaps the table does not know (from the profile and the run): added to the "Not checked" list. */
   notChecked?: readonly NotCheckedItem[] | undefined;
   candidate?: ProofCandidate | undefined;
+  /**
+   * DEEP-CHECK 1220 Issue 3: the check results of this code are not in yet (`checkResultsNotInYet`, the one rule): a requirement whose check has no result reads Checking, and a check or scenario with no result is not listed as "not checked".
+   * Absent: every result that will come is in, and a missing one is final (Couldn't check).
+   */
+  checksPending?: true | undefined;
+  /** The task stopped (blocked, closed or merged, `workflowStopped`): a review or picture check it waits on will not land, so the row reads its final state (Couldn't check), never Checking forever. */
+  stopped?: true | undefined;
 }
 
 const clean = (text: string, max: number): string => inertLine(text, max);
@@ -194,7 +201,7 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
   return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
-    kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
+    kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" || (row.ruleVerdict?.kind === "change" && item.label === PLACEMENT_EVIDENCE_LABEL) ? ("file" as const) : ("check" as const),
     // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
     label: clean(item.label, NAME_MAX), link,
   }));
@@ -231,14 +238,30 @@ function shownStateOf(row: ProofRow, ruled: string | undefined, assertionWhy: st
   return shownProofStateOf(row.result === "partly_tested" ? "partly_tested" : "not_proven");
 }
 
+/**
+ * DEEP-CHECK 1220 Issue 3: whether a requirement that is not proven is still being checked (Checking), not finally unchecked. A failure is final and never Checking. It is Checking while the review or picture check it waits on is owed
+ * (`pendingOf`, the merge gate's own signal), or while the check results of the code are not in yet (`checksPending`) and the requirement waits on a check: one linked to it with no result, or the test rule's "did not run". Any other
+ * verdict of the test rule (a weakened test, a review that failed) does not wait on a result and stays as it is.
+ */
+function isChecking(row: ProofRow, ruled: ProofRow["ruleVerdict"], assertionWhy: string | undefined, checksPending: boolean, stopped: boolean): boolean {
+  if (stopped || row.result === "failed" || ruled?.result === "failed" || assertionWhy === ASSERTION_FAILED_WORDS) return false;
+  if (pendingOf(row).reviewPending) return true;
+  if (!checksPending) return false;
+  if (ruled !== undefined) return ruled.reason === "test_not_run";
+  return row.evidence.some((item) => item.kind === "check" && item.state === "not_checked");
+}
+
 /** Why a requirement is not proven, and whether a check ran for it: a picture alone is evidence beside the requirement, never a check for it. */
-function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean, fileReadRefused: boolean): { status: ProofRequirement["status"]; why: string; state: ProofShownState } {
+function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean, fileReadRefused: boolean, checksPending: boolean, stopped: boolean): { status: ProofRequirement["status"]; why: string; state: ProofShownState } {
   // Rung 1: the rule for a test Rovara wrote in its own change says why in its own fixed words (a review that failed names the reviewer's one line).
   const ruled = row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" ? row.ruleVerdict : undefined;
   const reason = verdictWhy(verdict);
   if (fileReadRefused) return { status: "not_proven", why: reason ?? FILE_READ_NOT_TEXT_WORDS, state: "not_proven" };
   const checked = row.result === "failed" || row.result === "partly_tested" || row.result === "passed" || reason !== undefined || ruled?.result === "checked_not_proven";
-  return { status: checked ? "not_proven" : "not_checked", why: ruled?.words ?? reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)), state: shownStateOf(row, ruled?.result, reason) };
+  const status = checked ? "not_proven" : "not_checked";
+  // Still being checked: a review on its way says what it waits on (the rule's own words); a check still running says that, never "couldn't run".
+  if (isChecking(row, ruled, reason, checksPending, stopped)) return { status, why: pendingOf(row).reviewPending && ruled !== undefined ? ruled.words : CHECKS_STILL_RUNNING_WORDS, state: "checking" };
+  return { status, why: ruled?.words ?? reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)), state: shownStateOf(row, ruled?.result, reason) };
 }
 
 /** Assertions on the thing the requirement names, frozen with the plan, held on the candidate and failing on the base: the checks that prove it. They never override a failure of the table's own checks. */
@@ -258,8 +281,9 @@ const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "
 function pendingOf(row: ProofRow): { reviewPending: boolean; picturePending: boolean; measurePending: boolean } {
   const verdict = row.ruleVerdict;
   const reason = verdict === undefined || verdict.result === "proven" ? undefined : verdict.reason;
-  // BV9W: a measure check's own "not reviewed yet" (the rule's `page` kind with `review_not_asked`) waits on the review of the browser checks, not on a test's.
-  const measurePending = reason === "review_not_asked" && verdict?.kind === "page";
+  // BV9W: a measure check's own "not reviewed yet" (the rule's `page` kind with `review_not_asked`) waits on the review of the browser checks, not on a test's. BVW2: so does a signed-in measure check's (the `signed_in` kind with
+  // `review_not_asked`: rung 3's own signed-in rule never gives that reason), so Merge says it waits on the browser checks, never on the tests.
+  const measurePending = reason === "review_not_asked" && (verdict?.kind === "page" || verdict?.kind === "signed_in");
   return { picturePending: reason === VISION_HELD_REASON, measurePending, reviewPending: reason === VISION_HELD_REASON || reason === "review_not_asked" };
 }
 const pendingMarks = (pending: ReturnType<typeof pendingOf>): { reviewPending?: true; picturePending?: true; measurePending?: true } => ({
@@ -276,17 +300,18 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   // The merge gate's structural signals (`pendingOf`): a test review still being asked, or a row held for its picture check.
   const pending = pendingOf(row);
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
-    id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
+    id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(provenBy === "change-files" && row.ruleVerdict !== undefined ? placedFieldsOf(row.ruleVerdict) : {}), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
     ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
     ...(shown === undefined ? {} : pendingMarks(pending)),
     ...detailFieldOf(row, shown?.state),
   });
-  const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
-    const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused);
+  const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string | undefined } => {
+    const reading = unprovenReading(row, verdict, pictures.length > 0, fileReadRefused, input.checksPending === true, input.stopped === true);
     // X11: a requirement that is not proven still lists the checks that passed for it (the pull request's row does), so the page never reads "Evidence: None" beside a pull request that names them. They are listed, not credited: the state and the reason stay.
-    return { requirement: make(reading.status, [...evidenceOf(row, link), ...pictures], undefined, undefined, { state: reading.state, why: reading.why }), why: reading.why };
+    // A requirement still being checked is not a gap: it carries its reason on its row and adds no "Not checked" line.
+    return { requirement: make(reading.status, [...evidenceOf(row, link), ...pictures], undefined, undefined, { state: reading.state, why: reading.why }), why: reading.state === "checking" ? undefined : reading.why };
   };
   // A failing assertion for the requirement: not proven, whatever else passed.
   if (verdictWhy(verdict) === ASSERTION_FAILED_WORDS) return unproven();
@@ -371,9 +396,11 @@ export function buildProofSummary(input: ProofSummaryInput): ProofSummary {
   const checks = [...named.map(unlisted), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
   const provenByPicture = new Set(requirements.filter((requirement) => requirement.status === "proven" && requirement.evidence.some((entry) => entry.kind === "picture")).map((requirement) => requirement.id));
   // What nothing covers: requirements that are not proven (with the reason), the plan's scenarios and checks that did not run, and the gaps the profile and the run name. A requirement a picture proved is not listed.
+  // While the results are not in yet (`checksPending`), a check or scenario with no result is still running, not a gap: it is left out until its result is in (one the owner removed stays listed).
+  const stillRunning = (item: NotTestedItem): boolean => input.checksPending === true && (item.reason === NOT_TESTED_REASONS.checkCouldNotRun || item.reason === NOT_TESTED_REASONS.scenarioNotExercised);
   const gaps: NotCheckedItem[] = [
     ...built.flatMap((entry) => (entry.why === undefined ? [] : [{ what: `Requirement ${entry.requirement.id}: ${entry.requirement.text}`, why: entry.why }])),
-    ...input.table.notTested.filter((item: NotTestedItem) => item.kind !== "claim" && !provenByPicture.has(item.id)).map((item) => ({ what: `${item.kind === "scenario" ? "Scenario" : "Check"}: ${item.text}`, why: item.reason })),
+    ...input.table.notTested.filter((item: NotTestedItem) => item.kind !== "claim" && !provenByPicture.has(item.id) && !stillRunning(item)).map((item) => ({ what: `${item.kind === "scenario" ? "Scenario" : "Check"}: ${item.text}`, why: item.reason })),
     ...(input.notChecked ?? []),
   ];
   const notChecked = gaps.slice(0, 50).map((gap) => ({ ...gap, what: clean(gap.what, 200), why: clean(gap.why, 300) }));

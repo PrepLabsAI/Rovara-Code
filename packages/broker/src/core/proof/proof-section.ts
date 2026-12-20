@@ -3,7 +3,7 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { type LedgerRow, DEFAULT_PAGE_MEASURE_POLICY, type PageMeasureRun, type PageMeasureReviewVerdict, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, untrustedDoubtsOf, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
+import { type LedgerRow, DEFAULT_PAGE_MEASURE_POLICY, type PageMeasureRun, type PageMeasureReviewVerdict, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, untrustedDoubtsOf, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, type SignedInMeasureUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { couldntRunReasonsOf } from "./proof-ledger.js";
 import { inertLine } from "./inert-text.js";
@@ -14,7 +14,7 @@ import type { VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import type { KeptTestServices } from "./kept-test-services.js";
-import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf } from "./proof-table.js";
+import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf, placedFieldsOf } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -45,6 +45,12 @@ export interface ProofContext {
   pageMeasureNotReviewers?: readonly string[] | undefined;
   /** Rung 3: the signed-in units' rows the browser evidence run kept for exactly this code and exactly the plan's signed-in checks. Absent: none (every signed-in check then reads "Couldn't check"). */
   signedInRows?: readonly SignedInUnitRow[] | undefined;
+  /**
+   * BVW2: the signed-in MEASURE units' rows the browser evidence run kept for exactly this code and exactly the plan's signed-in measure checks, and the independent `sm` reviews of them (kept in their own row, read by
+   * `proofWithKeptTestRules`). Absent: none kept or asked, so every signed-in measure check reads "couldn't check". The reviewer ids that never count are `pageMeasureNotReviewers` (the same task's planning and coding runs).
+   */
+  signedInMeasureRows?: readonly SignedInMeasureUnitRow[] | undefined;
+  signedInMeasureReviews?: readonly PageMeasureReviewVerdict[] | undefined;
   /** AI behaviour checks: the artifact the CHECKS run saved for exactly this code (`promptChecksOfTask`). Absent: none was saved (a requirement a prompt check was planned for then reads "could not check"). */
   promptChecks?: PromptChecksArtifact | undefined;
   /** ONE-PROOF-PATH P1: the completed ledger of the plan's checks for this code (`proofLedgerOfTask`): one row per planned check, ran or could not run with a fixed reason. A planned check that no run took reads "Couldn't check: the check was not run (<reason>)". Absent: as before. */
@@ -108,7 +114,7 @@ const provenWordsOf = (row: ProofRow): string | undefined => {
   // THE one mapping (`provenByOfRuleKinds`): the kinds the rule says proved it, weakest label first; the same function the proof record uses, so the table and every surface say the same.
   if (row.ruleVerdict?.result === "proven") {
     const method = provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn, signedInStandIn: row.ruleVerdict.signIn?.by === "standin" });
-    if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn }])}`;
+    if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn, ...placedFieldsOf(row.ruleVerdict) }])}`;
     // A requirement to keep, proven by a test that passes before and after: still "Proven: test", and says what the test showed.
     if (row.ruleVerdict.reason === "test_unchanged_passes_both") return `✅ ${PROVEN_BY_WORDS.test} (behaviour unchanged, passes before and after)`;
     // The plan said the test would fail on the unchanged code; it passed there, and the requirement is that behaviour stays: said, never hidden.
@@ -147,7 +153,7 @@ const shownWords = (row: ProofRow, shown: ShownFacts | undefined): string | unde
   const own = checkedResultWords(row);
   const mark = /^(?:✅|❌|⚠) /u.exec(own)?.[0] ?? "";
   if (own.slice(mark.length).toLowerCase() === record.toLowerCase()) return undefined;
-  return `${mark !== "" || fact.state === "could_not_check" ? "⚠ " : ""}${record}`;
+  return `${mark !== "" || fact.state === "could_not_check" || fact.state === "checking" ? "⚠ " : ""}${record}`;
 };
 const resultWords = (row: ProofRow, provenIds?: ProvenFacts, downgraded?: DowngradedFacts, shown?: ShownFacts): string => downgradedWords(row, downgraded) ?? promotedWords(row, provenIds) ?? shownWords(row, shown) ?? checkedResultWords(row);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
@@ -184,7 +190,8 @@ function recordFactsOf(table: ProofTable, claimTexts: ReadonlyMap<string, string
   const downgraded = new Map<string, { why: string; failed: boolean }>();
   for (const row of table.rows) {
     if (row.result !== "proven" || facts.has(row.claimId)) continue;
-    const why = summary.notChecked.find((gap) => gap.what.startsWith(`Requirement ${row.claimId}: `))?.why ?? "the proof record does not count it as proven";
+    // A requirement still being checked (a review on its way) is not a gap and has no "Not checked" line: its own reason says what it waits on.
+    const why = summary.notChecked.find((gap) => gap.what.startsWith(`Requirement ${row.claimId}: `))?.why ?? summary.requirements.find((requirement) => requirement.id === row.claimId && requirement.state === "checking")?.reason ?? "the proof record does not count it as proven";
     downgraded.set(row.claimId, { why, failed: why === ASSERTION_FAILED_WORDS });
   }
   const shown: ShownFacts = new Map(summary.requirements.filter((requirement) => requirement.status !== "proven" && requirement.state !== undefined).map((requirement) => [requirement.id, { state: requirement.state!, reason: requirement.reason }]));
@@ -221,6 +228,19 @@ export function proofCheckResults(workflow: WorkflowSnapshot): ProofCheckResult[
   const digest = workflow.candidate?.digest;
   const recorded = digest !== undefined && workflow.verification?.candidateDigest === digest ? workflow.verification : undefined;
   return recorded === undefined ? [] : recordedCheckResults(workflow, recorded);
+}
+
+/** A blocked, closed or merged task waits on nothing more: a check result or a review it never got is final (Couldn't check), never "Checking" forever. */
+export const workflowStopped = (workflow: Pick<WorkflowSnapshot, "state" | "stage">): boolean => workflow.state === "BLOCKED" || workflow.stage === "CLOSED" || workflow.stage === "MERGED";
+
+/**
+ * DEEP-CHECK 1220 Issue 3: THE one rule for "the check results of the task's current code are not in yet". The checks of the candidate are still running: a candidate exists, no result is recorded for it, the task is not review only, and
+ * the workflow has not stopped (a blocked, closed or merged task waits on nothing more, so what did not run is final: Couldn't check). The requirement counts (`requirementProofOf`) send nothing then, and the proof record
+ * (`readProofOfTask`) reads such requirements as Checking, never Couldn't check.
+ */
+export function checkResultsNotInYet(workflow: WorkflowSnapshot): boolean {
+  if (workflow.candidate === undefined || workflowStopped(workflow)) return false;
+  return proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true;
 }
 
 /** The results recorded for code that is no longer the candidate (the task page shows them, labelled as earlier); none when the results are for the current code or there are none. */
@@ -289,12 +309,26 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
  * FALSE PROVEN 1213: what the run-record rule needs to show a process or suite-pass requirement by the project's whole-suite run: the change's complete file list (a change to how the suite runs is never shown by it), the tests each check's
  * per-test report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it), and the test files the change deletes or skips (Fable 1213B P1-1: a weakened suite is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
  */
-function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles"> {
+function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "suiteTestNames" | "changeFileStates"> {
   const pack = boundEvidence(proof?.evidence, workflow.candidate?.digest);
   const passed = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, check.tests.passed] as const])));
+  // DEEP-CHECK-1220 Issue 2: each check's per-test report for this very code (a name the pack marks `unlisted` is no test id and is left out), for a run-inclusion requirement.
+  const names = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, (check.tests.names ?? []).filter((name) => name.unlisted !== true).map((name) => ({ name: name.name, status: name.status }))] as const])));
   // Fable 1213B P1-1: the test files the change deletes or skips, read even from an incomplete list (a weakening it shows is a weakening).
   const weakened = testsWeakenedOf(changedFiles?.files);
-  return { ...(weakened.length === 0 ? {} : { weakenedTestFiles: weakened }), ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }) };
+  return { ...(weakened.length === 0 ? {} : { weakenedTestFiles: weakened }), ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }), ...(names.size === 0 ? {} : { suiteTestNames: names }), ...changeFileStatesOf(changedFiles) };
+}
+
+/**
+ * DEEP-CHECK-1220 Issue 2: how the change touches each file (added: the diff's own "new file" line, `fileAdded`; removed: a deleted file; else edited), from the COMPLETE list only. A renamed file is edited under its new name and removed
+ * under its old one. Absent when the list is not complete: a run-inclusion or placement requirement is then never Proven.
+ */
+function changeFileStatesOf(changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileStates"> {
+  if (changedFiles?.complete !== true) return {};
+  return { changeFileStates: changedFiles.files.flatMap((file) => [
+    { repository: file.repository, path: file.path, state: file.fileDeleted === true ? "removed" as const : file.fileAdded === true ? "added" as const : "edited" as const },
+    ...(file.renamedFrom === undefined ? [] : [{ repository: file.repository, path: file.renamedFrom, state: "removed" as const }]),
+  ]) };
 }
 
 /** The proof table of an approved plan: the one read of the workflow's checks, scenarios and kept evidence that the description's section and the drawers both use. */
@@ -303,7 +337,7 @@ function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefine
   return withVisionReads(buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), doubts: untrustedDoubtsOf(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
+    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
   }), proof?.visionReads, plan, proof?.visionOwed);
 }

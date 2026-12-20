@@ -81,7 +81,8 @@ describe("the public images CI pulls are all digest-pinned, and every one is mir
   });
 
   it("keeps each digest exactly where it is pinned today (moving one needs a deliberate change in both places)", () => {
-    expect(pinnedRef(byName("node-build"))).toBe(WEB_API_BUILD_IMAGE);
+    // The verifier's build image is the name the worker machine holds, by this same digest (tests/contract/web-api-build-image-on-host.test.ts); the manifest names the registry copy CI pulls.
+    expect(WEB_API_BUILD_IMAGE.endsWith(`@${byName("node-build").digest}`)).toBe(true);
     expect(pinnedRef(byName("node-build"))).toBe("public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070");
     expect(pinnedRef(byName("docker-dind"))).toBe(DOCKER_25_DIND_IMAGE);
     expect(pinnedRef(byName("docker-dind"))).toBe("public.ecr.aws/docker/library/docker:25.0.5-dind@sha256:b41d0183012e2334aacd4e0b8e339b89246c4fdb7eada6cc86b0355f41328549");
@@ -370,7 +371,7 @@ describe("the workflows", () => {
 describe("the Docker 25 daemon never pulls from a registry", () => {
   it("is given the build image from the runner's daemon (docker save | docker load, identity checked), never by a docker pull", () => {
     const test = read("tests/linux/e2e-docker25-dns.test.ts");
-    expect(test).toContain("dind.load(BUILD_IMAGE, WEB_API_BUILD_IMAGE)");
+    expect(test).toContain("dind.load(BUILD_IMAGE, NODE_BUILD_UPSTREAM)");
     expect(test).not.toMatch(/"pull"/);
     const dind = read("tests/support/linux-dind.ts");
     expect(dind).toContain('docker save "$1" | docker exec -i "$2" docker load');
@@ -382,6 +383,6 @@ describe("the Docker 25 daemon never pulls from a registry", () => {
     for (const file of ciFiles().filter((path) => /^tests\/(linux\/|support\/linux-|e2e\/m1-)/.test(path))) {
       expect(read(file), file).not.toMatch(/["']pull["']|docker pull/);
     }
-    expect(read("tests/linux/e2e-network-walls.test.ts")).toContain("ensureLocalImage(APP_NODE_IMAGE, WEB_API_BUILD_IMAGE)");
+    expect(read("tests/linux/e2e-network-walls.test.ts")).toContain("ensureLocalImage(APP_NODE_IMAGE, NODE_BUILD_UPSTREAM)");
   });
 });

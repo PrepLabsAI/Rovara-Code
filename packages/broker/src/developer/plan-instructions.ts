@@ -3,7 +3,7 @@
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
 import { describeSignedInScenarios } from "../e2e/feature-plan-signed-in.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
-import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_FENCED_BLOCK_LEAD, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind, DEFAULT_PAGE_MEASURE_POLICY, PAGE_AXE_RULES, PAGE_MEASURE_KEYS, PAGE_STYLE_PROPERTY_NAMES } from "@agentx/contracts";
+import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_FENCED_BLOCK_LEAD, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind, DEFAULT_PAGE_MEASURE_POLICY, PAGE_AXE_RULES, PAGE_MEASURE_KEYS, PAGE_STYLE_PROPERTY_NAMES, runInclusionLineWithoutNewKinds } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
 /** W1211-32: the model wrote "a automated check" into a plan the owner read. One short rule about the document's own words. */
@@ -211,6 +211,13 @@ export const EXPECTED_TEST_CHANGES_GUIDANCE = "Existing tests this change affect
 export const REQUIREMENT_KIND_GUIDANCE = "Requirement kinds: give every claim object a `kind` member and a `kindReason` member (one short line, at most 160 characters, saying why). `kind` is one of: \"behaviour\" (new or changed behaviour: its test fails on the code as it is today and passes after your change, so its check has `expectOnBase` \"fail\"); \"keep\" (behaviour that stays as it is, such as a refactor, a move or a rename: a test of today's behaviour passes before and after your change, so its check has `expectOnBase` \"pass\"); \"file-text\" (the text of a file: a document or README line, a comment, a docstring, a constant: a file check that reads the file proves it); \"detail\" (how the code is written: which file, a helper, where something sits). Write a detail only as a sub-claim, never link it to a test, and prefer leaving it out (the how goes in filesChanged or decisions). Never make where code or a test is placed, which file it goes in, or its style or naming into a claim of any kind: put it in filesChanged or decisions, unless the request itself asks for it (then it is a file-text or behaviour claim with a check of its own). Rovara shows details apart and never counts them in \"N of M proven\". Rovara checks each kind against the claim's own checks and sends the plan back when they do not match: a behaviour claim needs a check that runs code and fails today, a keep claim a check that runs today's tests and passes today, a file-text claim a check that reads the file, and a detail claim is never a top-level claim and has only details under it. The kind never makes a claim proven: its checks still have to show it.";
 
 /**
+ * DEEP-CHECK-1220 Issue 2 (owner 12-20): two more kinds, each proved by Rovara's own record, never by a check of the plan: "run-inclusion" (the change's new tests are part of the project's own test run: the run record shows it) and "placement"
+ * (where the request asks code or tests to go: the change's own list of files shows it). The plan check (`run-inclusion-claim-mismapped`, `placement-claim-mismapped`) sends back a plan that maps either to a check. Asked only of a worker that
+ * lists "task.requirementKinds.v2" (`withoutNewRequirementKindsText`): an older worker's plan parser refuses a kind it does not know. Exported so the wording stays pinned by a test.
+ */
+export const NEW_REQUIREMENT_KINDS_GUIDANCE = "Two more requirement kinds, each proved by Rovara itself, never by a check you write. \"run-inclusion\": the request asks that the new tests are part of the project's own test run (\"the clamp tests run as part of npm test\"). Word such a claim \"The tests in <the new test file> run as part of the project's test command\", put the new tests in a NEW test file the project's test command already picks up, never change the project's test command or its config for it, and name only the project's own test-suite check for it in proves (one of the project's checks Rovara lists, never a check you propose) or no check: Rovara shows it from that run, unchanged, listing passing tests from the new file. A test of the code never shows it, so never link it to one. \"placement\": the request itself asks where code or tests go (\"put the tests in test/clamp.test.js\"). Write it as a sub-claim that names the exact file path from the repository root and says nothing else (\"The tests are in test/clamp.test.js\"), with no check at all and in no proves or provesTests list: Rovara shows it from the change's own list of files. Use placement only when the request asks for the path; otherwise leave where code goes out of the claims, as above.";
+
+/**
  * Per-test proof (owner 2026-12-13): which of the change's tests proves which requirement. A requirement with links is proven only by ITS OWN tests failing on the unchanged code and passing after (and the independent review of
  * exactly those tests); one with none is matched by the reviewer and says so. Asked only of a worker that lists "task.provesTests.v1" (`withoutProvesTestsText`). Exported so the wording stays pinned by a test.
  */
@@ -290,6 +297,13 @@ export const ROLE_CONTRAST_ROUTE_RULE = "The member's `hidden` expectation contr
 export const SIGNED_IN_CHECKS_GUIDANCE = "Signed-in checks: this project's app starts and Rovara can sign in to it in its sandbox, so a requirement about a page or an action BEHIND SIGN-IN (what an admin sees and a member does not) can be proved in a browser as a test admin and a test member. For each such requirement write `signedInChecks`, a top-level array (at most 6 entries, for at most 3 requirements), each { \"id\": \"sc1\" (then sc2, sc3...), \"proves\": [\"<claim ID>\"], \"role\": \"admin\" | \"member\" (the test account that looks at the page; not an ARIA role), \"route\": \"/orders\", \"expect\": [...] }, with `expect` written exactly as in `pageChecks`. One requirement is ONE unit of exactly two checks, the admin's and the member's, and each role has one to four positive expectations (`visible` or `text`) and exactly one `hidden` expectation. The admin's positive is the thing the requirement names (the Export CSV button), and it must FAIL on the code as it is today and pass after your change; the member's `hidden` expectation is the SAME element (the same role and name, or the same text), so the member does not see it. Give the admin a `hidden` expectation of something no signed-in person should see on that page (an access-denied message), and give the member a positive expectation of something the member does see on that page today (its main heading), so the member's sign-in is shown to work. Name what the requirement names in the admin's positive (words of the requirement itself, not the page's own title and not a common word such as \"the\" or \"page\"), taken from the repository, exactly as for `pageChecks`. Use signedInChecks instead of a signed-in scenario (`sessionPath` and `role`) for a requirement that only needs a page to show or hide something; keep a signed-in scenario for what needs clicks or typing, and never plan both for the same requirement. A requirement about a signed-out page keeps `pageChecks`. The server half of a permission (a member who calls it directly is refused) stays a test, never a page. Give every requirement a signed-in check proves its `proofInWords` sentence (for example \"shows the orders page to an admin and finds the button, and to a member and finds none\"). " + ROLE_CONTRAST_ROUTE_RULE;
 
 /**
+ * BVW2 (wiring item 7): signed-in MEASURE checks, asked only with the signed-in checks AND the measure checks (its expectations are written exactly as `pageMeasures`), and only of a planner whose install runs them
+ * (`signedInMeasures` in `planDocumentInstructions`; the delivery takes it out for a worker that does not list `task.signedInMeasures.v1`). The member is the plan's `signedInMeasures` (packages/contracts/src/signed-in-plan.ts). It
+ * carries the WHOLE role-contrast rule (`ROLE_CONTRAST_RULE`, route and steps: BV6 finding 3), because these checks take steps; the plan check (`role-contrast-mismatch`) compares both. Exported so the guidance stays pinned.
+ */
+export const SIGNED_IN_MEASURES_GUIDANCE = "Signed-in measure checks: for a requirement BEHIND SIGN-IN that a number or a state decides, or that needs a click or a key press first (a dialog an admin can open and a member cannot, a colour or a state only an admin's page has), write `signedInMeasures`, a top-level array (at most 6 entries; together with `signedInChecks` at most 3 requirements), each { \"id\": \"sm1\" (then sm2, sm3...), \"role\": \"admin\" | \"member\" (the test account; not an ARIA role), \"proves\": [\"<claim ID>\"], \"route\", \"viewport\", \"steps\", \"expect\" }, with every member written exactly as in `pageMeasures` and read after that role signs in. One requirement is ONE unit of two to four roles, and each role has one to four positive expectations and exactly one `hidden` expectation across its checks. The admin's positive measures what the requirement names and must FAIL on the code as it is today and pass after your change; the member's `hidden` expectation is the SAME element (the same role and name, or the same text), so the member does not see it. " + ROLE_CONTRAST_RULE + " Give the member's `hidden` check the same `viewport` as the admin's positive. A member who cannot take the admin's step (the opener is not there for them) still reads `hidden` as true. Keep `signedInChecks` for a requirement that only needs a page to show or hide something, and never plan both for the same requirement. Give every requirement a signed-in measure check proves its `proofInWords` sentence (for example \"signs in as an admin, opens the settings dialog and checks it keeps focus; as a member, finds no way to open it\").";
+
+/**
  * Sign-up setup (path b, SIGNEDIN-SIGNUP): asked only when the signed-in checks are, and the project's app signs in through its own sign-up form. The member is the plan's `signUpSetup`
  * (packages/contracts/src/signed-in-sign-up-setup.ts): how each test account is made. The person approves it with the plan; it runs only in Rovara's sandbox. Exported so the wording stays pinned by a test.
  */
@@ -299,7 +313,7 @@ export const SIGN_UP_SETUP_GUIDANCE = "Sign-up setup: this project's app signs p
  * Asked only of a worker that lists the plan-quality feature (it also parses the members named here), for every coding plan, Quick and Full alike:
  * Rovara runs the same checks on a Quick plan as on a Full one and sends the plan back to the planner once when they find a problem.
  */
-const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = [], signUpSetup = false, promptChecks = false, pageMeasures = false): string => [
+const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = [], signUpSetup = false, promptChecks = false, pageMeasures = false, signedInMeasures = false): string => [
   PLAN_QUALITY_OPEN,
   "Rovara checks every coding plan before the owner sees it, and sends it back once if a check finds a problem. A quick plan is held to the same standard as a full one. Before you answer, go through this list.",
   "- Cover every ask: before you write the claims, list what the request asks for (each change, deliverable, command to run, text to paste somewhere). Every ask is a claim of the plan, or an entry in `notInPlan`: a top-level array of up to 5 strings, each \"<what was asked>: <why this plan does not do it>\", which the owner sees as \"Not in this plan\". Never leave an ask out without saying so; leave `notInPlan` out when the plan covers every ask.",
@@ -307,6 +321,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   `- ${PROOF_IN_WORDS_GUIDANCE}`,
   `- ${PROVES_TESTS_GUIDANCE}`,
   `- ${REQUIREMENT_KIND_GUIDANCE}`,
+  `- ${NEW_REQUIREMENT_KINDS_GUIDANCE}`,
   "- Mocks: when the pinned E2E context lists a mock fixture usable on a target (`requestedTargetIds`), give `mockFixtureRefs` one entry for every requested target whose scenarios run the app, and never list that component in `requiredRealComponentIds` on a target where you mock it.",
   "- Every claim is proved: each level 1 claim of code behaviour needs a check that runs the app or its code (the change's own test, run with the project's test runner, or a call), never one that reads a code file (`grep`, `cat`, `test`, `file-contains`); a Not changing item, a claim about a comment or a constant, and any claim of a documentation-only change, is proved by a file check of the text (`file-contains`, `file-ends-with` or `file-not-contains`). Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
   `- Changed files: ${CHANGED_FILES_GUIDANCE}`,
@@ -316,6 +331,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   ...(pageChecks ? [`- ${pageMeasures ? PAGE_CHECKS_WITH_MEASURES : PAGE_CHECKS_GUIDANCE}${appPages.length === 0 ? "" : ` The app's pages, from the project profile: ${appPages.join(", ")}. A requirement about what shows on the page the request names, or on one of these, needs its page check even when its own words name no path.`}`] : []),
   ...(pageChecks && pageMeasures ? [`- ${PAGE_MEASURES_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks ? [`- ${SIGNED_IN_CHECKS_GUIDANCE}`] : []),
+  ...(pageChecks && signedInChecks && pageMeasures && signedInMeasures ? [`- ${SIGNED_IN_MEASURES_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks && signUpSetup ? [`- ${SIGN_UP_SETUP_GUIDANCE}`] : []),
   ...(promptChecks ? [`- ${PROMPT_CHECKS_GUIDANCE}`] : []),
   `- ${CHECK_RUNNABLE_GUIDANCE}`,
@@ -334,15 +350,24 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
  * not asked for `signedInChecks` unless the executing worker lists `task.signedInRunner.v1`.
  */
 export function withoutSignedInChecksText(prompt: string): string {
-  return withoutSignUpSetupText(prompt).replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
+  return withoutSignedInMeasuresText(withoutSignUpSetupText(prompt)).replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
 }
+
+/** BVW2: a planning prompt as a worker that does not list `task.signedInMeasures.v1` gets it: without the signed-in measure checks guidance (its runner or executor cannot read them; an older strict parser would refuse the member). */
+export function withoutSignedInMeasuresText(prompt: string): string {
+  return prompt.replace(`\n- ${SIGNED_IN_MEASURES_GUIDANCE}`, "");
+}
+
+/** BVW2: whether a planning prompt asks for signed-in measure checks. */
+export const asksForSignedInMeasures = (prompt: string): boolean => prompt.includes(SIGNED_IN_MEASURES_GUIDANCE);
 
 /**
  * BV (wiring item 4): a planning prompt as a worker that does not list `task.browserEvidenceMeasures.v1` gets it: without the measure checks guidance, and with the page-check line's two styling sentences back to `noCheck`
  * "appearance" (`PAGE_CHECKS_GUIDANCE`). Such a worker's executor cannot read them (a plan that carried them would keep every measure row "Couldn't check"), and an older worker's strict plan parser would refuse the member.
  */
 export function withoutPageMeasuresText(prompt: string): string {
-  return prompt.replace(`\n- ${PAGE_MEASURES_GUIDANCE}`, "").replace(`- ${PAGE_CHECKS_WITH_MEASURES}`, `- ${PAGE_CHECKS_GUIDANCE}`);
+  // BVW2: the signed-in measure checks are written as measure checks, so they go with them.
+  return withoutSignedInMeasuresText(prompt).replace(`\n- ${PAGE_MEASURES_GUIDANCE}`, "").replace(`- ${PAGE_CHECKS_WITH_MEASURES}`, `- ${PAGE_CHECKS_GUIDANCE}`);
 }
 
 /** Whether a planning prompt asks for measure checks. */
@@ -366,8 +391,27 @@ export const asksForProvesTests = (prompt: string): boolean => prompt.includes(P
 
 /** A planning prompt as a worker that does not list "task.requirementKinds.v1" gets it: without the requirement kinds (its strict plan parser would refuse a claim that carried `kind` or `kindReason`). Its rows keep the word reading. */
 export function withoutRequirementKindsText(prompt: string): string {
-  return prompt.replace(`\n- ${REQUIREMENT_KIND_GUIDANCE}`, "");
+  return withoutNewRequirementKindsText(prompt).replace(`\n- ${REQUIREMENT_KIND_GUIDANCE}`, "");
 }
+
+/** A revision prompt's line of a finding that asks for the run-inclusion or placement kind (`planRevisionPrompt`: "- " and the finding's planner line). */
+const NEW_KIND_FINDING_LINE = /^- (?:run-inclusion|placement)-claim-mismapped: /mu;
+const PLACEMENT_FINDING_LINES = /^- placement-claim-mismapped: .*(?:\n|$)/gmu;
+const RUN_INCLUSION_FINDING_LINES = /^- run-inclusion-claim-mismapped: (.*?) says the new tests are part of the project's own test run\..*$/gmu;
+
+/**
+ * A planning or revision prompt as a worker that does not list "task.requirementKinds.v2" gets it: without the run-inclusion and placement kinds (its plan parser refuses a kind it does not know). Those rows keep their other reading.
+ * Review TP-2309 follow-up 1: a revision's `run-inclusion-claim-mismapped` line asks for the same fix without the tag (`runInclusionLineWithoutNewKinds`), and a `placement-claim-mismapped` line is dropped (only a plan that carries the
+ * placement tag, which such a worker refuses, can have one), so an older worker is never told to use a kind its parser refuses.
+ */
+export function withoutNewRequirementKindsText(prompt: string): string {
+  return prompt.replace(`\n- ${NEW_REQUIREMENT_KINDS_GUIDANCE}`, "")
+    .replace(PLACEMENT_FINDING_LINES, "")
+    .replace(RUN_INCLUSION_FINDING_LINES, (_line, ids: string) => `- ${runInclusionLineWithoutNewKinds(ids)}`);
+}
+
+/** Whether a planning prompt asks for the run-inclusion and placement kinds, or a revision prompt has a finding line that asks for one. */
+export const asksForNewRequirementKinds = (prompt: string): boolean => prompt.includes(NEW_REQUIREMENT_KINDS_GUIDANCE) || NEW_KIND_FINDING_LINE.test(prompt);
 
 /** Whether a planning prompt asks for the requirement kinds. */
 export const asksForRequirementKinds = (prompt: string): boolean => prompt.includes(REQUIREMENT_KIND_GUIDANCE);
@@ -518,6 +562,8 @@ export function planDocumentInstructions(input: {
   pageMeasures?: boolean;
   /** Rung 3: with `pageChecks`, the profile also has auth facts Rovara can sign in with, so the coding plan is asked for `signedInChecks` too. Absent: not mentioned. */
   signedInChecks?: boolean;
+  /** BVW2: with `signedInChecks` and `pageMeasures`, the install's workers run signed-in measure checks, so the coding plan is also asked for `signedInMeasures`. Absent: not mentioned. */
+  signedInMeasures?: boolean;
   /** Path b: with `signedInChecks`, the app's sign-in is its own sign-up form, so the coding plan is also asked for `signUpSetup`. Absent: not mentioned. */
   signUpSetup?: boolean;
   /** AI behaviour checks: the coding plan is asked for `promptChecks` and `promptRunner` (only with `planQuality`). Absent: the prompt does not mention them. */
@@ -552,7 +598,7 @@ export function planDocumentInstructions(input: {
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
     ...designPartsOf(input).rules,
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),
-    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages, input.signUpSetup === true, input.promptChecks === true, input.pageMeasures === true)] : []),
+    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages, input.signUpSetup === true, input.promptChecks === true, input.pageMeasures === true, input.signedInMeasures === true)] : []),
     ...(e2eContext === undefined ? [] : [
       "E2EFeaturePlanIntent has exactly these members: { schemaVersion: 1, requestedTargetIds: string[], portableOperationRefs?: { operationId, applicationId, requestedTargetIds, packageExportSubpath, moduleSpecifier, callableSelector: { kind: \"default\" } | { kind: \"named\", exportName } }[], mockFixtureRefs?: { componentId, requestedTargetId, operationId, sourcePath, sourceSha256 }[], accountContextRefs: { applicationId, profileId, sourcePath, sourceSha256 }[], scenarios: { scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence: \"source\" | \"mock-contract\" | \"runtime\" | \"external-live\", requiredRealComponentIds: string[], steps: E2EStep[], assertions: E2EAssertion[] }[], semanticExportDeltas: { applicationId, operationId, requestedTargetIds, expectedExportNames: string[], reason }[] }. Each scenario needs at least one assertion; `invoke-contract` steps must use a listed operation and a target listed on that operation.",
       e2eContext.status === "available"

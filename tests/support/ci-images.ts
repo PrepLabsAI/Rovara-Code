@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DEFAULT_DELAYS_MS, aliasEnvName } from "../../scripts/ci-images.js";
+import { DEFAULT_DELAYS_MS, aliasEnvName, loadManifest, localAlias, pinnedRef } from "../../scripts/ci-images.js";
 
 const execFileAsync = promisify(execFile);
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -10,6 +10,14 @@ const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
  * tagged a local alias and exported it as ROVARA_CI_IMAGE_<NAME>, so nothing pulls from a public registry again. Anywhere else the pinned ref itself is used.
  */
 export const ciImage = (name: string, pinned: string): string => process.env[aliasEnvName(name)] ?? pinned;
+
+const nodeBuild = loadManifest().find((image) => image.name === "node-build")!;
+/**
+ * Where a Linux test pulls the node build image from (the registry copy the CI manifest pins), and the local alias it is given: the verifier's own `WEB_API_BUILD_IMAGE` is the
+ * name the worker machine holds (`node@sha256:...`), which cannot be tagged, and a digest reference of a registry name is not found on a host that pulled it as another name.
+ */
+export const NODE_BUILD_UPSTREAM = pinnedRef(nodeBuild);
+export const NODE_BUILD_LOCAL = localAlias(nodeBuild);
 
 /** The `sha256:...` part of a digest-pinned ref. */
 export function pinnedDigest(pinned: string): string {

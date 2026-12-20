@@ -116,8 +116,9 @@ describe("proof words: one spelling and four states (items 6 to 9)", () => {
   });
 
   it("item 7: every internal state maps to Proven, Not proven, Couldn't check or Failed", () => {
-    expect(PROOF_SHOWN_STATES).toEqual(["proven", "not_proven", "could_not_check", "failed"]);
-    expect(Object.values(PROOF_SHOWN_WORDS)).toEqual(["Proven", "Not proven", "Couldn't check", "Failed"]);
+    // DEEP-CHECK 1220 Issue 3: a fifth, Checking, for a result that is not in yet (never a final outcome).
+    expect(PROOF_SHOWN_STATES).toEqual(["proven", "not_proven", "could_not_check", "failed", "checking"]);
+    expect(Object.values(PROOF_SHOWN_WORDS)).toEqual(["Proven", "Not proven", "Couldn't check", "Failed", "Checking"]);
     const internal = ["proven", "partly_proven", "not_proven", "not_checked", "not_tested", "partly_tested", "passed", "checked_not_proven", "failing_before", "could_not_run", "could_not_check", "failed", "fail"];
     expect(Object.fromEntries(internal.map((state) => [state, shownProofStateOf(state)]))).toEqual({
       proven: "proven", partly_proven: "not_proven", not_proven: "not_proven", not_checked: "not_proven", not_tested: "not_proven", partly_tested: "not_proven", passed: "not_proven", checked_not_proven: "not_proven",

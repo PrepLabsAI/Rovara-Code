@@ -1020,7 +1020,7 @@
     "packages/worker/src/verification/eval-runner.ts": 3,
     "packages/worker/src/verification/eval-spend-guard.ts": 1,
     "packages/worker/src/verification/eval-wiring.ts": 1,
-    "packages/worker/src/verification/evidence-raw.ts": 126,
+    "packages/worker/src/verification/evidence-raw.ts": 125,
     "packages/worker/src/verification/extension.ts": 8,
     "packages/worker/src/verification/failure-causes.ts": 11,
     "packages/worker/src/verification/flaky-rerun.ts": 17,

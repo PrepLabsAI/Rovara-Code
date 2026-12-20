@@ -269,6 +269,13 @@ describe("AUTOFIX policy: unclear faults are settled by each group's own origina
     expect(decide(check, groups({ g1: "passed" }))).toMatchObject({ action: "ASK", reason: "unclear-fault" });
     expect(decide(verify(incomplete("g1: executor-failed")), groups({ g1: "failed" }))).toMatchObject({ action: "RETRY" });
   });
+
+  it("treats a test machine without the build or executor image as the environment's fault: retried like a runner failure, never sent back as the code's", () => {
+    const missing = decide(verify(incomplete("g1: image-missing")));
+    expect(missing).toMatchObject({ action: "RETRY" });
+    expect({ ...missing, codes: undefined }).toEqual({ ...decide(verify(incomplete("g1: executor-failed"))), codes: undefined });
+    expect(decide(verify(incomplete("g1: image-missing")), groups({ g1: "failed" }))).toMatchObject({ action: "RETRY" });
+  });
 });
 
 describe("AUTOFIX policy: the money and counts are required inputs", () => {

@@ -114,6 +114,7 @@ const GROUP_SENTENCES = Object.freeze({
   "deadline-exceeded": `The checks ran out of time before they finished. ${RETRY_THEN_SUPPORT("deadline-exceeded")}`,
   "executor-failed": `The browser runner stopped before it finished. ${RETRY_THEN_SUPPORT("executor-failed")}`,
   "executor-result-mismatch": `The browser runner's report didn't match what was run, so it can't be trusted. ${RETRY_THEN_SUPPORT("executor-result-mismatch")}`,
+  "image-missing": `The test machine is missing a part the browser and API checks need, so they did not start. ${RETRY_THEN_SUPPORT("image-missing")}`,
   "mock-unavailable": `A stand-in for one of the app's outside services couldn't start. ${RETRY_THEN_SUPPORT("mock-unavailable")}`,
   "model-channel-unavailable": `Rovara couldn't set up the AI navigation connection for these checks. ${RETRY_THEN_SUPPORT("model-channel-unavailable")}`,
   cancelled: "The checks were stopped before they finished. Retry the checks.",

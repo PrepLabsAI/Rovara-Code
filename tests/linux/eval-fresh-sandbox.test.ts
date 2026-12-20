@@ -14,12 +14,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ModelEgress, ModelEgressEvent } from "@agentx/contracts";
-import { WEB_API_BUILD_IMAGE } from "../../packages/verifier/src/host/docker-application-host.js";
 import { createModelBridge } from "../../packages/worker/src/model-bridge.js";
 import { createModelBridgeLedger } from "../../packages/worker/src/model-bridge-ledger.js";
 import { createDockerCli } from "../../packages/worker/src/docker-cli.js";
 import { EVAL_BRIDGE_SOCKET_NAME, EVAL_HELPER_DIR_NAME, FRESH_EVAL_WORKSPACE, createFreshEvalSandbox, type FreshEvalSandboxConfig } from "../../packages/worker/src/verification/eval-bridged-exec.js";
-import { ensureLocalImage } from "../support/ci-images.js";
+import { NODE_BUILD_UPSTREAM, ensureLocalImage } from "../support/ci-images.js";
 import { APP_NODE_IMAGE } from "../support/linux-runtime.js";
 import { assertFirewallInstalled, docker, listenOnAllAddresses } from "../support/linux-network-walls.js";
 
@@ -62,7 +61,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
 
   beforeAll(async () => {
     await assertFirewallInstalled();
-    await ensureLocalImage(APP_NODE_IMAGE, WEB_API_BUILD_IMAGE);
+    await ensureLocalImage(APP_NODE_IMAGE, NODE_BUILD_UPSTREAM);
     work = await mkdtemp(join(tmpdir(), "teb1-"));
     // The helper program as one file (the built worker's dist bundled with its dependencies), and an init stand-in: `tini -- cmd args` -> exec cmd args.
     const context = join(work, "image");
