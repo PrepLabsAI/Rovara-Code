@@ -20,6 +20,8 @@ import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
 import { projectCheckKey } from "../../packages/worker/src/verification/check-history.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { runWithReport, type RunOutput } from "../../packages/worker/src/verification/runner-reports.js";
+import type * as ProofRoundWiring from "../../packages/worker/src/proof-round-wiring.js";
+import type * as WorkspaceReports from "../../packages/worker/src/verification/workspace-reports.js";
 import { buildProofTable, type ProofTableInput } from "../../packages/broker/src/core/proof/proof-table.js";
 import { RUN_RECORD_WORDS } from "../../packages/contracts/src/run-record-proof.js";
 import { createFixtureDirectory } from "../fixtures/index.js";
@@ -28,9 +30,9 @@ import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
 // The seams of the offline run: the runners the test hands the worker are "injected", which turns off both the agent's sandbox reports and the clean round (they need a real container). The stand-ins give back the two a real
 // worker has: a clean round made over the same real-Node runner, and no reports from the agent's sandbox (`reports()` is empty, as on the beta task).
 const seam = vi.hoisted(() => ({ makeRound: undefined as undefined | (() => { round: unknown } | { reason: string }) }));
-vi.mock("../../packages/worker/src/proof-round-wiring.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../packages/worker/src/proof-round-wiring.js")>()), cleanRoundMakerOf: () => () => seam.makeRound!() }));
+vi.mock("../../packages/worker/src/proof-round-wiring.js", async (importOriginal) => ({ ...(await importOriginal<typeof ProofRoundWiring>()), cleanRoundMakerOf: () => () => seam.makeRound!() }));
 vi.mock("../../packages/worker/src/verification/workspace-reports.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../packages/worker/src/verification/workspace-reports.js")>();
+  const actual = await importOriginal<typeof WorkspaceReports>();
   return { ...actual, workspaceReportsFor: (base: CheckRunners) => ({ runners: base, reports: () => [], newRound: () => undefined, originalCode: <T>(provider: T) => provider }) };
 });
 

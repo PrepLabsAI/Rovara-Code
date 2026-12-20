@@ -3,7 +3,7 @@
 // each check, and only for the code the checks ran on. Each case names the mutant it kills.
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EvidenceRawSchema, RUN_RECORD_WORDS, createCandidateManifest, runRecordProofOf, type CandidateRepository, type CheckEntry, type CommandRun, type CommandRunReport, type ProjectCommand, type RunInclusionRun } from "../../packages/contracts/src/index.js";
 import type { WorkerArtifact } from "../../packages/worker/src/artifacts.js";
