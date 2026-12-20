@@ -24,6 +24,7 @@ import type {
   BrowserEvidenceAssertionRow,
   SignedInDispatchApp,
   SignedInUnitRow,
+  PageMeasureRun,
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
@@ -483,6 +484,11 @@ export interface TaskFlowDeps {
    */
   signedInChecksPerWorker?: boolean;
   /**
+   * BV3: set by a host whose workers' executor evaluates measure checks (`PAGE_MEASURES_FEATURE`) and whose dispatch sends a plan's `pageMeasures` to them. Then, and only then, a coding planner of a project whose app starts is
+   * also asked for `pageMeasures` (typed browser assertions). Absent: never asked, so styling stays `noCheck` "appearance" and no plan carries a check nothing would run.
+   */
+  pageMeasuresPerWorker?: boolean;
+  /**
    * TE-H1 browser evidence (DEC 241), on a laptop and on a hosted company (core-host/hosted-browser-evidence.ts). `recipe`: the project's recipe from the owner's own settings, or undefined for off; it is read fail-closed, so anything
    * unreadable is off. A rerun of the checks that carries it asks the worker for before and after screenshots of the changed pages. `linesOf`: the text lines the pull request description adds about them (never an image).
    * Absent: nothing is asked, and the description is exactly what it was.
@@ -497,10 +503,14 @@ export interface TaskFlowDeps {
     pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
     /** The pictures of exactly this code's pack as the proof record carries them (one per page the browser run showed, addressed `evidence:<sha256>`), or none. A fault is no answer. Read only. */
     picturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofPictureInput[]>;
+    /** BV9: the bytes of one picture (a JPEG) of exactly this code's pack, by its SHA-256, for the picture check; undefined when the pack does not name it or it cannot be read. A fault is no answer. Read only. */
+    pictureBytesOf?(task: TaskRecord, candidateDigest: string, sha256: string): Promise<Uint8Array | undefined>;
     /** The fixed reason the pack of exactly this code says its browser proof took no picture (`app_not_started`, `no_page_to_open`, ...), or undefined when it took some or says nothing. A fault is no answer. Read only. */
     notRunOf?(task: TaskRecord, candidateDigest: string): Promise<BrowserEvidenceNotRunReason | undefined>;
     /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept (an older keeper, another code). A fault is no answer. Read only. */
     ledgerOf?(task: TaskRecord, candidateDigest: string): Promise<ProofLedgerRecord | undefined>;
+    /** BV: the measure run (typed sides only) on exactly this code and exactly the measure checks with this digest, under the default measure policy, or undefined when the run kept none for them. A fault is no answer. Read only. */
+    pageMeasureRunOf?(task: TaskRecord, candidateDigest: string, pageMeasuresDigest: string | undefined): Promise<PageMeasureRun | undefined>;
     /** Rung 3: the signed-in units' rows (verdicts only) on exactly this code and exactly the signed-in checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
     signedInRowsOf?(task: TaskRecord, candidateDigest: string, signedInChecksDigest: string | undefined): Promise<readonly SignedInUnitRow[] | undefined>;
     /** Rung 3: the project's verified app and what the scan read of its sign-in (names only), or undefined when the profile has no app whose start was verified. Asked only for a plan with signed-in checks. */

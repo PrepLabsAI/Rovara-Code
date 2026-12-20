@@ -7,8 +7,9 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
+import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -101,6 +102,8 @@ export interface ProofRow {
    * `decidingParts`, not proven and not failed). The merge gate reads this flag, never the note's words (`mergeDecidingCounts`, proof-words.ts). Absent: the row decides as any other.
    */
   implementationDetail?: true;
+  /** BV9: the picture check's read of this row (`vision-lower.ts`), when one was kept: shown beside the pictures; it can only flag or lower the row, never raise it. Absent: no read. */
+  vision?: { outcome: VisionRowOutcome; signal: VisionSignal; kind: VisionRowKind; words: string };
 }
 
 /** The rule's verdict on a requirement, as the row keeps it: the result, the fixed reason and its words, the kinds that proved it, the independent review it rests on (kept on the proof record) and whether the test simulates the sign-in. */
@@ -198,6 +201,11 @@ export interface ProofTableInput {
    * the table's own rule, weakest first: a failure fails the requirement, one that could not run leaves it partly tested, and only a verdict of `proven` proves it. Absent: no page check was planned.
    */
   pageChecks?: readonly PageCheckProofVerdict[] | undefined;
+  /**
+   * BV4: the verdicts of the plan's MEASURE checks (typed browser assertions, `pageMeasureInputOf`), one per requirement a measure check is linked to. They are signed-out browser checks: evidence of kind `page_check`, and verdicts of the
+   * rule's `page` kind, ranked by the same weakest-wins rule. Only `proven` proves, and it needs the measured old-code failure, the new-code pass, the live canary and the independent review (`pageMeasureProofOf`). Absent: none planned.
+   */
+  pageMeasures?: readonly PageMeasureProofVerdict[] | undefined;
   /** AI behaviour checks (`promptCheckInputOf`): the verdicts of the plan's old-versus-new prompt cases, one per requirement a `proves` case is linked to; evidence of kind `prompt_check`, ranked by the same weakest-wins rule. Absent: none planned. */
   promptChecks?: readonly PromptCheckProofVerdict[] | undefined;
   /** Notes beside the verdicts the prompt checks carry (the judge shares the app's vendor family; the answers came from a real model). They never change a verdict. */
@@ -281,6 +289,46 @@ export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks
     return reason === undefined ? verdict : { ...verdict, reason };
   });
   return verdicts.length === 0 ? {} : { pageChecks: verdicts };
+}
+
+/** BV4: the label of a measure check's evidence. Proven says so in rung 2's one fixed phrase (it is a signed-out browser check); any other reading says what it showed in the measure rule's fixed words (never a page's or a check's own words). */
+const PAGE_MEASURE_LABEL = "Browser check (measured)";
+const pageMeasureLabelOf = (reason: PageMeasureProofReason): string => `${PAGE_MEASURE_LABEL}: ${PAGE_MEASURE_PROOF_WORDS[reason].replace(/^(?:Couldn't check|Not proven|Browser check): /u, "")}`;
+
+/** The measure-check evidence of the requirements in `covered`: one row per verdict, in the verdicts' order. One that could not run beside other evidence that proved the requirement is set aside (a note), as a page check's is. */
+function pageMeasureEvidenceFor(verdicts: readonly PageMeasureProofVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "page") => boolean): ProofEvidence[] {
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "page"))).map((verdict): ProofEvidence => ({
+    kind: "page_check", label: verdict.result === "proven" ? PAGE_CHECK_PROVEN_LABEL : pageMeasureLabelOf(verdict.reason), state: PAGE_CHECK_STATE[verdict.result],
+  }));
+}
+
+/** The plan's measure checks (`pageMeasures`), read through their schema: none when the plan has none, or a value that does not read (it then proves nothing; it can never be read as passing). */
+export function planPageMeasuresOf(plan: object): PageMeasureCheck[] {
+  const parsed = PageMeasureChecksSchema.safeParse((plan as { pageMeasures?: unknown }).pageMeasures);
+  return parsed.success ? parsed.data : [];
+}
+
+export interface PageMeasureTableInput {
+  /** The run's measured outcomes for this code, or undefined when no run took them (every linked requirement then reads "couldn't check"). */
+  run: PageMeasureRun | undefined;
+  /** The independent reviews (`reviewPageChecks`), or undefined when none were asked ("not reviewed": couldn't check). */
+  reviews: readonly PageMeasureReviewVerdict[] | undefined;
+  /** The builder's and the planner's model-call ids: their word never counts as a review. */
+  notReviewers: readonly string[];
+  policy: PageMeasurePolicy;
+  browserNotRun?: BrowserEvidenceNotRunReason | undefined;
+}
+
+/**
+ * BV4: the measure-check part of `ProofTableInput` for a plan: its measure checks judged by `pageMeasureProofOf` over the run's measured outcomes and the independent reviews. Nothing for a plan with no measure check. A pure function: a
+ * missing run, a missing review or a run under other rules reads "couldn't check", never Proven.
+ */
+export function pageMeasureInputOf(plan: Pick<PlanDocument, "claims">, input: PageMeasureTableInput): { pageMeasures?: readonly PageMeasureProofVerdict[] } {
+  const checks = planPageMeasuresOf(plan);
+  if (checks.length === 0) return {};
+  const notRun = input.browserNotRun === "app_not_started" || input.browserNotRun === "no_page_to_open" ? input.browserNotRun : undefined;
+  const verdicts = pageMeasureProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), run: input.run, notRun, reviews: input.reviews, notReviewers: input.notReviewers, policy: input.policy });
+  return verdicts.length === 0 ? {} : { pageMeasures: verdicts };
 }
 
 const PROMPT_CHECK_STATE: Readonly<Record<PromptProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
@@ -1239,15 +1287,15 @@ const keepFieldsOf = (reading: { keeps: boolean; predictionWrong: boolean }, kee
  * behind "no pictures"; a test that only inherits the requirement from a parent is not.
  */
 export function judgedOnlyFromPictures(plan: Pick<PlanDocument, "noCheck" | "pageChecks" | "checks" | "provesTests">, claimId: string): boolean {
-  const pictures = plan.noCheck?.[claimId]?.kind === "appearance" || (plan.pageChecks ?? []).some((check) => check.proves.includes(claimId));
+  const pictures = plan.noCheck?.[claimId]?.kind === "appearance" || (plan.pageChecks ?? []).some((check) => check.proves.includes(claimId)) || planPageMeasuresOf(plan).some((check) => check.proves.includes(claimId));
   if (!pictures) return false;
   const namedByACheck = Object.values(plan.checks?.proves ?? {}).some((claimIds) => claimIds.includes(claimId));
   return !namedByACheck && (plan.provesTests?.[claimId] ?? []).length === 0;
 }
 
 /** The requirements whose own page check read Proven: failed before, passes now (the only page verdict that proves; `candidate_not_run`, `base_not_run`, `passes_without_change`, `negative_only` and the rest never count). */
-export const pageProvenClaimIdsOf = (verdicts: readonly PageCheckProofVerdict[] | undefined): ReadonlySet<string> =>
-  new Set((verdicts ?? []).filter((verdict) => verdict.result === "proven" && verdict.reason === "failed_before_passes_now").map((verdict) => verdict.claimId));
+export const pageProvenClaimIdsOf = (verdicts: readonly PageCheckProofVerdict[] | undefined, measures?: readonly PageMeasureProofVerdict[]): ReadonlySet<string> =>
+  new Set([...(verdicts ?? []), ...(measures ?? [])].filter((verdict) => verdict.result === "proven" && verdict.reason === "failed_before_passes_now").map((verdict) => verdict.claimId));
 
 /** `keepPlan`: the plan whose rows' keep reading the claims carry (default the plan itself; `ruleVerdictsOf` passes the plan without its kind tags for the words' second reading). */
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument = input.plan): TestRequirementInput | undefined {
@@ -1263,7 +1311,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   const passedOnOld = checksWith(proofItemsOf(proof, recorded), recorded, "does_not_prove", new Set(["passed_on_old"]));
   const failedOnOld = failedOnOldChecksOf(proofItemsOf(proof, recorded), recorded);
   // Issue 8a: the requirements a page check of their OWN proved on Rovara's run (each verdict is for a requirement the check's `proves` names; a parent or child of it gets nothing here).
-  const pageProven = pageProvenClaimIdsOf(input.pageChecks);
+  const pageProven = pageProvenClaimIdsOf(input.pageChecks, input.pageMeasures);
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
@@ -1317,7 +1365,9 @@ const withoutKinds = (plan: PlanDocument): PlanDocument => {
 function ruleVerdictsWith(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument): ReadonlyMap<string, RequirementProofVerdict> {
   const tests = testRequirementInputOf(input, proof, keepPlan);
   // Rung 2: the plan's signed-out page checks are evidence of the `page` kind of the same rule, ranked by the same weakest-wins order; with no test rules live they are the only kind it judges.
-  const pages = input.pageChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
+  // BV4: the plan's measure checks are signed-out browser checks too: the same `page` kind, with their own reasons.
+  const pageVerdicts = [...(input.pageChecks ?? []), ...(input.pageMeasures ?? [])];
+  const pages = pageVerdicts.length === 0 ? undefined : pageVerdicts.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // Rung 3: the plan's signed-in checks are evidence of the `signed_in` kind of the same rule, ranked by the same weakest-wins order.
   const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
   // AI behaviour checks: evidence of the `prompt` kind of the same rule.
@@ -1590,6 +1640,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     evidence.push(...scenarioEvidenceOf(scenarioProves, covered, scenarioState, titleOfScenario));
     // Rung 2: a signed-out page check linked to this requirement or one under it.
     evidence.push(...pageCheckEvidenceFor(input.pageChecks, covered, setAside));
+    // BV4: a measure check (a typed browser assertion) linked to this requirement or one under it.
+    evidence.push(...pageMeasureEvidenceFor(input.pageMeasures, covered, setAside));
     // Rung 3: a signed-in browser check (or a signed-in scenario that has none to run) linked to this requirement or one under it.
     evidence.push(...signedInEvidenceFor(input.signedIn, covered, setAside));
     // AI behaviour checks: old and new prompt on the plan's inputs, linked to this requirement or one under it.

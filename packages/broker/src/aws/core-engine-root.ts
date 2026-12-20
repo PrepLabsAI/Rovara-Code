@@ -1,3 +1,4 @@
+import type { PackageCacheObjects } from "../core/package-cache/callback.js";
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
@@ -365,6 +366,8 @@ export interface BrokerCoreRootInputs {
    * deliberate rollback gives false; a task keeps the version it started on either way (the version is stored with its workflow, and nothing reads this input after the start).
    */
   understandFirst?: boolean;
+  /** PC2: the shared package cache bucket (aws/package-cache-objects.ts), for the worker's `package-cache` callback. Absent, or undefined (no bucket on this install): the callback is not served and workers install as before. */
+  packageCache?: (() => PackageCacheObjects | undefined) | undefined;
   /** The API's own address (a session's link). */
   origin: () => string;
   log: (entry: Record<string, unknown>) => void;
@@ -795,7 +798,7 @@ export { outboxCompaniesOf };
  * One company's money wiring over the sealed registry: the callback layer's usage booking (the usage the company's workers report is booked into the task's cost ledger before the batch
  * is acknowledged, core-host/usage-booking.ts) and the admission's own hold sweep. The company is the runtime's own, never the operation's word (the callback layer has checked they agree).
  */
-export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader, gatewayActuals?: GatewayRunActuals): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; holdSweep: CoreService } {
+export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader, gatewayActuals?: GatewayRunActuals): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; trueUpRun: NonNullable<CallbackServiceOptions["trueUpRun"]>; holdSweep: CoreService } {
   const store = registry.require("storage");
   const metering = registry.require("metering");
   const booking = createUsageBooking({ store, metering, now, gatewayActuals });
@@ -812,6 +815,11 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
       const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap, nextCallMicros }, companyId, taskId) : { state: "spend_unknown" as const };
       // A run within every limit passes on what the task had spent against its limit, so the callback layer can say the 75% and 90% warnings (core/task-flow/money-warning.ts).
       return reading.state === "within" ? { ...booked, ...(reading.taskFigures === undefined || typeof taskId !== "string" ? {} : { spendWarningFigures: reading.taskFigures, spendWarningTask: taskId }) } : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
+    },
+    // RUN-TRUEUP: an ended run's spend, brought to the gateway's own figure once per run and model (the callback layer asks after the run's result).
+    trueUpRun: async (operation) => {
+      if (operation.companyId !== companyId) throw new Error("operation belongs to another company");
+      return await booking.trueUpRun({ id: operation.id, workspaceId: operation.workspaceId, companyId, createdAt: operation.createdAt, usageUnflushed: operation.usageUnflushed });
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
   };
@@ -1268,6 +1276,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // Rung 3: the EC2 delivery takes the signed-in checks guidance out of a planning prompt for a worker that does not list `task.signedInRunner.v1`, so the planner may be asked.
       signedInChecksPerWorker: true,
+      // BV (wiring item 4): the same delivery takes the measure checks guidance out of a planning prompt for a worker that does not list `task.browserEvidenceMeasures.v1`, and the dispatch sends a plan's `pageMeasures` only to one
+      // that does (`withoutUnsupportedPageMeasures`), so the planner may be asked for them.
+      pageMeasuresPerWorker: true,
       // TE-H1 browser evidence (DEC 241): a project's saved recipe is the switch (none saved: nothing is asked and nothing changes); its pictures ride the pack kept above, and the pull request description gets text lines about them.
       browserEvidence: hostedBrowserEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, webAppOrigin: originOf, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // The reviewers' summary of what the checks showed reads the same pack back (read only).
@@ -1946,6 +1957,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // A step's events go to the lessons (when the company has them) and to the wiki's report filing (lead 4 A1: "Wiki pages this task read"); each is information only and never throws.
           onEvents: async (operation, events) => { await Promise.all([lessons?.host.onEvents(operation, events), wikiOnEvents(operation, events)]); },
           bookUsage: money.bookUsage,
+          trueUpRun: money.trueUpRun,
           // DEC 253c/253j(1): the trusted eval plan, approval and baseline cache for this company's CHECKS runs, with the approver's live role from the hosted members reader.
           // L4-EVS2: and the environment the sealed eval runs in, for this company's project only: its saved image (a cloud registry's login only; none without an image registry that can serve a pull), else its approved
           // install steps, else none.
@@ -1956,6 +1968,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           }), env),
           // Test services: the worker's `fixture-set` callback gets a fresh signed address of an APPROVED set its own dispatched plan names (core/test-env/fixture-callback.ts).
           fixtures: { fixtures: hostedFixturesFor(registry, env, now).fixtureStore },
+          // PC2: the shared package cache (signed addresses for one object of the run's own company and project), where the install has its bucket.
+          ...((cache) => (cache === undefined ? {} : { packageCache: cache }))(inputs.packageCache?.()),
           // L4-EVH: the opt-in eval health run's own preparation asks for its plan and posts its one result here (only where a run can really happen).
           ...(evalHealthRunsAvailable({ registry, modelGatewayConfigured: wiring !== undefined }) ? { evalHealth: evalHealthRunDeps({ registry, environment: env, companyId, now: () => now().getTime(), members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }), modelGatewayConfigured: true }) } : {}),
           // Guided onboarding L2-3: a hosted setup run's callback (its journal, website asks, polls and eval report). No person types a command into a hosted run (the command route is

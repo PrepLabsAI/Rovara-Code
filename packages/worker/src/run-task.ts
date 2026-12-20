@@ -5,6 +5,7 @@ import { withEvalChangedPromptClassifier } from "./verification/eval-changed-pro
 import { runPromptChecksStep } from "./verification/prompt-check-step.js";
 import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
+import type { PackageCacheCallback } from "./dependency-cache-remote.js";
 import { bindTestServicesToProof, cleanRoundMakerOf, proofRoundFor, stageProof, taskImageOf } from "./proof-round-wiring.js";
 import type { CleanRoundMaker } from "./verification/clean-build-proof.js";
 import { guardedWorkTreeProof, hasCoderEnvironment } from "./work-tree-proof-guard.js";
@@ -21,7 +22,7 @@ import { DIAGNOSIS_RETRY_PROMPT, cutDiagnosisAnswer, diagnosisInstructions, hold
 import { readSpecWriteAnswer, specWriteInstructions, specWriteRetryPrompt } from "./spec-write.js";
 import type { BashOperations, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { publishWorkspaceDiff, recorderFingerprint, workspaceFingerprint, type ArtifactSink } from "./artifacts.js";
-import { NO_REPORTED_USAGE, WorkspaceConversationStore, type ConversationRecord } from "./conversations.js";
+import { NO_REPORTED_USAGE, WorkspaceConversationStore, reportedUsageOf, type ConversationRecord } from "./conversations.js";
 import { PLAN_CRITIQUE_ARTIFACT, settlePlanCritique } from "./plan-critic.js";
 import { createReviewSessionOpener, designReviewBindingOf, reviewFileToolsOf, runDesignReviewOperation, type DesignReviewDependencies } from "./design-review-sessions.js";
 import { CITATION_REPAIR_HINT, PLAN_CITATION_ISSUES_MAX, checkCodeCitations, sameCitedRanges, withCorrectedRanges } from "./plan-citations.js";
@@ -100,7 +101,7 @@ import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { BrowserEvidenceWorkInput, collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
 import { codingRunBrowserRecipe, saveCodingRunBrowserEvidence, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
-import { checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutcome } from "./proof-pack.js";
+import { browserCheckIdsOf, checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutcome } from "./proof-pack.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { headReportsOf, markedOriginalCode, runnersWith, workspaceReportsFor, type WorkspaceReports } from "./verification/workspace-reports.js";
@@ -115,7 +116,7 @@ import { CommandRecorder } from "./verification/recorder.js";
 import { recordPart } from "./verification/part-recorder.js";
 import {
   createTaskUsageTelemetry,
-  usageForControlPlane, reviewUsageArtifactName, statsSince, createUsageCheckpointer, type UsageCheckpointer,
+  usageForControlPlane, reviewUsageArtifactName, statsSince, createUsageCheckpointer, type UsageCheckpointer, type UsageBaseline,
   type TaskUsageOutcome, type UsageStats,
 } from "./usage.js";
 import { assertWorkflowDependencyResumeTree, executeSerialWorkflowDependencies, type ExecuteSerialWorkflowDependenciesInput, type ExecuteSerialWorkflowDependenciesResult } from "./workflow-dependencies.js";
@@ -301,6 +302,8 @@ export interface TaskInvocationDependencies {
   testServices?: TestServicesConfig;
   /** Test services (slice 3): the run's `fixture-set` callback (callback-client.ts), for a plan with a fake. */
   fixtureSet?: FixtureSetCallback;
+  /** PC2: the shared package cache (`package-cache` callback): proof rounds read it on a local miss; Get ready saves to it. Absent: no package cache. */
+  packageCache?: PackageCacheCallback | undefined;
 }
 
 /** The last line of a stopped run: neutral (a person's Stop, a close and a spending limit all end here), with the cancel's reason after it when the cancel carried one (the words of the limit that stopped it). */
@@ -398,7 +401,7 @@ async function runTask(
   assertWorkspaceArchitecture(manifest);
   // SH14 (the broker sends this mode only while `su` is on, and only to a worker that lists "task.setupAgent.v1"): the setup run that runs commands has its own module; nothing below applies to it.
   if (invocation.payload.workflowMode === "SETUP_AGENT") {
-    return runSetupAgentInvocation(invocation, { rootPath: dependencies.rootPath, model: dependencies.model, piAdapter: dependencies.piAdapter, meteredProxy: dependencies.meteredProxy, eventSink: dependencies.eventSink, cancellationController: dependencies.cancellationController, setupAgent: dependencies.setupAgent, docker: dependencies.docker, taskShell: dependencies.taskShell }, manifest, canonicalRoot);
+    return runSetupAgentInvocation(invocation, { rootPath: dependencies.rootPath, model: dependencies.model, piAdapter: dependencies.piAdapter, meteredProxy: dependencies.meteredProxy, eventSink: dependencies.eventSink, cancellationController: dependencies.cancellationController, setupAgent: dependencies.setupAgent, docker: dependencies.docker, taskShell: dependencies.taskShell, packageCache: dependencies.packageCache }, manifest, canonicalRoot);
   }
   // W3b (the broker sends this mode only to a worker that lists "task.wikiBuild.v1"): the wiki build run reads the pinned commits with read-only tools; nothing below applies to it.
   if (invocation.payload.workflowMode === "WIKI_BUILD") {
@@ -809,7 +812,7 @@ async function runTask(
       cleanRound: workspaceReports === undefined || dependencies.testProofOriginalCode !== undefined ? undefined
         : cleanRoundMakerOf({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
           testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep),
-          progress: (message) => { void events.append("progress", { message }).catch(() => undefined); } }),
+          progress: (message) => { void events.append("progress", { message }).catch(() => undefined); }, packageCache: dependencies.packageCache }),
     }),
   });
 
@@ -912,7 +915,7 @@ async function runTask(
   // events already added up to is taken off: the figure kept in the conversation record when the last event reached the control plane. Taking off the stats at reopen would lose the spend of an
   // attempt that died before its event was sent. A conversation started before the figure was kept has none, and its earlier operations were reported as running totals, so it starts from the stats at
   // reopen. A session made new for the run starts at zero (its record is written with a zero figure above).
-  let usageBaseline: UsageStats | undefined;
+  let usageBaseline: UsageBaseline | undefined;
   /** False when the baseline cannot be had: reporting the whole running total again would be the old over-count, so the run reports nothing and says so. */
   let usageBaselineKnown = true;
   if (registered) {
@@ -941,7 +944,7 @@ async function runTask(
   const checkpointsAsked = invocation.payload.usageCheckpoints === true;
   const withRetention = <M extends object>(model: M) => ({ ...model, ...(dependencies.model.cacheRetention === undefined ? {} : { cacheRetention: dependencies.model.cacheRetention }) });
   const sendCheckpoint = (payload: Record<string, unknown>): void => { void emit("usage", payload, { urgent: true }); };
-  const checkpointsFor = (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageStats | undefined, enabled = checkpointsAsked): UsageCheckpointer => createUsageCheckpointer({
+  const checkpointsFor = (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageBaseline | undefined, enabled = checkpointsAsked): UsageCheckpointer => createUsageCheckpointer({
     enabled, ...(limits.usageCheckpointMs === undefined ? {} : { intervalMs: limits.usageCheckpointMs }),
     baseline, stats: () => open.getSessionStats(), model: () => withRetention(open.getModel()), requested: dependencies.model, send: sendCheckpoint,
   });
@@ -1667,8 +1670,8 @@ async function runTask(
           // The page checks are judged only in a clean proof round (never in the sandbox the agent worked in); the pictures as before.
           await saveCodingRunBrowserEvidence({
             cleanRound: () => proofRoundFor({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
-              testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); } }),
-            outcome, recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+              testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); }, packageCache: dependencies.packageCache }),
+            outcome, recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, pageMeasures: invocation.payload.browserEvidencePageMeasures, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
             discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
             docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
           });
@@ -1789,7 +1792,7 @@ async function runTask(
     // reports this spend too: a repeat is the safe side, a loss is not. (Flushing again sends nothing when nothing is pending, so the batches are the ones the run made.)
     if (usageToKeep !== undefined && (usageKeptUnsent || await events.flush().then(() => true, () => false))) {
       try {
-        await conversations.recordReportedUsage(conversationId, { tokens: { input: usageToKeep.tokens.input, output: usageToKeep.tokens.output, cacheRead: usageToKeep.tokens.cacheRead, cacheWrite: usageToKeep.tokens.cacheWrite, total: usageToKeep.tokens.total }, cost: usageToKeep.cost });
+        await conversations.recordReportedUsage(conversationId, reportedUsageOf(usageToKeep));
       } catch { logUsageNote(log, "usage.reported_not_kept", invocation.operationId); }
     }
     // Ruling Y: a task that ends failed or cancelled still tells the broker about a regression, so it stays standing.
@@ -1910,6 +1913,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       testServices: testServices !== undefined, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidateBefore,
       progress: (message) => { void events.append("progress", { message }).catch(() => undefined); }, say: (message) => events.append("progress", { message }),
       fallback: () => projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell }),
+      packageCache: dependencies.packageCache,
     });
     closeProofRound = () => proof.close();
     // CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds; they mount the clean checkout the proof round makes, or, when this stage cannot make one, their results say they were not on a clean copy.
@@ -2006,7 +2010,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
         browserSaved = await saveStageBrowserEvidence({
-          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, signedIn: invocation.payload.browserEvidenceSignedIn, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
+          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, pageMeasures: invocation.payload.browserEvidencePageMeasures, signedIn: invocation.payload.browserEvidenceSignedIn, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
           docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
       }
@@ -2376,7 +2380,7 @@ interface FinishReviewContext extends FinishContext {
   stepSkills: AgentSkillFile[] | undefined;
   fileTools: FileOpsTarget | undefined;
   events: EventBatcher;
-  checkpointsFor: (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageStats | undefined, enabled?: boolean) => UsageCheckpointer;
+  checkpointsFor: (open: { getSessionStats(): UsageStats; getModel(): { provider: string; modelId: string } }, baseline: UsageBaseline | undefined, enabled?: boolean) => UsageCheckpointer;
   partCheckpoints: Map<object, UsageCheckpointer>;
 }
 
@@ -2602,7 +2606,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
   // no evidence kept, so it is not photographed. Nothing here changes the result: a capture that fails is a progress line.
   const browserOutcome = captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted ? await captureBrowserEvidence(workflowCandidateRepositories) : undefined;
   // ONE-PROOF-PATH P1: the pack's ledger of the checks this run was sent (beside the files above, which stay for one release).
-  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: invocation.payload.browserEvidencePageChecks?.map((check) => check.id), cleanRerunNote }),
+  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: browserCheckIdsOf(invocation.payload), cleanRerunNote }),
     { sink: artifactSink, progress: (message) => emit("progress", { message }) });
   const checksCandidateAtResult = readReportedChecksCandidate();
   await emit("result", {

@@ -46,6 +46,16 @@ export const PLAN_QUALITY_CODES = [
   "page-check-missing",
   /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-not-naming",
+  /**
+   * BV3: a measure check (`pageMeasures`) the proof rule could never decide as planned: it names a colour word or a screen size the measure policy does not define (`unknown-term`), it is read at a width that none of the requirements it
+   * proves names (`width-not-named`, B5), or a requirement names a width that none of its measure checks is read at (`width-not-checked`). Shown on the card and never blocks; the planner revises the plan once for it.
+   */
+  "page-measure-invalid",
+  /**
+   * The role-check rule (BV6 review finding 3): a member's `hidden` expectation is on a page where the admin's positive for the same requirement is not, so it contrasts nothing (the member could be refused a page the admin never
+   * looked at). Shown on the card and never blocks; the planner revises the plan once for it.
+   */
+  "role-contrast-mismatch",
   /** A file the plan changes holds a prompt (by its path), but the plan has no `promptChecks` and no `noCheck` reason for the requirements: the change cannot be proved on the AI's behaviour. Shown on the card and never blocks; the planner revises the plan once for it. */
   "prompt-check-missing",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
@@ -135,6 +145,8 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "permission-server-claim-missing": true,
   "page-check-missing": true,
   "page-check-not-naming": true,
+  "page-measure-invalid": true,
+  "role-contrast-mismatch": true,
   "prompt-check-missing": true,
   "test-needs-new-files": false,
   "sign-up-setup-missing": true,
@@ -191,6 +203,8 @@ export type PlanQualityFindingInput = {
   observed?: Readonly<Record<string, "passed" | "failed">>;
   /** `page-check-missing` only, and only in the planner's line (never stored as a member): the app's pages, when the requirements name none. */
   pages?: readonly string[];
+  /** `page-check-missing` only, and only in the planner's line: the planner was asked for measure checks too, so a requirement about how a page looks is a measure check, not `noCheck` "appearance". */
+  measures?: boolean;
   steps?: ReadonlyArray<{ scenarioId: string; assertionKind: (typeof E2E_DISPLAY_ASSERTION_KINDS)[number]; stepIndex?: number; expected?: string }>;
 };
 
@@ -354,7 +368,25 @@ function checkCommandLintSentences(input: PlanQualityFindingInput): { owner: str
 /** The planner's line for a page requirement with no page check: when the requirements name no page, it says it is about what a page of the app shows and names the app's pages. */
 function pageCheckMissingPlannerLine(input: PlanQualityFindingInput): string {
   const about = input.pages === undefined || input.pages.length === 0 ? "names a page" : `is about what a page of the app shows (its pages: ${input.pages.slice(0, SHOWN_PAGES).join(", ")})`;
-  return `page-check-missing: ${idList(input.claimIds)} ${about}, which needs no sign-in, and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after. If the requirement is only how something looks (colour, spacing, size), give it \`noCheck\` with kind "appearance" instead.`;
+  return `page-check-missing: ${idList(input.claimIds)} ${about}, which needs no sign-in, and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after. ${input.measures === true ? "If the requirement is how something looks or sits (a colour, a size, a position, a fit at a screen size), add a `pageMeasures` entry instead; only a look that no number can decide gets `noCheck` with kind \"appearance\"." : "If the requirement is only how something looks (colour, spacing, size), give it `noCheck` with kind \"appearance\" instead."}`;
+}
+
+/** The fixed problem codes of `page-measure-invalid` (its `kinds`), and the planner's words for each. */
+export const PAGE_MEASURE_PLAN_PROBLEMS = ["unknown-term", "width-not-named", "width-not-checked"] as const;
+const PAGE_MEASURE_PROBLEM_WORDS: Readonly<Record<(typeof PAGE_MEASURE_PLAN_PROBLEMS)[number], string>> = {
+  "unknown-term": "names a colour word or a screen size Rovara does not define (use an exact #rrggbb or one of the colour words, and phone, tablet or desktop)",
+  "width-not-named": "is read at a width in px that no requirement it proves names (use phone, tablet or desktop, or the width the requirement itself names)",
+  "width-not-checked": "proves a requirement that names a width in px, but no measure check of it is read at that width (give the check that width)",
+};
+
+/** The sentences of `page-measure-invalid`: fixed words with the plan's check and claim IDs and the fixed problem codes the plan check gave. */
+function pageMeasureInvalidSentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
+  const problems = PAGE_MEASURE_PLAN_PROBLEMS.filter((problem) => (input.kinds ?? []).includes(problem));
+  const subject = [input.checkIds === undefined || input.checkIds.length === 0 ? "" : `measure check ${idList(input.checkIds)}`, input.claimIds === undefined || input.claimIds.length === 0 ? "" : `requirement ${idList(input.claimIds)}`].filter((part) => part !== "").join(" and ");
+  return {
+    owner: `The browser measurement ${subject} cannot prove what it is planned to prove as written, so it would read "Couldn't check" or "Not proven".`,
+    planner: `page-measure-invalid: ${subject}: ${problems.map((problem) => PAGE_MEASURE_PROBLEM_WORDS[problem]).join("; ")}.`,
+  };
 }
 
 /** The sentences of the two sign-up setup findings (path b): fixed words, with the role names and the fixed problem codes the plan check gave. */
@@ -466,6 +498,13 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} changes a prompt, but the plan has no AI behaviour check for it, so what the AI now says is not tested.`,
         planner: `prompt-check-missing: the plan changes a prompt file, and ${idList(input.claimIds)} is about what the app's AI does, but there is no \`promptChecks\` entry. Add up to 8 inputs (the new behaviour as \`proves\` cases that fail on the old prompt, and at least 2 \`guards\` cases for behaviour that must survive), each with pass rules, and the \`promptRunner\`. If no check can apply, give each requirement \`noCheck\` with a reason.`,
+      };
+    case "page-measure-invalid":
+      return pageMeasureInvalidSentences(input);
+    case "role-contrast-mismatch":
+      return {
+        owner: `For ${claimWords(input.claimIds)}, the check that the member does not see it looks at a different page from the one where the admin sees it, so it shows nothing about that page.`,
+        planner: `role-contrast-mismatch: for ${idList(input.claimIds)}, the member's \`hidden\` expectation is not on the \`route\` of the admin's positive. Put the member's \`hidden\` on the same route as the admin's positive (and after the same steps, in a check with the admin's steps); the member's own positive goes in a separate check with no steps.`,
       };
     case "page-check-not-naming":
       return {

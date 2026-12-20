@@ -8,6 +8,7 @@ import { createProofRound, type ProofRound, type ProofRepository } from "./proof
 import type { CleanRoundRoots, TestServicesRun } from "./test-services-run.js";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, inheritedModelBlock, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
 import { dependencyRootOf } from "./dependency-warm.js";
+import { remoteDependencyTier, type PackageCacheCallback } from "./dependency-cache-remote.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
 import { defaultCopyRoot } from "./environment-run-git.js";
 import { purgeRegenerableCaches, withoutBytecodeWrites } from "./work-tree-proof-guard.js";
@@ -33,6 +34,8 @@ export interface ProofRoundWiring {
    * pair to stand in for the host's mount; the rule (on a hosted worker, the base must be inside the shared folder) is the real one.
    */
   sharedFolders?: { base: string; runtimeRoot: string } | undefined;
+  /** PC2: the operation's `package-cache` callback; a round fills a local miss from the project's package cache before it prefetches. Absent: no package cache. */
+  packageCache?: PackageCacheCallback | undefined;
 }
 
 /**
@@ -56,6 +59,7 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
     // folder (one the worker and Docker see at the same path, hidden from the agent's sandbox); where there is none, the round is not made and says so.
     mountableScratch: (prefix) => defaultCopyRoot({ ...process.env, ...environment }, input.sharedFolders?.base, input.sharedFolders?.runtimeRoot, prefix),
     newSandbox: roundSandboxFactory(input, shell),
+    ...(input.packageCache === undefined ? {} : { remote: remoteDependencyTier({ callback: input.packageCache, log: (message) => console.log(JSON.stringify({ component: "worker", event: "package_cache", message })) }) }),
   }) };
 }
 

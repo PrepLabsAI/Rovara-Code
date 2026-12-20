@@ -19,6 +19,7 @@ import { CheckNotRunError, createCheckRunners, type CheckRunners } from "./verif
 import type { OriginalCode, OriginalCodeRepository } from "./verification/original-code.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 import { containerPrefetch, prefetchTail } from "./dependency-prefetch.js";
+import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
 import { COMMAND_RUNS_MAX, joinProofNotes, libraryNoteOf, type CheckEntry, type CommandRun, type CommandRunSide } from "@agentx/contracts";
@@ -73,6 +74,8 @@ export interface ProofRoundOptions {
   /** Test seam: the prefetch container. Default: a fresh network-allowed sandbox over a copy of the side's clean checkout. */
   prefetchFor?: (sideRoot: string) => PrefetchRun;
   progress?: (message: string) => void;
+  /** PC2: the project's package cache (saved at Get ready), tried on a local miss before the prefetch (dependency-cache-remote.ts). Absent: the prefetch, as before. */
+  remote?: Pick<RemoteDependencyTier, "fetch"> | undefined;
 }
 
 export interface ProofRound {
@@ -199,7 +202,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     if (options.sealed === true && options.agentSandbox.start !== undefined) await options.agentSandbox.start();
   })());
 
-  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => containerPrefetch({ sideRoot, scratch: (prefix) => (options.mountableScratch ?? options.scratch)(prefix), newSandbox: (root) => options.newSandbox(root, "prefetch") }));
+  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => containerPrefetch({ sideRoot, scratch: (prefix) => (options.mountableScratch ?? options.scratch)(prefix), newSandbox: (root) => options.newSandbox(root, "prefetch"), storeRoot: options.dependencyRoot }));
 
   /** The clean checkout of each repository: the exact commit, written from verified objects, with its own minimal `.git`. The candidate's tree must be the tree the verdict is bound to. */
   async function checkoutRepositories(label: Side["label"], commits: ReadonlyMap<string, string>, root: string, signal: AbortSignal): Promise<void> {
@@ -267,7 +270,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   async function placeDependenciesOf(plans: readonly DependencyPlan[], root: string, signal: AbortSignal): Promise<void> {
       for (const plan of plans) {
         try {
-          const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
+          const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }), ...(options.remote === undefined ? {} : { remote: options.remote }) });
           if (!ensured.ok) throw new Error(ensured.reason);
           await placeDependencies(options.dependencyRoot, plan, root);
         } finally {

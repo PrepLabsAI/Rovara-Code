@@ -5,7 +5,8 @@ import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-docu
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
-import { pageChecksDigestOf, signedInChecksDigestOf } from "../proof/page-checks-digest.js";
+import { pageChecksDigestOf, pageMeasuresDigestOf, signedInChecksDigestOf } from "../proof/page-checks-digest.js";
+import { planPageMeasuresOf } from "../proof/proof-table.js";
 import { completeLedger, plannedChecksOf } from "../proof/proof-ledger.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { ArtifactReader, TaskFlowDeps } from "../task-flow/deps.js";
@@ -88,11 +89,13 @@ export async function planBaseRunsOf(artifacts: ArtifactReader | undefined, work
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"]): Promise<ProofContext | undefined> {
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"], pageMeasureRun?: ProofContext["pageMeasureRun"]): Promise<ProofContext | undefined> {
   const base = proofContextOf(fromDesign, plan);
   if (base === undefined) return undefined;
   // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
-  const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }), ...(promptChecks === undefined ? {} : { promptChecks }), ...(browserNotRun === undefined ? {} : { browserNotRun }), ...(pictures === undefined || pictures.length === 0 ? {} : { pictures }), ...(ledger === undefined ? {} : { ledger }) };
+  const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }), ...(promptChecks === undefined ? {} : { promptChecks }), ...(browserNotRun === undefined ? {} : { browserNotRun }), ...(pictures === undefined || pictures.length === 0 ? {} : { pictures }), ...(ledger === undefined ? {} : { ledger }),
+    // BV (wiring item 6): the measure run kept for exactly this code and exactly the approved plan's measure checks (`pageMeasureRunOfTask`); none: every requirement a measure check was planned for reads "couldn't check".
+    ...(pageMeasureRun === undefined ? {} : { pageMeasureRun }) };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
 }
@@ -131,6 +134,16 @@ export async function proofLedgerOfTask(deps: Pick<TaskFlowDeps, "browserEvidenc
  */
 export async function browserPicturesOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string): Promise<ProofContext["pictures"]> {
   try { return await deps.browserEvidence?.picturesOf?.(task, candidateDigest); } catch { return undefined; }
+}
+
+/**
+ * BV (wiring item 6): the measure run of the task's current code that answers the CURRENT approved plan's measure checks (`browserEvidence.pageMeasureRunOf`: the pack's run only when the broker bound it to the digest of exactly
+ * these checks and it was measured under the default policy), or undefined when there is none, it answers other checks, or the read fails. Never throws.
+ */
+export async function pageMeasureRunOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<ProofContext["pageMeasureRun"]> {
+  const digest = plan?.structured === undefined ? undefined : pageMeasuresDigestOf(planPageMeasuresOf(plan.structured));
+  if (digest === undefined) return undefined;
+  try { return await deps.browserEvidence?.pageMeasureRunOf?.(task, candidateDigest, digest); } catch { return undefined; }
 }
 
 /**

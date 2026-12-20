@@ -157,7 +157,9 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     const BROWSER_ASSERTIONS = "task.browserEvidenceAssertions.v1";
     // The same assertions on a coding run (its capture judges the plan's page checks): listed, and withheld, with the verification ones.
     const BROWSER_CODING_ASSERTIONS = "task.browserEvidenceCodingAssertions.v1";
-    expect(monitor.executor.withholdableInvocationFeatures).toEqual([FEATURE, V2, BASELINE, "task.workflowE2EAgentSteps.v1", REPLAY, DRY_RUN, "task.workflowE2EMidStepSync.v1", BROWSER, BROWSER_VIDEO, BROWSER_CODING, BROWSER_ASSERTIONS, BROWSER_CODING_ASSERTIONS]);
+    // BV: the measure checks run in that capture container too, and are listed only while the image carries their own label (measure code and the pinned axe-core).
+    const PAGE_MEASURES = "task.browserEvidenceMeasures.v1";
+    expect(monitor.executor.withholdableInvocationFeatures).toEqual([FEATURE, V2, BASELINE, "task.workflowE2EAgentSteps.v1", REPLAY, DRY_RUN, "task.workflowE2EMidStepSync.v1", BROWSER, BROWSER_VIDEO, BROWSER_CODING, BROWSER_ASSERTIONS, BROWSER_CODING_ASSERTIONS, PAGE_MEASURES]);
     const before = await pingOf(monitor);
     expect(before.body.invocationFeatures).not.toContain(BASELINE);
     // Task 3.4: the string for version 2 admissions (web and API groups in one plan) is listed and withheld with the application CHECKS feature, so a worker that cannot run application rounds never claims it.
@@ -184,13 +186,23 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     expect(ready.body.invocationFeatures).not.toContain(BROWSER_CODING_ASSERTIONS);
     expect(ready.body.invocationFeatureDiagnostics).toMatchObject({ [BROWSER_CODING_ASSERTIONS]: { status: "unavailable", reason: "executor-image-lacks-page-assertions" } });
     expect(ready.body.invocationFeatureDiagnostics).toMatchObject({ [BROWSER_ASSERTIONS]: { status: "unavailable", reason: "executor-image-lacks-page-assertions" } });
+    expect(ready.body.invocationFeatures).not.toContain(PAGE_MEASURES);
+    expect(ready.body.invocationFeatureDiagnostics).toMatchObject({ [PAGE_MEASURES]: { status: "unavailable", reason: "executor-image-lacks-page-measures" } });
     monitor.stop();
     const labelled = { run: vi.fn(async (args: string[]) => ({ code: 0, stdout: args.includes("--format") && args.some((arg) => arg.includes("browser-evidence.assertions")) ? "v1\n" : "", stderr: "" })) };
     const stamped = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: labelled, intervalMs: 60_000 });
     stamped.start();
     await vi.waitFor(async () => expect((await pingOf(stamped)).body.invocationFeatures).toContain(BROWSER_ASSERTIONS));
     await vi.waitFor(async () => expect((await pingOf(stamped)).body.invocationFeatures).toContain(BROWSER_CODING_ASSERTIONS));
+    // The assertions label alone is not the measure label.
+    expect((await pingOf(stamped)).body.invocationFeatures).not.toContain(PAGE_MEASURES);
     stamped.stop();
+    const measuring = { run: vi.fn(async (args: string[]) => ({ code: 0, stdout: args.includes("--format") && args.some((arg) => arg.includes("browser-evidence.measures")) ? "v1\n" : "", stderr: "" })) };
+    const measured = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: measuring, intervalMs: 60_000 });
+    measured.start();
+    await vi.waitFor(async () => expect((await pingOf(measured)).body.invocationFeatures).toContain(PAGE_MEASURES));
+    expect((await pingOf(measured)).body.invocationFeatures).not.toContain(BROWSER_ASSERTIONS);
+    measured.stop();
     const missing = { run: vi.fn(async () => ({ code: 1, stdout: "", stderr: "" })) };
     const without = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: missing, intervalMs: 60_000 });
     without.start();

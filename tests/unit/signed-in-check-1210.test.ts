@@ -61,8 +61,8 @@ describe("signed-in recipe", () => {
 describe("one positive and one negative assertion per role", () => {
   it("accepts the shape and names each problem otherwise", () => {
     expect(signedInRoleCheckIssues(recipe(), roleChecks, assertions)).toEqual([]);
-    expect(signedInRoleCheckIssues(recipe(), roleChecks.slice(0, 1), assertions).join(" ")).toContain("role member has exactly one positive and one negative");
-    expect(signedInRoleCheckIssues(recipe(), [{ profileId: "admin", positive: "pc1.2", negative: "pc1.1" }, roleChecks[1]!], assertions).join(" ")).toContain("the positive assertion is a visible or text assertion");
+    expect(signedInRoleCheckIssues(recipe(), roleChecks.slice(0, 1), assertions).join(" ")).toContain("role member has one role check");
+    expect(signedInRoleCheckIssues(recipe(), [{ profileId: "admin", positive: "pc1.2", negative: "pc1.1" }, roleChecks[1]!], assertions).join(" ")).toContain("the positive assertion pc1.2 is a visible or text assertion");
     expect(signedInRoleCheckIssues(recipe(), [{ profileId: "admin", positive: "pc1.1", negative: "pc1.1" }, roleChecks[1]!], assertions).join(" ")).toContain("the negative assertion is a hidden assertion");
     expect(signedInRoleCheckIssues(recipe(), roleChecks, [...assertions, { id: "pc3.1", route: "/", kind: "visible", by: { text: "Extra" } }]).join(" ")).toContain("pc3.1 is not a role's");
   });

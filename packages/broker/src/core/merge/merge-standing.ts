@@ -12,7 +12,7 @@
 //   - A notice that says the pull request is ready (or what Review is needed) waits until the Check on GitHub was confirmed to show the stored standing (the Check was read back, or seen on the next pass): no timer.
 import { createHash } from "node:crypto";
 import {
-  MERGE_ASK_TABLE, MERGE_PROOF_WORDS, companyScoped, mergeAskOfStanding, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
+  MERGE_ASK_TABLE, companyScoped, mergeAskOfStanding, mergePendingWordsOf, rovaraCheckOf, rovaraProofOf, type DocumentStore, type MergeHostHold, type OrgId, type ProofSummary, type RovaraCheckFullSuite, type RovaraCheckInput, type RovaraCheckProblem,
   type MergeTrackingItem, type RovaraCheckProofStanding, type TaskView,
 } from "@agentx/contracts";
 import { readMergeTracking } from "./store.js";
@@ -228,7 +228,7 @@ function reviewPendingView(stored: TaskStandings): PersonMergeView | undefined {
   if (!stored.standings.every((entry) => entry.standing.judged)) return undefined;
   const task = taskStandingOf(stored);
   if (task?.proof.state !== "checking") return undefined;
-  return { ask: { ...mergeAskOfStanding(task.proof, { ready: false }), keepMerge: true, whyNot: MERGE_PROOF_WORDS.reviewPending }, final: false, kind: "checking" };
+  return { ask: { ...mergeAskOfStanding(task.proof, { ready: false }), keepMerge: true, whyNot: mergePendingWordsOf(task.proof.counts ?? {}) }, final: false, kind: "checking" };
 }
 
 /**

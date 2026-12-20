@@ -2,12 +2,13 @@
 // derived from operation records only the task flow knows, so the wiring lane writes this thin function once.
 import { redactBlockReason, type DeveloperTaskStatus, type TaskStatus } from "@agentx/contracts";
 import { developerIdOf } from "../../core/sessions/create.js";
-import { TASK_STAMP_ABSENT, type SessionTaskFacts, type TaskFactsSource, type TaskRunStatus } from "../../core/sessions/facts.js";
+import { TASK_STAMP_ABSENT, type SessionInputGuard, type SessionTaskFacts, type TaskFactsSource, type TaskRunStatus } from "../../core/sessions/facts.js";
 import { taskKey } from "../../core/task-flow/keys.js";
 import { readTask, taskViewOf } from "../../core/task-flow/reads.js";
 import { stateOf, standingFactsOf, type StandingFacts, type TaskState } from "../../core/task-view/index.js";
 import { proofSummaryOfTask } from "../../core/build-step/requirement-proof.js";
 import { attentionOf } from "./attention.js";
+import { mergeStandingPk } from "../../core/merge/merge-standing.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 
@@ -53,6 +54,20 @@ export function taskSourceStamp(task: TaskRecord): string {
   return [task.updatedAt, workflow?.revision, workflow?.stage, workflow?.state, task.closedAt, task.closeOperationId, task.personStop?.at, task.placeWaiting?.at, task.placeParkedAt, task.spentUpdatedAt].map((part) => String(part ?? "")).join("|");
 }
 
+/** The most standing records one summary write is conditioned on (a transaction holds 100 items; a task has a few pull requests). */
+export const SUMMARY_INPUT_GUARDS_MAX = 25;
+
+/**
+ * Review SW-2296: the task's stored merge standings (one record per pull request, `<task>#<repository>#<number>` in the company's standing partition), each with its version. Only for a task waiting at the merge stage, the one
+ * place the summary says "Ready to merge". A standing written after this read moves its version (every write of a standing is compare-and-set on it, core/merge/summary-check.ts), so the summary write's condition fails. A record
+ * that appears later needs no guard: a read without it never says Ready (`readTaskStandings`: a missing standing is never ready).
+ */
+async function standingGuardsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<SessionInputGuard[] | undefined> {
+  if (task.workflow?.stage !== "WAIT_FOR_MERGE") return undefined;
+  const page = await deps.store.query({ pk: mergeStandingPk(deps.companyId), sk: { op: "beginsWith", prefix: `${task.taskId}#` }, limit: SUMMARY_INPUT_GUARDS_MAX });
+  return page.items.map((item) => ({ key: { pk: String(item["pk"]), sk: String(item["sk"]) }, version: typeof item["version"] === "number" ? item["version"] : undefined }));
+}
+
 export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<TaskFlowDeps>): TaskFactsSource {
   return {
     async read(companyId, taskId): Promise<SessionTaskFacts | undefined> {
@@ -61,6 +76,8 @@ export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "compan
       if (task === undefined || task.companyId !== companyId) return undefined;
       // Taken from the record read first: a change made while the rest is read moves the stamp past this one.
       const stamp = taskSourceStamp(task);
+      // Review SW-2296: the stored merge standings the merge words read, with their versions, taken before them too: the summary is written only while each is still at this version (`inputGuards`).
+      const inputGuards = await standingGuardsOf(deps, task);
       const view = await taskViewOf(deps as TaskFlowDeps, task);
       const workflow = task.workflow;
       const failed = view.failure;
@@ -79,6 +96,7 @@ export function createTaskFactsSource(deps: Pick<TaskFlowDeps, "store" | "compan
         ...(task.closedAt === undefined ? {} : { endedAt: task.closedAt }),
         updatedAt: task.updatedAt,
         stamp,
+        ...(inputGuards === undefined ? {} : { inputGuards }),
       };
     },
     async stamps(companyId, taskIds): Promise<(string | undefined)[]> {

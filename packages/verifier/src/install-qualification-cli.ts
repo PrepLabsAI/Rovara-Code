@@ -70,7 +70,7 @@ export type QualificationCliDeps = Readonly<{
 /**
  * Runs the qualification. With `--failure-out <file>` a failure is also written there (mode 0600, created new): `{schemaVersion, stage, reasons, summary}` and nothing else.
  * The reasons are the qualifier's stable rejection codes (for example `probe-wrong-cause:api-egress-denial-v1`), the summary the enum and counter facts of the probes
- * they name, and any other error is only the stage it happened in. No error message is written; those stay in the log.
+ * they name, and any other error is the stage it happened in plus a `detail`: its message redacted and bounded by `redactedFailureDetail`. The full message stays in the log.
  */
 export async function main(args: readonly string[], deps: QualificationCliDeps = {}): Promise<void> {
   let stage = "arguments-invalid";

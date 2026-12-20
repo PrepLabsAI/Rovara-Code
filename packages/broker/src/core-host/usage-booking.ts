@@ -10,11 +10,16 @@ import type { LearningMeterEntry } from "../core/cost/ledger.js";
 // the company's day figures say they are a floor and the admission refuses new spending for the rest of the day (`spend_unknown`).
 //
 // Usage events carry worker assertions only. Receipts require a separate authenticated gateway entry; none is wired in this release.
+//
+// RUN-TRUEUP (Batch TU): each session books its own reported cost. The gateway's own figure comes in ONCE per run, after the run has ended (`trueUpRun`): per model, the gateway's complete and final figure less
+// what the run's sessions booked, as one entry (`usage:<run>:trueup:<model>`), above or below zero. The earlier per-session true-up read the run's whole figure on one session's final report, so a run with several
+// sessions on one model counted the sessions that had not reported yet twice (E2E-C r16c8 R3).
 import { createHash } from "node:crypto";
-import type { DocumentStore, MeterEntry, Metering, ModelUsage } from "@agentx/contracts";
+import type { DocumentStore, MeterEntry, Metering, ModelUsage, StoredDocument } from "@agentx/contracts";
 import { workspaceKeys } from "../core/task-flow/workspace-location.js";
-import { costPartition, type UsageAccounting } from "../core/cost/ledger.js";
-import { GATEWAY_ACTUAL_MODEL_ID, createHostedLedger, resolvedActualEntryId, unreportedSettleEntryId } from "./hosted-modules.js";
+import { costPartition, isTrueUpEntry, recordRunTrueUp, type UsageAccounting } from "../core/cost/ledger.js";
+import { createLedgerHolds } from "../core/cost/holds.js";
+import { GATEWAY_ACTUAL_MODEL_ID, createHostedLedger, resolvedActualEntryId, unflushedEntryId, unreportedSettleEntryId } from "./hosted-modules.js";
 import { usageModelKey, type GatewayRunActuals } from "./gateway-run-charges-http.js";
 
 /** The worker's event type that carries a model session's usage (`TaskUsageTelemetry`). */
@@ -46,6 +51,8 @@ export interface UsageReport {
   checkpointsBooked?: boolean;
   /** The gateway's own actual cost of what this report covers, in USD micros (read from its receipts, never the worker's word): booked as it is, instead of the broker's table. */
   gatewayActualMicros?: number;
+  /** RUN-TRUEUP: the run the report is of: a report of a model the run's true-up has booked is then not booked, even when the true-up lands while the report is being written. */
+  runId?: string;
 }
 
 /** The report's call counts, when present: `usageMissingCalls` a whole number, `refusedBeforeStreamCalls` (#1395) a whole number above zero. */
@@ -98,52 +105,111 @@ export interface UsageBooking {
   bookUsageReport(report: UsageReport): Promise<boolean>;
   /** Books the `usage` events of one worker batch of a core operation, in order. Throws (fixed words) when they cannot all be booked. */
   bookOperationEvents(operation: { id: string; workspaceId: string; companyId: string; createdAt?: string | undefined }, events: ReadonlyArray<{ type: string; timestamp: string; payload: unknown }>): Promise<{ booked: number; unreadable: number }>;
+  /**
+   * RUN-TRUEUP: called once the run has ended (its result, or a late report of an ended run), when every session has reported: for each model the gateway holds a complete, final figure for, books that figure less
+   * what the run's session reports booked, once (`usage:<run>:trueup:<model>`). Nothing for a run whose figure our own settlement holds (a lost or unreported run), with an unreadable report, or with no gateway figure yet.
+   * Answers the models trued up now. Throws only when the ledger cannot be read or written.
+   */
+  trueUpRun(operation: { id: string; workspaceId: string; companyId: string; createdAt?: string | undefined; usageUnflushed?: boolean | undefined }): Promise<{ trued: string[] }>;
 }
 
 /**
  * The usage events still to book for the run. A run already settled at the gateway's actual figure (`usage:<run>:settled`, modelId `gateway-actual`, LOST-RUN-ACTUAL-SPEND) holds everything the run spent: a worker's late
  * report describes the same calls and is acknowledged, not booked (booking it would count them twice).
  */
-async function usagesNotYetSettled<T>(store: DocumentStore, operation: { id: string; companyId: string }, taskId: string, usages: readonly T[]): Promise<readonly T[]> {
+async function usagesNotYetSettled<T extends { payload: unknown }>(store: DocumentStore, operation: { id: string; companyId: string }, taskId: string, usages: readonly T[]): Promise<readonly T[]> {
   const [settled, resolved] = await Promise.all([unreportedSettleEntryId(operation.id), resolvedActualEntryId(operation.id)].map((id) => store.get({ pk: costPartition(operation.companyId, taskId), sk: `ENTRY#${id}` })));
   // ESTIMATE-PENDING: the same for a run whose pending estimate was taken out by the gateway's actual figure (`usage:<run>:resolved`).
-  return settled?.["modelId"] === GATEWAY_ACTUAL_MODEL_ID || resolved !== undefined ? [] : usages;
+  if (settled?.["modelId"] === GATEWAY_ACTUAL_MODEL_ID || resolved !== undefined) return [];
+  // RUN-TRUEUP: so is a late report of a model the run's true-up already brought to the gateway's figure (the figure was complete: it holds those calls).
+  const trued = await trueUpModelsOf(store, operation, taskId);
+  return trued.size === 0 ? usages : usages.filter((event) => !truedUp(event.payload, trued));
+}
+/** Whether a report is of a model the run's true-up already covers. */
+const truedUp = (payload: unknown, trued: ReadonlySet<string>): boolean => {
+  const read = readUsagePayload(payload);
+  return read !== undefined && trued.has(usageModelKey(read.usage.modelId));
+};
+
+/** RUN-TRUEUP: the entry id of a run's one true-up for a model (`usageModelKey`): written once, so a retried or repeated true-up books nothing more. */
+export const trueUpEntryId = (operationId: string, modelKey: string): string => `usage:${operationId}:trueup:${modelKey}`;
+/** The most pages of a run's own entries the true-up reads; more is an error (never a partial sum). */
+const RUN_ENTRY_PAGES_MAX = 20;
+/** How many times a true-up is worked out again when a booking lands while it is being worked out (the ledger answers "moved"). */
+const TRUE_UP_ROUNDS = 10;
+
+/** The models of a run already trued up (a worker's report of one of them that arrives later describes calls the true-up already brought to the gateway's figure). */
+async function trueUpModelsOf(store: DocumentStore, run: { companyId: string; id: string }, taskId: string): Promise<ReadonlySet<string>> {
+  const found = await store.query({ pk: costPartition(run.companyId, taskId), sk: { op: "beginsWith", prefix: `ENTRY#${trueUpEntryId(run.id, "")}` } });
+  return new Set(found.items.flatMap((item) => (typeof item["modelId"] === "string" ? [item["modelId"]] : [])));
 }
 
-/**
- * What the ledger already holds for one run and model (its checkpoints and earlier reports, `usage:<run>:` and `usage-checkpoint:<run>:`), in USD micros, leaving out the entry being booked: the gateway's actual
- * figure for the model is the run's whole spend on it, so a session's final report books what is still missing (never below zero).
- */
-async function bookedForRunModel(store: DocumentStore, run: { companyId: string; taskId: string; id: string }, key: string, except: string): Promise<number> {
-  let sum = 0;
+/** Every entry the ledger holds for one run (its session reports, checkpoints, true-ups and our own settlements), every page. */
+async function runEntriesOf(store: DocumentStore, run: { companyId: string; id: string }, taskId: string): Promise<StoredDocument[]> {
+  const found: StoredDocument[] = [];
   for (const prefix of [`ENTRY#usage:${run.id}:`, `ENTRY#${CHECKPOINT_ENTRY_PREFIX}:${run.id}:`]) {
     let cursor: string | undefined;
+    let pages = 0;
     do {
-      const page = await store.query({ pk: costPartition(run.companyId, run.taskId), sk: { op: "beginsWith", prefix }, ...(cursor === undefined ? {} : { cursor }) });
-      for (const item of page.items) {
-        if (item["entryId"] === except || typeof item["modelId"] !== "string" || usageModelKey(item["modelId"]) !== key || typeof item["micros"] !== "number" || item["currency"] !== "USD") continue;
-        sum += item["micros"];
-      }
+      if ((pages += 1) > RUN_ENTRY_PAGES_MAX) throw new Error("the run's entries could not be read in full");
+      const page = await store.query({ pk: costPartition(run.companyId, taskId), sk: { op: "beginsWith", prefix }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+      found.push(...page.items);
       cursor = page.cursor;
     } while (cursor !== undefined);
   }
-  return sum;
+  return found;
 }
 
-/** The gateway's actual figures for the run, read once and only when a final report asks (a checkpoint is a part of a session; the final report closes the run's spend on its model). A failed read is no figure. */
-function lazyRunActuals(reader: GatewayRunActuals | undefined, operation: { id: string; companyId: string; createdAt?: string | undefined }, taskId: string): () => Promise<ReadonlyMap<string, number> | undefined> {
-  let read: Promise<ReadonlyMap<string, number> | undefined> | undefined;
-  return () => (read ??= reader === undefined ? Promise.resolve(undefined) : reader({ id: operation.id, companyId: operation.companyId, taskId, createdAt: operation.createdAt }).catch(() => undefined));
+/** What the true-up of a run is worked out from: the task total's revision, what the session reports booked per model, and the models already trued up. */
+interface TrueUpBasis { revision: number; booked: ReadonlyMap<string, number>; trued: ReadonlySet<string>; /** The UTC days of each model's session entries. */ days: ReadonlyMap<string, ReadonlySet<string>> }
+
+/** Adds one session entry (a report or a checkpoint) to the per-model sums; false when the entry cannot be counted against the gateway's figure (no model, or no dollar figure: an unknown stays unknown). */
+function addSessionEntry(entry: StoredDocument, booked: Map<string, number>, unknown: Set<string>, days: Map<string, Set<string>>): boolean {
+  if (entry["provider"] === UNREADABLE_USAGE_PROVIDER || typeof entry["modelId"] !== "string") return false;
+  const key = usageModelKey(entry["modelId"]);
+  days.set(key, (days.get(key) ?? new Set<string>()).add(textOf(entry["at"]).slice(0, 10)));
+  if (entry["currency"] === "USD" && typeof entry["micros"] === "number" && Number.isSafeInteger(entry["micros"])) booked.set(key, (booked.get(key) ?? 0) + entry["micros"]);
+  else unknown.add(key);
+  return true;
 }
 
-/** What a final report of a session books at the gateway's actual figure for its model (the run's whole spend on it, less what is booked already), as a field to spread into the report; none where the gateway has no final figure for the model. */
-async function gatewayActualFor(store: DocumentStore, operation: { id: string; companyId: string }, taskId: string, payload: unknown, entryId: string, actualsOf: () => Promise<ReadonlyMap<string, number> | undefined>): Promise<{ gatewayActualMicros?: number }> {
-  const flags = payload as { final?: unknown; checkpoint?: unknown } | null;
-  const read = flags?.final === true && flags.checkpoint !== true ? readUsagePayload(payload) : undefined;
-  if (read === undefined || (read.usage.provider.startsWith("rovara-") && read.usage.provider !== "rovara-route")) return {};
-  const key = usageModelKey(read.usage.modelId);
-  const actual = (await actualsOf())?.get(key);
-  return actual === undefined ? {} : { gatewayActualMicros: Math.max(0, actual - await bookedForRunModel(store, { companyId: operation.companyId, taskId, id: operation.id }, key, entryId)) };
+/**
+ * The basis of a run's true-up, or undefined when the run is not one to true up: the gateway's authenticated receipts or one of our own settlements (a lost or unreported run, LOST-RUN-ACTUAL-SPEND) already
+ * hold its figure, a report could not be read (its calls are of no known model), or no session report is booked.
+ */
+async function trueUpBasisOf(store: DocumentStore, run: { companyId: string; id: string }, taskId: string): Promise<TrueUpBasis | undefined> {
+  // The total first: a booking that lands after this read moves its revision, so the figure is worked out again.
+  const revision = (await store.get({ pk: costPartition(run.companyId, taskId), sk: "TOTAL" }))?.["revision"];
+  if (typeof revision !== "number") return undefined;
+  if ((await store.query({ pk: costPartition(run.companyId, taskId), sk: { op: "beginsWith", prefix: `ENTRY#usage-charge:${run.id}:` }, limit: 1 })).items.length > 0) return undefined;
+  const sums = sessionSumsOf(await runEntriesOf(store, run, taskId), new Set([unreportedSettleEntryId(run.id), unflushedEntryId(run.id), resolvedActualEntryId(run.id)]));
+  return sums === undefined || sums.booked.size === 0 ? undefined : { revision, ...sums };
+}
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+/** What a run's session entries booked per model (a model with an entry of no dollar figure left out), and the models already trued up; undefined when one of `own` settlements, or an unreadable report, is among them. */
+function sessionSumsOf(entries: readonly StoredDocument[], own: ReadonlySet<string>): Pick<TrueUpBasis, "booked" | "trued" | "days"> | undefined {
+  const booked = new Map<string, number>();
+  const unknown = new Set<string>();
+  const trued = new Set<string>();
+  const days = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    if (own.has(textOf(entry["entryId"])) || entry["estimatePending"] !== undefined) return undefined;
+    if (isTrueUpEntry(entry)) trued.add(textOf(entry["modelId"]));
+    else if (!addSessionEntry(entry, booked, unknown, days)) return undefined;
+  }
+  for (const key of unknown) booked.delete(key);
+  return { booked, trued, days };
+}
+
+/** RUN-TRUEUP: a report of a run is closed by the run's true-up of its model (`LearningMeterEntry.closedBy`), as a field to spread into its entry. */
+const closedByOf = (read: { usage: ModelUsage } | undefined, runId: string | undefined): { closedBy?: string } =>
+  read === undefined || runId === undefined ? {} : { closedBy: trueUpEntryId(runId, usageModelKey(read.usage.modelId)) };
+
+/** The task an operation's workspace points at, or undefined. */
+async function taskOfOperation(store: DocumentStore, operation: { companyId: string; workspaceId: string }): Promise<string | undefined> {
+  const taskId = (await store.get((await workspaceKeys({ store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
+  return typeof taskId === "string" && taskId !== "" ? taskId : undefined;
 }
 
 export function createUsageBooking(deps: { store: DocumentStore; metering: Metering; now?: () => Date; /** The gateway's actual figures per run (see `GatewayRunActuals`). Absent: usage is priced by the meter alone. */ gatewayActuals?: GatewayRunActuals | undefined }): UsageBooking {
@@ -162,6 +228,7 @@ export function createUsageBooking(deps: { store: DocumentStore; metering: Meter
       usage: read?.usage ?? { provider: UNREADABLE_USAGE_PROVIDER, modelId: "unreadable", tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
       ...(read?.reportedMicros === undefined ? {} : { reportedCost: { micros: read.reportedMicros, currency: "USD" } }),
       ...(read === undefined || report.gatewayActualMicros === undefined ? {} : { gatewayActualCost: { micros: report.gatewayActualMicros, currency: "USD" } }),
+      ...closedByOf(read, report.runId),
     };
     const missing = read === undefined ? 0 : (report.payload as { usageMissingCalls?: number }).usageMissingCalls ?? 0;
     const record = async (value: MeterEntry, accounting?: UsageAccounting): Promise<boolean> => {
@@ -187,14 +254,12 @@ export function createUsageBooking(deps: { store: DocumentStore; metering: Meter
     async bookOperationEvents(operation, events) {
       const usages = events.filter((event) => event.type === USAGE_EVENT_TYPE);
       if (usages.length === 0) return { booked: 0, unreadable: 0 };
-      const pointer = await deps.store.get((await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey());
-      const taskId = pointer?.["taskId"];
-      if (typeof taskId !== "string" || taskId === "") throw new Error(NO_TASK_FOR_USAGE);
+      const taskId = await taskOfOperation(deps.store, operation);
+      if (taskId === undefined) throw new Error(NO_TASK_FOR_USAGE);
       // LOST-RUN-ACTUAL-SPEND: a run already settled at the gateway's actual figure (`usage:<run>:settled`, modelId `gateway-actual`) holds everything the run spent: a worker's late report describes the same calls and is
-      // acknowledged, not booked (booking it would count them twice).
+      // acknowledged, not booked (booking it would count them twice); so is a late report of a model the run's true-up covers (RUN-TRUEUP).
       let booked = 0;
       let unreadable = 0;
-      const actualsOf = lazyRunActuals(deps.gatewayActuals, operation, taskId);
       for (const event of await usagesNotYetSettled(deps.store, operation, taskId, usages)) {
         // The same event sent again (a retried batch) has the same time and payload, so the same entry id: it is counted once.
         const digest = createHash("sha256").update(`${event.timestamp}\n${JSON.stringify(event.payload) ?? "null"}`).digest("hex").slice(0, 40);
@@ -205,11 +270,35 @@ export function createUsageBooking(deps: { store: DocumentStore; metering: Meter
         // A `final` report counts on the run's checkpoints only when the ledger holds one (booked before it, in this batch or an earlier one).
         const final = (event.payload as { final?: unknown } | null)?.final === true;
         const checkpointsBooked = final && (await deps.store.query({ pk: costPartition(operation.companyId, taskId), sk: { op: "beginsWith", prefix: `ENTRY#${CHECKPOINT_ENTRY_PREFIX}:${operation.id}:` }, limit: 1 })).items.length > 0;
+        // Each session books its own reported cost; the gateway's figure for the run comes in once, after the run has ended (`trueUpRun`).
         const entryId = `${checkpoint ? CHECKPOINT_ENTRY_PREFIX : "usage"}:${operation.id}:${digest}`;
-        const actual = await gatewayActualFor(deps.store, operation, taskId, event.payload, entryId, actualsOf);
-        if (await bookUsageReport({ companyId: operation.companyId, taskId, entryId, at, payload: event.payload, checkpointsBooked, ...actual })) booked += 1;
+        if (await bookUsageReport({ companyId: operation.companyId, taskId, entryId, at, payload: event.payload, checkpointsBooked, runId: operation.id })) booked += 1;
       }
       return { booked, unreadable };
+    },
+    async trueUpRun(operation) {
+      const trued: string[] = [];
+      // A run marked unflushed (stopped or closed before its usage arrived) is the lost-run settle's to settle from the gateway's figure: truing it up too could race that settle's own sum.
+      const reader = operation.usageUnflushed === true ? undefined : deps.gatewayActuals;
+      if (reader === undefined) return { trued };
+      const taskId = await taskOfOperation(deps.store, operation);
+      if (taskId === undefined) return { trued };
+      const actuals = await reader({ id: operation.id, companyId: operation.companyId, taskId, createdAt: operation.createdAt }).catch(() => undefined);
+      if (actuals === undefined) return { trued };
+      const holds = createLedgerHolds(deps.store);
+      for (let round = 0; round < TRUE_UP_ROUNDS; round += 1) {
+        const basis = await trueUpBasisOf(deps.store, operation, taskId);
+        // One model at a time, each against the total it was worked out from: a model the gateway has no final figure for, or one already trued up, is left as it is.
+        const due = basis === undefined ? undefined : [...basis.booked].find(([key]) => !basis.trued.has(key) && actuals.has(key));
+        if (basis === undefined || due === undefined) return { trued };
+        const [key, sessions] = due;
+        // The gateway's figure less the sessions' own: above zero (calls the worker did not price in full) or below (a session priced above it, such as a model with no price row). The model's total is the gateway's figure, never below zero.
+        const answer = await recordRunTrueUp({ store: deps.store, holds, ...(deps.now === undefined ? {} : { now: deps.now }) }, {
+          companyId: operation.companyId, taskId, entryId: trueUpEntryId(operation.id, key), at: (deps.now?.() ?? new Date()).toISOString(), modelId: key, micros: actuals.get(key)! - sessions, revision: basis.revision, sessionDays: [...basis.days.get(key)!],
+        });
+        if (answer === "counted") trued.push(key);
+      }
+      throw new Error("the run's true-up could not be booked");
     },
   };
 }

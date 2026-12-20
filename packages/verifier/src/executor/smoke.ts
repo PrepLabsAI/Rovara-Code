@@ -5,6 +5,7 @@ import type { ChromiumSandboxVerdict } from "@agentx/contracts";
 import { chromium } from "playwright-core";
 import { attestNamespacesWithoutFilterCount, attestWhenSettled, SECCOMP_FILTERS_UNREPORTED, SMOKE_KERNEL_WITHOUT_FILTER_COUNT_FLAG } from "./chromium-sandbox.js";
 import { launchLocalChromium } from "./local-browser.js";
+import { axeCorePinProblem } from "./axe-pin.js";
 
 // Proves the image's Chromium starts as the unprivileged user without any network, with its own sandbox on (the container must run under the pinned
 // seccomp profile): the renderers must show their own seccomp filter and namespaces, then load a data URL, read it back, exit.
@@ -36,6 +37,9 @@ try {
   const text = await page.getByTestId("ok").textContent();
   await connected.close();
   if (text !== "ok") throw new Error(`unexpected page text: ${String(text)}`);
+  // BV: the measure checks need the pinned axe-core in the image (the measure label promises it).
+  const axeProblem = await axeCorePinProblem();
+  if (axeProblem !== undefined) throw new Error(`the measure checks' axe-core is not as pinned: ${axeProblem}`);
   process.stdout.write(partial
     ? `SANDBOX-ATTESTATION-PARTIAL: kernel ${release()} does not report Seccomp_filters (Linux 5.9 or newer does). Chromium started with its own sandbox under the pinned seccomp profile and every renderer is in its own PID and user namespace; NO seccomp fact was verified here (neither the filter count nor Chromium's own filter). The worker verifies the full facts on every browser run and refuses the run otherwise.
 `

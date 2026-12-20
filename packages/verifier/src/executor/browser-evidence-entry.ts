@@ -8,8 +8,8 @@ import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import {
   BrowserEvidenceExecutorLineSchema, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_SIGN_IN_ENV, BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
-  browserEvidenceVideoEligible, decodeBrowserEvidenceExecutorPlan, traceField, decodeBrowserEvidenceSignInEnv, isWebm, withDefaultMasks,
-  type BrowserEvidenceExecutorLine, type BrowserEvidenceExecutorPlan,
+  browserEvidenceVideoEligible, decodeBrowserEvidenceExecutorPlan, traceField, decodeBrowserEvidenceSignInEnv, isWebm, withDefaultMasks, DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf,
+  type BrowserEvidenceExecutorLine, type BrowserEvidenceExecutorPlan, type PageMeasureAssertion, type PageMeasurePolicy,
 } from "@agentx/contracts";
 import type { BrowserEvidenceDriver } from "./browser-evidence.js";
 import { createAssertionLedger } from "./browser-evidence-ledger.js";
@@ -33,7 +33,36 @@ export type CaptureDeps = Readonly<{
   waitReady(input: { port: number; readyPath: string; timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit">;
   driver: Pick<BrowserEvidenceDriver, "capture"> & Readonly<{ signIn?: (options: { timeoutMs: number }) => Promise<"ok" | "sign_in_failed" | "time_limit"> }>;
   now?: () => number;
+  /** BV5: the policy the driver reads measure checks under (its id is printed on every measure line); the proposed default when absent. */
+  measurePolicy?: PageMeasurePolicy;
 }>;
+
+type MeasureLine = Extract<BrowserEvidenceExecutorLine, { t: "measure" }>;
+type MeasureAnswered = Map<string, { viewport: MeasureLine["viewport"]; side: unknown; canary?: unknown }>;
+
+/** BV5: the side a page's capture reads its measure checks for, and its own measure assertions as the driver takes them (none: no option). */
+function measuresOfPage(plan: BrowserEvidenceExecutorPlan, route: string): { side: "before" | "after"; ids: readonly string[]; options: { measures?: PageMeasureAssertion[] } } {
+  const measures: PageMeasureAssertion[] = (plan.measures ?? []).filter((measure) => measure.route === route).map((measure) => ({ id: measure.id, route: measure.route, viewport: measure.viewport, steps: measure.steps, expectation: measure.expectation }));
+  return { side: plan.measureSide ?? "after", ids: measures.map((measure) => measure.id), options: measures.length === 0 ? {} : { measures } };
+}
+
+/** BV5: keeps the driver's side of each of the page's own measure assertions, once. */
+function keepMeasures(into: MeasureAnswered, ids: readonly string[], given: ReadonlyArray<{ id: string; viewport: MeasureLine["viewport"]; side: unknown; canary?: unknown }> | undefined): void {
+  for (const row of given ?? []) if (ids.includes(row.id) && !into.has(row.id)) into.set(row.id, row);
+}
+
+/** BV5: one line per measure assertion of the plan, after the pages: the side the driver answered for its page, or "couldn't check" (`not_run`) when no answer came. Only the typed side leaves: never a page's words. */
+function measureLinesOf(plan: BrowserEvidenceExecutorPlan, answered: ReadonlyMap<string, { viewport: MeasureLine["viewport"]; side: unknown; canary?: unknown }>, given: PageMeasurePolicy | undefined): BrowserEvidenceExecutorLine[] {
+  const policy = given ?? DEFAULT_PAGE_MEASURE_POLICY;
+  return (plan.measures ?? []).map((measure): BrowserEvidenceExecutorLine => {
+    const viewport = pageViewportSizeOf(measure.viewport, policy) ?? pageViewportSizeOf(undefined, policy)!;
+    const fallback: MeasureLine = { t: "measure", id: measure.id, policyId: policy.id, viewport, side: { result: "could_not_check", reason: "not_run" } };
+    const answer = answered.get(measure.id);
+    if (answer === undefined) return fallback;
+    const line = { t: "measure" as const, id: measure.id, policyId: policy.id, viewport: answer.viewport, side: answer.side, ...(plan.measureSide === "after" && answer.canary !== undefined ? { canary: answer.canary } : {}) };
+    return BrowserEvidenceExecutorLineSchema.safeParse(line).success ? (line as MeasureLine) : fallback;
+  });
+}
 
 export const defaultWaitReady: CaptureDeps["waitReady"] = async (input) => {
   const deadline = Date.now() + input.timeoutMs;
@@ -66,6 +95,7 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
   const recording = plan.video === true;
   // Rung 2: the plan's page assertions (signed-out pages only: the plan refuses them with a sign-in). Each is evaluated by the driver on its page; only its verdict is printed, after the pages.
   const ledger = createAssertionLedger(plan.assertions, plan.routes, "browser evidence plan is not valid");
+  const measured: MeasureAnswered = new Map();
   const taken: Array<{ line: BrowserEvidenceExecutorLine; video?: Uint8Array }> = [];
   for (const route of plan.routes) {
     const left = deadline - now();
@@ -73,8 +103,10 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
     let video: Uint8Array | undefined;
     if (left > 0) {
       try {
-        const answer = await deps.driver.capture("after", route, { maskSelectors, timeoutMs: Math.min(plan.pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route) });
+        const asked = measuresOfPage(plan, route);
+        const answer = await deps.driver.capture(asked.side, route, { maskSelectors, timeoutMs: Math.min(plan.pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route), ...asked.options });
         ledger.keep("after", route, answer);
+        keepMeasures(measured, asked.ids, answer.measures);
         if (answer.ok) line = { t: "shot", route, ok: true, consoleErrors: answer.consoleErrors, ...traceField(answer.trace), jpegBase64: Buffer.from(answer.bytes).toString("base64") };
         else line = { t: "shot", route, ok: false, reason: answer.reason };
         // A page the driver calls "withheld" (a mask had to rewrite its text, or it could not be read) was not showing fixture data only, healthy or not: the line says so, and it takes every recording of this side with it.
@@ -114,6 +146,7 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
   }
   // One line per assertion, in the plan's order: a verdict the driver did not give (the page did not load, the time ran out) is "not_run", never a pass.
   lines.push(...ledger.lines("after"));
+  lines.push(...measureLinesOf(plan, measured, deps.measurePolicy));
   return lines;
 }
 
@@ -155,7 +188,8 @@ async function main(): Promise<void> {
   let code = 0;
   try {
     const driver = createChromiumEvidenceDriver({ browser: chromium.browser, origin: `http://127.0.0.1:${String(plan.port)}`, app: { start: () => Promise.resolve("ready" as const), stop: () => Promise.resolve() },
-      ...(plan.signIn === undefined || values === undefined ? {} : { signIn: { form: plan.signIn, values } }) });
+      ...(plan.signIn === undefined || values === undefined ? {} : { signIn: { form: plan.signIn, values } }),
+      ...(plan.measureBase === undefined ? {} : { measureBase: new Map(plan.measureBase.map((entry) => [entry.id, entry.read])) }) });
     for (const line of await runCapture(plan, { waitReady: defaultWaitReady, driver })) process.stdout.write(`${JSON.stringify(line)}\n`);
   } catch {
     process.stderr.write("browser evidence capture failed\n");

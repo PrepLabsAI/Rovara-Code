@@ -12,9 +12,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
-import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, type ProjectCommand } from "@agentx/contracts";
+import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, isShareablePackageEcosystem, type ProjectCommand } from "@agentx/contracts";
+import type { RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { inspectRepository } from "./private-install-plan.js";
 import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
@@ -129,6 +130,32 @@ export const POETRY_INSTALL_SCRIPT = [
 ].join(" ");
 
 /**
+ * PH-F (beta 2026-12-17, HO-01): Composer keeps each package's repository as `git clone --mirror`, and a mirror also fetches GitHub's `refs/pull/*` (every pull request's head): the phpunit mirror was about 554 MB, and the install's
+ * `git clone --dissociate` of it died with "cannot repack to clean up". Nothing Composer reads is in `refs/pull` (it resolves branches and tags), so the prefetch gives Composer a `git` first on PATH that turns `clone --mirror` into
+ * `clone --bare` (branches and tags only, HEAD kept) and sets the fetch refspecs of `remote.origin` to heads and tags, which is what Composer's own `git remote update --prune origin` then fetches. Everything else passes straight to the real git.
+ * The wrapper is made in Composer's HOME (`composer-home`), which the store does not keep, and every line has no single quote so each is one `printf` argument. Its folder is removed and made new first: it is under the copied checkout, so a
+ * committed `.agentx-cache/composer-home/git-wrap/` would otherwise put the project's own `composer` or `php` first on PATH and run it despite `--no-scripts --no-plugins`. A pass after a successful install (`PULL_REF_SWEEP`) narrows the
+ * refspecs of every mirror and deletes and prunes any `refs/pull` a mirror still holds (a mirror made some other way), so an entry never keeps them. Tests: tests/unit/worker-composer-mirror.test.ts runs these lines with a real git.
+ */
+export const GIT_MIRROR_WRAPPER_LINES: readonly string[] = [
+  "#!/bin/sh",
+  "m=0; c=0; last=",
+  "for a in \"$@\"; do case \"$a\" in clone) c=1;; --mirror) m=1;; esac; last=\"$a\"; done",
+  "[ \"$c$m\" = 11 ] || exec \"$REAL\" \"$@\"",
+  "n=$#; while [ \"$n\" -gt 0 ]; do a=\"$1\"; shift; [ \"$a\" = --mirror ] && a=--bare; set -- \"$@\" \"$a\"; n=$((n-1)); done",
+  "\"$REAL\" \"$@\" || exit $?",
+  "\"$REAL\" -C \"$last\" config --replace-all remote.origin.fetch \"+refs/heads/*:refs/heads/*\" && \"$REAL\" -C \"$last\" config --add remote.origin.fetch \"+refs/tags/*:refs/tags/*\"",
+];
+const GIT_MIRROR_WRAPPER_SETUP = [
+  `w="$c/composer-home/git-wrap"; rm -rf "$w" && mkdir -p "$w" && { printf 'REAL=%s\\n' "$(command -v git)"; printf '%s\\n' ${GIT_MIRROR_WRAPPER_LINES.map((line) => `'${line}'`).join(" ")}; } > "$w/git" && chmod +x "$w/git" && export PATH="$w:$PATH";`,
+].join(" ");
+const PULL_REF_SWEEP = [
+  `for d in "$COMPOSER_CACHE_DIR"/vcs/*/; do [ -d "$d/refs" ] || continue;`,
+  `git -C "$d" config --replace-all remote.origin.fetch "+refs/heads/*:refs/heads/*"; git -C "$d" config --add remote.origin.fetch "+refs/tags/*:refs/tags/*";`,
+  `if [ -n "$(git -C "$d" for-each-ref --count=1 refs/pull)" ]; then git -C "$d" for-each-ref --format="delete %(refname)" refs/pull | git -C "$d" update-ref --stdin && git -C "$d" gc --prune=now --quiet; fi; done`,
+].join(" ");
+
+/**
  * Composer (clean round, P4): the install goes through `--prefer-source`, because a Packagist package's `dist` address is almost always `https://api.github.com/repos/<owner>/<name>/zipball/<ref>`, a host the default allow list keeps closed on purpose
  * (it is GitHub's API and upload host), and Composer does NOT fall back to the source when a dist cannot be fetched without a TTY (measured: `curl error 7 ... api.github.com`, exit 1). `github.com` itself is on the list, so the git clone of the
  * package's repository works; Composer keeps the clones as bare mirrors in its cache (`cache/vcs`), and the round installs from them with the network disabled (`COMPOSER_DISABLE_NETWORK`, measured). `--no-scripts --no-plugins`: no code of the
@@ -137,7 +164,8 @@ export const POETRY_INSTALL_SCRIPT = [
  */
 export const COMPOSER_PREFETCH_SCRIPT = [
   `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1;`,
-  `composer install --prefer-source --no-scripts --no-plugins --no-progress`,
+  GIT_MIRROR_WRAPPER_SETUP,
+  `composer install --prefer-source --no-scripts --no-plugins --no-progress && { ${PULL_REF_SWEEP} || true; }`,
 ].join(" ");
 export const COMPOSER_INSTALL_SCRIPT = [
   `c="\${UV_CACHE_DIR%/*}"; export COMPOSER_CACHE_DIR="$c/composer" COMPOSER_HOME="$c/composer-home" COMPOSER_NO_INTERACTION=1 COMPOSER_DISABLE_NETWORK=1;`,
@@ -227,6 +255,11 @@ export interface DependencyPlan {
    * from the workspace, and the install reads them from there. A plan with any is EPHEMERAL: its entry holds their data, so it is made for this round alone, never found by another task's lockfile, and removed once placed.
    */
   privateLibraries?: PrivateLibrary[];
+  /**
+   * PC2: the entry may be shared beyond this round, so Get ready may save it to the project's package cache (dependency-cache-remote.ts): a stack whose key is content alone (`entryScope` gives it no scope: npm, yarn1, pip with no local
+   * line, composer, go, cargo, maven) and no `auth.json` among its key files (Composer's credentials file: whatever it let the prefetch fetch stays on this machine).
+   */
+  shareable: boolean;
 }
 
 export interface DependencyPlanResult {
@@ -426,8 +459,9 @@ function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): 
     .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
     .sort((a, b) => a.path.localeCompare(b.path));
   const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
+  const shareable = scope === undefined && isShareablePackageEcosystem(recipe.ecosystem) && !files.some((file) => basename(file.path) === "auth.json");
   return {
-    ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files,
+    ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files, shareable,
     prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, input.prefetchSeconds ?? PREFETCH_SECONDS, libraryEnv)),
     install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
     data: recipe.data, words: recipe.words,
@@ -568,18 +602,44 @@ const INFLIGHT = new Map<string, Promise<{ ok: true } | { ok: false; reason: str
  * Makes sure `plan` is in the store: a hit is touched (so it is the last to be pruned) and returned; a miss is prefetched through `prefetch`, its data checked (no link in it), written into `<store>/deps/<key>` whole with a marker
  * (rename, read-only to group and others), and the store pruned to its size cap. One prefetch of a key at a time in this process. `progress` says in words that an install is under way, and, once the entry is kept, that later rounds reuse it.
  */
-export function ensureDependencies(root: string, plan: DependencyPlan, prefetch: PrefetchRun, options: { signal: AbortSignal; image: string; progress?: ((message: string) => void) | undefined; now?: () => Date; capBytes?: number }): Promise<{ ok: true; hit: boolean } | { ok: false; reason: string }> {
+export interface EnsureOptions {
+  signal: AbortSignal;
+  image: string;
+  progress?: ((message: string) => void) | undefined;
+  now?: () => Date;
+  capBytes?: number;
+  /** PC2: on a local miss, the project's saved copy (dependency-cache-remote.ts) is tried before the prefetch. Absent: the prefetch, as before. */
+  remote?: Pick<RemoteDependencyTier, "fetch"> | undefined;
+  /** PC2: on a miss of both, answer the miss instead of prefetching (a task's warm-up of a stack whose own install is fast). */
+  noPrefetch?: true | undefined;
+}
+
+export type EnsureResult = { ok: true; hit: boolean; restored?: true } | { ok: false; reason: string };
+/** The reason `ensureDependencies` answers for a miss it was told not to prefetch. */
+export const NOT_SAVED_REASON = "no saved copy";
+
+/** PC2: the project's saved copy put into the store (and the store pruned to its cap). False on any miss or failure. */
+async function restoredFromRemote(root: string, plan: DependencyPlan, options: EnsureOptions): Promise<boolean> {
+  if (options.remote === undefined || !(await options.remote.fetch(root, plan, options.signal).catch(() => false)) || await storedDependencies(root, plan) === undefined) return false;
+  await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
+  return true;
+}
+
+export function ensureDependencies(root: string, plan: DependencyPlan, prefetch: PrefetchRun, options: EnsureOptions): Promise<EnsureResult> {
   const running = INFLIGHT.get(plan.key);
   if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false } : result));
-  const job = (async (): Promise<{ ok: true; hit: boolean } | { ok: false; reason: string }> => {
+  const job = (async (): Promise<EnsureResult> => {
     const found = await storedDependencies(root, plan);
     if (found !== undefined) {
       const now = new Date();
       await utimes(join(found, DEPENDENCY_MARKER), now, now).catch(() => undefined);
       return { ok: true, hit: true };
     }
-    // No "first install" and no "later rounds reuse it" here: on a machine with no entry this says nothing about an earlier try, and nothing is kept yet (the line that says so comes after the entry is made).
     const where = plan.repoPath === "." ? "this project" : plan.repoPath;
+    // PC2: a fresh machine fills the entry from the project's saved copy (checked and unpacked by the remote tier) instead of downloading it again; any failure there is a plain miss.
+    if (await restoredFromRemote(root, plan, options)) return { ok: true, hit: true, restored: true };
+    if (options.noPrefetch === true) return { ok: false, reason: NOT_SAVED_REASON };
+    // No "first install" and no "later rounds reuse it" here: on a machine with no entry this says nothing about an earlier try, and nothing is kept yet (the line that says so comes after the entry is made).
     options.progress?.(`Rovara is installing the ${plan.words} for ${where} now from ${plan.pinned ? plan.lockfile ?? "the lockfile" : "the manifest"} in a clean container. This can take several minutes.`);
     const prefetched = await prefetch.run(plan, options.signal);
     if (!prefetched.ok) return prefetched;
@@ -630,7 +690,12 @@ export async function placeDependencies(root: string, plan: DependencyPlan, roun
  * PC (Composer package cache): the stacks whose stored entry a TASK'S PREPARATION also places in its workspace before the project's own setup runs (dependency-warm.ts), not only a proof round. Composer only: its install is from git source (`--prefer-source`,
  * the closed download host forbids the zip route), a cold install clones every package's whole history and has outrun the setup's time budget, while the other stacks download small archives in seconds.
  */
-export const TASK_RESTORED_ECOSYSTEMS: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["composer"]);
+export const TASK_RESTORED_ECOSYSTEMS: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["composer", "npm", "yarn1"]);
+/**
+ * PC2: of those, the stacks the warm-up still PREFETCHES on a miss (its own five minutes). npm and yarn download small archives in seconds, so for them the warm-up only restores a copy the store already holds or the project's package cache
+ * saved at Get ready, and otherwise leaves the install to the project's own setup line, as before.
+ */
+export const TASK_PREFETCHED_ECOSYSTEMS: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["composer"]);
 
 /**
  * PC: copies the entry's data into the workspace's own `.agentx-cache` (the paths homeCacheEnvironment names), MERGING into what is there (a second repository's entry, or the half-finished cache of an earlier try): the files are the entry's, copied

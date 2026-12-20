@@ -22,6 +22,7 @@
 // neutral refusal that echoes nothing, never a throw and never a guess.
 import { z } from "zod";
 import { MERGE_PROOF_STATES, mergeProofStateOf } from "./merge-ask.js";
+import { MERGE_PENDING_KINDS, mergePendingTitleOf, pendingKindsOf, type MergePendingKind } from "./merge-proof-rules.js";
 import type { ProofSummary } from "./proof-record.js";
 import type { ChangeRequestStatus } from "./plugins/code-host.js";
 
@@ -43,6 +44,8 @@ const COUNT = z.number().int().min(0).max(1_000_000);
 const ProofCountsSchema = z.object({
   total: COUNT, proven: COUNT, couldNotCheck: COUNT, failed: COUNT, failedChecks: COUNT, noResultChecks: COUNT,
   detailsNotProven: COUNT.optional(),
+  /** BV9W: what a "checking" standing waits on, when it is not the tests alone (the screenshots, the browser checks, or several): the title names it. Absent: the tests alone, or not checking. */
+  pendingKinds: z.array(z.enum(MERGE_PENDING_KINDS)).min(1).max(MERGE_PENDING_KINDS.length).optional(),
 }).strict();
 const CLOCK = z.number().int().min(0).max(8_640_000_000_000_000);
 
@@ -94,6 +97,15 @@ export interface RovaraCheckPayload {
 const COULD_NOT_FINISH = "Rovara could not finish";
 /** The Check's title while a test review of the head's proof is still pending (in progress, never a result). */
 export const CHECKING_TESTS_TITLE = "Rovara is still checking the tests";
+/** BV9P: the Check's title while only the picture check of the head's proof is still owed (in progress, never a result). */
+export const CHECKING_SCREENSHOTS_TITLE = "Rovara is still checking the screenshots";
+/** The in-progress title for these counts: the screenshots' when every pending requirement waits only on the picture check, else the tests'. */
+const checkingTitleOf = (counts: MergePendingKind | undefined): string => (counts === undefined ? CHECKING_TESTS_TITLE : mergePendingTitleOf(counts));
+/** The stored mark of what a checking standing waits on: only when it is not the tests alone (a stored test-review hold reads exactly as before). */
+const pendingMarkOf = (counts: MergePendingKind): { pendingKinds?: ReturnType<typeof pendingKindsOf> } => {
+  const kinds = pendingKindsOf(counts);
+  return kinds.length === 1 && kinds[0] === "tests" ? {} : { pendingKinds: kinds };
+};
 /** The title of a head's run that a newer commit replaced (finished neutral once, never a merge decision). */
 export const SUPERSEDED_CHECK_TITLE = "A newer commit replaced this one";
 /** G1204-100: said above the verdict while the Check is in progress, so a verdict heading such as "Rovara's checks passed" is never read as the gate's final result. */
@@ -141,7 +153,7 @@ function standingWords(proof: Standing): string {
       const details = counts.detailsNotProven ?? 0;
       return `Proven ${String(counts.proven)} of ${String(counts.total)} by Rovara's checks${details > 0 ? `; ${String(details)} implementation ${plural(details, "detail", "details")} not proven (does not decide the merge)` : ""}`;
     }
-    case "checking": return "Review needed: Rovara is still checking the tests";
+    case "checking": return `Review needed: ${checkingTitleOf(counts)}`;
     case "failed": return counts.failed > 0 ? `Review needed: ${String(counts.failed)} of ${String(counts.total)} ${plural(counts.total, "requirement", "requirements")} failed` : `Review needed: ${String(counts.failedChecks)} ${plural(counts.failedChecks, "check", "checks")} failed`;
     case "could_not_check":
       return counts.couldNotCheck > 0 ? `Review needed: Rovara couldn't check ${String(counts.couldNotCheck)} of ${String(counts.total)}` : `Review needed: all ${String(counts.total)} proven, but ${String(counts.noResultChecks)} ${plural(counts.noResultChecks, "check", "checks")} gave no result`;
@@ -187,7 +199,7 @@ export function rovaraProofOf(proof: ProofSummary | undefined, options: { noCi?:
   const state = options.hostHold === true && read.state !== "checking" && read.state !== "failed" ? "host_blocked" as const : read.state;
   const notReady = options.notReady === true ? { notReady: true as const } : {};
   if (counts === undefined) return { kind: "standing", state, ...(options.noRecord === true ? { noRecord: true as const } : {}), ...notReady };
-  return { kind: "standing", state, ...notReady, counts: { total: counts.total, proven: counts.proven, couldNotCheck: counts.couldNotCheck, failed: counts.failed, failedChecks: counts.failedChecks, noResultChecks: counts.noResultChecks, ...((counts.detailsNotProven ?? 0) > 0 ? { detailsNotProven: counts.detailsNotProven! } : {}) } };
+  return { kind: "standing", state, ...notReady, counts: { total: counts.total, proven: counts.proven, couldNotCheck: counts.couldNotCheck, failed: counts.failed, failedChecks: counts.failedChecks, noResultChecks: counts.noResultChecks, ...((counts.detailsNotProven ?? 0) > 0 ? { detailsNotProven: counts.detailsNotProven! } : {}), ...(read.state === "checking" ? pendingMarkOf(counts) : {}) } };
 }
 /** The proof input of a head whose proof could not be read at all (no source, or a read that failed): never green. */
 export const ROVARA_PROOF_UNREAD: Standing = Object.freeze({ kind: "standing" as const, state: "could_not_check" as const });
@@ -246,7 +258,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   if (input.proof.kind === "standing") {
     // W9: a test review still pending is not a result: the Check is in progress exactly while the card says "Checking" (card final <=> Check completed). It ends like every in-progress Check: past `ROVARA_CHECK_STALE_MS`
     // it is neutral "could not finish in time", and the card then says "couldn't finish" (`personMergeView`).
-    if (input.proof.state === "checking") return running(CHECKING_TESTS_TITLE);
+    if (input.proof.state === "checking") return running(checkingTitleOf(input.proof.counts));
     const result = standingResult(input.proof, { ci: input.ci, ciMode: input.ciMode, rerun: input.agentRerun });
     return done(result.conclusion, result.title);
   }

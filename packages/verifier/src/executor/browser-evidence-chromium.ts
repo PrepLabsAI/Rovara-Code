@@ -11,8 +11,12 @@
 // (another origin's frames are aborted). Every step is bounded by the page's time; the context is closed after each page, which also ends a renderer that is still busy.
 // VIDEO (slice 4) cannot be masked this way: a recording is of the live page from its first frame, before any scrub. So it is asked for only by a run whose recipe says the app shows fixture data only, never for an app behind
 // a login (the sign-in runs in its own context, which is never recorded), and the recording of a page is kept only when that page failed or showed errors: every other recording is deleted unread.
+// MEASURE CHECKS (BV2, BV1's `pageMeasures`): when a capture carries them, they are read in visits of their OWN (page-measure.ts), after the picture's visit and with their own share of the page's time: one fresh context per
+// screen size and list of steps, with the fixed measuring environment (reduced motion, light, UTC, en-US, scale 1), the same origin rule and session, never recorded and never photographed. So a measure check can neither
+// change the picture (whose context is as it was) nor cost rung 2's verdicts (which are settled in the picture's visit first), and the live canary's planted values are never in any picture or video.
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { request } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -20,10 +24,15 @@ import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
 import {
   BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, createBrowserTraceRecorder, isBrowserEvidenceRoute, isWebm, scrubVisibleText,
-  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion,
+  DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf,
+  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion, type PageMeasureAssertion, type PageMeasurePolicy, type PageMeasuredValue,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
-import { assertionCheckFor, checkAfterLoad, signedOutPathOf, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
+import { assertionCheckFor, checkAfterLoad, pageIsBlank, showsSignInWall, signedOutPathOf, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
+import {
+  MEASURE_CONTEXT_OPTIONS, absentPageSide, firstReadsOf, isPendingMeasure, measureVisit, measureVisitsOf, openMeasureWorld, withholdMeasures,
+  type CanaryResult, type MeasureAnswer, type MeasureSideAnswer, type MeasureVisitPlan,
+} from "./page-measure.js";
 
 /** The e2e capture's JPEG quality and screenshot timeout (web-runtime.ts). */
 const SCREENSHOT_QUALITY = 70;
@@ -34,6 +43,17 @@ const PROBE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 3_000;
 const STOP_KILLED_MS = 2_000;
 const CLOSE_MS = 5_000;
+/** The share of a page's time its measure checks have, when it has any: the picture's visit (and rung 2 in it) keeps the rest. */
+const MEASURE_SHARE = 0.5;
+
+/** axe-core's source from the pinned package (4.14.1), read once; undefined when it is not installed (an `axeRulePasses` check, and a role locator of a measure check, are then "couldn't check"). */
+let axeSourceRead: Promise<string | undefined> | undefined;
+export function axeCoreSource(): Promise<string | undefined> {
+  axeSourceRead ??= (async () => {
+    try { return await readFile(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8"); } catch { return undefined; }
+  })();
+  return axeSourceRead;
+}
 /** After the page's load, the page's own requests are given this long to finish, and then this long of quiet, before the page is read and frozen: an app prints its errors when an answer to a request it made on load comes back, which is after "load" (on a loaded machine, well after). An app that never goes quiet (polling, a stream) is read at the cap. */
 const NETWORK_SETTLE_MAX_MS = 2_000;
 const NETWORK_QUIET_MS = 150;
@@ -333,10 +353,21 @@ export type ChromiumEvidenceDriverInput = Readonly<{
    * (in memory only) is then the starting point of every page. Both values are also masks of the page's own text, in every encoding an app may echo them in, so a page that shows the account never shows it.
    */
   signIn?: Readonly<{ form: BrowserEvidenceExecutorSignIn; values: BrowserEvidenceSignInValues }>;
+  /** The strictness knobs of measure checks (screen sizes, stable reads, canary kinds); the proposed default when absent. */
+  measurePolicy?: PageMeasurePolicy;
+  /** BV5: the base side's first reads, when the base side was read by another process (the capture program runs once per side): the change's canary plants them first. */
+  measureBase?: ReadonlyMap<string, PageMeasuredValue>;
 }>;
 
-/** The driver `runBrowserEvidence` uses, and, when the recipe has a sign-in, the one step that signs in before any page is taken. */
-export type ChromiumEvidenceDriver = BrowserEvidenceDriver & Readonly<{ signIn(options: { timeoutMs: number }): Promise<"ok" | "sign_in_failed" | "time_limit"> }>;
+/** A capture's options with the page's measure checks (BV1's `pageMeasures`, flat), and its answer with their sides (`MeasureAnswer`). */
+export type ChromiumCaptureOptions = Parameters<BrowserEvidenceDriver["capture"]>[2] & { measures?: readonly PageMeasureAssertion[] };
+export type ChromiumCaptureAnswer = BrowserEvidenceCaptureAnswer & Partial<MeasureAnswer>;
+
+/** The driver `runBrowserEvidence` uses, and, when the recipe has a sign-in, the one step that signs in before any page is taken. Its capture also takes measure checks. */
+export type ChromiumEvidenceDriver = Omit<BrowserEvidenceDriver, "capture"> & Readonly<{
+  capture(side: BrowserEvidenceSide, route: string, options: ChromiumCaptureOptions): Promise<ChromiumCaptureAnswer>;
+  signIn(options: { timeoutMs: number }): Promise<"ok" | "sign_in_failed" | "time_limit">;
+}>;
 
 class StepTimeout extends Error { override name = "TimeoutError"; }
 /** The work, or a `StepTimeout` once `ms` have passed. */
@@ -371,6 +402,9 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
   // The signed-in session of this run: set once by `signIn`, in memory only, and never read by anything but the contexts of this driver. `undefined`: no sign-in was asked for or none worked.
   let session: Awaited<ReturnType<BrowserContext["storageState"]>> | undefined;
   const secretMasks = input.signIn === undefined ? [] : browserEvidenceSecretMasks(input.signIn.values);
+  const policy = input.measurePolicy ?? DEFAULT_PAGE_MEASURE_POLICY;
+  /** The base side's first read of each measure check: the change's canary plants it first. */
+  const baseReads = new Map<string, PageMeasuredValue>(input.measureBase ?? []);
   /** Only the app's own origin is loaded: anything else (a font, an analytics call, a redirect away, a third-party frame) is aborted. */
   const onlyOwnOrigin = (context: BrowserContext, ms: () => number) => bounded(context.route("**/*", (routed) => (originOf(routed.request().url()) === origin ? routed.continue() : routed.abort("blockedbyclient"))), ms());
   return Object.freeze({
@@ -412,38 +446,119 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
       }
     },
-    async capture(_side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer> {
-      // Nothing is recorded unless the run asks (and a run with a sign-in never asks: the recipe refuses the two together).
-      if (options.video !== true || input.signIn !== undefined) return captureOnce(route, options, undefined);
-      let dir: string | undefined;
-      try { dir = await mkdtemp(join(tmpdir(), "rovara-be-video-")); } catch { dir = undefined; }
-      let recorded: Video | undefined;
+    async capture(side: BrowserEvidenceSide, route: string, options: ChromiumCaptureOptions): Promise<ChromiumCaptureAnswer> {
+      const measures = (options.measures ?? []).filter((assertion) => assertion.route === route);
+      if (measures.length === 0) return capturePicture(route, options);
+      // The picture's visit first, with its share; then the measure visits with the time that is left.
       const started = Date.now();
-      const flags = { raw: false, scanned: false };
-      try {
-        let answer = await captureOnce(route, options, dir === undefined ? undefined : { dir, onPage: (page) => { recorded = page.video() ?? undefined; } }, flags);
-        // Recording must never cost the pictures: a context that cannot record (no encoder in this image, a refused write) fails the capture, so the page is taken once more without recording, with the time that is left,
-        // and its video is "not recorded". A page that failed for any other reason fails the same way the second time and says so.
-        let noRecorder = false;
-        if (dir !== undefined && !answer.ok && answer.reason === "capture_failed") {
-          const left = options.timeoutMs - (Date.now() - started);
-          if (left >= 2_000) { answer = await captureOnce(route, { ...options, timeoutMs: left }, undefined, flags); noRecorder = true; }
-        }
-        // A page whose text a mask had to rewrite (or that could not be read) was not showing fixture data only. Its recording is never kept, and the answer says so for EVERY page, healthy or not: the run drops every video on it.
-        // A page that could not be photographed or ran out of time on the recorded side was not read to the end: it is treated as showing something, like a page whose text was rewritten.
-        if (dir !== undefined && !answer.ok && (answer.reason === "capture_failed" || answer.reason === "time_limit")) flags.raw = true;
-        if (flags.raw) return { ...answer, videoNotKept: "withheld" as const };
-        // Only a page that failed to load or showed errors keeps its recording; every other one is deleted without being read.
-        const eligible = answer.ok ? browserEvidenceVideoEligible({ status: "shown", consoleErrors: { after: answer.consoleErrors } }) : browserEvidenceVideoEligible({ status: "not_run", reason: answer.reason });
-        if (!eligible) return answer;
-        // A page that did not load by any way but an HTTP error page of the app (the navigation threw, no response, another origin) was never read: its recording might hold whatever it painted, so none is kept.
-        if (!answer.ok && !flags.scanned) return { ...answer, videoNotKept: "not_recorded" as const };
-        return { ...answer, ...(dir === undefined || noRecorder ? { videoNotKept: "not_recorded" as const } : await collectVideo(recorded, dir)) };
-      } finally {
-        if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      }
+      const answer = await capturePicture(route, { ...options, timeoutMs: Math.max(1, Math.floor(options.timeoutMs * (1 - MEASURE_SHARE))) });
+      const measured = await measurePage(side, route, measures, started + options.timeoutMs);
+      if (side === "before") for (const [id, read] of firstReadsOf(measured)) baseReads.set(id, read);
+      return { ...answer, ...measured };
     },
   });
+
+  /** The picture of one page (and rung 2's verdicts, read in the same visit), recorded when the run asks. */
+  async function capturePicture(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer> {
+    // Nothing is recorded unless the run asks (and a run with a sign-in never asks: the recipe refuses the two together).
+    if (options.video !== true || input.signIn !== undefined) return captureOnce(route, options, undefined);
+    let dir: string | undefined;
+    try { dir = await mkdtemp(join(tmpdir(), "rovara-be-video-")); } catch { dir = undefined; }
+    let recorded: Video | undefined;
+    const started = Date.now();
+    const flags = { raw: false, scanned: false };
+    try {
+      let answer = await captureOnce(route, options, dir === undefined ? undefined : { dir, onPage: (page) => { recorded = page.video() ?? undefined; } }, flags);
+      // Recording must never cost the pictures: a context that cannot record (no encoder in this image, a refused write) fails the capture, so the page is taken once more without recording, with the time that is left,
+      // and its video is "not recorded". A page that failed for any other reason fails the same way the second time and says so.
+      let noRecorder = false;
+      if (dir !== undefined && !answer.ok && answer.reason === "capture_failed") {
+        const left = options.timeoutMs - (Date.now() - started);
+        if (left >= 2_000) { answer = await captureOnce(route, { ...options, timeoutMs: left }, undefined, flags); noRecorder = true; }
+      }
+      // A page whose text a mask had to rewrite (or that could not be read) was not showing fixture data only. Its recording is never kept, and the answer says so for EVERY page, healthy or not: the run drops every video on it.
+      // A page that could not be photographed or ran out of time on the recorded side was not read to the end: it is treated as showing something, like a page whose text was rewritten.
+      if (dir !== undefined && !answer.ok && (answer.reason === "capture_failed" || answer.reason === "time_limit")) flags.raw = true;
+      if (flags.raw) return { ...answer, videoNotKept: "withheld" as const };
+      // Only a page that failed to load or showed errors keeps its recording; every other one is deleted without being read.
+      const eligible = answer.ok ? browserEvidenceVideoEligible({ status: "shown", consoleErrors: { after: answer.consoleErrors } }) : browserEvidenceVideoEligible({ status: "not_run", reason: answer.reason });
+      if (!eligible) return answer;
+      // A page that did not load by any way but an HTTP error page of the app (the navigation threw, no response, another origin) was never read: its recording might hold whatever it painted, so none is kept.
+      if (!answer.ok && !flags.scanned) return { ...answer, videoNotKept: "not_recorded" as const };
+      return { ...answer, ...(dir === undefined || noRecorder ? { videoNotKept: "not_recorded" as const } : await collectVideo(recorded, dir)) };
+    } finally {
+      if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  /** What every measure check of a visit reads when the page gave no answer to read: a page that is not there (404, 410) is `absent`; any other error, no answer, or another origin is "couldn't check". */
+  function unansweredSide(status: number | undefined, ownOrigin: boolean): ((assertion: PageMeasureAssertion) => MeasureSideAnswer["side"]) | undefined {
+    if (status === 404 || status === 410) return (assertion) => absentPageSide(assertion.expectation, policy);
+    if (status === undefined || status >= 400 || !ownOrigin) return () => ({ result: "could_not_check", reason: "page_not_painted" });
+    return undefined;
+  }
+
+  /** What the page could not show is never a failure: a crashed or blank page has not answered, and a sign-in wall in the page's place (signed out only) needs sign-in. */
+  async function withholdUnshown(page: Page, url: URL, crashed: boolean, stepMs: number, results: Map<string, { side: MeasureSideAnswer["side"]; canary?: CanaryResult }>, assertions: readonly PageMeasureAssertion[]): Promise<void> {
+    const signedOut = signedOutPathOf(input.signIn, url);
+    if (crashed || await pageIsBlank(page, stepMs)) withholdMeasures(results, assertions, "page_not_painted");
+    else if (signedOut !== undefined && await showsSignInWall(page, signedOut, stepMs)) withholdMeasures(results, assertions, "needs_sign_in");
+  }
+
+  /** The page's measure checks on one side, visit by visit, each with an equal share of the time left. A check no visit got to is "couldn't check" (`out_of_time`), never a failure. */
+  async function measurePage(side: BrowserEvidenceSide, route: string, measures: readonly PageMeasureAssertion[], deadline: number): Promise<MeasureAnswer> {
+    const visits = measureVisitsOf(measures, route, policy);
+    const results = new Map<string, { side: MeasureSideAnswer["side"]; canary?: CanaryResult }>();
+    const restoreFailed: string[] = [];
+    for (const [index, visit] of visits.entries()) {
+      const share = Math.floor((deadline - Date.now()) / (visits.length - index));
+      if (visit.viewport === undefined) { for (const assertion of visit.assertions) results.set(assertion.id, { side: { result: "could_not_check", reason: "not_run" } }); continue; }
+      if (share > 0) await measureVisitOf(side, route, visit, share, results, restoreFailed);
+    }
+    const fallback = pageViewportSizeOf(undefined, policy)!;
+    const rows: MeasureSideAnswer[] = visits.flatMap((visit) => visit.assertions.map((assertion) => {
+      const entry = results.get(assertion.id);
+      const sideOf = entry === undefined || isPendingMeasure(entry.side) ? { result: "could_not_check" as const, reason: "out_of_time" as const } : entry.side;
+      return { id: assertion.id, viewport: visit.viewport ?? fallback, side: sideOf, ...(entry?.canary === undefined ? {} : { canary: entry.canary }) };
+    }));
+    return { measures: rows, ...(restoreFailed.length === 0 ? {} : { canaryRestoreFailed: restoreFailed }) };
+  }
+
+  /**
+   * One measure visit: a fresh context at the visit's screen size with the measuring environment, the same origin rule and session as the picture, NO recording; the page loaded, then `measureVisit` (page-measure.ts). A page
+   * that is not there (404, 410) is `absent`; any other answer, a crash, a blank page or a sign-in wall in the place of the page is "couldn't check", never a failure.
+   */
+  async function measureVisitOf(side: BrowserEvidenceSide, route: string, visit: MeasureVisitPlan, timeoutMs: number, results: Map<string, { side: MeasureSideAnswer["side"]; canary?: CanaryResult }>, restoreFailed: string[]): Promise<void> {
+    const setAll = (sideOf: (assertion: PageMeasureAssertion) => MeasureSideAnswer["side"]) => { for (const assertion of visit.assertions) results.set(assertion.id, { side: sideOf(assertion) }); };
+    if (!isBrowserEvidenceRoute(route) || new URL(route, origin).origin !== origin || visit.viewport === undefined) { setAll(() => ({ result: "could_not_check", reason: "page_not_painted" })); return; }
+    if (input.signIn !== undefined && session === undefined) { setAll(() => ({ result: "could_not_check", reason: "needs_sign_in" })); return; }
+    const url = new URL(route, origin);
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    const left = () => Math.max(1, deadline - Date.now());
+    let context: BrowserContext | undefined;
+    try {
+      context = await bounded(input.browser.newContext({ viewport: { ...visit.viewport }, ...MEASURE_CONTEXT_OPTIONS, serviceWorkers: "block", acceptDownloads: false, ...(session === undefined ? {} : { storageState: session }) }), left());
+      await onlyOwnOrigin(context, left);
+      const page: Page = await bounded(context.newPage(), left());
+      let crashed = false;
+      page.on("crash", () => { crashed = true; });
+      const load = async () => bounded(page.goto(url.href, { waitUntil: "load", timeout: left() }), left());
+      const unanswered = unansweredSide((await load())?.status(), originOf(page.url()) === origin);
+      if (unanswered !== undefined) { setAll(unanswered); return; }
+      const world = openMeasureWorld(page, await axeCoreSource());
+      // The visit writes into its own book; what it had when its time ran out is copied once, so nothing it does after the cut-off reaches the answer.
+      const visitResults = new Map<string, { side: MeasureSideAnswer["side"]; canary?: CanaryResult }>();
+      const visitRestoreFailed: string[] = [];
+      try {
+        await bounded(measureVisit({ page, world, assertions: visit.assertions, viewport: visit.viewport, policy, canary: side === "after", base: baseReads, deadline, results: visitResults, restoreFailed: visitRestoreFailed, reload: async () => { const reloaded = await load(); return unansweredSide(reloaded?.status(), originOf(page.url()) === origin) === undefined; } }), left());
+      } catch { /* a visit cut off by its time keeps what it had */ }
+      for (const [id, entry] of visitResults) results.set(id, entry);
+      restoreFailed.push(...visitRestoreFailed);
+      await withholdUnshown(page, url, crashed, Math.min(2_000, left()), results, visit.assertions);
+    } catch { /* what no read reached stays out_of_time */ } finally {
+      if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
+    }
+  }
 
   /**
    * One visit to a page: the picture (`visitPage`), and, when the run carries assertions for this page, their verdicts. The verdicts are the page's own and do not depend on the picture: a page whose picture was withheld still

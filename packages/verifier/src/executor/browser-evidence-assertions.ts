@@ -15,6 +15,9 @@
 // Signed out only: a SIGNED-OUT visit that ended on another page than the one asked for, and that other page is a login page (a login-like path, or a password field in its place), has not shown the page. What it lacks says nothing about
 // the change, so a failed positive (and a passed negative) there is `needs_sign_in`, "could not check: the page needs sign-in", on whichever side it happens, and never "it fails on the change". A pass stays a pass. A redirect to any other
 // page (a dashboard, the home page) is an answer like any other. A password field on the page asked for itself is never a wall (a settings page, a login page). A signed-in visit is never read for a wall at all: it has no `signedOutPath`.
+//
+// W6 (BV2): a locator may carry a letter-case rule (`caseSensitive`, `exact`; page-checks.ts). A text locator with one is Playwright's any-case match held to that rule on each element's RENDERED text, so CSS `text-transform` counts.
+// The measured kinds of BV1 (`pageMeasures`) are not evaluated here: they run in their own visits (page-measure.ts), so their time can never cost these verdicts.
 import type { Locator, Page } from "playwright-core";
 import { PAGE_CHECK_ROLES, type PageAssertion } from "@agentx/contracts";
 import type { BrowserEvidenceAssertionResult } from "@agentx/contracts";
@@ -33,8 +36,8 @@ const folded = (text: string) => text.replace(/\s+/gu, " ").trim();
 /** What counts as content besides text: a page of nothing but one of these is not blank. */
 const CONTENT_ELEMENTS = "img, canvas, svg, video, audio, iframe, input, button, select, textarea, a[href], [role]";
 
-/** Whether the page has nothing a person could read or use: no text in the body and no element of `CONTENT_ELEMENTS`. A page that cannot be read at all is read as blank (it is not one that showed anything). */
-async function pageIsBlank(page: Page, stepMs: number): Promise<boolean> {
+/** Whether the page has nothing a person could read or use (also read by the measure visits, page-measure.ts): no text in the body and no element of `CONTENT_ELEMENTS`. A page that cannot be read at all is read as blank (it is not one that showed anything). */
+export async function pageIsBlank(page: Page, stepMs: number): Promise<boolean> {
   try {
     if (page.isClosed()) return true;
     const text = folded(await page.locator("body").innerText({ timeout: stepMs }));
@@ -52,7 +55,7 @@ const pathOf = (url: string): string => { const path = new URL(url, "http://page
  * by its path or by a visible password field. Ending on the path asked for is never a wall (a password field there is the page's own); nor is a redirect to a page that is not a login page. A page that cannot be read is not a wall
  * (the blank-page and crash rules withhold what they must; a failure there stays a failure of a page that answered).
  */
-async function showsSignInWall(page: Page, requestedPath: string, stepMs: number): Promise<boolean> {
+export async function showsSignInWall(page: Page, requestedPath: string, stepMs: number): Promise<boolean> {
   try {
     const landed = pathOf(page.url());
     if (landed === pathOf(requestedPath) || LOGIN_PATH.test(pathOf(requestedPath))) return false;
@@ -67,19 +70,33 @@ async function showsSignInWall(page: Page, requestedPath: string, stepMs: number
 /** The path a visit asked for when it is SIGNED OUT (the only visit read for a sign-in wall), and nothing for a signed-in one. */
 export const signedOutPathOf = (signIn: unknown, url: Pick<URL, "pathname">): string | undefined => (signIn === undefined ? url.pathname : undefined);
 
-/** The Playwright locator of an assertion, or undefined for a role that is not on the fixed list (never a guess). */
-function locatorOf(page: Page, assertion: PageAssertion): Locator | undefined {
-  const { by } = assertion;
-  if ("role" in by) return ROLES.has(by.role) ? page.getByRole(by.role, { name: by.name }) : undefined;
-  return page.getByText(by.text);
+const escapeForPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/**
+ * The Playwright locator of a rung-2 locator, and, for a text locator with a letter-case rule, the test each match's RENDERED text must also meet (the any-case match is a superset: letter case is all `text-transform` changes).
+ * Undefined for a role off the fixed list (never a guess). A role's name is the accessible name: Playwright's `exact` is whole and case-sensitive; a pattern with no flags is a case-sensitive part.
+ */
+export function pageLocatorOf(page: Page, by: PageAssertion["by"]): { locator: Locator; rendered?: (innerText: string) => boolean } | undefined {
+  const exact = by.exact === true;
+  const caseSensitive = exact || by.caseSensitive === true;
+  if ("role" in by) {
+    if (!ROLES.has(by.role)) return undefined;
+    const name = exact ? by.name : caseSensitive ? new RegExp(escapeForPattern(folded(by.name)), "u") : by.name;
+    return { locator: page.getByRole(by.role, { name, ...(exact ? { exact: true } : {}) }) };
+  }
+  if (!caseSensitive) return { locator: page.getByText(by.text) };
+  const wanted = folded(by.text);
+  return { locator: page.getByText(by.text), rendered: (innerText) => (exact ? folded(innerText) === wanted : folded(innerText).includes(wanted)) };
 }
 
-/** Whether a shown element of the locator meets the expectation: any shown element for `visible`, one whose text is exactly `equals` (spaces folded) for `text`. */
-async function someShown(locator: Locator, assertion: PageAssertion, stepMs: number): Promise<boolean> {
+/** Whether a shown element of the locator meets the expectation: any shown element for `visible`, one whose text is exactly `equals` (spaces folded) for `text`. A letter-case rule holds each match to its rendered text. */
+async function someShown(found: { locator: Locator; rendered?: (innerText: string) => boolean }, assertion: PageAssertion, stepMs: number): Promise<boolean> {
+  const { locator, rendered } = found;
   const count = Math.min(await locator.count(), MATCHES_MAX);
   for (let index = 0; index < count; index += 1) {
     const element = locator.nth(index);
     if (!(await element.isVisible())) continue;
+    if (rendered !== undefined && !rendered(await element.innerText({ timeout: stepMs }))) continue;
     if (assertion.kind !== "text") return true;
     if (folded(await element.innerText({ timeout: stepMs })) === folded(assertion.equals ?? "")) return true;
   }
@@ -98,7 +115,7 @@ export async function evaluatePageAssertions(page: Page, assertions: readonly Pa
   if (unanswered !== undefined) { for (const assertion of assertions) verdicts.set(assertion.id, unanswered); return verdicts; }
   const stepMs = Math.max(250, Math.min(2_000, input.settleMs));
   const hold = async (assertion: PageAssertion): Promise<"pass" | "fail" | "not_run"> => {
-    const locator = locatorOf(page, assertion);
+    const locator = pageLocatorOf(page, assertion.by);
     if (locator === undefined) return "not_run";
     try {
       const shown = await someShown(locator, assertion, stepMs);

@@ -17,17 +17,22 @@
 // Isolation. The store is a folder of THIS MACHINE (the tool store's `deps/`), and a hosted machine is one workspace of one company; it is never a shared service, so nothing here crosses a company. Within a machine an entry is found only by its content key
 // (another `composer.json`, `composer.lock`, `auth.json`, PHP pin or image is another entry), is read from the commit's CLEAN checkout (never the workspace's files), and a workspace gets a COPY: what a workspace writes afterwards never reaches the entry
 // or another workspace. See the limit in the lane report: the store does not outlive the machine, so the next task's machine downloads once again (a cross-machine store needs new infrastructure).
+//
+// PC2 (shared package cache): the store still does not outlive the machine, but a fresh machine now fills it from the project's package cache that Get ready saved (dependency-cache-remote.ts: S3, per company and project, through
+// addresses the broker signs; the worker holds no credential). The warm-up reads it on a local miss and never writes it. npm and yarn are restored too (TASK_RESTORED_ECOSYSTEMS), but only from a saved copy: on a miss their own setup line
+// installs them as before (TASK_PREFETCHED_ECOSYSTEMS is Composer alone).
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureDependencies, forceRemove, planDependencies, restoreDependencies, TASK_RESTORED_ECOSYSTEMS, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { ensureDependencies, forceRemove, NOT_SAVED_REASON, planDependencies, restoreDependencies, TASK_PREFETCHED_ECOSYSTEMS, TASK_RESTORED_ECOSYSTEMS, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { remoteDependencyTier, type PackageCacheCallback, type RemoteDependencyTier } from "./dependency-cache-remote.js";
 import { containerPrefetch } from "./dependency-prefetch.js";
 import { cloneAtCommit, defaultCopyRoot } from "./environment-run-git.js";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, inheritedModelBlock, taskSandboxFor, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
 import { toolStoreRoot } from "./tool-store.js";
 
 /** The manifest a repository must hold for the warm-up to look at it (the manifests of the recipes in TASK_RESTORED_ECOSYSTEMS; a test holds the two together). */
-export const TASK_RESTORED_MANIFESTS: readonly string[] = ["composer.json"];
+export const TASK_RESTORED_MANIFESTS: readonly string[] = ["composer.json", "package.json"];
 
 /** The store's folder on this machine: the tool store's, else a temporary one (the same choice the proof round makes, proof-round-wiring.ts). */
 export function dependencyRootOf(environment: NodeJS.ProcessEnv): string {
@@ -58,6 +63,8 @@ export interface WarmOptions {
   progress?: ((message: string) => void) | undefined;
   /** One line per outcome worth knowing (restored, or the reason it was not). Redacted by the caller's sink. */
   log: (message: string) => void;
+  /** PC2: the project's package cache (saved at Get ready), tried on a local miss before any prefetch. Absent: the machine's store alone, as before. */
+  remote?: Pick<RemoteDependencyTier, "fetch"> | undefined;
 }
 
 /**
@@ -94,7 +101,8 @@ async function warmRepository(options: WarmOptions, repository: WarmRepository, 
     await cloneAtCommit(join(options.rootPath, repository.path, ".git"), repository.commit, scratch, repository.path);
     const planned = await planDependencies({ checkoutRoot: scratch, repoPath: repository.path, image: options.image, commit: repository.commit, prefetchSeconds: WARM_PREFETCH_SECONDS });
     for (const plan of planned.plans.filter((entry) => TASK_RESTORED_ECOSYSTEMS.has(entry.ecosystem))) {
-      (await warmPlan(options, plan, where, scratch) ? result.restored : result.failed).push(where);
+      const outcome = await warmPlan(options, plan, where, scratch);
+      if (outcome !== "skipped") (outcome === "restored" ? result.restored : result.failed).push(where);
     }
   } catch (error) {
     result.failed.push(where);
@@ -104,19 +112,27 @@ async function warmRepository(options: WarmOptions, repository: WarmRepository, 
   }
 }
 
-/** One plan of one repository: fill the store entry on a miss, then restore it into the workspace. True when it was restored; false (and one line saying why) when the repository is left to its own setup. */
-async function warmPlan(options: WarmOptions, plan: DependencyPlan, where: string, scratch: string): Promise<boolean> {
-  const prefetch = (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox })))(scratch);
-  const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetch, { signal: options.signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
+/**
+ * One plan of one repository: fill the store entry on a miss, then restore it into the workspace. `restored`; `failed` (and one line saying why) when the repository is left to its own setup; `skipped` for a stack the warm-up does not
+ * prefetch and nobody saved (PC2: npm, yarn), which is no failure.
+ */
+async function warmPlan(options: WarmOptions, plan: DependencyPlan, where: string, scratch: string): Promise<"restored" | "failed" | "skipped"> {
+  const prefetch = (options.prefetchFor ?? ((sideRoot: string) => containerPrefetch({ sideRoot, scratch: options.scratch, newSandbox: options.newSandbox, storeRoot: options.dependencyRoot })))(scratch);
+  const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetch, { signal: options.signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }),
+    ...(options.remote === undefined ? {} : { remote: options.remote }), ...(TASK_PREFETCHED_ECOSYSTEMS.has(plan.ecosystem) ? {} : { noPrefetch: true as const }) });
+  // PC2: a stack the warm-up does not prefetch (npm, yarn) and nobody saved: the project's own setup installs it, exactly as before. One line in the worker's log, nothing for the customer.
+  if (!ensured.ok && ensured.reason === NOT_SAVED_REASON) { options.log(`no saved ${plan.words} for ${where}; setup installs them as it always did`); return "skipped"; }
   if (!ensured.ok) {
     options.log(`could not download the ${plan.words} for ${where} ahead of setup (${ensured.reason}); setup runs as it always did`);
     // Plain words for the customer, in the progress line the warm-up already uses; the reason (a tool's own words) stays in the worker's log.
     options.progress?.(`Rovara couldn't download the ${plan.words} for ${where} ahead of time; setup will try the normal install.`);
-    return false;
+    return "failed";
   }
   const bytes = await restoreDependencies(options.dependencyRoot, plan, options.rootPath);
-  options.log(`restored the ${plan.words} for ${where} from ${ensured.hit ? "the store" : "a first download"} (${String(Math.round(bytes / 1_048_576))} MB) before setup`);
-  return true;
+  options.log(`restored the ${plan.words} for ${where} from ${ensured.restored === true ? "the project's package cache" : ensured.hit ? "the store" : "a first download"} (${String(Math.round(bytes / 1_048_576))} MB) before setup`);
+  // PC2: the customer's words when the copy came from Get ready's save.
+  if (ensured.restored === true) options.progress?.(`Restored the ${plan.words} saved at Get ready.`);
+  return "restored";
 }
 
 async function hasManifest(rootPath: string, path: string): Promise<boolean> {
@@ -134,6 +150,8 @@ export interface WarmInput {
   log: (message: string) => void;
   progress?: (message: string) => void;
   signal?: AbortSignal;
+  /** PC2: the operation's `package-cache` callback. Absent: no package cache. */
+  packageCache?: PackageCacheCallback | undefined;
 }
 
 /**
@@ -167,5 +185,6 @@ export async function warmTaskDependenciesIn(input: WarmInput): Promise<WarmResu
     signal: input.signal ?? new AbortController().signal,
     ...(input.progress === undefined ? {} : { progress: input.progress }),
     log: input.log,
+    ...(input.packageCache === undefined ? {} : { remote: remoteDependencyTier({ callback: input.packageCache, log: input.log }) }),
   });
 }

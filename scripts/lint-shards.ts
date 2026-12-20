@@ -48,7 +48,10 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   // 2026-12-13 (eslint 10.17, typescript-eslint 8.75): tests-contract-t-z peaked past the 4 GB default, so it gets a bigger heap like the unit shards below.
   { name: "tests-contract-t-z", directories: ["tests/contract/t*.ts", "tests/contract/u*.ts", "tests/contract/v*.ts", "tests/contract/w*.ts"], heapMb: 6144 },
   // Batch 13: a-d-f outgrew the 4 GB heap on CI (the batch's new core-host, citation and wiki test files), so it is split in two.
-  { name: "tests-unit-a-b-d-f", directories: ["tests/unit/a*.ts", "tests/unit/b*.ts", "tests/unit/d*.ts", "tests/unit/f*.ts"] },
+  // Combined 1219: a-b-d-f ran out of the 4 GB heap on CI again. No one file is the cause (measured: a-b-d-f passed on mainline eb150af0d at 4 GB but not at 3.5 GB, and the batch's four new b* test files are 3% of its lines; the rest is the packages' own growth in the type graph every file pulls in). a and b each pass at 3.5 GB, and d-f at 3.5 GB, so the shard is split three ways, still by letter.
+  { name: "tests-unit-a", directories: ["tests/unit/a*.ts"] },
+  { name: "tests-unit-b", directories: ["tests/unit/b*.ts"] },
+  { name: "tests-unit-d-f", directories: ["tests/unit/d*.ts", "tests/unit/f*.ts"] },
   // Code train 6: the browser-round core-* tests took tests-unit-c past the 4 GB default; one letter stays one shard (the alphabet rule), so it gets a bigger heap.
   { name: "tests-unit-c", directories: ["tests/unit/c*.ts"], heapMb: 6144 },
   { name: "tests-unit-e", directories: ["tests/unit/e*.ts"] },

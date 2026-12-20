@@ -66,7 +66,7 @@ import { isTerminalStatus, readOperation, recordOperationResult } from "./result
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
 import { needsEvalGateway, withoutUnsupportedPromptChecks } from "../build-step/prompt-checks-part.js";
-import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedSignedInChecks } from "../build-step/browser-evidence-part.js";
+import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedPageMeasures, withoutUnsupportedSignedInChecks } from "../build-step/browser-evidence-part.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -677,6 +677,11 @@ function payloadWithNewTestsFlag(spec: OperationRecord["dispatch"], features: re
 /** Builds the worker's invocation, or a sentence saying why this operation cannot be sent to this worker. */
 /** The `fixture-set` callback, named in the capability only when the dispatched plan names a fake. */
 const fixtureActionsOf = (payload: unknown): CallbackAction[] => (fixtureDigestsOfDispatch(payload).length === 0 ? [] : ["fixture-set"]);
+/**
+ * PC2: the shared package cache's callback, named for a preparation and a task operation (a task's warm-up, a proof round, Get ready). What each may do is the broker's judgement at the call (core/package-cache/callback.ts: only Get ready
+ * saves, any live one reads, always the operation's own company and project); an install without the bucket answers "not available" and the worker installs as before. Other kinds (publish, maintain, close) never ask.
+ */
+const packageCacheActionsOf = (kind: string): CallbackAction[] => (kind === "prepare" || kind === "task" ? ["package-cache"] : []);
 
 async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, features: readonly string[], standing: StandingInstructionsPayload | undefined, stepModel?: Extract<StepModelOutcome, { ok: true }>): Promise<WorkerInvocation | string> {
   const spec = operation.dispatch;
@@ -691,7 +696,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   const browserDropped = browserEvidenceUnsupportedBy(spec, features);
   const capability = new CallbackCapabilities(secret).issue({
     workspaceId: workspace.id, operationId: operation.id, fence: operation.fence,
-    actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => (!evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION) && (!browserDropped || (action !== "browser-evidence" && action !== "browser-evidence-sign-in"))), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"]), ...fixtureActionsOf(spec.payload)] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
+    actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => (!evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION) && (!browserDropped || (action !== "browser-evidence" && action !== "browser-evidence-sign-in"))), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"]), ...fixtureActionsOf(spec.payload), ...packageCacheActionsOf(spec.kind)] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
   });
   let payload: Record<string, unknown> = { ...payloadWithNewTestsFlag(spec, features), ...(spec.kind === "task" && deps.moneyStop !== undefined ? { usageCheckpoints: true } : {}), ...(modelRoute === undefined ? {} : { modelRoute }), ...(standing === undefined ? {} : { standingInstructions: standing }), ...(stepModel?.selection.thinkingLevel === undefined ? {} : { model: stepModel.selection }) };
   if (spec.kind === "task" && payload["evalRequest"] !== undefined && !features.includes(EVAL_ROUND_FEATURE)) {
@@ -718,6 +723,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedBrowserEvidence(browserDropped, payload, (entry) => log(deps, entry));
   // Rung 2: a verification run's page checks go only to a worker whose executor image evaluates them.
   withoutUnsupportedPageChecks(payload, features, (entry) => log(deps, entry));
+  // BV: the measure checks likewise, only to a worker whose executor image reads them.
+  withoutUnsupportedPageMeasures(payload, features, (entry) => log(deps, entry));
   // AI behaviour checks go only to a worker that lists them; an older worker runs the task without them (the proof then says "Couldn't check").
   withoutUnsupportedPromptChecks(payload, features, (entry) => log(deps, entry));
   withoutUnsupportedSignedInChecks(payload, features, (entry) => log(deps, entry));

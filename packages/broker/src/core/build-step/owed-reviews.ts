@@ -1,0 +1,67 @@
+// BV9W (review BVW F1, one mechanism for BV9P F2 and the measure reviews): the reviews the reviews pass owes a code beside the reviews of Rovara's own tests, each of which can hold a row (the merge gate's pending flag)
+// while it is owed:
+//   - the picture check (`vision-review.ts`): a proven row with pictures and no settled read is held as `picture_check_pending`;
+//   - the independent review of the plan's measure checks (`page-check-review-run.ts`): a row the measure rule reads as `review_not_asked` is held.
+//
+// THE RULE    A held row always has its task due, and every hold ends:
+//   - OWED      `owedOf(proof)` reads the held rows from the proof every surface reads (`descriptionInputsOf` -> `proofWithKeptTestRules`), so the merge job's note and the pass see exactly the rows the table holds (`changed-files.ts`
+//               `reviewsStateOf`, `noteReviewsOwed`, `reviewOwedTests`).
+//   - ASKED     by the pass like the test reviews (its claim, the pass's time, Batch TR's estimate gate), also once the test reviews are settled or ended (`owedReviewsAfterTests`).
+//   - ENDED     each by its own bounds: its attempts (`VISION_REVIEW_ATTEMPTS_MAX` / `TEST_REVIEW_ATTEMPTS_MAX`), or its own time (`TEST_REVIEW_GIVE_UP_MS` from `owedSince`, when it was first owed: never from the verify, so a review first owed
+//               late is still asked). The end keeps a final "couldn't check" (`gave_up`) with NO call, and the pending flag drops.
+import type { DocumentKey, WorkflowSnapshot } from "@agentx/contracts";
+import type { ProofContext } from "../proof/proof-section.js";
+import type { TaskFlowDeps } from "../task-flow/deps.js";
+import type { TaskRecord } from "../task-flow/records.js";
+import { pageMeasureOwedOf, pageMeasureOwedSince, runPageMeasureReviews } from "./page-check-review-run.js";
+import type { TestReviewRunOutcome } from "./test-review-run.js";
+import { runVisionReviews, visionOwedSince } from "./vision-review.js";
+
+/** What one owed review is run with on the reviews pass. */
+export interface OwedReviewRunInput {
+  workflow: WorkflowSnapshot;
+  proof: ProofContext | undefined;
+  /** The store the pass is built on (a paid answer is kept there). */
+  paidStore?: TaskFlowDeps["store"] | undefined;
+  /** When the pass ends (ms): the review's own start minimum, estimate gate and call deadline read it. */
+  endsAt?: number | undefined;
+  /** The review's own time is past: every requirement still owed is kept as a final "couldn't check", with no call. */
+  giveUp?: true | undefined;
+  /** Told when the review was not started for want of time. */
+  onNeedsTime?: (() => void) | undefined;
+}
+
+/** One kind of owed review. */
+export interface OwedReviewKind {
+  /** For logs only. */
+  readonly name: "picture_check" | "measure_review";
+  /** The requirement ids the proof still owes this review (every row the table holds on it is among them). */
+  owedOf(proof: ProofContext | undefined): readonly string[];
+  /** Since when (ms) this code's review has been owed, or undefined when it was never noted. Never throws. */
+  owedSince(store: TaskFlowDeps["store"], workspace: DocumentKey, input: Pick<OwedReviewRunInput, "workflow" | "proof">): Promise<number | undefined>;
+  /** Asks (or, `giveUp`, ends) what is owed and keeps it. Never throws. */
+  run(deps: TaskFlowDeps, task: TaskRecord, input: OwedReviewRunInput): Promise<TestReviewRunOutcome>;
+}
+
+export const PICTURE_CHECK_REVIEW: OwedReviewKind = {
+  name: "picture_check",
+  owedOf: (proof) => proof?.visionOwed ?? [],
+  owedSince: async (store, workspace, input) => {
+    const digest = input.workflow.candidate?.digest;
+    return digest === undefined ? undefined : await visionOwedSince(store, workspace, digest);
+  },
+  run: (deps, task, input) => runVisionReviews(deps, task, input),
+};
+
+export const MEASURE_REVIEW: OwedReviewKind = {
+  name: "measure_review",
+  owedOf: (proof) => pageMeasureOwedOf(proof),
+  owedSince: (store, workspace, input) => pageMeasureOwedSince(store, workspace, input),
+  run: (deps, task, input) => runPageMeasureReviews(deps, task, input),
+};
+
+/** Every owed review kind, in the order the pass asks them (after the test and kind reviews). */
+export const OWED_REVIEW_KINDS: readonly OwedReviewKind[] = [MEASURE_REVIEW, PICTURE_CHECK_REVIEW];
+
+/** Whether the proof still owes any of them a row. */
+export const anyReviewOwed = (proof: ProofContext | undefined): boolean => OWED_REVIEW_KINDS.some((kind) => kind.owedOf(proof).length > 0);

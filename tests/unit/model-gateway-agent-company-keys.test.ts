@@ -239,7 +239,7 @@ describe("own Anthropic key: a 5xx, a retry, and the money", () => {
     }
   });
 
-  it("an error BEFORE the provider's final usage reports nothing exact (the output is unknown): the hold stands, as before", async () => {
+  it("an error BEFORE the provider's final usage reports nothing exact: BC-1218, an estimate of use (its 1,000 input tokens + the output seen), never the hold", async () => {
     const g = companyGateway({ transport: async () => ({ status: 200, body: (async function* () {
       yield sse("message_start", { message: { usage: { input_tokens: 1_000, output_tokens: 0 } } });
       yield sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
@@ -249,7 +249,9 @@ describe("own Anthropic key: a 5xx, a retry, and the money", () => {
     const reserve = vi.spyOn(g.meter, "reserve");
     await call(g.deps, BODY);
     const held = reserve.mock.calls[0]![0].estimateMicros;
-    expect(await spentOf(g.meter)).toEqual((await g.meter.read(scope)).map(() => held));
+    const spent = await spentOf(g.meter);
+    expect(spent.every((m) => m === spent[0] && m > 0 && m < held)).toBe(true);
+    expect((await g.meter.read(scope)).every((r) => r.estimatedMicros === r.spentMicros && r.reservedMicros === 0)).toBe(true);
   });
 
   it("a connection that broke AFTER the send but BEFORE any head is charged at the hold and is marked, so a 5xx retry never sends it twice (not an error head)", async () => {

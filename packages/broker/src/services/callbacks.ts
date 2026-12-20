@@ -51,6 +51,7 @@ import { DESIGN_REVIEW_RESULT_MAX_BYTES } from "../core/design-review/outcome.js
 import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/environment/callback.js";
 import { handleWikiBuildCallback, type WikiBuildCallbackDeps } from "../core/wiki-build/callback.js";
 import { FIXTURE_SET_ACTION, handleFixtureSetCallback, type FixtureCallbackDeps } from "../core/test-env/fixture-callback.js";
+import { handlePackageCacheCallback, type PackageCacheObjects } from "../core/package-cache/callback.js";
 import type { RepositoryCredential, RepositoryGrantService } from "../repository-access.js";
 import { registryCredentialRoute } from "../core/project-registries/operations.js";
 import { projectSecretsRoute } from "../core/project-secrets/exchange.js"; import { exchangeGitCredential } from "./repository-exchange.js";
@@ -123,6 +124,11 @@ export interface CallbackDeps {
    * core/task-flow/money-stop.ts) asks the run to stop.
    */
   bookUsage?: ((operation: OperationRecord, events: ReadonlyArray<{ type: string; timestamp: string; payload: unknown }>) => Promise<unknown>) | undefined;
+  /**
+   * RUN-TRUEUP: brings an ended run's spend to the gateway's own figure, once per run and model (core-host/usage-booking.ts `trueUpRun`). Asked after the run's result is recorded (every session has reported by then:
+   * the worker flushes its usage before its result) and after a late usage batch of an ended run. Best effort: never fails the result or the batch. Absent: nothing is trued up.
+   */
+  trueUpRun?: ((operation: OperationRecord) => Promise<unknown>) | undefined;
   /** TE-H1 browser evidence, slice 3: the company's saved sign-ins (a laptop's secret files). Absent: `browser-evidence-sign-in` is answered "not available" (a hosted company does not wire saved sign-ins yet). */
   browserEvidenceSignIn?: Pick<BrowserEvidenceSignIn, "read"> | undefined;
   /** EVAL-WIRE-SOURCES (DEC 253c): the trusted eval plan, spend approval and base-score cache, answered to a CHECKS run the broker asked for an eval. Absent: `eval-plan` is answered "not available". */
@@ -134,6 +140,8 @@ export interface CallbackDeps {
   evalHealth?: EvalHealthRunDeps | undefined;
   /** Test services: the install's fixture store, for the worker's `fixture-set` callback (a fresh read address of an approved set its own plan names). Absent: the action is not served. */
   fixtures?: Pick<FixtureCallbackDeps, "fixtures"> | undefined;
+  /** PC2: the shared package cache bucket (signed addresses for one object of the operation's own company and project; core/package-cache/callback.ts). Absent: `package-cache` is answered "not available" and the worker installs as before. */
+  packageCache?: PackageCacheObjects | undefined;
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
@@ -163,7 +171,7 @@ async function fixtureProjectOf(deps: CallbackDeps, operation: Pick<OperationRec
 /** A callback this install does not serve (an unknown action, or one whose part is not wired here). */
 function notServedHere(deps: CallbackDeps, action: string, method: string, bare: string): boolean {
   if (!SERVED_ACTIONS.has(action)) return !(deps.savedEnv !== undefined && savedEnvWorkerRouteOf(method, bare) !== undefined);
-  const wired: Readonly<Record<string, unknown>> = { "setup-agent": deps.setupAgent, "wiki-build": deps.wikiBuild, "browser-evidence-sign-in": deps.browserEvidenceSignIn, [EVAL_PLAN_DELIVERY_ACTION]: deps.evalPlan, [EVAL_HEALTH_RESULT_PATH]: deps.evalHealth, [FIXTURE_SET_ACTION]: deps.fixtures };
+  const wired: Readonly<Record<string, unknown>> = { "setup-agent": deps.setupAgent, "wiki-build": deps.wikiBuild, "browser-evidence-sign-in": deps.browserEvidenceSignIn, [EVAL_PLAN_DELIVERY_ACTION]: deps.evalPlan, [EVAL_HEALTH_RESULT_PATH]: deps.evalHealth, [FIXTURE_SET_ACTION]: deps.fixtures, "package-cache": deps.packageCache };
   return Object.hasOwn(wired, action) && wired[action] === undefined;
 }
 
@@ -176,9 +184,18 @@ async function answerFixtureSet(deps: CallbackDeps, operation: OperationRecord, 
 }
 const nonEmpty = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 
+/** PC2: signed addresses of the shared package cache, for the run's own company and project only (the operation's, read from the store; never the body's). No cache keeps the answer. */
+async function answerPackageCache(deps: CallbackDeps, operation: OperationRecord, body: unknown): Promise<BrokerResponse> {
+  const answer = await handlePackageCacheCallback({ store: deps.flow.store, objects: deps.packageCache!, now: () => (deps.flow.now?.() ?? new Date()).getTime(), log: (entry) => deps.flow.log?.({ component: "callbacks", ...entry }) },
+    operation, () => fixtureProjectOf(deps, operation), body);
+  return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
+}
+/** The callbacks answered for the operation's own project: the action, then its handler. */
+const PROJECT_ROUTES: ReadonlyMap<string, (deps: CallbackDeps, operation: OperationRecord, body: unknown) => Promise<BrokerResponse>> = new Map([[FIXTURE_SET_ACTION, answerFixtureSet], ["package-cache", answerPackageCache]]);
+
 /** The actions this install answers; any other the worker can make is "not available". */
 const PUBLICATION_CALLBACKS = { codebuild: publicationGateCallback, "pull-request": openPullRequest };
-export const SERVED_ACTIONS: ReadonlySet<string> = new Set(["codebuild", "feedback-bundles", "feedback-approval", "events", "artifacts", "result", "candidate-export", "candidate-build-source", "baseline-source", "e2e-admission", "e2e-evidence", "browser-evidence", "browser-evidence-sign-in", "pull-request", "pull-request-update", "setup-agent", "wiki-build", EVAL_PLAN_DELIVERY_ACTION, EVAL_HEALTH_RESULT_PATH, FIXTURE_SET_ACTION]);
+export const SERVED_ACTIONS: ReadonlySet<string> = new Set(["codebuild", "feedback-bundles", "feedback-approval", "events", "artifacts", "result", "candidate-export", "candidate-build-source", "baseline-source", "e2e-admission", "e2e-evidence", "browser-evidence", "browser-evidence-sign-in", "pull-request", "pull-request-update", "setup-agent", "wiki-build", EVAL_PLAN_DELIVERY_ACTION, EVAL_HEALTH_RESULT_PATH, FIXTURE_SET_ACTION, "package-cache"]);
 export const TERMINAL_OUTPUT_REFUSAL = "terminal operations cannot publish more output";
 
 /**
@@ -262,7 +279,14 @@ async function bookTerminalUsage(deps: CallbackDeps, operation: OperationRecord,
   try { parsed = parseEvents(body); } catch { return undefined; }
   if (!parsed.some((event) => event.type === USAGE_EVENT)) return undefined;
   await deps.bookUsage(operation, parsed);
+  if (isTerminalStatus(operation.status)) await trueUpEndedRun(deps, operation);
   return parsed.every((event) => event.type === USAGE_EVENT) ? { accepted: parsed.length } : undefined;
+}
+
+/** RUN-TRUEUP: the ended run's one true-up (`CallbackDeps.trueUpRun`). A fault is logged and never fails the result or the batch: the next result or late report of the run tries again. */
+async function trueUpEndedRun(deps: CallbackDeps, operation: OperationRecord): Promise<void> {
+  if (deps.trueUpRun === undefined) return;
+  try { await deps.trueUpRun(operation); } catch (error) { deps.flow.log?.({ component: "callbacks", event: "usage_trueup_not_booked", error: error instanceof Error ? error.name : "unknown" }); }
 }
 
 function resultStatus(body: Record<string, unknown>): "SUCCEEDED" | "FAILED" | "CANCELLED" {
@@ -280,6 +304,7 @@ async function closeAccountingCallback(deps: CallbackDeps, operation: OperationR
   if (action === "result") {
     const status = resultStatus(body);
     const recorded = await recordOperationResult(deps.flow, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status });
+    await trueUpEndedRun(deps, operation);
     return json(200, { ok: true, duplicate: recorded.duplicate });
   }
   throw agentXError("CALLBACK_FORBIDDEN", TERMINAL_OUTPUT_REFUSAL);
@@ -521,7 +546,9 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
         return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
       }
       // The run's own company and project (the operation's, never the body's): an approved set its dispatched plan names, as a fresh signed address. No cache keeps it.
-      if (action === FIXTURE_SET_ACTION) return await answerFixtureSet(deps, operation, bodyOf(request));
+      // The run's own company and project answers (a fixture set's address, the package cache's addresses), never cached.
+      const projectRoute = PROJECT_ROUTES.get(action);
+      if (projectRoute !== undefined) return await projectRoute(deps, operation, bodyOf(request));
       if (action === EVAL_HEALTH_RESULT_PATH) {
         // The run's own preparation only, for the request and claim it was made for (its stored dispatch, never the body); the project is its workspace's. The broker checks the result against its own plan.
         const job = operation.kind === "prepare" ? PrepareEvalHealthSchema.safeParse((operation.dispatch?.payload as Record<string, unknown> | undefined)?.["evalHealth"]) : undefined;
@@ -557,6 +584,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
         // A setup run that failed or was stopped may still carry what it learned (its partial proposal and summary): the broker reads that again at the end.
         : operation.workflowMode === "SETUP_AGENT" && typeof body["result"] === "object" && body["result"] !== null ? { kind: "setup-run" as const, result: body["result"] } : undefined;
       const recorded = await recordOperationResult(deps.flow, { workspaceId, operationId, fence: capability.fence, status, ...(error === undefined ? {} : { error }), ...stopOfBody(body), ...(outcome === undefined ? {} : { outcome }) });
+      await trueUpEndedRun(deps, operation);
       // MEASURE: what the run used and the size it ran on. Never fails the result; a repeat of it changes nothing.
       await recordMachineOfRun(deps.flow, { workspaceId, operationId, reportedUse: body["machineUse"] }).catch((fault: unknown) => deps.flow.log?.({ component: "callbacks", event: "machine_use_not_recorded", error: fault instanceof Error ? fault.name : "unknown" }));
       return json(200, { ok: true, duplicate: recorded.duplicate });

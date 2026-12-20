@@ -14,6 +14,9 @@ import {
 } from "./browser-evidence.js";
 import { PAGE_ASSERTION_ID, PAGE_ASSERTIONS_MAX, PageAssertionSchema, PageChecksSchema } from "./page-checks.js";
 import { SignedInDispatchSchema, SignedInUnitRowSchema, type SignedInUnitRow } from "./signed-in-plan.js";
+import { PageViewportSizeSchema } from "./page-measure-policy.js";
+import { readPageMeasureRun } from "./page-measure-facts.js";
+import { PAGE_MEASURE_ASSERTION_ID, PAGE_MEASURE_ASSERTIONS_MAX, PAGE_MEASURE_CANARY_RESULTS, PAGE_MEASURE_STEPS_MAX, PageMeasureChecksSchema, PageMeasureExpectationSchema, PageMeasureSideSchema, PageMeasureStepSchema, PageMeasuredValueSchema, PageViewportRefSchema } from "./page-measures.js";
 import { BrowserTraceSchema, readHeldTrace, traceErrorCounts, traceField, tracePanelRows, tracesField, type BrowserTracePair, type BrowserTracePanelRow } from "./browser-evidence-trace.js";
 import type { ArtifactRef, EvidencePackV2, EvidencePackV2Read } from "./evidence.js";
 
@@ -45,6 +48,17 @@ export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL = "io.rovara.browser-eviden
 export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE = "v1" as const;
 /** The approved plan's `pageChecks`, as the dispatch carries them (the plan's own words, frozen with its digest). Needs the recipe beside it, and a recipe with no sign-in: assertions are for signed-out pages only. */
 export const BrowserEvidencePageChecksPayloadSchema = PageChecksSchema;
+/**
+ * BV (wiring): the label the executor image carries when its capture program reads the plan's MEASURE checks (BV2's `page-measure.ts`, with the pinned axe-core 4.14.1 it loads into an isolated world). The worker lists
+ * `PAGE_MEASURES_FEATURE` (`page-measures.ts`) only while the image on its host has it: a new worker with an older image would otherwise send a plan that image refuses whole (its strict parse) and lose the pictures too (BV5-4).
+ */
+export const BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL = "io.rovara.browser-evidence.measures" as const;
+export const BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE = "v1" as const;
+/**
+ * The approved plan's `pageMeasures` (typed browser assertions), as the dispatch carries them: the plan's own words, frozen with its digest (`pageMeasuresDigestOfDispatch`). The same rule as the page checks: only beside a recipe
+ * with no sign-in (signed-out pages), in a verification run or a coding run that takes the pictures (judged there only in a clean proof round). Sent only to a worker that lists `PAGE_MEASURES_FEATURE`.
+ */
+export const BrowserEvidencePageMeasuresPayloadSchema = PageMeasureChecksSchema;
 /** Rung 3: the approved plan's signed-in checks with the verified app and its auth facts (names only), as the dispatch carries them. Needs the recipe beside it, as the page checks do. */
 export const BrowserEvidenceSignedInPayloadSchema = SignedInDispatchSchema;
 /** The invocation payload's field: the project's recipe, as the owner set it. Strict, so a worker that reads it reads exactly what was validated. */
@@ -275,6 +289,13 @@ const MORE_ROW = new RegExp(`^${CHECK_LABEL}: (\\d{1,7}) more changed pages$`, "
  * whose words are none of the fixed words, a route that is not a route, or a producer that is not Rovara's sandbox or a developer machine reads as NO outcome (the page and the pull request then say nothing),
  * never as a guess. Undefined too for a pack for other code or with no such check. Console error counts are not kept in a pack, so they read as none.
  */
+/** BV5: the check's measure run and the digest it answers, read strictly (BV1's schema), or nothing: a run that does not read, or has no digest, is left out (never a reason to drop the pictures). */
+function measureRunOfCheck(check: unknown): Pick<BrowserEvidenceOutcome, "measureRun" | "measureRunFor"> {
+  const { measureRun, measureRunFor } = (typeof check === "object" && check !== null ? check : {}) as { measureRun?: unknown; measureRunFor?: unknown };
+  const run = readPageMeasureRun(measureRun);
+  return run === undefined || typeof measureRunFor !== "string" || !/^[a-f0-9]{64}$/u.test(measureRunFor) ? {} : { measureRun: run, measureRunFor };
+}
+
 export function browserEvidenceOutcomeOfPack(pack: PackLike | undefined, candidateDigest: string | undefined): BrowserEvidenceOutcome | undefined {
   if (pack === undefined || candidateDigest === undefined || pack.candidate?.digest !== candidateDigest) return undefined;
   const check = browserEvidenceCheckOf(pack);
@@ -345,7 +366,7 @@ export function browserEvidenceOutcomeOfPack(pack: PackLike | undefined, candida
     routes[at] = { ...routes[at]!, videoNotKept: reason };
   }
   if (routes.length === 0 && notRun === undefined && notShown.length === 0 && moreNotShown === 0) return undefined;
-  return { isolation, durationMs, routes, notShown, moreNotShown, ...(notRun === undefined ? {} : { notRun }) };
+  return { isolation, durationMs, routes, notShown, moreNotShown, ...(notRun === undefined ? {} : { notRun }), ...measureRunOfCheck(check) };
 }
 
 /** The task page's panel from the outcome: who ran it, that it is not proof, each shown pair by the digests of its pictures, and one fixed line for everything not shown. */
@@ -414,6 +435,18 @@ export function decodeBrowserEvidenceSignInEnv(text: unknown): z.infer<typeof Br
   } catch { return undefined; }
 }
 
+/**
+ * BV5: one measure assertion as the capture program takes it (BV1's `PageMeasureAssertion`: a check's expectation with its own id, its page, its screen size and its check's steps). DATA only: a role and a name or a text, a
+ * property of the allow-list, a key of the fixed list; never a selector or a script.
+ */
+export const BrowserEvidenceMeasureAssertionSchema = z.object({
+  id: z.string().regex(PAGE_MEASURE_ASSERTION_ID),
+  route: RouteField,
+  viewport: PageViewportRefSchema.optional(),
+  steps: z.array(PageMeasureStepSchema).max(PAGE_MEASURE_STEPS_MAX),
+  expectation: PageMeasureExpectationSchema,
+}).strict();
+
 export const BrowserEvidenceExecutorPlanSchema = z.object({
   port: z.number().int().min(1_024).max(65_535),
   readyPath: RouteField.optional(),
@@ -426,7 +459,19 @@ export const BrowserEvidenceExecutorPlanSchema = z.object({
   pageMs: z.number().int().min(1_000).max(15_000),
   /** Slice 4: record each page's load and send back the video of a page that failed. Only for the candidate's side of a recipe that asks for it; absent: nothing is recorded. */
   video: z.literal(true).optional(),
+  /** BV5: the plan's measure assertions (BV1, read by BV2's evaluators in visits of their own, never photographed). Only their typed sides leave the container. An executor built before BV5 refuses the field (strict). */
+  measures: z.array(BrowserEvidenceMeasureAssertionSchema).min(1).max(PAGE_MEASURE_ASSERTIONS_MAX).optional(),
+  /** BV5, the change's side only: the base side's first read of each measure assertion (numbers and enums), so the live canary plants the old value first. */
+  measureBase: z.array(z.object({ id: z.string().regex(PAGE_MEASURE_ASSERTION_ID), read: PageMeasuredValueSchema }).strict()).max(PAGE_MEASURE_ASSERTIONS_MAX).optional(),
+  /** BV5: which side of the run this program reads the measure checks for (the capture program runs once per side): only the change's side runs the canary. Present exactly when `measures` is. */
+  measureSide: z.enum(["before", "after"]).optional(),
 }).strict().superRefine((plan, context) => {
+  if ((plan.measures === undefined) !== (plan.measureSide === undefined)) context.addIssue({ code: "custom", path: ["measureSide"], message: "a run with measure checks says which side it reads them for, and only such a run" });
+  if (plan.measureBase !== undefined && plan.measureSide !== "after") context.addIssue({ code: "custom", path: ["measureBase"], message: "only the change's side plants the base's reads" });
+  const measureIds = (plan.measures ?? []).map((measure) => measure.id);
+  if (new Set(measureIds).size !== measureIds.length) context.addIssue({ code: "custom", path: ["measures"], message: "measure assertion ids are unique" });
+  if ((plan.measures ?? []).some((measure) => !plan.routes.includes(measure.route))) context.addIssue({ code: "custom", path: ["measures"], message: "a measure assertion is on a page of the run" });
+  if ((plan.measureBase ?? []).some((entry) => !measureIds.includes(entry.id))) context.addIssue({ code: "custom", path: ["measureBase"], message: "a base read of a measure assertion of the run" });
   if (plan.assertions === undefined) return;
   if (plan.signIn !== undefined) context.addIssue({ code: "custom", path: ["assertions"], message: "page assertions are for signed-out pages only" });
   if (new Set(plan.assertions.map((assertion) => assertion.id)).size !== plan.assertions.length) context.addIssue({ code: "custom", path: ["assertions"], message: "assertion ids are unique" });
@@ -440,6 +485,8 @@ export const BrowserEvidenceExecutorLineSchema = z.union([
   z.object({ t: z.literal("app"), status: z.enum(["ready", "app_did_not_start", "time_limit", "sign_in_failed"]) }).strict(),
   /** Rung 2: one verdict per assertion of the plan, after the pages. Only the id and the verdict: no page text, no locator echoed back. */
   z.object({ t: z.literal("assertion"), id: z.string().regex(PAGE_ASSERTION_ID), result: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS) }).strict(),
+  /** BV5: one measure assertion's side (numbers, booleans and enums only), the screen size it was read at, the change's canary and the policy it was measured under. After the pages. */
+  z.object({ t: z.literal("measure"), id: z.string().regex(PAGE_MEASURE_ASSERTION_ID), policyId: z.string().min(1).max(64), viewport: PageViewportSizeSchema, side: PageMeasureSideSchema, canary: z.enum(PAGE_MEASURE_CANARY_RESULTS).optional() }).strict(),
   z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(true), consoleErrors: z.number().int().min(0).max(1_000_000), trace: BrowserTraceSchema.optional(), jpegBase64: z.string().min(4).max(Math.ceil(BROWSER_EVIDENCE_TOTAL_MAX_BYTES / 8 * 4 / 3) + 8), ...VideoFields }).strict(),
   z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(false), reason: z.enum(["page_did_not_load", "time_limit", "capture_failed", "masked_content"]), ...VideoFields }).strict(),
 ]);

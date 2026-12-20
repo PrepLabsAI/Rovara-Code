@@ -10,7 +10,7 @@
 //   - The app is only started with env the recipe allows (`signedInAppEnv`, host side), and a run whose env points outside the run's network never starts (`recipe_refused`).
 // The check writes nothing to the customer's repo and holds no value of the run after it returns.
 import {
-  APP_SIGN_IN, SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRecordSchema, SignedInRunOutputSchema, signedInProofOf, signedInRoleCheckIssues, signedInSentenceOf,
+  APP_SIGN_IN, SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRecordSchema, SignedInRunOutputSchema, signedInProofOf, signedInRoleAssertionIdsOf, signedInRoleCheckIssues, signedInSentenceOf,
   type SessionPath, type SignInMark, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProof, type SignedInRecipe, type SignedInRecord, type SignedInRoleCheck, type SignedInRunOutput, type SignedInSide,
 } from "@agentx/contracts";
 import { externalEnvNames } from "./signed-in-egress.js";
@@ -130,7 +130,7 @@ async function runChecked<Session>(input: SignedInCheckInput<Session>, signIn: S
         if (signed.status !== "ok") { roles[check.profileId] = { signIn: "failed", assertions: {} }; continue; }
         const results: Record<string, SignedInAssertionResult> = {};
         try {
-          const group = [check.positive, check.negative].map((id) => assertionById.get(id)!);
+          const group = signedInRoleAssertionIdsOf(check).map((id) => assertionById.get(id)!);
           for (const assertion of group) {
             const id = assertion.id;
             try { results[id] = await driver.evaluate(signed.session, assertion, group); } catch { results[id] = "not_run"; }

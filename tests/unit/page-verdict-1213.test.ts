@@ -23,6 +23,7 @@ import { readTask, workspaceOperations } from "../../packages/broker/src/core/ta
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { visionRequirementDigest, visionReviewsKey } from "../../packages/broker/src/core/build-step/vision-review.js";
 import { taskPageUrl } from "../../packages/broker/src/core/decisions/open-path.js";
 import { withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
 import { hostedBrowserEvidence } from "../../packages/broker/src/core-host/hosted-browser-evidence.js";
@@ -135,6 +136,15 @@ describe("W6: a plan with a page check on / and no CHECKS rerun", () => {
     expect(pageChecksDigestOf(w6Plan.pageChecks)).toBeDefined();
     const pictures = await w.h.deps.browserEvidence!.picturesOf!(task, digest);
     expect(pictures).toMatchObject([{ page: "/", before: `evidence:${shot("a").sha256}`, after: `evidence:${shot("b").sha256}`, consoleErrors: { before: 0, after: 0 } }]);
+    // BV9P: while the picture check of its pictures is owed, the proven row is held as "being checked" (the merge gate's structural flag); it is never shown Proven ahead of a check that could lower it.
+    const pending = await proofSummaryOfTask(w.h.deps, task, task.workflow);
+    expect(pending!.requirements.find((requirement) => requirement.id === "1")).toMatchObject({ status: "not_proven", reviewPending: true });
+    // The picture check keeps an agreeing read (old picture wrong, new picture right): the row is what the measurement says.
+    const workspace = (await workspaceKeys(w.h.deps, task.workspaceId)).workspaceKey;
+    const agrees = { ran: true, reads: [{ side: "old", viewport: "desktop", verdict: "looks_wrong", reason: "missing" }, { side: "new", viewport: "desktop", verdict: "looks_right", reason: "matches_requirement" }] };
+    const owedIds = ["1", "2", "3"];
+    const textOf = (id: string): string => w6Plan.claims.find((claim) => claim.id === id)!.text;
+    await w.h.store.put({ item: { ...visionReviewsKey(workspace, digest), entityType: "VISION_REVIEWS", candidateDigest: digest, reads: Object.fromEntries(owedIds.map((id) => [id, agrees])), asked: Object.fromEntries(owedIds.map((id) => [id, visionRequirementDigest(textOf(id))])), attempts: Object.fromEntries(owedIds.map((id) => [id, 1])), owed: {} } });
     const proof = await proofSummaryOfTask(w.h.deps, task, task.workflow);
     expect(proof, "the proof record is built for the task").toBeDefined();
     const row = (id: string) => proof!.requirements.find((requirement) => requirement.id === id)!;
