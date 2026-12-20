@@ -150,4 +150,15 @@ describe("the executor image", () => {
   it("its smoke check finds axe-core installed at exactly the version the verifier pins", async () => {
     expect(await axeCorePinProblem()).toBeUndefined();
   });
+
+  it("refuses another axe-core version, a missing one, an empty source, and a verifier that pins none exactly", async () => {
+    const files = (over: Partial<Record<"verifierPackage" | "axePackage" | "axeSource", () => Promise<string>>> = {}) => ({
+      verifierPackage: async () => JSON.stringify({ name: "@agentx/verifier", dependencies: { "axe-core": "4.14.1" } }), axePackage: async () => JSON.stringify({ version: "4.14.1" }), axeSource: async () => "axe", ...over,
+    });
+    expect(await axeCorePinProblem(files())).toBeUndefined();
+    expect(await axeCorePinProblem(files({ axePackage: async () => JSON.stringify({ version: "4.10.0" }) }))).toBe("axe-core 4.10.0 is installed, the verifier pins 4.14.1");
+    expect(await axeCorePinProblem(files({ axePackage: async () => { throw new Error("Cannot find module 'axe-core/package.json'"); } }))).toMatch(/^axe-core could not be read/u);
+    expect(await axeCorePinProblem(files({ axeSource: async () => "" }))).toBe("axe-core's source file is empty");
+    expect(await axeCorePinProblem(files({ verifierPackage: async () => JSON.stringify({ name: "@agentx/verifier", dependencies: { "axe-core": "^4.14.1" } }) }))).toBe("the verifier package pins no exact axe-core version");
+  });
 });

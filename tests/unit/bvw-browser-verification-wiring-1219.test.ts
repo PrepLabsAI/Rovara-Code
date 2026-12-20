@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, WorkerInvocationSchema, browserEvidenceCheck, canonicalPlanJson, decodeBrowserEvidenceUpload,
+  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_FEATURE, DEFAULT_PAGE_MEASURE_POLICY, PAGE_MEASURES_FEATURE, WorkerInvocationSchema, browserEvidenceCheck, canonicalPlanJson, decodeBrowserEvidenceUpload,
   type BrowserEvidenceCaptured, type BrowserEvidenceRecipe, type PageMeasureCheck, type PlanDocument,
 } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
@@ -26,6 +26,8 @@ import { runPageMeasureReviews } from "../../packages/broker/src/core/build-step
 import { proofWithKeptTestRules } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { pageMeasureReviewsKey } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { planDocument } from "../support/plan-documents.js";
 import { chromiumMustBeInstalledOnCi, haveChromium, skipWithoutChromium } from "../support/chromium-required.js";
@@ -127,7 +129,7 @@ function keptRun(captured: BrowserEvidenceCaptured, stored: Record<string, unkno
 
 type Reply = "agrees" | "disagrees" | "outage";
 /** The review and the proof row: a company whose checking model is not the one that planned or built the task, asked once through the real runner and read back through `proofWithKeptTestRules`. */
-async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, options: { checkingModel?: string } = {}) {
+async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, options: { checkingModel?: string; plant?: string } = {}) {
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const taskId = randomUUID();
@@ -148,11 +150,33 @@ async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, option
   } as never;
   const { artifacts, workflow } = approved(PLAN);
   const proof = await proofContextWithBaseRuns(artifacts, workflow as never, undefined, { structured: PLAN }, undefined, undefined, undefined, undefined, undefined, undefined, run) as ProofContext;
+  // `plant`: a settled agreement kept by that reviewer id, as if an earlier asker had written it (no call is made).
+  if (options.plant !== undefined) {
+    const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
+    await store.put({ item: { ...pageMeasureReviewsKey(workspace, CODE.digest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: pageMeasuresDigestOf(CHECKS), policyId: DEFAULT_PAGE_MEASURE_POLICY.id, attempts: 1, verdicts: [{ status: "reviewed", claimId: "1", reviewerId: options.plant, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["pm1"] }] } as never });
+  }
   const outcome = await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof });
   const read = await proofWithKeptTestRules(deps, task, task.workflow, proof);
   const row = proofParts(task.workflow, read)!.table.rows.find((entry) => entry.claimId === "1")!;
   return { outcome, row, prompts, again: await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof }) };
 }
+
+describe("BVW: the measure run read back for the proof", () => {
+  const run = { schemaVersion: "page-measure-run/v1" as const, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, outcomes: [{ id: "pm1.1", viewport: { width: 1280, height: 720 }, before: { result: "fail" as const, reads: [{ type: "absent" as const, what: "element" as const }, { type: "absent" as const, what: "element" as const }] }, after: { result: "pass" as const, reads: [{ type: "flag" as const, value: true }, { type: "flag" as const, value: true }] } }] };
+  const ref = (seed: string) => ({ kind: "jpeg" as const, sha256: seed.repeat(64), bytes: 500, retentionClass: "evidence-std" as const });
+  const readOf = (measureRun: unknown, measureRunFor: string) => {
+    const { check } = browserEvidenceCheck({ isolation: "sandbox", durationMs: 1, routes: [{ route: "/", status: "shown", before: ref("a"), after: ref("b"), consoleErrors: { before: 0, after: 0 } }], notShown: [], moreNotShown: 0, measureRun: measureRun as never, measureRunFor });
+    return { status: "v2", pack: { candidate: { digest: CODE.digest }, producer: { isolation: "sandbox" }, checks: [check], notTested: [] } } as never;
+  };
+  it("only for exactly this code, exactly the plan's checks and the policy in use", () => {
+    const digest = pageMeasuresDigestOf(CHECKS)!;
+    expect(pageMeasureRunOfPack(readOf(run, digest), CODE.digest, digest)).toEqual(run);
+    expect(pageMeasureRunOfPack(readOf(run, "f".repeat(64)), CODE.digest, digest)).toBeUndefined();
+    expect(pageMeasureRunOfPack(readOf(run, digest), "d".repeat(64), digest)).toBeUndefined();
+    expect(pageMeasureRunOfPack(readOf({ ...run, policyId: "page-measure-policy/v9" }, digest), CODE.digest, digest)).toBeUndefined();
+    expect(pageMeasureRunOfPack(readOf(run, digest), CODE.digest, undefined)).toBeUndefined();
+  });
+});
 
 describe("BVW: the dispatch member and the per-worker strip", () => {
   it("sends the approved plan's measure checks with the recipe, in a payload the contract takes; a worker without the feature is sent none and nothing else changes", async () => {
@@ -241,6 +265,13 @@ describe.skipIf(skipWithoutChromium)("BVW end to end in a real Chromium: plan ->
     expect(prompts).toHaveLength(0);
     expect(row.result).not.toBe("proven");
     expect(row.evidence.map((entry) => entry.label)).toContain("Browser check (measured): the review of browser checks is not set up");
+  });
+
+  it("a kept agreement from a model that built the task never counts (the proof reads the list of models that may not review)", async () => {
+    const { row } = await reviewedRow(measured, "agrees", { plant: "page-check-review:test/builder" });
+    expect(row.result).not.toBe("proven");
+    const control = await reviewedRow(measured, "agrees", { plant: "page-check-review:test/reviewer" });
+    expect(control.row.result).toBe("proven");
   });
 
   it("Couldn't check: a worker without the feature is sent no measure checks, measures nothing, and its pictures run as before", async () => {

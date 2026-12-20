@@ -4,19 +4,27 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
-/** Why the installed axe-core is not the one the verifier pins (missing, unreadable, another version, or no source file), or undefined when it is. Never throws. */
-export async function axeCorePinProblem(): Promise<string | undefined> {
+/** The three files the check reads, by role. Injected in a test; the image's own files otherwise. */
+export interface AxePinFiles { verifierPackage(): Promise<string>; axePackage(): Promise<string>; axeSource(): Promise<string> }
+
+const require = createRequire(import.meta.url);
+const imageFiles: AxePinFiles = {
+  // The verifier's own package file: two folders up from this module, in `src/executor` and in `dist/executor` alike.
+  verifierPackage: () => readFile(new URL("../../package.json", import.meta.url), "utf8"),
+  axePackage: () => readFile(require.resolve("axe-core/package.json"), "utf8"),
+  axeSource: () => readFile(require.resolve("axe-core/axe.min.js"), "utf8"),
+};
+
+/** Why the installed axe-core is not the one the verifier pins (missing, unreadable, another version, or no source), or undefined when it is. Never throws. */
+export async function axeCorePinProblem(files: AxePinFiles = imageFiles): Promise<string | undefined> {
   try {
-    const require = createRequire(import.meta.url);
-    // The verifier's own package file: two folders up from this module, in `src/executor` and in `dist/executor` alike.
-    const own = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { name?: unknown; dependencies?: Record<string, string> };
+    const own = JSON.parse(await files.verifierPackage()) as { name?: unknown; dependencies?: Record<string, string> };
     if (own.name !== "@agentx/verifier") return "the verifier package file could not be found";
     const pinned = own.dependencies?.["axe-core"];
     if (pinned === undefined || !/^\d+\.\d+\.\d+$/u.test(pinned)) return "the verifier package pins no exact axe-core version";
-    const installed = JSON.parse(await readFile(require.resolve("axe-core/package.json"), "utf8")) as { version?: unknown };
+    const installed = JSON.parse(await files.axePackage()) as { version?: unknown };
     if (installed.version !== pinned) return `axe-core ${String(installed.version)} is installed, the verifier pins ${pinned}`;
-    const source = await readFile(require.resolve("axe-core/axe.min.js"), "utf8");
-    return source.length > 0 ? undefined : "axe-core's source file is empty";
+    return (await files.axeSource()).length > 0 ? undefined : "axe-core's source file is empty";
   } catch (error) {
     return `axe-core could not be read: ${error instanceof Error ? error.message : String(error)}`;
   }
