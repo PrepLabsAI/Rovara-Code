@@ -288,7 +288,7 @@ export function mergeBoxProofWords(proof: ProofSummary): { sentence: string; can
 /** HOW a requirement was proven, short, for after "by" in a count line ("Proven 6 of 8 by test"). The full words stay `PROVEN_BY_WORDS`. */
 export const PROVEN_BY_SHORT_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze({
   "browser-signed-in": "signed-in browser check", "browser-signed-in-standin": "signed-in browser check (stand-in sign-in)", "browser-signed-out": "browser check (signed out)",
-  "test-simulated-sign-in": "test (sign-in simulated)", test: "test", "prompt-check": "prompt check", "run-record": "the run", "file-read": "reading the file",
+  "test-simulated-sign-in": "test (sign-in simulated)", test: "test", "prompt-check": "prompt check", "run-record": "the run", "change-files": "the change's files", "file-read": "reading the file",
 });
 
 /**
