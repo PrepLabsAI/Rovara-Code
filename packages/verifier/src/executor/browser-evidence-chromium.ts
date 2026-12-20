@@ -42,6 +42,9 @@ const READY_POLL_MS = 200;
 const PROBE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 3_000;
 const STOP_KILLED_MS = 2_000;
+/** How long `stop` waits, after the app's group is gone, for the port to stop accepting connections. */
+const STOP_PORT_MS = 3_000;
+const PORT_POLL_MS = 20;
 const CLOSE_MS = 5_000;
 /** The share of a page's time its measure checks have, when it has any: the picture's visit (and rung 2 in it) keeps the rest. */
 const MEASURE_SHARE = 0.5;
@@ -145,7 +148,7 @@ export async function startProjectApp(input: { command: string; cwd: string; por
     const end = Date.now() + ms;
     while (groupAlive() && Date.now() < end) await pause(25);
   };
-  const stop = async (): Promise<void> => {
+  const stopGroup = async (): Promise<void> => {
     // The group, not only the shell: the app the shell started is in it. Only this group, never by name; never signalled again once it is gone (its id could be reused).
     if (!groupAlive()) return;
     signalGroup("SIGTERM");
@@ -153,16 +156,25 @@ export async function startProjectApp(input: { command: string; cwd: string; por
     if (groupAlive()) signalGroup("SIGKILL");
     await groupGone(STOP_KILLED_MS);
   };
+  // The group can be gone (no process of it is listed any more) while the app's listening socket still accepts connections: seen on macOS, where `stop` answered and the next side's start found the port taken three
+  // milliseconds before the app's exit was even reported; a start command that hands the app to another session leaves the same state for as long as the app runs. The next side starts on this very port and refuses a
+  // port anything listens on ("the app did not start", so the run read "could not check"). What `stop` promises is a free port, so after the group is gone it waits until nothing accepts connections there
+  // (bounded: a port something else took meanwhile does not hold the run).
+  const portReleased = async (): Promise<void> => {
+    const end = Date.now() + STOP_PORT_MS;
+    while (await listening(input.port) && Date.now() < end) await pause(PORT_POLL_MS);
+  };
+  const stop = async (): Promise<void> => { await stopGroup(); await portReleased(); };
   const deadline = Date.now() + Math.max(0, input.timeoutMs);
   while (Date.now() < deadline) {
-    if (exited) { await stop(); return { status: "app_did_not_start" }; }
+    if (exited) { await stopGroup(); return { status: "app_did_not_start" }; }
     if (await answers(input.port, readyPath)) {
-      if (exited) { await stop(); return { status: "app_did_not_start" }; }
+      if (exited) { await stopGroup(); return { status: "app_did_not_start" }; }
       return { status: "ready", app: Object.freeze({ stop }) };
     }
     await pause(READY_POLL_MS);
   }
-  await stop();
+  await stopGroup();
   return { status: "time_limit" };
 }
 
