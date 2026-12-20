@@ -303,6 +303,26 @@ async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessio
   }
 }
 
+/** What the committed change hands to the hooks. */
+interface CommittedChange { orgId: OrgId; sessionId: SessionId; session: AgentSessionRecord; summary: SessionSummary; revision: number; endedAt: string | undefined; statusChanged: boolean; stepChanged: boolean; ending: boolean }
+
+/** After a committed write: builds the session record the hooks get (a record that can't be built is logged, never thrown, and no hook runs) and runs each hook, a failing hook logged and skipped. */
+async function notifyCommitted(deps: SummaryDependencies, c: CommittedChange): Promise<void> {
+  const log: Log = logOf(deps);
+  const { orgId, sessionId, session, summary, revision, endedAt } = c;
+  let written: AgentSessionRecord;
+  try {
+    written = AgentSessionRecordSchema.parse({ ...session, summary, summaryRevision: revision, updatedAt: summary.computedAt, ...(endedAt === undefined ? {} : { endedAt }) });
+  } catch (error) {
+    log({ event: "agent_session.notice_record_invalid", orgId, sessionId, error: error instanceof Error ? error.name : "unknown" });
+    return;
+  }
+  const committed: SessionChange = { orgId, sessionId, session: written, previous: session.summary, summary, summaryRevision: revision, statusChanged: c.statusChanged, stepChanged: c.stepChanged, ended: c.ending, at: summary.computedAt };
+  for (const hook of deps.onChange ?? []) {
+    try { await hook(committed); } catch (error) { log({ event: "agent_session.notice_hook_failed", sessionId, error: error instanceof Error ? error.name : "unknown" }); }
+  }
+}
+
 async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId): Promise<RefreshOutcome> {
   const sessions = new SessionStore(deps.store);
   const log: Log = logOf(deps);
@@ -357,17 +377,7 @@ async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId
     // Another refresh got there first (or the event is already told): look again, once.
     if (!result.applied) continue;
     // The change is committed: a record that can't be built for the hooks is logged, never thrown.
-    let written: AgentSessionRecord;
-    try {
-      written = AgentSessionRecordSchema.parse({ ...session, summary, summaryRevision: revision, updatedAt: summary.computedAt, ...(endedAt === undefined ? {} : { endedAt }) });
-    } catch (error) {
-      log({ event: "agent_session.notice_record_invalid", orgId, sessionId, error: error instanceof Error ? error.name : "unknown" });
-      return outcome("updated", source);
-    }
-    const committed: SessionChange = { orgId, sessionId, session: written, previous: session.summary, summary, summaryRevision: revision, statusChanged, stepChanged, ended: ending, at: summary.computedAt };
-    for (const hook of deps.onChange ?? []) {
-      try { await hook(committed); } catch (error) { log({ event: "agent_session.notice_hook_failed", sessionId, error: error instanceof Error ? error.name : "unknown" }); }
-    }
+    await notifyCommitted(deps, { orgId, sessionId, session, summary, revision, endedAt, statusChanged, stepChanged, ending });
     return outcome("updated", source);
   }
   // Both reads lost their race: nothing was written, so no stamp is kept and the next pass refreshes the session again.
