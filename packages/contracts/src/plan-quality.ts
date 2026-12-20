@@ -225,6 +225,15 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const SHOWN_IDS = 5;
 const SHOWN_PAGES = 5;
 /** IDs as words: an ID with odd characters shows as "(unnamed)"; past five, "and N more". */
+/**
+ * Review TP-2309 follow-up 1 (owner 12-20): the planner line of `run-inclusion-claim-mismapped` for a worker whose plan parser does not know the run-inclusion kind (it does not list "task.requirementKinds.v2" and would refuse a plan that
+ * carried it). The same fix, without the new tag: the claim keeps no kind (the proof reads its words, `isRunInclusionRequirement`). `ids` is the line's own id list as written. The broker's delivery puts this line in place of the v2 one
+ * (`withoutNewRequirementKindsText`); a `placement-claim-mismapped` line is dropped there (only a v2 plan can carry the placement tag).
+ */
+export function runInclusionLineWithoutNewKinds(ids: string): string {
+  return `run-inclusion-claim-mismapped: ${ids} says the new tests are part of the project's own test run. A test of the code cannot show that (it passes, or cannot load, on today's code either way); Rovara shows it from the project's own test command, unchanged, listing passing tests from the new test file. Leave out \`kind\` and \`kindReason\` for each of these claims, word it as "The tests in <the new test file> run as part of the project's test command", name only the project's own test-suite check for it in proves (one of the project's checks, never a proposed one) or no check, and never change the project's test command or its config for it.`;
+}
+
 function idList(ids: readonly string[] | undefined): string {
   const safe = (ids ?? []).map((id) => (SAFE_ID.test(id) ? id : "(unnamed)"));
   if (safe.length === 0) return "(none)";
