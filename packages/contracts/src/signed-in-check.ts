@@ -4,7 +4,8 @@
 // synthetic roles, and, for a form sign-in, the labels of the app's own form. The e2e host keeps what it has: the per-run internal network, the per-run accounts and the session-secret register.
 //
 // The proof rule (`signedInProofOf`) is pure and written to be read next to rung 2's `pageCheckProofOf`: the same frozen plan assertions, the same base-against-change rule, the same sentences. What this rung adds is the role:
-//   1. One positive and one negative assertion per role (`signedInRoleCheckIssues`): the positive says what that role sees, the negative says what it must not see.
+//   1. At least one positive and exactly one negative assertion per role (`signedInRoleCheckIssues`): the positives say what that role sees (BV6: up to `SIGNED_IN_ROLE_POSITIVES_MAX`, so a role can be shown to see
+//      both the thing the requirement names and something that proves its sign-in worked), the negative says what it must not see.
 //   2. Any sign-in that did not work, on either side, is "couldn't check": a base that failed at sign-in is never a failed positive. So is an app that did not start, an assertion with no verdict, an attempted egress and a
 //      value of the run found in the output.
 //   3. Candidate: every assertion of every role passed. A failure is "not proven".
@@ -95,37 +96,53 @@ export const SignedInRecipeSchema = z.object({
 });
 export type SignedInRecipe = z.infer<typeof SignedInRecipeSchema>;
 
-/** One role's two assertions, by the ids of the plan's page assertions. */
+/** The most positive assertions one role has (BV6: "more than one positive per role"). */
+export const SIGNED_IN_ROLE_POSITIVES_MAX = 4;
+
+/**
+ * One role's assertions, by the ids of the plan's page assertions: `positive` (the first), `morePositives` (BV6: the rest, absent when there is one) and the one `negative`. An executor or worker built before BV6 refuses
+ * `morePositives` (the schema is strict), which reads as "couldn't check", never as a pass.
+ */
 export const SignedInRoleCheckSchema = z.object({
   profileId: z.string().regex(PLAIN_ID),
   positive: z.string().regex(SIGNED_IN_ASSERTION_ID),
+  morePositives: z.array(z.string().regex(SIGNED_IN_ASSERTION_ID)).min(1).max(SIGNED_IN_ROLE_POSITIVES_MAX - 1).optional(),
   negative: z.string().regex(SIGNED_IN_ASSERTION_ID),
 }).strict();
 export type SignedInRoleCheck = z.infer<typeof SignedInRoleCheckSchema>;
+
+/** Every positive assertion id of one role, the first one first. */
+export const signedInRolePositivesOf = (check: Pick<SignedInRoleCheck, "positive" | "morePositives">): string[] => [check.positive, ...(check.morePositives ?? [])];
+/** Every assertion id of one role: its positives, then its negative (the order a role's page is read in: a "hidden" is read after the positives of its page had their time). */
+export const signedInRoleAssertionIdsOf = (check: Pick<SignedInRoleCheck, "positive" | "morePositives" | "negative">): string[] => [...signedInRolePositivesOf(check), check.negative];
 
 const sameLocator = (a: SignedInPageAssertion["by"], b: SignedInPageAssertion["by"]): boolean => {
   const key = (by: SignedInPageAssertion["by"]) => ("name" in by ? `role:${by.role}:${by.name}` : `text:${by.text}`).replace(/\s+/gu, " ").trim().toLowerCase();
   return key(a) === key(b);
 };
 
-/** The problems of one role's two assertions: it has exactly one pair, the positive is a visible or text assertion and the negative a hidden one. Marks the ids it uses. */
+/** The problems of one role's assertions: it has exactly one role check, every positive is a visible or text assertion and the negative a hidden one. Marks the ids it uses. */
 function roleIssues(profileId: string, roleChecks: readonly SignedInRoleCheck[], byId: ReadonlyMap<string, SignedInPageAssertion>, used: Set<string>): string[] {
   const checks = roleChecks.filter((check) => check.profileId === profileId);
-  if (checks.length !== 1) return [`role ${profileId} has exactly one positive and one negative assertion`];
+  if (checks.length !== 1) return [`role ${profileId} has one role check: its positive assertions and one negative assertion`];
   const check = checks[0]!;
-  const positive = byId.get(check.positive);
+  const positives = signedInRolePositivesOf(check);
   const negative = byId.get(check.negative);
   const issues: string[] = [];
-  if (positive === undefined || !isPositiveSignedInAssertion(positive)) issues.push(`role ${profileId}: the positive assertion is a visible or text assertion of the plan`);
+  if (positives.length > SIGNED_IN_ROLE_POSITIVES_MAX) issues.push(`role ${profileId} has at most ${String(SIGNED_IN_ROLE_POSITIVES_MAX)} positive assertions`);
+  for (const id of positives) {
+    const positive = byId.get(id);
+    if (positive === undefined || !isPositiveSignedInAssertion(positive)) issues.push(`role ${profileId}: the positive assertion ${id} is a visible or text assertion of the plan`);
+  }
   if (negative === undefined || isPositiveSignedInAssertion(negative)) issues.push(`role ${profileId}: the negative assertion is a hidden assertion of the plan`);
-  for (const id of [check.positive, check.negative]) {
+  for (const id of signedInRoleAssertionIdsOf(check)) {
     if (used.has(id)) issues.push(`assertion ${id} belongs to one role`);
     used.add(id);
   }
   return issues;
 }
 
-/** Plain-English problems in a run's roles, role checks and assertions: one positive and one negative per role, on a page each, and no assertion that is not a role's. */
+/** Plain-English problems in a run's roles, role checks and assertions: one or more positives and one negative per role, on a page each, and no assertion that is not a role's. */
 export function signedInRoleCheckIssues(recipe: Pick<SignedInRecipe, "roles">, roleChecks: readonly SignedInRoleCheck[], assertions: readonly SignedInPageAssertion[]): string[] {
   const issues: string[] = [];
   const byId = new Map(assertions.map((assertion) => [assertion.id, assertion]));
@@ -212,7 +229,7 @@ export type SignedInProofInput = Readonly<{
 
 /** Every verdict of every role of one side, in the order of the role checks. A role or an assertion the side has no row for reads as `not_run` (never a pass). */
 function verdictsOf(side: SignedInSide, roleChecks: readonly SignedInRoleCheck[]): Array<{ profileId: string; id: string; positive: boolean; result: SignedInAssertionResult }> {
-  return roleChecks.flatMap((check) => ([[check.positive, true], [check.negative, false]] as const).map(([id, positive]) => ({ profileId: check.profileId, id, positive, result: side.roles[check.profileId]?.assertions[id] ?? ("not_run" as const) })));
+  return roleChecks.flatMap((check) => [...signedInRolePositivesOf(check).map((id) => [id, true] as const), [check.negative, false] as const].map(([id, positive]) => ({ profileId: check.profileId, id, positive, result: side.roles[check.profileId]?.assertions[id] ?? ("not_run" as const) })));
 }
 
 /** The proof of one requirement from the two sides of one signed-in run. Pure. See the top of this file for the six rules. */
@@ -237,7 +254,7 @@ export function signedInProofOf(input: SignedInProofInput): SignedInProof {
   const naming = carrying.filter((assertion) => names([assertion], input.claimText));
   if (naming.length === 0) return outcome("not_proven", "test_does_not_name_it");
   // The proving positive is one role's; another role's negative must say the same element is not there.
-  const roleOf = (assertionId: string) => input.roleChecks.find((check) => check.positive === assertionId)?.profileId;
+  const roleOf = (assertionId: string) => input.roleChecks.find((check) => signedInRolePositivesOf(check).includes(assertionId))?.profileId;
   const contrast = naming.some((assertion) => input.roleChecks.some((check) => check.profileId !== roleOf(assertion.id) && sameLocator(byId.get(check.negative)!.by, assertion.by)));
   if (!contrast) return outcome("not_proven", "no_role_contrast");
   return outcome("proven", "proven");
