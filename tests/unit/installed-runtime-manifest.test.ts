@@ -58,7 +58,8 @@ describe("the installed runtime manifest of the web/API qualification", () => {
     await fill("packages/verifier/dist", 3);
     await fill("packages/verifier/assets", 2);
     const total = 1 + 3 + 2;
-    const sizeOf = (await observe()).entries.reduce((sum, entry) => sum + Buffer.byteLength(canonicalJson(entry)) + 1, 0);
+    // The walk counts the bytes the way the contract's schema measures them, the entries as one canonical JSON array, so the two agree at the exact bound.
+    const sizeOf = Buffer.byteLength(canonicalJson((await observe()).entries));
     await expect(observe({ maxEntries: total, maxBytes: sizeOf })).resolves.toBeDefined();
     await expect(observe({ maxEntries: total - 1, maxBytes: sizeOf })).rejects.toThrow(`exceeds its limit of ${total - 1} files`);
     await expect(observe({ maxEntries: total, maxBytes: sizeOf - 1 })).rejects.toThrow(`exceeds its limit of ${sizeOf - 1} bytes`);

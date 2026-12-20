@@ -23,8 +23,9 @@ export async function observeInstalledRuntimeManifestForHost(platform: string, a
   const root = profile.installedRuntimeRoot;
   if (!isAbsolute(root) || await realpath(root) !== root) throw new Error("installed runtime root is not canonical");
   const entries: Array<{ path: string; sha256: string }> = [];
-  // The bytes the entries take as canonical JSON (each entry and its separator), counted as they are added: the budget is the proposal's, so it is what is counted.
-  let entryBytes = 0;
+  // The bytes the entries take as canonical JSON, counted as they are added: the budget is the proposal's, so it is what is counted. The array is `[` + entries joined by `,` + `]`,
+  // so it is each entry plus one byte, plus one more: starting at 1 makes the count exactly `Buffer.byteLength(canonicalJson(entries))`, the measure the contract's schema refuses by.
+  let entryBytes = 1;
   let reading = "package-lock.json";
   const addFile = async (path: string): Promise<void> => {
     if (entries.length >= limits.maxEntries) throw new Error(`installed runtime manifest exceeds its limit of ${limits.maxEntries} files while reading ${reading}`);
