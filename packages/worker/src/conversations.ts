@@ -17,21 +17,39 @@ export interface ConversationModel {
 export interface ReportedUsage {
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
   cost: number;
+  /**
+   * The ids of the calls those stats held. A reopened session lists every call of the transcript, the earlier operations' too; these are taken off the next operation's call list, as its tokens and cost are.
+   * Absent for a figure kept before they were (the call list then still lists earlier calls; its tokens and cost are right either way).
+   */
+  calls?: Array<{ callId: string }>;
 }
+
+/** The most call ids a kept figure holds (a transcript with more keeps none: the next report's call list then lists earlier calls, as before; its tokens and cost are still right). */
+export const REPORTED_CALL_IDS_MAX = 20_000;
+/** The figure kept for stats: their tokens, cost and call ids (none when there are more than the most). */
+export function reportedUsageOf(stats: { tokens: ReportedUsage["tokens"]; cost: number; calls?: ReadonlyArray<{ callId: string }> | undefined }): ReportedUsage {
+  const { input, output, cacheRead, cacheWrite, total } = stats.tokens;
+  const calls = stats.calls === undefined || stats.calls.length > REPORTED_CALL_IDS_MAX ? undefined : stats.calls.map((call) => ({ callId: call.callId }));
+  return { tokens: { input, output, cacheRead, cacheWrite, total }, cost: stats.cost, ...(calls === undefined ? {} : { calls }) };
+}
+const readableCalls = (value: unknown): Array<{ callId: string }> | undefined =>
+  Array.isArray(value) && value.length <= REPORTED_CALL_IDS_MAX && value.every((call) => typeof (call as { callId?: unknown } | null)?.callId === "string")
+    ? value.map((call: { callId: string }) => ({ callId: call.callId })) : undefined;
 
 /** The reported usage of a conversation that has had no model call yet. */
 export const NO_REPORTED_USAGE: ReportedUsage = { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 };
 
 const readableUsage = (value: unknown): ReportedUsage | undefined => {
   if (value === null || typeof value !== "object") return undefined;
-  const { tokens, cost } = value as { tokens?: Record<string, unknown> | null; cost?: unknown };
+  const { tokens, cost, calls } = value as { tokens?: Record<string, unknown> | null; cost?: unknown; calls?: unknown };
   const count = (field: string): number | undefined => {
     const found = tokens?.[field];
     return typeof found === "number" && Number.isFinite(found) && found >= 0 ? found : undefined;
   };
   const input = count("input"); const output = count("output"); const cacheRead = count("cacheRead"); const cacheWrite = count("cacheWrite"); const total = count("total");
   if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined || total === undefined || typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return undefined;
-  return { tokens: { input, output, cacheRead, cacheWrite, total }, cost };
+  const callIds = readableCalls(calls);
+  return { tokens: { input, output, cacheRead, cacheWrite, total }, cost, ...(callIds === undefined ? {} : { calls: callIds }) };
 };
 
 /** What the workspace remembers about one public conversation ID. */

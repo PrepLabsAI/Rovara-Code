@@ -795,7 +795,7 @@ export { outboxCompaniesOf };
  * One company's money wiring over the sealed registry: the callback layer's usage booking (the usage the company's workers report is booked into the task's cost ledger before the batch
  * is acknowledged, core-host/usage-booking.ts) and the admission's own hold sweep. The company is the runtime's own, never the operation's word (the callback layer has checked they agree).
  */
-export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader, gatewayActuals?: GatewayRunActuals): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; holdSweep: CoreService } {
+export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, companyId: OrgId, now: () => Date, settings?: HostedAdmissionSettings, projectTaskCap?: ProjectTaskCap, nextCallMicros?: NextCallReader, gatewayActuals?: GatewayRunActuals): { bookUsage: NonNullable<CallbackServiceOptions["bookUsage"]>; trueUpRun: NonNullable<CallbackServiceOptions["trueUpRun"]>; holdSweep: CoreService } {
   const store = registry.require("storage");
   const metering = registry.require("metering");
   const booking = createUsageBooking({ store, metering, now, gatewayActuals });
@@ -812,6 +812,11 @@ export function coreMoneyWiring(registry: Pick<AdapterRegistry, "require">, comp
       const reading = typeof taskId === "string" && taskId !== "" ? await runSpendReading({ store, ledger, settings, now, projectTaskCap, nextCallMicros }, companyId, taskId) : { state: "spend_unknown" as const };
       // A run within every limit passes on what the task had spent against its limit, so the callback layer can say the 75% and 90% warnings (core/task-flow/money-warning.ts).
       return reading.state === "within" ? { ...booked, ...(reading.taskFigures === undefined || typeof taskId !== "string" ? {} : { spendWarningFigures: reading.taskFigures, spendWarningTask: taskId }) } : { ...booked, spendStop: reading.state, ...(reading.figures === undefined ? {} : { spendStopFigures: reading.figures }) };
+    },
+    // RUN-TRUEUP: an ended run's spend, brought to the gateway's own figure once per run and model (the callback layer asks after the run's result).
+    trueUpRun: async (operation) => {
+      if (operation.companyId !== companyId) throw new Error("operation belongs to another company");
+      return await booking.trueUpRun({ id: operation.id, workspaceId: operation.workspaceId, companyId, createdAt: operation.createdAt, usageUnflushed: operation.usageUnflushed });
     },
     holdSweep: createHostedHoldSweep({ store, companyId, now }),
   };
@@ -1946,6 +1951,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // A step's events go to the lessons (when the company has them) and to the wiki's report filing (lead 4 A1: "Wiki pages this task read"); each is information only and never throws.
           onEvents: async (operation, events) => { await Promise.all([lessons?.host.onEvents(operation, events), wikiOnEvents(operation, events)]); },
           bookUsage: money.bookUsage,
+          trueUpRun: money.trueUpRun,
           // DEC 253c/253j(1): the trusted eval plan, approval and baseline cache for this company's CHECKS runs, with the approver's live role from the hosted members reader.
           // L4-EVS2: and the environment the sealed eval runs in, for this company's project only: its saved image (a cloud registry's login only; none without an image registry that can serve a pull), else its approved
           // install steps, else none.
