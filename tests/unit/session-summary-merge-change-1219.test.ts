@@ -3,7 +3,7 @@
 // saw it and only the sweep's next visit (an hour behind on a company with 290 open sessions) showed it: "Checking" on the page's own session row while the card said "Review needed". A merge job's end that changed the
 // tracking or the standing now refreshes that task's session (the one `onChanged` the merge job already calls for the notifier), once, in a pass of its own.
 import { describe, expect, it, vi } from "vitest";
-import { agentSessionKey } from "@agentx/contracts";
+import { agentSessionKey, change, openAgentSessionKey } from "@agentx/contracts";
 import { EMPTY_PROOF, type ProofRequirement, type ProofSummary } from "../../packages/contracts/src/index.js";
 import { computeMergeStanding, summaryCheckKey, type MergeStandingFacts } from "../../packages/broker/src/core/merge/index.js";
 import { createTaskFactsSource } from "../../packages/broker/src/core-host/app/facts.js";
@@ -36,10 +36,11 @@ async function setup(options: { notifier?: boolean } = {}) {
     return read;
   }, stamps: real.stamps!.bind(real) };
   const told: string[] = [];
+  const logs: Record<string, unknown>[] = [];
   const services = createBrokerCoreServices({
     companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms),
     summary: { facts, cost: { costUsd: async () => 0 } }, ...(options.notifier === false ? {} : { notifier: { notify: async (taskId: string) => { told.push(taskId); return {}; } } }),
-    log: () => undefined,
+    log: (entry: Record<string, unknown>) => { logs.push(entry); },
   });
   // The session's summary as the sweep first writes it: the pull request is tracked and no standing is stored yet.
   await services["session-sweep"].pass({ budgetMs: 1000 });
@@ -59,7 +60,7 @@ async function setup(options: { notifier?: boolean } = {}) {
       firstSeenAtMs: at, standing: { ...standing, at }, checkOff: true, digest: "d", version: 1,
     } as never });
   };
-  return { w, services, mergePass, before, reads, told, summary, storeStanding, hooks, ORG, SESSION };
+  return { w, services, mergePass, before, reads, told, logs, summary, storeStanding, hooks, ORG, SESSION };
 }
 
 describe("a merge job's end refreshes the task's session summary", () => {
@@ -110,6 +111,29 @@ describe("a merge job's end refreshes the task's session summary", () => {
     const get = vi.spyOn(s.w.h.store, "get").mockRejectedValue(new Error("down"));
     await expect(onChanged(TASK_ID)).resolves.toBeUndefined();
     get.mockRestore();
+  });
+});
+
+describe("review SW-2296: the refresh marks the session active and never fails silently", () => {
+  it("a merge change moves the session's open-list row to the active pace (activeAt now), so the sweep follows it every three minutes", async () => {
+    const s = await setup();
+    const onChanged = (await s.mergePass())!;
+    const row = () => s.w.h.store.get(openAgentSessionKey(s.ORG, s.SESSION));
+    // The task went quiet hours ago: its row is on an idle tier.
+    await s.w.h.store.update({ key: openAgentSessionKey(s.ORG, s.SESSION), ops: [change.set("activeAt", new Date(s.w.clock.ms - 7 * 3_600_000).toISOString())] });
+    s.w.clock.ms += 1_000;
+    await onChanged(TASK_ID);
+    expect((await row())?.["activeAt"]).toBe(new Date(s.w.clock.ms).toISOString());
+  });
+
+  it("a refresh that runs out of its pass's allowance is logged (the pass returns, it does not throw)", async () => {
+    const s = await setup();
+    const onChanged = (await s.mergePass())!;
+    s.logs.length = 0;
+    // The refresh's clock passes its 8 s allowance right after it reads the task: its next store call is refused.
+    s.hooks.afterRead = async () => { s.w.clock.ms += 60_000; };
+    await expect(onChanged(TASK_ID)).resolves.toBeUndefined();
+    expect(s.logs).toContainEqual(expect.objectContaining({ event: "agent_session.merge_change_refresh_failed", taskId: TASK_ID, error: "budget" }));
   });
 });
 

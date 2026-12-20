@@ -279,11 +279,13 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   // (the merge job's own `tellNotifier` does that).
   const summaryRefreshing = new Map<string, { again: boolean }>();
   const refreshSummaryOnce = async (taskId: string): Promise<void> => {
-    await pass(async (store) => {
+    // A pass that ran out of its allowance returns (it does not throw): logged as a failure too, so a summary left behind is never silent (the sweep is then its only backstop).
+    const report = await pass(async (store) => {
       // The session the task's id gives (`taskSessionId`: what every start derives, as the projector's tracking-item path does): no read of the task's record for it. The refresh reads the session by this company's key, so it can touch no other company's.
       const result = await refreshSessionSummary(sessionsIn(store, { notifier: false }).deps, companyId, taskSessionId(taskId), { recordStamp: true, markActive: true });
       return { refreshed: 1, updated: result === "updated" ? 1 : 0 };
     }).pass({ budgetMs: SUMMARY_REFRESH_MAX_MS });
+    if (report["reason"] === "budget") options.log?.({ event: "agent_session.merge_change_refresh_failed", companyId, taskId, error: "budget" });
   };
   const refreshSummaryOf = async (taskId: string): Promise<void> => {
     const running = summaryRefreshing.get(taskId);
