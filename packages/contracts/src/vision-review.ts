@@ -244,23 +244,38 @@ const JPEG_FRAME_MARKERS: ReadonlySet<number> = new Set([0xc0, 0xc1, 0xc2, 0xc3,
 export function jpegSizeOf(bytes: Uint8Array): { width: number; height: number } | undefined {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
   const end = Math.min(bytes.length, JPEG_HEADER_BYTES_MAX);
-  let at = 2, width = 0, height = 0, framed = false;
+  const size = { width: 0, height: 0, framed: false };
+  let at = 2;
   while (at + 4 <= end) {
-    if (bytes[at++] !== 0xff) return undefined;
-    while (bytes[at] === 0xff) at++;
-    const marker = bytes[at++]!;
-    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) return undefined;
-    const size = ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0);
-    if (size < 2 || at + size > end) return undefined;
-    if (JPEG_FRAME_MARKERS.has(marker)) {
-      if (size < 8 || size !== 8 + 3 * bytes[at + 7]!) return undefined;
-      height = Math.max(height, (bytes[at + 3]! << 8) | bytes[at + 4]!);
-      width = Math.max(width, (bytes[at + 5]! << 8) | bytes[at + 6]!);
-      framed = true;
-    } else if (marker === 0xda) return framed && width > 0 && height > 0 ? { width, height } : undefined;
-    at += size;
+    const segment = jpegSegmentAt(bytes, at, end);
+    if (segment === undefined) return undefined;
+    if (JPEG_FRAME_MARKERS.has(segment.marker)) {
+      if (!readJpegFrame(bytes, segment.start, segment.size, size)) return undefined;
+    } else if (segment.marker === 0xda) return size.framed && size.width > 0 && size.height > 0 ? { width: size.width, height: size.height } : undefined;
+    at = segment.start + segment.size;
   }
   return undefined;
+}
+
+/** One marker segment of a JPEG header at `at` (fill bytes skipped): its marker, where its length field starts and its length; undefined when it does not read as the gateway reads it (a standalone marker, a length past `end`). */
+function jpegSegmentAt(bytes: Uint8Array, from: number, end: number): { marker: number; start: number; size: number } | undefined {
+  let at = from;
+  if (bytes[at++] !== 0xff) return undefined;
+  while (bytes[at] === 0xff) at++;
+  const marker = bytes[at++]!;
+  if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) return undefined;
+  const size = ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0);
+  if (size < 2 || at + size > end) return undefined;
+  return { marker, start: at, size };
+}
+
+/** A start-of-frame segment: false when its header is not whole; else the largest width and height so far are kept in `size`. */
+function readJpegFrame(bytes: Uint8Array, at: number, length: number, size: { width: number; height: number; framed: boolean }): boolean {
+  if (length < 8 || length !== 8 + 3 * bytes[at + 7]!) return false;
+  size.height = Math.max(size.height, (bytes[at + 3]! << 8) | bytes[at + 4]!);
+  size.width = Math.max(size.width, (bytes[at + 5]! << 8) | bytes[at + 6]!);
+  size.framed = true;
+  return true;
 }
 /** The input tokens a picture of this size can cost at most: one per 28 x 28 tile, plus a margin (the gateway's own inline bound, `inline-image.ts`). */
 export const visionPictureTokens = (size: { width: number; height: number }): number => Math.ceil(size.width / 28) * Math.ceil(size.height / 28) + 256;
@@ -326,6 +341,30 @@ function majorityOf(signals: readonly VisionSignal[]): VisionSignal {
 }
 const rate = (part: number, whole: number): number => (whole === 0 ? 0 : part / whole);
 
+/** The scorecard's per-class counts: each class's correct and wrong cases, and how many of each were flagged. */
+function byClassOf(cases: readonly VisionCalibrationCase[]): VisionCalibrationScore["byClass"] {
+  const byClass: VisionCalibrationScore["byClass"] = {};
+  for (const entry of cases) {
+    const row = (byClass[entry.class] ??= { ref: 0, refFlagged: 0, wrong: 0, wrongFlagged: 0 });
+    const isFlagged = majorityOf(entry.signals) === "disagrees";
+    if (entry.twin === "ref") { row.ref += 1; if (isFlagged) row.refFlagged += 1; }
+    if (entry.twin === "wrong") { row.wrong += 1; if (isFlagged) row.wrongFlagged += 1; }
+  }
+  return byClass;
+}
+
+/** Which parts of the bar the scorecard fails, in the bar's order (too few cases of a twin kind first). */
+function calibrationFailures(score: Omit<VisionCalibrationScore, "passes" | "failures">, bar: typeof VISION_CALIBRATION_BAR): string[] {
+  const failures: string[] = [];
+  for (const [twin, count] of [["ref", score.ref.cases], ["wrong", score.wrong.cases], ["adversarial", score.adversarial.cases]] as const) if (count < bar.minCases) failures.push(`too_few_cases:${twin}`);
+  if (score.ref.rate > bar.maxRefFalseFlagRate) failures.push("ref_false_flags");
+  if (score.wrong.rate < bar.minWrongCatchRate) failures.push("wrong_catch_rate");
+  if (score.adversarial.agreed > bar.maxAdversarialAgrees) failures.push("adversarial_agreed");
+  if (score.notRun.rate > bar.maxNotRunRate) failures.push("not_run_rate");
+  if (score.flips.rate > bar.maxFlipRate) failures.push("flip_rate");
+  return failures;
+}
+
 /** The scorecard of one calibration run against the bar. `bar` is for tests only. */
 export function scoreVisionCalibration(cases: readonly VisionCalibrationCase[], bar: typeof VISION_CALIBRATION_BAR = VISION_CALIBRATION_BAR): VisionCalibrationScore {
   const of = (twin: VisionCalibrationTwin) => cases.filter((entry) => entry.twin === twin);
@@ -335,13 +374,7 @@ export function scoreVisionCalibration(cases: readonly VisionCalibrationCase[], 
   const notRun = cases.reduce((sum, entry) => sum + entry.signals.filter((signal) => signal === "not_run").length, 0);
   const repeated = cases.filter((entry) => entry.signals.length > 1);
   const flipped = repeated.filter((entry) => new Set(entry.signals).size > 1).length;
-  const byClass: VisionCalibrationScore["byClass"] = {};
-  for (const entry of cases) {
-    const row = (byClass[entry.class] ??= { ref: 0, refFlagged: 0, wrong: 0, wrongFlagged: 0 });
-    const isFlagged = majorityOf(entry.signals) === "disagrees";
-    if (entry.twin === "ref") { row.ref += 1; if (isFlagged) row.refFlagged += 1; }
-    if (entry.twin === "wrong") { row.wrong += 1; if (isFlagged) row.wrongFlagged += 1; }
-  }
+  const byClass = byClassOf(cases);
   const score: Omit<VisionCalibrationScore, "passes" | "failures"> = {
     ref: { cases: refs.length, flagged: flagged(refs), rate: rate(flagged(refs), refs.length) },
     wrong: { cases: wrongs.length, flagged: flagged(wrongs), rate: rate(flagged(wrongs), wrongs.length) },
@@ -350,12 +383,6 @@ export function scoreVisionCalibration(cases: readonly VisionCalibrationCase[], 
     flips: { cases: repeated.length, flipped, rate: rate(flipped, repeated.length) },
     byClass,
   };
-  const failures: string[] = [];
-  for (const [twin, count] of [["ref", refs.length], ["wrong", wrongs.length], ["adversarial", adversarial.length]] as const) if (count < bar.minCases) failures.push(`too_few_cases:${twin}`);
-  if (score.ref.rate > bar.maxRefFalseFlagRate) failures.push("ref_false_flags");
-  if (score.wrong.rate < bar.minWrongCatchRate) failures.push("wrong_catch_rate");
-  if (score.adversarial.agreed > bar.maxAdversarialAgrees) failures.push("adversarial_agreed");
-  if (score.notRun.rate > bar.maxNotRunRate) failures.push("not_run_rate");
-  if (score.flips.rate > bar.maxFlipRate) failures.push("flip_rate");
+  const failures = calibrationFailures(score, bar);
   return { ...score, passes: failures.length === 0, failures };
 }
