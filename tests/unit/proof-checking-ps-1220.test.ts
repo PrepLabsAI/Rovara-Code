@@ -1,4 +1,4 @@
-// DEEP-CHECK 1220 Issue 3 (Batch PS): while the check results of the task's code, or a review a requirement waits on, are not in yet, the proof says Checking ("Checking: 6 of 8 requirements in so far"), never Couldn't check and never a
+// DEEP-CHECK 1220 Issue 3 (Batch PS): while the check results of the task's code, or a review a requirement waits on, are not in yet, the proof says Checking ("Still checking: results for 6 of 8 requirements; 4 proven."), never Couldn't check and never a
 // "not checked" line. Couldn't check is said only on a final outcome (a check that could not run, or a task that stopped). Merge asks exactly what it asked before (a result not in yet still blocks it), nothing reads Proven or Ready
 // that is not, and a record an older Code stored reads as it always did.
 import { describe, expect, it } from "vitest";
@@ -65,11 +65,11 @@ describe("mid-run: the checks are still running", () => {
 
   it("the counts and the sentences say Checking honestly; nothing says couldn't check, Proven or safe", () => {
     expect(record.summary?.counts).toEqual({ total: 2, proven: 0, notProven: 0, couldNotCheck: 0, failed: 0, checking: 2 });
-    expect(proofRequirementsSentence(record)).toBe("Checking 2 requirements.");
-    expect(proofCountLine(record)).toBe("Checking 2 requirements");
+    expect(proofRequirementsSentence(record)).toBe("Still checking: results for 0 of 2 requirements.");
+    expect(proofCountLine(record)).toBe("Still checking: results for 0 of 2 requirements");
     expect(record.summary?.tone).toBe("check");
-    expect(record.summary?.safe).toBe("Still checking: 0 of 2 requirements in so far. Wait for the rest before you merge.");
-    expect(proofSafeSentence(record)).toEqual({ tone: "check", sentence: "Still checking: 0 of 2 requirements in so far. Wait for the rest before you merge." });
+    expect(record.summary?.safe).toBe("Still checking: results for 0 of 2 requirements. Wait for the rest before you merge.");
+    expect(proofSafeSentence(record)).toEqual({ tone: "check", sentence: "Still checking: results for 0 of 2 requirements. Wait for the rest before you merge." });
     expect(JSON.stringify(record.summary)).not.toMatch(/couldn't|Couldn't|Safe to merge/u);
   });
 
@@ -116,10 +116,10 @@ describe("a requirement waiting on the review of Rovara's test", () => {
     expect(record.notChecked).toEqual([]);
   });
 
-  it("the counts say 1 of 2 in so far, and Merge still refuses while the review is owed", () => {
+  it("the counts say results for 1 of 2, and Merge still refuses while the review is owed", () => {
     expect(proofShownCounts(record)).toEqual({ total: 2, proven: 1, notProven: 0, couldNotCheck: 0, failed: 0, checking: 1 });
-    expect(proofRequirementsSentence(record)).toBe("Checking: 1 of 2 requirements in so far; 1 proven.");
-    expect(proofCountLine(record)).toBe("Checking: 1 of 2 in so far · 1 proven by test");
+    expect(proofRequirementsSentence(record)).toBe("Still checking: results for 1 of 2 requirements; 1 proven.");
+    expect(proofCountLine(record)).toBe("Still checking: results for 1 of 2 requirements · 1 proven by test");
     expect(proofSafeSentence(record).tone).toBe("check");
     expect(mergeProofStandingOf(record)).toMatchObject({ reviewPending: 1, couldNotCheck: 1 });
     expect(mergeAskOf(record).state).toBe("checking");

@@ -174,16 +174,17 @@ export function proofRequirementsSentence(proof: ProofSummary): string {
 }
 
 /**
- * "Checking 8 requirements." or "Checking: 6 of 8 requirements in so far; 4 proven." while any requirement's result is not in yet (`proofShownCounts().checking`); undefined when every result is in. Fixed words and numbers.
+ * "Still checking: results for 6 of 8 requirements; 4 proven." (`stillCheckingWords`, the one form every surface builds) while any requirement's result is not in yet (`proofShownCounts().checking`); undefined when every result is in. Fixed words and numbers.
  */
 export function checkingSentence(proof: ProofSummary): string | undefined {
   const counts = proofShownCounts(proof);
   const checking = counts.checking ?? 0;
   if (checking === 0) return undefined;
-  const arrived = counts.total - checking;
-  if (arrived === 0) return `${PROOF_SHOWN_WORDS.checking} ${lines(counts.total)}.`;
-  return `${PROOF_SHOWN_WORDS.checking}: ${String(arrived)} of ${lines(counts.total)} in so far${counts.proven > 0 ? `; ${String(counts.proven)} proven` : ""}.`;
+  return `${stillCheckingWords(counts.total - checking, counts.total)}${counts.proven > 0 ? `; ${String(counts.proven)} proven` : ""}.`;
 }
+
+/** The one form of "results are still coming in" (owner wording 12-20): "Still checking: results for 6 of 8 requirements". The sentence, the count line and the safe sentence all build it here. */
+export const stillCheckingWords = (arrived: number, total: number): string => `Still checking: results for ${String(arrived)} of ${lines(total)}`;
 
 /** A missing-words sentence without its own leading "Not proven:", for after a sentence that already says the state ("Not proven: 1 of 3 requirements proven. No check covers 2 requirements."). */
 const lowerLead = (words: string): string => words.replace(/^Not proven: (.)/u, (_all, first: string) => first.toUpperCase());
@@ -284,7 +285,7 @@ export const PROVEN_BY_SHORT_WORDS: Readonly<Record<ProvenBy, string>> = Object.
 
 /**
  * DEEP-CHECK 1220 Issue 3 (for the compact line): the counts in one line with HOW folded into the proven count, so no bare "Proven: test." stands beside it. "Proven 6 of 8 by test · 2 not proven"; while results are still coming in,
- * "Checking 8 requirements" or "Checking: 6 of 8 in so far · 4 proven by test · 2 not proven". No method is named beside a failed check (nothing is "proven by" anything then). Fixed words and numbers.
+ * "Still checking: results for 6 of 8 requirements · 4 proven by test · 2 not proven". No method is named beside a failed check (nothing is "proven by" anything then). Fixed words and numbers.
  */
 export function proofCountLine(proof: ProofSummary): string {
   const counts = proofShownCounts(proof);
@@ -296,9 +297,7 @@ export function proofCountLine(proof: ProofSummary): string {
     ...(counts.notProven > 0 ? [`${String(counts.notProven)} not proven`] : []), ...(counts.couldNotCheck > 0 ? [`${String(counts.couldNotCheck)} couldn't check`] : []), ...(counts.failed > 0 ? [`${String(counts.failed)} failed`] : []),
   ];
   if (checking === 0) return [`Proven ${String(counts.proven)} of ${String(counts.total)}${by}`, ...rest].join(" · ");
-  const arrived = counts.total - checking;
-  const head = arrived === 0 ? `${PROOF_SHOWN_WORDS.checking} ${lines(counts.total)}` : `${PROOF_SHOWN_WORDS.checking}: ${String(arrived)} of ${String(counts.total)} in so far`;
-  return [head, ...(counts.proven > 0 ? [`${String(counts.proven)} proven${by}`] : []), ...rest].join(" · ");
+  return [stillCheckingWords(counts.total - checking, counts.total), ...(counts.proven > 0 ? [`${String(counts.proven)} proven${by}`] : []), ...rest].join(" · ");
 }
 
 // ---- the summary box (ONE-PLAN 1210 mock 06): the four counts and the two sentences, from fixed parts
@@ -440,7 +439,7 @@ export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine
   }
   if (counts.total === 0) return { tone: "check", sentence: "Look before you merge: the plan names no requirement, so nothing was proven." };
   // DEEP-CHECK 1220 Issue 3: results still coming in: never "safe", never "couldn't be checked".
-  if ((counts.checking ?? 0) > 0) return { tone: "check", sentence: `Still checking: ${String(counts.total - counts.checking!)} of ${lines(counts.total)} in so far. Wait for the rest before you merge.` };
+  if ((counts.checking ?? 0) > 0) return { tone: "check", sentence: `${stillCheckingWords(counts.total - counts.checking!, counts.total)}. Wait for the rest before you merge.` };
   // A check that gave no verdict (it couldn't run, or was already failing) is no pass: never "Safe to merge" beside it, whatever a repo with CI does about it at Merge.
   if (counts.proven === counts.total) return allProvenSentence(proof, counts.total);
   const onlyDetails = onlyDetailsSentence(proof);

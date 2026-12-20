@@ -147,7 +147,7 @@ const shownWords = (row: ProofRow, shown: ShownFacts | undefined): string | unde
   const own = checkedResultWords(row);
   const mark = /^(?:✅|❌|⚠) /u.exec(own)?.[0] ?? "";
   if (own.slice(mark.length).toLowerCase() === record.toLowerCase()) return undefined;
-  return `${mark !== "" || fact.state === "could_not_check" ? "⚠ " : ""}${record}`;
+  return `${mark !== "" || fact.state === "could_not_check" || fact.state === "checking" ? "⚠ " : ""}${record}`;
 };
 const resultWords = (row: ProofRow, provenIds?: ProvenFacts, downgraded?: DowngradedFacts, shown?: ShownFacts): string => downgradedWords(row, downgraded) ?? promotedWords(row, provenIds) ?? shownWords(row, shown) ?? checkedResultWords(row);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
