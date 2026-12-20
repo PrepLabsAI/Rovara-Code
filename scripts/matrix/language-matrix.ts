@@ -50,6 +50,28 @@ export interface MatrixPlan {
   problems: string[];
 }
 
+/** What is wrong with one repository's task set: a task kind missing or given more than once. */
+function taskProblems(repo: Manifest["repos"][number]): string[] {
+  const problems: string[] = [];
+  for (const kind of TASK_KINDS) {
+    const count = repo.tasks.filter((task) => task.kind === kind).length;
+    if (count === 0) problems.push(`${repo.key}: no ${kind} task`);
+    if (count > 1) problems.push(`${repo.key}: ${kind} task given ${String(count)} times`);
+  }
+  return problems;
+}
+
+/** What each language lacks: fewer than three repositories, or a runner variant no repository covers. */
+function coverageProblems(perLanguage: ReadonlyMap<string, Manifest["repos"]>): string[] {
+  const problems: string[] = [];
+  for (const [language, variants] of Object.entries(LANGUAGE_VARIANTS)) {
+    const repos = perLanguage.get(language) ?? [];
+    if (repos.length < REPOS_PER_LANGUAGE) problems.push(`${language}: ${String(repos.length)} repositories, ${String(REPOS_PER_LANGUAGE)} needed`);
+    for (const variant of variants) if (!repos.some((repo) => repo.variant === variant)) problems.push(`${language}: no repository for the ${variant} runner`);
+  }
+  return problems;
+}
+
 /** Expands the manifest into trials and names every gap: an unknown language or variant, a repository with a missing or repeated task, a language with fewer than three repositories or a runner variant no repository covers. */
 export function planLanguageMatrix(manifest: Manifest): MatrixPlan {
   const problems: string[] = [];
@@ -60,18 +82,10 @@ export function planLanguageMatrix(manifest: Manifest): MatrixPlan {
     if (variants === undefined) { problems.push(`${repo.key}: unknown language ${repo.language}`); continue; }
     if (!variants.includes(repo.variant)) problems.push(`${repo.key}: unknown ${repo.language} runner variant ${repo.variant}`);
     perLanguage.set(repo.language, [...(perLanguage.get(repo.language) ?? []), repo]);
-    for (const kind of TASK_KINDS) {
-      const count = repo.tasks.filter((task) => task.kind === kind).length;
-      if (count === 0) problems.push(`${repo.key}: no ${kind} task`);
-      if (count > 1) problems.push(`${repo.key}: ${kind} task given ${String(count)} times`);
-    }
+    problems.push(...taskProblems(repo));
     for (const task of repo.tasks) trials.push({ language: repo.language, variant: repo.variant, repo: repo.key, task: task.kind, words: task.words });
   }
-  for (const [language, variants] of Object.entries(LANGUAGE_VARIANTS)) {
-    const repos = perLanguage.get(language) ?? [];
-    if (repos.length < REPOS_PER_LANGUAGE) problems.push(`${language}: ${String(repos.length)} repositories, ${String(REPOS_PER_LANGUAGE)} needed`);
-    for (const variant of variants) if (!repos.some((repo) => repo.variant === variant)) problems.push(`${language}: no repository for the ${variant} runner`);
-  }
+  problems.push(...coverageProblems(perLanguage));
   return { trials, problems };
 }
 
@@ -134,19 +148,23 @@ export function renderLanguageScore(score: LanguageScore): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** Runs one command on the parsed file: the exit code is 0 ok, 1 when the matrix is incomplete (plan) or a toolchain "Couldn't check" exists (score). */
+function runLanguageMatrix(command: "plan" | "score", data: unknown, json: boolean, write: (text: string) => void): number {
+  if (command === "plan") {
+    const plan = planLanguageMatrix(ManifestSchema.parse(data));
+    write(json ? `${JSON.stringify(plan, null, 2)}\n` : `${String(plan.trials.length)} trials\n${plan.problems.map((problem) => `missing: ${problem}`).join("\n")}${plan.problems.length === 0 ? "" : "\n"}`);
+    return plan.problems.length === 0 ? 0 : 1;
+  }
+  const score = scoreLanguageRows(RowsFileSchema.parse(data).rows);
+  write(json ? `${JSON.stringify(score, null, 2)}\n` : renderLanguageScore(score));
+  return score.pass ? 0 : 1;
+}
+
 export function languageMatrixMain(argv: readonly string[], write: (text: string) => void = (text) => { process.stdout.write(text); }): number {
   const [command, path] = argv;
   if ((command !== "plan" && command !== "score") || path === undefined) { process.stderr.write("usage: language-matrix.ts plan <manifest.json> | score <rows.json> [--json]\n"); return 2; }
   try {
-    const data: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (command === "plan") {
-      const plan = planLanguageMatrix(ManifestSchema.parse(data));
-      write(argv.includes("--json") ? `${JSON.stringify(plan, null, 2)}\n` : `${String(plan.trials.length)} trials\n${plan.problems.map((problem) => `missing: ${problem}`).join("\n")}${plan.problems.length === 0 ? "" : "\n"}`);
-      return plan.problems.length === 0 ? 0 : 1;
-    }
-    const score = scoreLanguageRows(RowsFileSchema.parse(data).rows);
-    write(argv.includes("--json") ? `${JSON.stringify(score, null, 2)}\n` : renderLanguageScore(score));
-    return score.pass ? 0 : 1;
+    return runLanguageMatrix(command, JSON.parse(readFileSync(path, "utf8")) as unknown, argv.includes("--json"), write);
   } catch (error) {
     process.stderr.write(`${path}: ${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
