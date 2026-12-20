@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { main as qualificationCli } from "../../packages/verifier/src/install-qualification-cli.js";
 import {
-  QUALIFICATION_FAILURE_CODE, QUALIFICATION_FAILURE_MAX_BYTES, QUALIFICATION_FAILURE_MAX_CODES, QualificationStageError,
-  boundQualificationCodes, qualificationFailureOf, summarizeProbeObservation,
+  QUALIFICATION_FAILURE_CODE, QUALIFICATION_FAILURE_MAX_BYTES, QUALIFICATION_FAILURE_MAX_CODES, QUALIFICATION_FAILURE_MAX_DETAIL, QUALIFICATION_FAILURE_MAX_DETAIL_CODES, QualificationStageError,
+  WebApiQualificationRejected, boundQualificationCodes, failureDetailCodes, qualificationFailureOf, redactedFailureDetail, summarizeProbeObservation,
 } from "../../packages/verifier/src/install-qualification-failure.js";
 import { fakeLinuxEnvironment, fakeProbeRunner, goodWebApiObservation, webApiChallenge } from "../support/web-api-qualification.js";
 
@@ -18,7 +18,7 @@ const docker25Observation = { collectorStatus: "FAILED" as const, runReason: "ob
 
 describe("the qualification failure report", () => {
 
-  it("reports the stage of any other error and never its message", () => {
+  it("reports the stage of any other error, and its message only redacted, as detail codes", () => {
     const secret = "AKIAIOSFODNN7EXAMPLE /home/node/.ssh/id_rsa Bearer abc123";
     for (const [error, fallback, stage] of [
       [new Error(secret), "challenge-invalid", "challenge-invalid"],
@@ -29,9 +29,67 @@ describe("the qualification failure report", () => {
       const failure = qualificationFailureOf(error, fallback);
       expect(failure.stage).toBe(stage);
       expect(failure.reasons).toEqual([]);
-      expect(failure.summary).toEqual([]);
-      expect(JSON.stringify(failure)).not.toMatch(/AKIA|ssh|Bearer|passwd|string/);
+      expect(failure.summary.length).toBeGreaterThan(0);
+      for (const code of failure.summary) expect(code).toMatch(/^detail-[1-6]:[a-z0-9-]+$/);
+      expect(JSON.stringify(failure)).not.toMatch(/akia|ssh|abc123|passwd|home|\/etc|iosfodnn/i);
     }
+    // A rejection says what it says in its codes and carries no message.
+    expect(qualificationFailureOf(new WebApiQualificationRejected(["probe-wrong-cause:a"], ["a:sinkhole-0"]), "x")).toEqual({ schemaVersion: "runtime-install-failure/v1", stage: "qualification-rejected", reasons: ["probe-wrong-cause:a"], summary: ["a:sinkhole-0"] });
+  });
+
+  it("keeps what an error says of itself, so a stage failure can be diagnosed from the stored failure (the manifest's own refusal)", () => {
+    const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages.worker.dist";
+    const failure = qualificationFailureOf(new QualificationStageError("manifest-unavailable", new Error(message)), "qualification-failed");
+    expect(failure).toEqual({ schemaVersion: "runtime-install-failure/v1", stage: "manifest-unavailable", reasons: [],
+      summary: ["detail-1:installed-runtime-manifest-exceeds-its-limit-of", "detail-2:16384-files-while-reading-packages-worker-dist"] });
+    for (const code of [failure.stage, ...failure.summary]) expect(code).toMatch(QUALIFICATION_FAILURE_CODE);
+  });
+
+  it("writes the detail as at most six codes of at most 48 characters a part, packed by whole words, and none for a message with no words", () => {
+    const words = Array.from({ length: 80 }, (_, index) => `word${index}`).join(" ");
+    const codes = failureDetailCodes(new Error(words));
+    expect(codes.length).toBeGreaterThanOrEqual(5);
+    expect(codes.length).toBeLessThanOrEqual(QUALIFICATION_FAILURE_MAX_DETAIL_CODES);
+    codes.forEach((code, index) => { expect(code).toMatch(QUALIFICATION_FAILURE_CODE); expect(code.startsWith(`detail-${index + 1}:`)).toBe(true); expect(code.split(":")[1]!.length).toBeLessThanOrEqual(48); });
+    // Chunks end at a word boundary: every chunk is whole words.
+    for (const code of codes) expect(code.split(":")[1]!.split("-").every((word) => /^word\d+$/.test(word))).toBe(true);
+    // A long run is a token: it is replaced, never let through or split into pieces of itself.
+    expect(failureDetailCodes(new Error(`bad ${"a1".repeat(50)} end`))).toEqual(["detail-1:bad-redacted-end"]);
+    expect(failureDetailCodes(new Error("   \u202e  "))).toEqual([]);
+    expect(Buffer.byteLength(JSON.stringify(failureDetailCodes(new Error(words))))).toBeLessThanOrEqual(QUALIFICATION_FAILURE_MAX_BYTES);
+  });
+
+  describe("the detail line", () => {
+    const DETAIL_ALPHABET = /^[A-Za-z0-9 .,:;()<>_=-]{1,240}$/;
+    it("replaces quoted text, URLs, e-mail, anything with a slash, IPs and credential-shaped text, and keeps the words around them", () => {
+      const cases: ReadonlyArray<readonly [string, RegExp, string]> = [
+        ["ENOENT: no such file or directory, lstat '/opt/agentx/packages/worker/dist/x.js'", /opt|agentx|x\.js/, "ENOENT: no such file or directory, lstat <value>"],
+        ["Invalid input: expected \"digest\" got \"3f1a-secret-looking-value\"", /secret-looking|3f1a/, "Invalid input: expected <value> got <value>"],
+        ["fetch failed for https://user:pw@internal.example.com:8443/path?x=1 (retry)", /internal|user|pw|8443/, "fetch failed for <url> (retry)"],
+        ["owner is someone@example.com, host 10.0.12.7", /someone|example|10\.0/, "owner is <email>, host <ip>"],
+        ["unauthorized token=abc.def-ghi, then Authorization: Basic dXNlcjpwYXNz", /abc\.def|dXNlcjpwYXNz/, "unauthorized token <redacted> then Authorization <redacted> <redacted>"],
+        ["bad key AKIAIOSFODNN7EXAMPLE and abcdef0123456789abcdef0123456789abcdef01", /AKIA|0123456789abcdef/, "bad key <redacted> and <redacted>"],
+        ["JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2ln rejected", /eyJ|c2ln/, "JWT <redacted> rejected"],
+        ["at async run (file.js:10:5)\n    at next (other.js:1:1)", /\n/, "at async run (file.js:10:5) at next (other.js:1:1)"],
+      ];
+      for (const [message, leaked, expected] of cases) {
+        const detail = redactedFailureDetail(new Error(message));
+        expect(detail, message).toBe(expected);
+        expect(detail).not.toMatch(leaked);
+        expect(detail).toMatch(DETAIL_ALPHABET);
+      }
+    });
+
+    it("is at most 240 characters of the fixed alphabet, whatever the message holds, and absent when nothing is left", () => {
+      const noisy = `${"é\u0000\u202e<script>{\"a\":1}`$(rm -rf)\\ ".repeat(300)}end`;
+      const detail = redactedFailureDetail(new Error(noisy))!;
+      expect(detail.length).toBeLessThanOrEqual(QUALIFICATION_FAILURE_MAX_DETAIL);
+      expect(detail).toMatch(DETAIL_ALPHABET);
+      expect(redactedFailureDetail(new Error("x ".repeat(5_000)))!.length).toBeLessThanOrEqual(QUALIFICATION_FAILURE_MAX_DETAIL);
+      for (const empty of [new Error(""), new Error("   "), new Error("\u0000\u202e"), 7, null, undefined, { message: "not an error" }]) expect(redactedFailureDetail(empty), typeof empty).toBeUndefined();
+      // Quotes and backslashes never survive, so the line is a plain JSON string wherever it goes.
+      expect(JSON.stringify(redactedFailureDetail(new Error("a \\ b `c d` e")))).toBe('"a b <value> e"');
+    });
   });
 
   it("keeps only strings of the code grammar, at most 16 of them", () => {
@@ -85,6 +143,18 @@ describe("the qualification CLI's --failure-out", () => {
       summary: expect.arrayContaining(["api-egress-denial-v1:sinkhole-0", "api-egress-denial-v1:collector-failed"]) as string[] });
     expect((await stat(join(dir, "failure.json"))).mode & 0o777).toBe(0o600);
     await expect(stat(join(dir, "proposal.json"))).rejects.toThrow();
+  });
+
+  it("writes the stage and the redacted message of a manifest that could not be taken, and keeps the full message in the log", async () => {
+    const { dir, args } = await files();
+    const message = "installed runtime manifest exceeds its limit of 16384 files while reading packages.worker.dist";
+    const tooBig = () => Promise.reject(new Error(`${message} (/opt/agentx/secret-path AKIAIOSFODNN7EXAMPLE)`));
+    await expect(qualificationCli(args, web({ qualificationEnvironment: fakeLinuxEnvironment(Date.now(), { observeManifest: tooBig }), createProbeRunner: () => fakeProbeRunner({}).runProbe })))
+      .rejects.toThrow(/AKIAIOSFODNN7EXAMPLE/);
+    const failure = JSON.parse(await readFile(join(dir, "failure.json"), "utf8")) as { stage: string; reasons: string[]; summary: string[] };
+    expect(failure).toEqual({ schemaVersion: "runtime-install-failure/v1", stage: "manifest-unavailable", reasons: [],
+      summary: ["detail-1:installed-runtime-manifest-exceeds-its-limit-of", "detail-2:16384-files-while-reading-packages-worker-dist", "detail-3:path-redacted"] });
+    expect(JSON.stringify(failure)).not.toMatch(/akia|secret|opt/i);
   });
 
   it("writes nothing without the option, and never overwrites a file that exists", async () => {
