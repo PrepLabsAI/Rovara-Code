@@ -14,7 +14,7 @@ import { z } from "zod";
 import {
   E2E_QUALIFICATION_INSTANCE_ID_PATTERN, E2E_QUALIFICATION_PROFILE_ID, E2E_QUALIFICATION_ROLE_ID_PATTERN, QUALIFICATION_POLL_TIMEOUT_MS, QUALIFICATION_READY_TIMEOUT_MS,
   MACHINE_IMAGE_PURPOSE_TAG, QUALIFICATION_VOLUME_DEVICE, QUALIFIED_AMI_SETTING_NAME, REQUALIFY_PROFILE_ID, REQUALIFY_REFUSAL_PREFIX, REQUALIFY_STEP_REASON_CODES, REQUALIFY_TAGS, WORKER_SETTING_PARAMETERS,
-  WebApiRuntimeInstallProposalSchema, agentXError, buildRunInstancesInput, canonicalJson, chunkParameterNames, e2eQualificationPrefix, launchTemplateShapeProblem, qualificationVolumeTags,
+  WEB_API_PROBE_PROPOSAL_MAX_BYTES, WebApiRuntimeInstallProposalSchema, agentXError, buildRunInstancesInput, canonicalJson, chunkParameterNames, e2eQualificationPrefix, launchTemplateShapeProblem, qualificationVolumeTags,
   RequalifyLastFailureSchema, renderQualificationUserData, requalifyHoldKey, requalifyLastFailureKey, requalifyRunKey, webApiRuntimeInstallProposalSha256,
   type QualificationFacts, type QualificationSettings, type RequalifyReasonCode, type RequalifyRunRecord,
 } from "@agentx/contracts";
@@ -230,14 +230,31 @@ async function inspectInstance(deps: RequalifyStepsDependencies, instanceId: str
 const isManaged = (tags: Record<string, string>, environment: string): boolean =>
   tags[REQUALIFY_TAGS.deploymentModeKey] === REQUALIFY_TAGS.deploymentModeValue && tags[REQUALIFY_TAGS.environmentKey] === environment && tags[REQUALIFY_TAGS.managedKey] === REQUALIFY_TAGS.managedValue;
 
+/**
+ * The most bytes of one object the runner writes to its prefix (ready.json, status.json, proposal.json) that this Lambda reads. The runner can write anything there, so its size is
+ * judged before its body is read into memory. The largest is proposal.json, which is the canonical proposal plus a newline and is refused above WEB_API_PROBE_PROPOSAL_MAX_BYTES
+ * anyway; the margin is room for that newline and nothing else of substance.
+ */
+export const RUNNER_OBJECT_MAX_BYTES = WEB_API_PROBE_PROPOSAL_MAX_BYTES + 64 * 1024;
+
 async function getObject(deps: RequalifyStepsDependencies, key: string): Promise<Buffer | undefined> {
+  let response;
   try {
-    const response = await deps.s3.send(new GetObjectCommand({ Bucket: deps.artifactBucketName, Key: key }));
-    return Buffer.from(await response.Body!.transformToByteArray());
+    response = await deps.s3.send(new GetObjectCommand({ Bucket: deps.artifactBucketName, Key: key }));
   } catch (error) {
     if ((error as { name?: string }).name === "NoSuchKey") return undefined;
     throw error;
   }
+  // S3 always states the length of the object it returns: one with no length, or over the bound, is refused and its body is never read (the stream is closed).
+  const length = response.ContentLength;
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0 || length > RUNNER_OBJECT_MAX_BYTES) {
+    (response.Body as { destroy?: () => void } | undefined)?.destroy?.();
+    throw new Error("a runner object is larger than the renewal reads");
+  }
+  const bytes = Buffer.from(await response.Body!.transformToByteArray());
+  // The body is held to the length it was stated with, so a stream longer than its header is not taken either.
+  if (bytes.length > RUNNER_OBJECT_MAX_BYTES) throw new Error("a runner object is larger than the renewal reads");
+  return bytes;
 }
 
 /** The status.json the runner's hook uploads. Anything else is not a status; codes are filtered to the hook's own grammar before they reach state. */

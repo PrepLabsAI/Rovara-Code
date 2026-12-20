@@ -156,16 +156,29 @@ function parseCanonicalJsonCapture(base64: string): unknown {
 }
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
 
+/**
+ * What bounds the installed-runtime manifest. The manifest is one part of the qualification proposal, and the whole proposal (probe evidence included) may not exceed
+ * WEB_API_PROBE_PROPOSAL_MAX_BYTES (5 MiB; the registrar retains the exact bytes). So the bound that matters is a byte budget, not a file count: the entries may take at most
+ * 2 MiB of canonical JSON, which is 40% of the proposal and leaves 3 MiB for the probes (their evidence is a few KiB each in practice). An entry averages about 134 bytes
+ * (the whole installed tree of about 4,600 files is about 0.6 MiB), so the budget holds roughly 15,000 files: three times today's tree, so ordinary growth of the packaged
+ * code does not break qualification, while a tree that would crowd the probe evidence out of the proposal is still refused. The entry count is only a cheap guard on the
+ * walk itself, before any hashing: the power of two just above what the byte budget holds at that average.
+ */
+export const RUNTIME_INSTALL_MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
+export const RUNTIME_INSTALL_MANIFEST_MAX_ENTRIES = 16_384;
+
 const RuntimeInstallManifestEntrySchema = z.object({ path: z.string().min(1).max(512), sha256: digest }).strict();
 export const RuntimeInstallManifestSchema = z.object({
-  schemaVersion: z.literal("installed-runtime-manifest/v1"), entries: z.array(RuntimeInstallManifestEntrySchema).min(2).max(4096), sha256: digest,
+  schemaVersion: z.literal("installed-runtime-manifest/v1"), entries: z.array(RuntimeInstallManifestEntrySchema).min(2).max(RUNTIME_INSTALL_MANIFEST_MAX_ENTRIES), sha256: digest,
 }).strict().superRefine((manifest, context) => {
   const paths = manifest.entries.map((entry) => entry.path);
   if (new Set(paths).size !== paths.length || paths.some((path) => path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === ".."))) {
     context.addIssue({ code: "custom", path: ["entries"], message: "installed manifest paths must be unique normalized relative paths" });
   }
   const entries = [...manifest.entries].sort((left, right) => left.path.localeCompare(right.path));
-  if (canonicalJson(entries) !== canonicalJson(manifest.entries)) context.addIssue({ code: "custom", path: ["entries"], message: "installed manifest entries must be sorted by path" });
+  const canonicalEntries = canonicalJson(manifest.entries);
+  if (canonicalJson(entries) !== canonicalEntries) context.addIssue({ code: "custom", path: ["entries"], message: "installed manifest entries must be sorted by path" });
+  if (Buffer.byteLength(canonicalEntries) > RUNTIME_INSTALL_MANIFEST_MAX_BYTES) context.addIssue({ code: "custom", path: ["entries"], message: "installed manifest entries exceed their byte budget" });
   const body = { schemaVersion: manifest.schemaVersion, entries: manifest.entries };
   if (createHash("sha256").update(canonicalJson(body)).digest("hex") !== manifest.sha256) context.addIssue({ code: "custom", path: ["sha256"], message: "installed manifest digest does not identify its entries" });
   if (!paths.some((path) => path.startsWith("packages/verifier/dist/")) || !paths.some((path) => path.startsWith("packages/verifier/assets/"))) context.addIssue({ code: "custom", path: ["entries"], message: "manifest must include installed verifier code and immutable qualification assets" });
