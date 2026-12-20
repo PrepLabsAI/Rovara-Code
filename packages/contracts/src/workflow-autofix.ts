@@ -32,7 +32,7 @@ export const AUTO_FIX_CODES = [
   "build-failed", "app-exited", "app-unhealthy", "seed-failed",
   "e2e-assertion-failed", "check-failed", "new-failing-test", "review-findings", "regression-found", "unplanned-test-change", "login-bypass-added", "round-refused",
   // Transient: Rovara's side or the environment's, which a retry may fix.
-  "deadline-exceeded", "executor-failed", "executor-result-mismatch", "mock-unavailable", "model-channel-unavailable", "cancelled", "evidence too large",
+  "deadline-exceeded", "executor-failed", "executor-result-mismatch", "image-missing", "mock-unavailable", "model-channel-unavailable", "cancelled", "evidence too large",
   "check-runner-failed", "check-not-started", "review-not-run", "review-run-failed", "provider-outage", "runner-busy",
   // Setup and test health (SH16): the test environment, not the code, kept the checks from giving a verdict. Transient: one automatic retry, then the Fix setup card instead of the generic ask.
   "setup-failed-in-task", "host-blocked", "build-host-offline",
@@ -53,7 +53,7 @@ export const AUTO_FIX_CODES = [
 export type AutoFixCode = (typeof AUTO_FIX_CODES)[number];
 
 /** Group codes that are Rovara's or the environment's, and that a retry may fix. `cancelled` is only transient when the owner did not cancel (facts). */
-export const AUTO_FIX_TRANSIENT_GROUP_CODES = ["deadline-exceeded", "executor-failed", "executor-result-mismatch", "mock-unavailable", "model-channel-unavailable", "cancelled", "evidence too large",
+export const AUTO_FIX_TRANSIENT_GROUP_CODES = ["deadline-exceeded", "executor-failed", "executor-result-mismatch", "image-missing", "mock-unavailable", "model-channel-unavailable", "cancelled", "evidence too large",
   // AUTOREQUALIFY (AR-3): the task worker and the test machine were on different kernels. Rovara recycles the worker (it comes back on the qualified image) and retries once; a second time asks.
   "runtime-environment-drifted"] as const;
 /** Group codes only a person (an administrator, the project's setup) can fix. */
@@ -334,7 +334,7 @@ export function classifyBlockedWorkflow(workflow: WorkflowSnapshot, facts: AutoF
 /** The class of every code (the signal constructors above are the source; a test drives each code through the real classifier and keeps this table equal to them). A new code is a compile error here until it is placed. */
 export const AUTO_FIX_CODE_CLASS: Readonly<Record<AutoFixCode, AutoFixClass>> = {
   "build-failed": "code", "app-exited": "code", "app-unhealthy": "code", "seed-failed": "code", "e2e-assertion-failed": "code", "check-failed": "code", "new-failing-test": "code", "review-findings": "code", "regression-found": "code", "unplanned-test-change": "code", "login-bypass-added": "code", "round-refused": "code",
-  "deadline-exceeded": "transient", "executor-failed": "transient", "executor-result-mismatch": "transient", "mock-unavailable": "transient", "model-channel-unavailable": "transient", "cancelled": "transient",
+  "deadline-exceeded": "transient", "executor-failed": "transient", "executor-result-mismatch": "transient", "image-missing": "transient", "mock-unavailable": "transient", "model-channel-unavailable": "transient", "cancelled": "transient",
   "evidence too large": "transient", "check-runner-failed": "transient", "check-not-started": "transient", "review-not-run": "transient", "review-run-failed": "transient", "provider-outage": "transient", "runner-busy": "transient",
   "setup-failed-in-task": "transient", "host-blocked": "transient", "build-host-offline": "transient", "runtime-renewed": "transient",
   "runtime-expired": "person", "runtime-environment-drifted": "transient", "model-environment-unsafe": "person", "login-failed": "person", "model-route-changed-reapprove": "person", "agent-route-not-approved": "person",
@@ -350,7 +350,7 @@ export const AUTO_FIX_CODE_CLASS: Readonly<Record<AutoFixCode, AutoFixClass>> = 
  * owner's own stops and the unclear faults, which stay today's ask. Replaces: the generic ask card for environment faults. The decision itself, its limits and its order do not change.
  */
 export const AUTO_FIX_ENVIRONMENT_CODES = [
-  "deadline-exceeded", "executor-failed", "executor-result-mismatch", "mock-unavailable", "check-runner-failed", "check-not-started", "provider-outage", "runner-busy",
+  "deadline-exceeded", "executor-failed", "executor-result-mismatch", "image-missing", "mock-unavailable", "check-runner-failed", "check-not-started", "provider-outage", "runner-busy",
   "setup-failed-in-task", "host-blocked", "build-host-offline", "runtime-renewed", "runtime-environment-drifted", "runtime-expired", "runtime-unusable", "login-failed", "setup-changed-files", "leftover-processes",
   "check-broken", "fails-on-original-code",
 ] as const satisfies readonly AutoFixCode[];

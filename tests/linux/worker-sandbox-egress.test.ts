@@ -31,14 +31,13 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EGRESS_GATEWAY_SOURCE } from "../../packages/contracts/src/egress-gateway-source.js";
 import { SANDBOX_REGISTRY_DENY, SANDBOX_S3_DENY } from "../../packages/contracts/src/sandbox-deny-domains.js";
-import { WEB_API_BUILD_IMAGE } from "../../packages/verifier/src/host/web-api-probe-runner.js";
 import { verifyExecutorSeccompProfile } from "../../packages/verifier/src/host/executor-seccomp.js";
 import { BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES, encodeBrowserEvidenceExecutorPlan } from "../../packages/contracts/src/index.js";
 import { browserEvidenceExecutorArgs, parseCaptureOutput } from "../../packages/worker/src/browser-evidence-run.js";
 import { runIsolatedE2EApplication } from "../../packages/verifier/src/application-runtime.js";
 import { createOrdersExecutorPlan } from "../support/e2e-orders-executor-fixture.js";
 import { createLinuxHost, linuxRunInput } from "../support/linux-runtime.js";
-import { ciImage, ensureLocalImage } from "../support/ci-images.js";
+import { NODE_BUILD_UPSTREAM, ciImage, ensureLocalImage } from "../support/ci-images.js";
 import { APP_NODE_IMAGE } from "../support/linux-runtime.js";
 import { DOCKER_25_DIND_IMAGE, startDind, type Dind } from "../support/linux-dind.js";
 import { createGatewayNameFiles } from "../../packages/worker/src/gateway-name-files.js";
@@ -219,7 +218,7 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "rovara-se-"));
     failureFile = join(dir, "failure");
-    await ensureLocalImage(APP_NODE_IMAGE, WEB_API_BUILD_IMAGE);
+    await ensureLocalImage(APP_NODE_IMAGE, NODE_BUILD_UPSTREAM);
     // The stage as boot.sh runs it, except that the container firewall it puts back after the Docker restart is the one this runner installed (the job's "Wall containers off" step), and /etc/docker/daemon.json exists.
     const runnerFirewall = process.env.RUNNER_TEMP === undefined ? "" : join(process.env.RUNNER_TEMP, "container-firewall.sh");
     firewallScript = runnerFirewall !== "" && existsSync(runnerFirewall) ? runnerFirewall : join(dir, "noop-firewall.sh");

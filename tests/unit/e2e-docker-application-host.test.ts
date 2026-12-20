@@ -10,7 +10,7 @@ import { scriptedE2ERouteDefinition } from "../../packages/model-runtime/src/e2e
 import { E2E_AGENT_LEDGER_MAX_BYTES, type E2EAgentModelEvidence } from "../../packages/verifier/src/application-agent-result.js";
 import { agentCaseDirectoryName } from "../../packages/verifier/src/executor/evidence-paths.js";
 import { runIsolatedE2EApplication } from "../../packages/verifier/src/application-runtime.js";
-import { createDockerApplicationHost, createProcessDockerCli, dockerOwnedCleanupReceipt, dockerOwnedResourceInventory, e2eRunNetworks, sweepStaleRovaraRuns } from "../../packages/verifier/src/host/docker-application-host.js";
+import { WEB_API_BUILD_IMAGE, createDockerApplicationHost, createProcessDockerCli, dockerOwnedCleanupReceipt, dockerOwnedResourceInventory, e2eRunNetworks, sweepStaleRovaraRuns } from "../../packages/verifier/src/host/docker-application-host.js";
 import { executorContainerArgs } from "../../packages/verifier/src/host/executor-container.js";
 import { installedExecutorSeccompProfilePath } from "../../packages/verifier/src/host/executor-seccomp.js";
 import { createOrdersExecutorPlan, type OrdersExecutorFixture } from "../support/e2e-orders-executor-fixture.js";
@@ -31,14 +31,14 @@ type Setup = Awaited<ReturnType<typeof setup>>;
 async function setup(options: { fake: FakeDockerCli; imagePullRetryMs?: number; deadlineMs?: number; recipeBuild?: Parameters<typeof createOrdersExecutorPlan>[0]["recipeBuild"];
   recipeStart?: Parameters<typeof createOrdersExecutorPlan>[0]["recipeStart"]; runRoot?: string; role?: "owner" | "viewer"; probe?: Parameters<typeof createOrdersExecutorPlan>[0]["probe"]; mock?: boolean; mockReadyMs?: number;
   onRunOutput?: NonNullable<Parameters<typeof createDockerApplicationHost>[0]["onRunOutput"]>; fixture?: OrdersExecutorFixture; ownedFiles?: Record<string, string>;
-  modelChannel?: NonNullable<Parameters<typeof createDockerApplicationHost>[0]["modelChannel"]>; buildEgress?: { network: string; dns: string }; buildDns?: string[] }) {
+  modelChannel?: NonNullable<Parameters<typeof createDockerApplicationHost>[0]["modelChannel"]>; buildEgress?: { network: string; dns: string }; buildDns?: string[]; buildImage?: string }) {
   const fixture: OrdersExecutorFixture = options.fixture ?? createOrdersExecutorPlan({ probe: options.probe ?? "web-csv-positive-v1", ...(options.mock ? { mock: true } : {}), ...(options.deadlineMs ? { deadlineMs: options.deadlineMs } : {}),
     ...(options.recipeBuild ? { recipeBuild: options.recipeBuild } : {}), ...(options.recipeStart ? { recipeStart: options.recipeStart } : {}), ...(options.role ? { role: options.role } : {}) });
   const source = await temp("candidate-source-"); await writeFile(join(source, "package.json"), "{}");
   const runRoot = options.runRoot ?? await temp("run-root-");
   const assemble = vi.fn<(input: unknown) => never>(() => sentinel as never);
   const assembleCollectionInputs = vi.fn<(input: unknown) => never>(() => collectionSentinel as never);
-  const host = createDockerApplicationHost({ docker: options.fake, executorImage: "rovara-executor:test", buildImage: "node:build-test", runRoot, now: () => Date.now(),
+  const host = createDockerApplicationHost({ docker: options.fake, executorImage: "rovara-executor:test", buildImage: options.buildImage ?? "node:build-test", runRoot, now: () => Date.now(),
     admission: fixture.plan.admission, groupId: fixture.plan.groupId, candidateSourceDir: source, appPollMs: 10, deadlineGraceMs: 60, ...(options.mockReadyMs ? { mockReadyMs: options.mockReadyMs } : {}), assemble, assembleCollectionInputs, ...(options.imagePullRetryMs ? { imagePullRetryMs: options.imagePullRetryMs } : {}),
     ...(options.onRunOutput ? { onRunOutput: options.onRunOutput } : {}), ...(options.ownedFiles ? { ownedFiles: options.ownedFiles } : {}), ...(options.modelChannel ? { modelChannel: options.modelChannel } : {}), ...(options.buildEgress ? { buildEgress: options.buildEgress } : {}), ...(options.buildDns ? { buildDns: options.buildDns } : {}) });
   const { compiled, plan } = fixture;
@@ -398,6 +398,27 @@ describe("docker application host", () => {
     for (const kind of ["app", "executor"] as const) expect(fake.argsFor(kind)).toContain("--pull=never");
   });
 
+  it("builds on the image the worker machine holds, found by its own name without a pull, while the same bytes under a registry's name are not found and cannot be pulled", async () => {
+    // The machine pulled `node@sha256:...` at boot; its DNS firewall refuses every registry but Docker Hub's, so a registry-qualified name of the same digest is neither held nor pullable.
+    const registryName = `public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@${WEB_API_BUILD_IMAGE.slice(WEB_API_BUILD_IMAGE.indexOf("@") + 1)}`;
+    const fake = new FakeDockerCli(); fake.missingImages.add(registryName); fake.pullFailures = 99;
+    const s = await setup({ fake, buildImage: WEB_API_BUILD_IMAGE }); fake.onExecutor = okOutput(s);
+    const result = await runWith(s);
+    expect(result.unavailableReason).toBeNull();
+    expect(fake.calls.filter((args) => args[0] === "pull")).toEqual([]);
+    // The same host with the registry's name for the build image: the run cannot start, and it says the image is missing.
+    const refused = new FakeDockerCli(); refused.missingImages.add(registryName); refused.pullFailures = 99;
+    const r = await setup({ fake: refused, buildImage: registryName, imagePullRetryMs: 1 });
+    expect((await runWith(r)).unavailableReason).toBe("image-missing");
+  });
+
+  it("says the executor image is missing too when the host never gets it, instead of a runner failure", async () => {
+    const fake = new FakeDockerCli(); const s = await setup({ fake, imagePullRetryMs: 1 });
+    fake.missingImages.add("rovara-executor:test"); fake.pullFailures = 99;
+    expect((await runWith(s)).unavailableReason).toBe("image-missing");
+    expect(s.host.readDiagnostics(s.runId).buildLogTail).toMatch(/rovara-executor:test is not available on the host/);
+  });
+
   it("retries a pull that fails for a transient reason, and says why when it never succeeds", async () => {
     const transient = new FakeDockerCli(); const t = await setup({ fake: transient, imagePullRetryMs: 1 }); transient.onExecutor = okOutput(t);
     transient.missingImages.add("node:build-test"); transient.pullFailures = 2;
@@ -406,7 +427,7 @@ describe("docker application host", () => {
     const hopeless = new FakeDockerCli(); const h = await setup({ fake: hopeless, imagePullRetryMs: 1 });
     hopeless.missingImages.add("node:build-test"); hopeless.pullFailures = 99; hopeless.pullStderr = "toomanyrequests: rate limit exceeded";
     const result = await runWith(h);
-    expect(result.unavailableReason).toContain("executor-failed");
+    expect(result.unavailableReason).toContain("image-missing");
     expect(hopeless.calls.filter((args) => args[0] === "pull")).toHaveLength(3);
     // The diagnostic names the image and docker's own words, so a CI failure explains itself.
     expect(h.host.readDiagnostics(h.runId).buildLogTail).toMatch(/node:build-test is not available on the host: toomanyrequests: rate limit exceeded/);

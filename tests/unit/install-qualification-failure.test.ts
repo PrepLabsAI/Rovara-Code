@@ -145,12 +145,38 @@ describe("the qualification failure report", () => {
     const free = ["Free text with spaces", "UPPER:case", "a:b:c", "has/slash", "with\nnewline", "ok:", ":ok", "", "x".repeat(49), "AKIAIOSFODNN7EXAMPLE", "token=abc", 7, null, { a: 1 }];
     const good = Array.from({ length: 30 }, (_, index) => `probe-wrong-cause:probe-${index}`);
     const bounded = boundQualificationCodes([...free, ...good], ["api-egress-denial-v1:sinkhole-0"]);
-    expect(bounded.reasons).toEqual(good.slice(0, QUALIFICATION_FAILURE_MAX_CODES - 1));
-    // The budget is shared: reasons take it first, the summary gets what is left.
-    expect(bounded.summary).toEqual([]);
+    // The budget is shared: the reasons take it first, but keep a place for the summary codes there are (here one).
+    expect(bounded.reasons).toEqual(good.slice(0, QUALIFICATION_FAILURE_MAX_CODES - 2));
+    expect(bounded.summary).toEqual(["api-egress-denial-v1:sinkhole-0"]);
     const fewer = boundQualificationCodes(["probe-wrong-cause:a", ...free], ["a:sinkhole-0", "bad code"]);
     expect(fewer).toEqual({ reasons: ["probe-wrong-cause:a"], summary: ["a:sinkhole-0"] });
     for (const code of [...bounded.reasons, ...fewer.reasons, ...fewer.summary]) expect(code).toMatch(QUALIFICATION_FAILURE_CODE);
+  });
+
+  it("keeps the summary when every one of the 15 required probes is rejected (the reasons alone would fill the budget)", () => {
+    const probes = Array.from({ length: 15 }, (_, index) => `web-probe-${index}-v1`);
+    const reasons = probes.map((probe, index) => `${index < 8 ? "positive-probe-failed" : "probe-wrong-cause"}:${probe}`);
+    const observation = { ...goodWebApiObservation("web-csv-positive-v1"), collectorStatus: null, runUnavailableReason: "image-missing" };
+    const summary = probes.flatMap((probe) => summarizeProbeObservation(probe, observation));
+    const failure = qualificationFailureOf(new WebApiQualificationRejected(reasons, summary), "qualification-failed");
+    // Stage, reasons and summary together are still at most 16 codes, and the summary says why the first probes failed.
+    expect(1 + failure.reasons.length + failure.summary.length).toBeLessThanOrEqual(QUALIFICATION_FAILURE_MAX_CODES);
+    expect(failure.reasons.length).toBeGreaterThan(0);
+    expect(failure.summary.length).toBeGreaterThanOrEqual(2);
+    expect(failure.summary).toContain("web-probe-0-v1:collector-none");
+    expect(failure.summary).toContain("web-probe-0-v1:unavailable-image-missing");
+    // Fewer summary codes than the reserve leave the rest of the room to the reasons.
+    const one = boundQualificationCodes(reasons, ["web-probe-0-v1:collector-none"]);
+    expect(one.reasons).toHaveLength(QUALIFICATION_FAILURE_MAX_CODES - 2);
+    expect(one.summary).toEqual(["web-probe-0-v1:collector-none"]);
+    // No summary at all leaves the reasons the whole budget, as before.
+    expect(boundQualificationCodes(reasons, []).reasons).toHaveLength(QUALIFICATION_FAILURE_MAX_CODES - 1);
+  });
+
+  it("names a build image that is not on the host as itself, apart from a runner that stopped", () => {
+    const base = goodWebApiObservation("web-csv-positive-v1");
+    expect(summarizeProbeObservation("web-csv-positive-v1", { ...base, collectorStatus: null, runUnavailableReason: "image-missing" })).toContain("web-csv-positive-v1:unavailable-image-missing");
+    expect(summarizeProbeObservation("web-csv-positive-v1", { ...base, collectorStatus: null, runUnavailableReason: "executor-failed" })).toContain("web-csv-positive-v1:unavailable-executor-failed");
   });
 
   it("stays inside 2 KB whatever the codes are", () => {

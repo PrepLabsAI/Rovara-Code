@@ -13,6 +13,7 @@ import { executorContainerArgs } from "./executor-container.js";
 import { agentTraceGroupOf, buildE2EAgentModelEvidence, type E2EModelChannelClosed } from "./agent-model-evidence.js";
 import { verifyExecutorSeccompProfile } from "./executor-seccomp.js";
 import { openRegularFile, readRegularFileTail } from "./regular-file.js";
+import { CONTAINED_IMAGE } from "../container-envelope.js";
 import { SINKHOLE_ORIGIN_REF, planApplicationOrigins, mockOriginUrl } from "../application-mocks.js";
 import { SINKHOLE_ORIGIN, parseMockLedger, withholdMockLedgerCredentials, type ParsedMockLedger } from "./mock-ledger.js";
 import { assembleDockerCollectionInputs, assembleExecutorActualRun, dockerOwnedResourceInventory, readExecutorActionWindows, readExecutorResultFile, snapshotExecutorOutput, validateExecutorResult,
@@ -92,8 +93,12 @@ export function e2eRunNetworks(runId: string): { internal: string; build: string
 export const STALE_RUN_SWEEP_AGE_MS = 3_600_000;
 /** How long past the plan deadline the host waits for the executor to exit by itself before killing it, unless told otherwise. */
 export const DEFAULT_DEADLINE_GRACE_MS = 15_000;
-/** The pinned Node base image that builds a web/API candidate and runs it. */
-export const WEB_API_BUILD_IMAGE = "public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
+/**
+ * The pinned Node base image that builds a web/API candidate and runs it. It is the one image reference the worker machine holds (the name `boot.sh` pulls and the contained
+ * runtime uses), by digest: a `name@digest` reference is resolved by repository name, so the same bytes under another registry's name are not found on the host and would be pulled
+ * from a registry the machines' DNS firewall does not allow.
+ */
+export const WEB_API_BUILD_IMAGE = CONTAINED_IMAGE;
 const ADMIN_TIMEOUT_MS = 30_000;
 /** The longest model socket path the host accepts: the smaller of the two platforms' unix socket limits, so a test on a Mac binds what a Linux worker does. */
 export const MODEL_SOCKET_PATH_MAX_BYTES = 103;
@@ -129,7 +134,7 @@ const IPV4 = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}
 const sha = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 
 export type DockerApplicationUnavailableReason = "build-failed" | "app-unhealthy" | "app-exited" | "deadline-exceeded" | "executor-failed"
-  | "executor-result-mismatch" | "mock-unavailable" | "seed-failed" | "login-failed" | "model-channel-unavailable" | "cancelled";
+  | "executor-result-mismatch" | "image-missing" | "mock-unavailable" | "seed-failed" | "login-failed" | "model-channel-unavailable" | "cancelled";
 
 /**
  * The worker's model channel for one group (M1.4 Task 4.3a): given a socket path under the run's workspace and the run's account credentials (which the model must never be shown), it
@@ -546,7 +551,7 @@ export function createDockerApplicationHost(deps: DockerApplicationHostDeps): Do
       return { kind: "unavailable", reason: "build-failed" };
     }
     for (const image of [deps.buildImage, deps.executorImage]) {
-      if (!(await ensureImage(image, signal))) return { kind: "unavailable", reason: signal.aborted ? stopReason() : "executor-failed" };
+      if (!(await ensureImage(image, signal))) return { kind: "unavailable", reason: signal.aborted ? stopReason() : "image-missing" };
     }
     // Build, or take the source as it is when the recipe builds nothing; either way the app sees /app read-only.
     if (recipe.build.length > 0) {
