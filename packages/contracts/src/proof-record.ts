@@ -37,8 +37,10 @@ export type ProvenBy = (typeof PROVEN_BY)[number];
 /**
  * The four states a person meets on every surface (ONE-PLAN 1210 UX): Proven (how), Not proven (why), Couldn't check (why), Failed. Every internal state maps to one of them (`shownProofStateOf`, proof-words.ts); the internal codes
  * (`status`, the proof levels, the table's results) are unchanged. Defined here so the record can carry it; the words and the mapping are in proof-words.ts.
+ * DEEP-CHECK 1220 Issue 3: a fifth, `checking`, is a requirement whose result is not in yet (its checks are still running, or the review or picture check it waits on has not landed). It is never a final outcome: Couldn't check is
+ * said only once a check could not run. Its `status` stays what it was (never `proven`), so a reader that does not know `checking` (the tolerant read drops it) reads the status, never a false Proven; Merge counts it as it always did.
  */
-export const PROOF_SHOWN_STATES = ["proven", "not_proven", "could_not_check", "failed"] as const;
+export const PROOF_SHOWN_STATES = ["proven", "not_proven", "could_not_check", "failed", "checking"] as const;
 export type ProofShownState = (typeof PROOF_SHOWN_STATES)[number];
 
 export type ProofRequirement = {
@@ -87,7 +89,9 @@ export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction |
 export type ProofCandidate = { repos: string[]; files: number; plus: number; minus: number; setupFilesExcluded: number };
 
 /** How many requirements are in each of the four states a person reads. `total` counts EVERY numbered line of the plan (1, 1.1 and 2 are three), so the card's "covers all N", the proof and the pull request say one number. */
-export type ProofShownCounts = { total: number; proven: number; notProven: number; couldNotCheck: number; failed: number };
+export type ProofShownCounts = { total: number; proven: number; notProven: number; couldNotCheck: number; failed: number;
+  /** Requirements still being checked (DEEP-CHECK 1220 Issue 3): their results are not in yet. Absent: none (a record an older Code wrote never has it). The five always add up to `total`. */
+  checking?: number | undefined };
 /**
  * The proof summary box (ONE-PLAN 1210 mock 06): the four counts, one sentence on what changed and one on why it is, or is not, safe to merge. Built by Code from fixed parts and numbers (`proofSummaryLineOf`, proof-words.ts), never by a model.
  * `tone`: `safe` (every requirement proven, nothing failed), `check` (something could not be checked or is not proven: look before you merge) or `blocked` (a requirement or a check failed: Merge needs a reason).
@@ -135,7 +139,7 @@ const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({
   signedInAs: maybe(shortText(80)), bytes: maybe(beforeAfter), capturedAt: maybe(z.string().max(64)), trace: maybe(PictureTraceSchema),
 });
 const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });
-const ShownCountsSchema: z.ZodType<ProofShownCounts, unknown> = z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count });
+const ShownCountsSchema: z.ZodType<ProofShownCounts, unknown> = z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count, checking: maybe(count) });
 export const SummaryLineSchema: z.ZodType<ProofSummaryLine, unknown> = z.looseObject({ counts: ShownCountsSchema, changed: maybe(shortText(300)), safe: shortText(400), tone: z.enum(["safe", "check", "blocked"]) });
 const CandidateSchema: z.ZodType<ProofCandidate, unknown> = z.looseObject({ repos: listOf(z.string().max(256), 50), files: count, plus: count, minus: count, setupFilesExcluded: count });
 

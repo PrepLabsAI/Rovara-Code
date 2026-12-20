@@ -184,7 +184,8 @@ function recordFactsOf(table: ProofTable, claimTexts: ReadonlyMap<string, string
   const downgraded = new Map<string, { why: string; failed: boolean }>();
   for (const row of table.rows) {
     if (row.result !== "proven" || facts.has(row.claimId)) continue;
-    const why = summary.notChecked.find((gap) => gap.what.startsWith(`Requirement ${row.claimId}: `))?.why ?? "the proof record does not count it as proven";
+    // A requirement still being checked (a review on its way) is not a gap and has no "Not checked" line: its own reason says what it waits on.
+    const why = summary.notChecked.find((gap) => gap.what.startsWith(`Requirement ${row.claimId}: `))?.why ?? summary.requirements.find((requirement) => requirement.id === row.claimId && requirement.state === "checking")?.reason ?? "the proof record does not count it as proven";
     downgraded.set(row.claimId, { why, failed: why === ASSERTION_FAILED_WORDS });
   }
   const shown: ShownFacts = new Map(summary.requirements.filter((requirement) => requirement.status !== "proven" && requirement.state !== undefined).map((requirement) => [requirement.id, { state: requirement.state!, reason: requirement.reason }]));
@@ -221,6 +222,16 @@ export function proofCheckResults(workflow: WorkflowSnapshot): ProofCheckResult[
   const digest = workflow.candidate?.digest;
   const recorded = digest !== undefined && workflow.verification?.candidateDigest === digest ? workflow.verification : undefined;
   return recorded === undefined ? [] : recordedCheckResults(workflow, recorded);
+}
+
+/**
+ * DEEP-CHECK 1220 Issue 3: THE one rule for "the check results of the task's current code are not in yet". The checks of the candidate are still running: a candidate exists, no result is recorded for it, the task is not review only, and
+ * the workflow has not stopped (a blocked, closed or merged task waits on nothing more, so what did not run is final: Couldn't check). The requirement counts (`requirementProofOf`) send nothing then, and the proof record
+ * (`readProofOfTask`) reads such requirements as Checking, never Couldn't check.
+ */
+export function checkResultsNotInYet(workflow: WorkflowSnapshot): boolean {
+  if (workflow.candidate === undefined || workflow.state === "BLOCKED" || workflow.stage === "CLOSED" || workflow.stage === "MERGED") return false;
+  return proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true;
 }
 
 /** The results recorded for code that is no longer the candidate (the task page shows them, labelled as earlier); none when the results are for the current code or there are none. */

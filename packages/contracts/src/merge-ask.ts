@@ -5,7 +5,7 @@
 // Pure, browser-safe, fixed words and numbers (never model text). The proof record's own counts are read (`proofShownCounts`, `mergeProofStandingOf`); this file only chooses the words and the button.
 import { z } from "zod";
 import { STATUS_LINES } from "./task-words.js";
-import { behavioursProvenWords, checkCounts, mergeDecidingCounts, mergeProofStandingOf, proofShownCounts } from "./proof-words.js";
+import { behavioursProvenWords, checkCounts, mergeDecidingCounts, mergeProofStandingOf, proofMergeCounts } from "./proof-words.js";
 import { mergePendingWordsOf, type MergePendingKindName } from "./merge-proof-rules.js";
 import { MERGE_NOT_READY_MESSAGES } from "./merge-messages.js";
 import type { ProofShownCounts, ProofSummary } from "./proof-record.js";
@@ -141,7 +141,7 @@ export function mergeHeadlineOf(state: MergeProofState, counts: MergeAskCounts |
  * The requirement counts the card reads: the standing decides whether the implementation details are left out (`detailsNotProven`: only where they are all that is not proven, `mergeProofStandingOf`), so the card counts what the door
  * counts and says "Ready to merge" exactly where Merge asks no tick.
  */
-const mergeCountsOf = (proof: ProofSummary, standing: MergeProofStanding): ProofShownCounts => ((standing.detailsNotProven ?? 0) > 0 ? mergeDecidingCounts(proof) : proofShownCounts(proof));
+const mergeCountsOf = (proof: ProofSummary, standing: MergeProofStanding): ProofShownCounts => ((standing.detailsNotProven ?? 0) > 0 ? mergeDecidingCounts(proof) : proofMergeCounts(proof));
 
 /** The pending reviews a standing carries into the counts (BV9P: and how many of them wait only on the picture check). */
 const pendingCountsOf = (standing: MergeProofStanding): Pick<MergeAskCounts, "reviewPending" | "picturePending" | "measurePending"> => ({

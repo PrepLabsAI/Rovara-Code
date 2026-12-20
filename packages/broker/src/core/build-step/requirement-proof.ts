@@ -4,7 +4,7 @@ import { NOT_PROVEN_WHY_WORDS, type EvidencePackRead, provenRequirementCount, re
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
-import { proofCheckResults, proofParts, type ProofContext } from "../proof/proof-section.js";
+import { checkResultsNotInYet, proofCheckResults, proofParts, type ProofContext } from "../proof/proof-section.js";
 import { testProofLinesOf } from "../proof/proof-table.js";
 import { alreadyFailingForResults, readableFailingTests } from "../proof/verification-result.js";
 import { baselineIdsFor } from "./failing-before.js";
@@ -63,7 +63,7 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     const candidate = workflow?.candidate;
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
-    if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
+    if (checkResultsNotInYet(workflow)) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
     const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest), await browserPicturesOfTask(deps, task, candidate.digest), await proofLedgerOfTask(deps, task, candidate.digest, plan), await pageMeasureRunOfTask(deps, task, candidate.digest, plan)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
@@ -96,6 +96,8 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
   const aiBehaviour = promptCheckLineOf(proof?.promptChecks);
   const summary = buildProofSummary({
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
+    // DEEP-CHECK 1220 Issue 3: the one "not in yet" rule `requirementProofOf` reads too, so a requirement whose checks are still running reads Checking here, never Couldn't check.
+    ...(checkResultsNotInYet(workflow) ? { checksPending: true } : {}),
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {
