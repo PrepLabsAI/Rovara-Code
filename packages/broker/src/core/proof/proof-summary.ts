@@ -258,8 +258,9 @@ const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "
 function pendingOf(row: ProofRow): { reviewPending: boolean; picturePending: boolean; measurePending: boolean } {
   const verdict = row.ruleVerdict;
   const reason = verdict === undefined || verdict.result === "proven" ? undefined : verdict.reason;
-  // BV9W: a measure check's own "not reviewed yet" (the rule's `page` kind with `review_not_asked`) waits on the review of the browser checks, not on a test's.
-  const measurePending = reason === "review_not_asked" && verdict?.kind === "page";
+  // BV9W: a measure check's own "not reviewed yet" (the rule's `page` kind with `review_not_asked`) waits on the review of the browser checks, not on a test's. BVW2: so does a signed-in measure check's (the `signed_in` kind with
+  // `review_not_asked`: rung 3's own signed-in rule never gives that reason), so Merge says it waits on the browser checks, never on the tests.
+  const measurePending = reason === "review_not_asked" && (verdict?.kind === "page" || verdict?.kind === "signed_in");
   return { picturePending: reason === VISION_HELD_REASON, measurePending, reviewPending: reason === VISION_HELD_REASON || reason === "review_not_asked" };
 }
 const pendingMarks = (pending: ReturnType<typeof pendingOf>): { reviewPending?: true; picturePending?: true; measurePending?: true } => ({

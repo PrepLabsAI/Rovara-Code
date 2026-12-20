@@ -88,7 +88,7 @@ export { createDrivingNavigator, lastFailureOf, reasonCodeOf, runModelDrivingTes
 export type { DrivingChannelRequest, DrivingNavigatorDependencies, DrivingShape, DrivingTestDependencies, DrivingTestOutcome, NavigationOutcome } from "./host/model-driving-test.js";
 export type { WebApiProbeModelChannelFactory, WebApiProbeModelChannelRequest } from "./host/web-api-probe-runner.js";
 export { sessionPathOf } from "./executor/signed-in-minters.js";
-export { runSignedInUnits, signedInUnitRunnerOf, signedInRowOfResult, verifiedAppOf } from "./host/signed-in-units-run.js";
+export { runSignedInMeasureUnits, runSignedInUnits, signedInMeasureRowOfResult, signedInUnitRunnerOf, signedInRowOfResult, verifiedAppOf } from "./host/signed-in-units-run.js";
 export type { SignedInUnitRunner } from "./host/signed-in-units-run.js";
 // R3R: what the worker's production signed-in runner is made of (its sandbox runner, the step's wire and the host's run).
 export { runSignedInOnHost } from "./host/signed-in-host-run.js";

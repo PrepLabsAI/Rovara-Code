@@ -35,6 +35,8 @@ export interface StructuredPlanInput {
   appPages?: readonly string[] | undefined;
   /** BV3: with `appStarts`, the host's workers run measure checks, so a coding plan is also asked for `pageMeasures`. */
   pageMeasures?: boolean | undefined;
+  /** BVW2: with `signedIn` and `pageMeasures`, the host's workers run signed-in measure checks, so a coding plan is also asked for `signedInMeasures`. */
+  signedInMeasures?: boolean | undefined;
   /** Rung 3: the app starts and the profile's auth facts give Rovara a sign-in path, so a coding plan is also asked for signed-in checks. Only with `appStarts`. */
   signedIn?: boolean | undefined;
   /** Path b: with `signedIn`, the app's sign-in is its own sign-up form, so the coding plan is also asked for `signUpSetup` (how each role's test account is made). */
@@ -46,9 +48,9 @@ export interface StructuredPlanInput {
 }
 
 /** What a coding plan is asked for about the app in a browser: page checks when the app starts, the pages it has, signed-in checks when Rovara can sign in, and the sign-up setup when the sign-in is the app's own sign-up form. */
-function browserAsksOf(input: StructuredPlanInput): Pick<Parameters<typeof planDocumentInstructions>[0], "pageChecks" | "pageMeasures" | "appPages" | "signedInChecks" | "signUpSetup"> {
+function browserAsksOf(input: StructuredPlanInput): Pick<Parameters<typeof planDocumentInstructions>[0], "pageChecks" | "pageMeasures" | "appPages" | "signedInChecks" | "signedInMeasures" | "signUpSetup"> {
   if (input.appStarts !== true) return {};
-  return { pageChecks: true, ...(input.pageMeasures === true ? { pageMeasures: true } : {}), ...(input.appPages === undefined || input.appPages.length === 0 ? {} : { appPages: input.appPages }), ...(input.signedIn === true ? { signedInChecks: true, ...(input.signUp === true ? { signUpSetup: true } : {}) } : {}) };
+  return { pageChecks: true, ...(input.pageMeasures === true ? { pageMeasures: true } : {}), ...(input.appPages === undefined || input.appPages.length === 0 ? {} : { appPages: input.appPages }), ...(input.signedIn === true ? { signedInChecks: true, ...(input.signUp === true ? { signUpSetup: true } : {}), ...(input.signedInMeasures === true && input.pageMeasures === true ? { signedInMeasures: true } : {}) } : {}) };
 }
 
 /** The rules of a structured planning run for one document kind. */

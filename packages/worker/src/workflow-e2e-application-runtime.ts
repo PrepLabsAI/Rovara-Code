@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE } from "@agentx/contracts";
+import { PAGE_MEASURES_FEATURE, SIGNED_IN_MEASURES_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE } from "@agentx/contracts";
 import { assertE2EEnvironmentCannotRedirect, assertE2ESharedAwsConfigCannotRedirect, deriveE2EAgentRoute, e2eAgentInstallationFromEnvironment } from "@agentx/model-runtime";
 import { WEB_API_BUILD_IMAGE, containedRuntimeProfileForHost, createDockerApplicationHost, createProcessDockerCli, type DockerApplicationHostDeps, type DockerCli } from "@agentx/verifier";
 import type { WorkflowE2EApplicationRuntime } from "./workflow-e2e-application-checks.js";
@@ -216,7 +216,7 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
     /** Why the agent step feature is on or off /ping now (Task 4.3a). */
     agentSteps: (): AgentStepsAvailability => agentSteps,
     executor: {
-      withholdableInvocationFeatures: [APPLICATION_CHECKS_FEATURE, APPLICATION_CHECKS_V2_FEATURE, BASELINE_CHECKS_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, PAGE_MEASURES_FEATURE] as const,
+      withholdableInvocationFeatures: [APPLICATION_CHECKS_FEATURE, APPLICATION_CHECKS_V2_FEATURE, BASELINE_CHECKS_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, PAGE_MEASURES_FEATURE, SIGNED_IN_MEASURES_FEATURE] as const,
       withheldInvocationFeatures: () => ({
         // Running a replay needs exactly what an application round needs (the executor image on the host), so it is listed, and withheld, with the others (Task 4.6b).
         ...(latest.status === "ready" ? {} : { [APPLICATION_CHECKS_FEATURE]: latest, [APPLICATION_CHECKS_V2_FEATURE]: latest, [BASELINE_CHECKS_FEATURE]: latest, [E2E_REPLAY_CHECKS_FEATURE]: latest,
@@ -229,7 +229,8 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
         // The coding run's page assertions use the same capture, so they are judged with them.
         ...(browserLatest.status === "ready" && assertionsImage ? {} : Object.fromEntries([BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE].map((feature) => [feature, browserLatest.status === "ready" ? { status: "unavailable", reason: "executor-image-lacks-page-assertions" } : browserLatest]))),
         // BV: the measure checks run in that same capture container, so they need an image that carries the measure code and the pinned axe-core (its own label).
-        ...(browserLatest.status === "ready" && measuresImage ? {} : { [PAGE_MEASURES_FEATURE]: browserLatest.status === "ready" ? { status: "unavailable", reason: "executor-image-lacks-page-measures" } : browserLatest }),
+        // BVW2: the signed-in measure checks run in the signed-in step containers of that same image, so they need the same label (listed only with the runner, `signedInRunnerFeatures`).
+        ...(browserLatest.status === "ready" && measuresImage ? {} : Object.fromEntries([PAGE_MEASURES_FEATURE, SIGNED_IN_MEASURES_FEATURE].map((feature) => [feature, browserLatest.status === "ready" ? { status: "unavailable", reason: "executor-image-lacks-page-measures" } : browserLatest]))),
         ...(agentSteps.status === "available" ? {} : { [E2E_AGENT_STEPS_FEATURE]: agentSteps }),
         // The sync needs the image to carry the label, and an image that has not been checked yet is not known to have it.
         ...(latest.status === "ready" && sessionSyncImage ? {} : { [E2E_MODEL_SESSION_SYNC_FEATURE]: { status: "unavailable", reason: "executor-image-lacks-session-sync" } }),

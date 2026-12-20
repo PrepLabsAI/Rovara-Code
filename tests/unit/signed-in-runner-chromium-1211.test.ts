@@ -248,7 +248,7 @@ describe("the runner is the same in every environment", () => {
   it("a worker has it exactly when it has the executor image: no per-environment switch", () => {
     expect([signedInRunnerAvailable({}), signedInRunnerAvailable({ EXECUTOR_IMAGE: "" }), signedInRunnerAvailable({ EXECUTOR_IMAGE: "--privileged" }), signedInRunnerAvailable({ EXECUTOR_IMAGE: IMAGE_ENV }), signedInRunnerAvailable({ EXECUTOR_IMAGE: ` ${IMAGE_ENV} ` })]).toEqual([false, false, false, true, true]);
     expect(signedInRunnerFeatures(undefined)).toEqual([]);
-    expect(signedInRunnerFeatures(createSignedInRunnerFor())).toEqual(["task.signedInRunner.v1", "task.signedInSignUp.v1"]);
+    expect(signedInRunnerFeatures(createSignedInRunnerFor())).toEqual(["task.signedInRunner.v1", "task.signedInSignUp.v1", "task.signedInMeasures.v1"]);
   });
   it("main.ts builds it from that check alone, and no setting of any environment names it", () => {
     expect(readFileSync(join(process.cwd(), "packages/worker/src/main.ts"), "utf8")).toContain("signedInRunnerAvailable(process.env) ? createSignedInRunnerFor() : undefined");

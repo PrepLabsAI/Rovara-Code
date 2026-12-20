@@ -9,6 +9,7 @@ import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofR
 import { PROMPT_PROOF_WORDS, type PromptProofReason, type PromptProofResult } from "./prompt-checks.js";
 import { PAGE_MEASURE_PROOF_WORDS, type PageMeasureProofReason } from "./page-measure-proof.js";
 import { VISION_HELD_REASON, VISION_HELD_WORDS, type VisionHeldReason } from "./vision-review.js";
+import { isSignedInMeasureRequirementReason, signedInMeasureProofWords, type SignedInMeasureRequirementReason, type SignedInMeasureRequirementVerdict } from "./signed-in-measure.js";
 
 /**
  * One rule for what proves a requirement, over the kinds of evidence that can carry it: a test in the task's own change (`test-requirement-proof.ts`), a browser or API scenario
@@ -27,7 +28,7 @@ import { VISION_HELD_REASON, VISION_HELD_WORDS, type VisionHeldReason } from "./
 
 export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt" | "run";
 /** BV9P: `VisionHeldReason` is never a verdict of a kind; only the picture check's hold (`vision-lower.ts`) sets it on a proven row while its read is owed. */
-export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | PageMeasureProofReason | SignedInProofReason | PromptProofReason | RunRecordReason | VisionHeldReason;
+export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | PageMeasureProofReason | SignedInProofReason | SignedInMeasureRequirementReason | PromptProofReason | RunRecordReason | VisionHeldReason;
 
 export interface RequirementProofVerdict {
   claimId: string;
@@ -64,7 +65,7 @@ export interface RequirementProofInput {
    */
   pages?: readonly { claimId: string; result: PageCheckProofResult; reason: PageCheckProofReason | PageMeasureProofReason }[] | undefined;
   /** Rung 3: the verdicts of the plan's signed-in page checks (`signedInRequirementProofOf`), ranked by the same weakest-wins rule. A requirement that needed one and has none is "could not check" there, never missing. */
-  signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason; signIn?: SignInMark | undefined }[] | undefined;
+  signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason | SignedInMeasureRequirementVerdict["reason"]; signIn?: SignInMark | undefined }[] | undefined;
   /** AI behaviour checks (`promptCheckProofOf`): old and new prompt on the approved inputs. The same four results and the same weakest-wins order; a run that could not happen is set aside like a page check that could not run. */
   prompts?: readonly { claimId: string; result: PromptProofResult; reason: PromptProofReason }[] | undefined;
   /** Requirements that ask for a PROCESS ("the whole test suite is run and reported"), read from the task's run record (`runRecordProofOf`): the only kind that can prove one. A test of the code is never linked to such a requirement here. */
@@ -77,7 +78,8 @@ const WEAKNESS: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, che
 /** The fixed sentence of a verdict. */
 export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review">): string {
   if (verdict.reason === VISION_HELD_REASON) return VISION_HELD_WORDS;
-  if (verdict.kind === "signed_in") return signedInProofWords(verdict.reason as SignedInProofReason);
+  // BVW2: a signed-in MEASURE verdict comes as the same kind; a reason only it has (the canary, the review, its own couldn't-checks) has only its words, and one it shares with rung 3 has rung 3's.
+  if (verdict.kind === "signed_in") return isSignedInMeasureRequirementReason(verdict.reason) ? signedInMeasureProofWords(verdict.reason) : signedInProofWords(verdict.reason as SignedInProofReason);
   if (verdict.kind === "run") return RUN_RECORD_WORDS[verdict.reason as RunRecordReason];
   if (verdict.kind === "prompt") return PROMPT_PROOF_WORDS[verdict.reason as PromptProofReason];
   // A reason rung 2 and the measure checks share has the same words in both (`PAGE_MEASURE_PROOF_WORDS`); the measure checks' own reasons (the canary, the review) have only theirs.

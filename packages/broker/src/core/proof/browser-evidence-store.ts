@@ -81,6 +81,8 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
     ...(captured.assertions === undefined || captured.assertionsFor === undefined ? {} : { assertionsFor: captured.assertionsFor }),
     // Rung 3: the signed-in units' rows (verdicts only) and the digest of the signed-in checks they answer, kept beside the page assertions for the signed-in rule.
     ...(captured.signedIn === undefined || captured.signedInFor === undefined ? {} : { signedIn: captured.signedIn.map((row) => ({ ...row })), signedInFor: captured.signedInFor }),
+    // BVW2: the signed-in measure units' rows (typed sides only) and the digest of the measure checks they answer.
+    ...(captured.signedInMeasures === undefined || captured.signedInMeasuresFor === undefined ? {} : { signedInMeasures: captured.signedInMeasures.map((row) => ({ ...row })), signedInMeasuresFor: captured.signedInMeasuresFor }),
     // BV5: the measure checks' run (typed sides only) and the digest of the checks it answers, kept beside the page assertions for BV1's proof rule. Kept only when it reads strictly as BV1's run.
     ...measureRunField(captured),
   };

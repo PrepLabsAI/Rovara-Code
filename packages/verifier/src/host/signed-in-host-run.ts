@@ -11,7 +11,7 @@
 //      scanned, and the record of what the sandbox ran is in the output.
 import {
   SignedInRecipeSchema, E2E_ACCOUNTS_FILE_SEED_PROFILE,
-  type AppCapabilityEntry, type AuthFacts, type SessionPath, type SignedInPageAssertion, type SignedInRecipe, type SignedInRole, type SignedInRoleCheck,
+  type AppCapabilityEntry, type AuthFacts, type SessionPath, type SignedInPageAssertion, type SignedInRecipe, type SignedInRole, type SignedInRoleCheck, type SignedInRoleMeasureAssertion,
 } from "@agentx/contracts";
 import { runSignedInCheck, signedInCouldntCheck, type SignedInCheckResult, type SignedInDriver } from "../executor/signed-in-check.js";
 import { signedInStackOf, type SandboxRunner, type SignedInSandboxServices, type SignedInStack } from "../executor/signed-in-minters.js";
@@ -77,6 +77,8 @@ export type SignedInHostRunInput<Session> = Readonly<{
   roles: readonly SignedInRole[];
   assertions: readonly SignedInPageAssertion[];
   roleChecks: readonly SignedInRoleCheck[];
+  /** BVW2: the unit's signed-in measure assertions, each with its role; a unit may have only these. Absent: none. */
+  measures?: readonly SignedInRoleMeasureAssertion[] | undefined;
   claimText: string;
   /** The candidate's checkout in the sandbox (read for its files; path c's helper runs here). */
   checkoutDir: string;
@@ -104,6 +106,9 @@ export type SignedInHostRunInput<Session> = Readonly<{
   hosted?: Readonly<{ slot: HostedSignedInInput<Session>["slot"]; appOrigin: string; standInHost?: string; makeDriver: HostedSignedInInput<Session>["makeDriver"] }>;
 }>;
 
+/** BVW2: the measure assertions member, or nothing for a unit with none (the run is then exactly as it was). */
+const measuresOf = (input: { measures?: readonly SignedInRoleMeasureAssertion[] | undefined }): { measures?: readonly SignedInRoleMeasureAssertion[] } => (input.measures === undefined || input.measures.length === 0 ? {} : { measures: input.measures });
+
 /** The auth facts of a verified app, or undefined when the app did not verify or the scan read none. */
 const verifiedAuth = (app: AppCapabilityEntry): AuthFacts | undefined => (app.state === "verified" && app.value !== undefined ? app.auth : undefined);
 
@@ -120,7 +125,7 @@ async function runHosted<Session>(input: SignedInHostRunInput<Session>, auth: Au
   const material = createSignedInRunMaterial(recipe);
   const secrets = createSignedInSecrets(material);
   return runHostedSignedInCheck({
-    hosted: { provider: auth.provider, envNames: auth.env.map((entry) => entry.name) }, recipe, assertions: input.assertions, roleChecks: input.roleChecks, claimText: input.claimText, material, secrets,
+    hosted: { provider: auth.provider, envNames: auth.env.map((entry) => entry.name) }, recipe, assertions: input.assertions, roleChecks: input.roleChecks, ...measuresOf(input), claimText: input.claimText, material, secrets,
     appEnv: signedInAppEnv(recipe, material, input.port), slot: input.hosted.slot, runId: input.runId, appOrigin: input.hosted.appOrigin, ...(input.hosted.standInHost === undefined ? {} : { standInHost: input.hosted.standInHost }), makeDriver: input.hosted.makeDriver, signal: input.signal,
   });
 }
@@ -181,7 +186,7 @@ async function runSignedInOnHostChecked<Session>(input: SignedInHostRunInput<Ses
   });
   const driver = input.makeDriver({ hooks, recipe, material, secrets });
   return runSignedInCheck({
-    recipe, assertions: input.assertions, roleChecks: input.roleChecks, claimText: input.claimText, appEnv, serviceHosts: input.startedServices.map((service) => service.host), secrets, driver,
+    recipe, assertions: input.assertions, roleChecks: input.roleChecks, ...measuresOf(input), claimText: input.claimText, appEnv, serviceHosts: input.startedServices.map((service) => service.host), secrets, driver,
     record: hooks.record, housekeeping: hooks.housekeeping, signal: input.signal,
   });
 }

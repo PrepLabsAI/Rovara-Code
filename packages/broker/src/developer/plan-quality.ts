@@ -54,6 +54,8 @@ export interface PlanQualityNeeds {
    * a measure check it wrote anyway covers nothing (nothing on that host would run it, so it must not quiet `page-check-missing` or `claim-not-covered`). Absent (a reading outside the plan check, such as the proof table's): counted.
    */
   pageMeasures?: boolean;
+  /** BVW2: the planner was also asked for signed-in measure checks (`signedInMeasures`). `false` (the plan check knows it was not asked): a signed-in measure check is not counted as coverage, as BV3-1 holds for measure checks. Absent: counted. */
+  signedInMeasures?: boolean;
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -638,8 +640,11 @@ function browserCheckCoverage(plan: PlanDocument): string[] {
   }).flatMap(withAncestors);
 }
 
-/** BV3-1: the plan's measure checks that count as coverage: none when the plan check knows the planner was not asked for them (nothing on that host would run them), all of them otherwise. */
-const countedMeasureChecks = (plan: PlanDocument, needs: PlanQualityNeeds): PageMeasureCheck[] => (needs.pageMeasures === false ? [] : plan.pageMeasures ?? []);
+/**
+ * BV3-1: the plan's measure checks that count as coverage: none when the plan check knows the planner was not asked for them (nothing on that host would run them), all of them otherwise. BVW2: the signed-in measure checks the same
+ * way, by their own ask.
+ */
+const countedMeasureChecks = (plan: PlanDocument, needs: PlanQualityNeeds): PageMeasureCheck[] => [...(needs.pageMeasures === false ? [] : plan.pageMeasures ?? []), ...(needs.signedInMeasures === false ? [] : plan.signedInMeasures ?? [])];
 
 /**
  * The requirements (and the ones above them) a measure check covers (BV3): a check with a positive expectation runs the app on both sides. The naming word list is not applied to measure checks: their independent review replaces it (B2),
@@ -655,7 +660,8 @@ function measureCheckCoverage(plan: PlanDocument, needs: PlanQualityNeeds): stri
  * (`width-not-checked`). Shown on the card; the planner revises once.
  */
 function pageMeasureFindings(plan: PlanDocument): PlanQualityFinding[] {
-  const checks = plan.pageMeasures ?? [];
+  // BVW2: a signed-in measure check is held to the same three rules (its terms, its widths).
+  const checks: PageMeasureCheck[] = [...(plan.pageMeasures ?? []), ...(plan.signedInMeasures ?? [])];
   if (checks.length === 0) return [];
   const claims = allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text }));
   const unknown = checks.filter((check) => pageMeasureCheckPolicyIssues(check, DEFAULT_PAGE_MEASURE_POLICY).length > 0).map((check) => check.id);
@@ -677,14 +683,31 @@ function pageMeasureFindings(plan: PlanDocument): PlanQualityFinding[] {
  * not contrasts nothing. Read from the plan's own routes and roles only. Shown on the card; the planner revises once.
  */
 function roleContrastFindings(plan: PlanDocument): PlanQualityFinding[] {
-  const checks = plan.signedInChecks ?? [];
-  const claimIds = [...new Set(checks.flatMap((check) => check.proves))].filter((claimId) => {
-    const linked = checks.filter((check) => check.proves.includes(claimId));
-    const adminRoutes = new Set(linked.filter((check) => check.role === "admin" && check.expect.some((entry) => isPositivePageExpectation(entry.kind))).map((check) => check.route));
-    const memberHidden = linked.filter((check) => check.role !== "admin" && check.expect.some((entry) => !isPositivePageExpectation(entry.kind)));
-    return adminRoutes.size > 0 && memberHidden.some((check) => !adminRoutes.has(check.route));
-  });
+  const claimIds = [...new Set([
+    ...contrastMismatchClaimIds(plan.signedInChecks ?? [], (kind) => isPositivePageExpectation(kind as never)),
+    // BVW2: a signed-in measure check takes steps, so the member's `hidden` must be read on the admin's positive's route AFTER THE SAME STEPS (BV6-3: a dialog the admin opened is hidden for anyone who never clicked).
+    ...contrastMismatchClaimIds(plan.signedInMeasures ?? [], (kind) => isPositivePageMeasureKind(kind as never)),
+  ])];
   return claimIds.length === 0 ? [] : [planQualityFinding({ code: "role-contrast-mismatch", claimIds: claimIds.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/**
+ * How a check reaches the view it reads: its page, its typed steps (none for a check that takes none; today's signed-in page checks take none) and (review BVW2-1) its screen size (the default for a check that names none, as
+ * signed-in page checks do), so a member's `hidden` read at another width is a mismatch.
+ */
+const wayOfCheck = (check: { route: string; steps?: unknown; viewport?: { preset: string } | { width: number } | undefined }): string => {
+  const size = pageViewportSizeOf(check.viewport, DEFAULT_PAGE_MEASURE_POLICY);
+  return JSON.stringify([check.route, check.steps ?? [], size === undefined ? null : [size.width, size.height]]);
+};
+
+/** The requirements whose member `hidden` is read on no view (route and steps) where an admin positive of the same requirement is read. */
+function contrastMismatchClaimIds(checks: ReadonlyArray<{ role: string; route: string; steps?: unknown; viewport?: { preset: string } | { width: number } | undefined; proves: readonly string[]; expect: ReadonlyArray<{ kind: string }> }>, isPositive: (kind: string) => boolean): string[] {
+  return [...new Set(checks.flatMap((check) => check.proves))].filter((claimId) => {
+    const linked = checks.filter((check) => check.proves.includes(claimId));
+    const adminWays = new Set(linked.filter((check) => check.role === "admin" && check.expect.some((entry) => isPositive(entry.kind))).map(wayOfCheck));
+    const memberHidden = linked.filter((check) => check.role !== "admin" && check.expect.some((entry) => !isPositive(entry.kind)));
+    return adminWays.size > 0 && memberHidden.some((check) => !adminWays.has(wayOfCheck(check)));
+  });
 }
 
 /** `page-check-not-naming`: a page check that names nothing the requirements it proves name. Shown on the card; the planner revises the plan once for it. */
@@ -1029,7 +1052,7 @@ function kindOrWords(claim: PlanClaim | undefined, kind: RequirementKind, words:
 function kindLinksOf(plan: PlanDocument, id: string): { reads: number; runs: Array<"pass" | "fail" | undefined>; browser: boolean } {
   const checks = coverageChecksOf(plan).filter((check) => (plan.checks?.proves[check.id] ?? []).includes(id));
   const reading = (check: (typeof checks)[number]): boolean => isStaticReaderCommand(check.command) || builtinFileCheckOf(check.command) !== undefined;
-  const browser = [...(plan.pageChecks ?? []), ...(plan.pageMeasures ?? []), ...(plan.signedInChecks ?? []), ...(plan.promptChecks ?? [])].some((check) => check.proves.includes(id))
+  const browser = [...(plan.pageChecks ?? []), ...(plan.pageMeasures ?? []), ...(plan.signedInChecks ?? []), ...(plan.signedInMeasures ?? []), ...(plan.promptChecks ?? [])].some((check) => check.proves.includes(id))
     || Object.values(plan.scenarioProves ?? {}).some((proves) => proves.includes(id));
   return { reads: checks.filter(reading).length, runs: checks.filter((check) => !reading(check)).map((check) => plan.checks?.expectOnBase?.[check.id]), browser };
 }

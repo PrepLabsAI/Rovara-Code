@@ -11,14 +11,17 @@
 // ENDS    BV9W (review BVW F1): an owed review always ends, so "being reviewed" (the merge gate's pending flag) always drops. It is noted as owed before any ask (`owedSince`), asked by the reviews pass (`owed-reviews.ts`, also
 //         after the test reviews settle or end) within the pass's time and Batch TR's estimate gate, and once its attempts are used or its own time is past (`giveUp`) every requirement still owed is kept as `gave_up`
 //         ("Couldn't check: the browser check could not be reviewed"), final, with no call.
-import { DEFAULT_PAGE_MEASURE_POLICY, when, type DocumentKey, type PageMeasurePolicy, type PageMeasureReviewInput, type PageMeasureReviewVerdict, type WorkflowSnapshot } from "@agentx/contracts";
+// BVW2    The signed-in measure checks (`sm`) are reviewed by exactly this runner as a second FAMILY: their inputs are the units the signed-in measure rule reads as waiting on the review alone
+//         (`signedInMeasureReviewInputsOf`, with each check's and each read's role), their row is their own (`SIGNED_IN_MEASURE_REVIEWS#`), their claim is their own, and the same owed-review bounds end them
+//         (`owed-reviews.ts` `SIGNED_IN_MEASURE_REVIEW`).
+import { DEFAULT_PAGE_MEASURE_POLICY, signedInMeasureReviewInputsOf, signedInUnitsOf, when, type DocumentKey, type PageMeasurePolicy, type PageMeasureReviewInput, type PageMeasureReviewVerdict, type WorkflowSnapshot } from "@agentx/contracts";
 import { REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
-import { pageMeasureReviewDigestOf, pageMeasureReviewsKey, readKeptPageMeasureReviews, type KeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
-import { flatClaims, pageMeasureInputOf, planPageMeasuresOf } from "../proof/proof-table.js";
+import { pageMeasureReviewDigestOf, pageMeasureReviewsKey, signedInMeasureReviewsKey, readKeptPageMeasureReviews, signedInMeasureReviewDigestOf, type KeptPageMeasureReviews, type MeasureReviewFamily } from "../proof/kept-page-measure-reviews.js";
+import { flatClaims, pageMeasureInputOf, planPageMeasuresOf, planSignedInMeasuresOf, signedInMeasureInputOf } from "../proof/proof-table.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import { pageCheckReviewPrompt, pageMeasureReviewInputsOf, pageReviewChunksOf, reviewPageChecks } from "./page-check-review.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
@@ -26,6 +29,8 @@ import { TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_M
 
 /** The pseudo check id the claim on a code's measure-check review is kept under (beside the test reviews' claims). */
 export const PAGE_MEASURE_REVIEW_CLAIM_ID = "page-measure-review";
+/** BVW2: the same for the signed-in measure checks' review (its own claim, so the two families never wait on each other). */
+export const SIGNED_IN_MEASURE_REVIEW_CLAIM_ID = "signed-in-measure-review";
 
 export interface PageMeasureReviewRunInput {
   workflow: Pick<WorkflowSnapshot, "candidate">;
@@ -39,6 +44,8 @@ export interface PageMeasureReviewRunInput {
   giveUp?: true | undefined;
   /** BV9W: told when the review was not started for want of time, so the reviews pass gives the task the first claim at its next start. */
   onNeedsTime?: (() => void) | undefined;
+  /** BVW2: which measure checks' review: the signed-out (`pm`, the default) or the signed-in (`sm`). */
+  family?: MeasureReviewFamily | undefined;
 }
 
 /** Whether a kept row answers every requirement now awaiting review for good: each has a final verdict (reviewed, not set up, or given up). BV9W: a row asked `TEST_REVIEW_ATTEMPTS_MAX` times is not settled until its owed requirements are kept as given up. */
@@ -75,23 +82,59 @@ export function runPageMeasureReviews(deps: TaskFlowDeps, task: TaskRecord, inpu
   return tierReviewTask.run({ taskId: task.taskId }, () => pageMeasureReviewsOf(deps, task, input));
 }
 
+/** BVW2: asks the signed-in measure-check review owed for the task's current code (the `sm` family of this runner). The same outcomes. Never throws. */
+export function runSignedInMeasureReviews(deps: TaskFlowDeps, task: TaskRecord, input: PageMeasureReviewRunInput): Promise<TestReviewRunOutcome> {
+  return runPageMeasureReviews(deps, task, { ...input, family: "sm" });
+}
+
+/**
+ * BVW2: the requirements the proof holds on their SIGNED-IN measure review: exactly those the signed-in measure rule reads as `review_not_asked` (with the kept `sm` reviews and the reviewer ids that never count, as every
+ * surface reads them). A held row's id is always here, so the reviews pass is always owed it (`owed-reviews.ts`).
+ */
+export function signedInMeasureOwedOf(proof: ProofContext | undefined): string[] {
+  const plan = proof?.plan;
+  if (plan === undefined || proof?.signedInMeasureRows === undefined) return [];
+  const read = signedInMeasureInputOf(plan, { rows: proof.signedInMeasureRows, reviews: proof.signedInMeasureReviews, notReviewers: proof.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY });
+  return (read.signedInMeasures ?? []).filter((verdict) => verdict.reason === "review_not_asked").map((verdict) => verdict.claimId);
+}
+
+type OwedAsk = { candidateDigest: string; at: { candidateDigest: string; measuresDigest: string; policyId: string }; inputs: PageMeasureReviewInput[] };
+
+/** The inputs awaiting the review of one family: the signed-out rule's over the measure run, or the signed-in rule's over the runner's rows (units counted after the plan's signed-in page units). */
+function familyInputsOf(family: MeasureReviewFamily, input: PageMeasureReviewRunInput, plan: NonNullable<ProofContext["plan"]>, policy: PageMeasurePolicy): PageMeasureReviewInput[] {
+  const claims = flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text }));
+  if (family === "sm") {
+    const rows = input.proof?.signedInMeasureRows;
+    return rows === undefined ? [] : signedInMeasureReviewInputsOf({ checks: planSignedInMeasuresOf(plan), claims, pageUnits: signedInUnitsOf(plan.signedInChecks, claims).length, rows, policy });
+  }
+  const run = input.proof?.pageMeasureRun;
+  return run === undefined ? [] : pageMeasureReviewInputsOf({ checks: planPageMeasuresOf(plan), claims, run, policy });
+}
+
 /** What the measure review of a plan is asked for: the requirements awaiting it, with the digest and policy its kept row is bound to. Undefined: nothing to ask. */
-function owedAsk(input: PageMeasureReviewRunInput): { candidateDigest: string; at: { candidateDigest: string; measuresDigest: string; policyId: string }; inputs: PageMeasureReviewInput[] } | undefined {
+function owedAsk(input: PageMeasureReviewRunInput): OwedAsk | undefined {
   const candidateDigest = input.workflow.candidate?.digest;
   const plan = input.proof?.plan;
-  const run = input.proof?.pageMeasureRun;
-  if (candidateDigest === undefined || plan === undefined || run === undefined) return undefined;
+  if (candidateDigest === undefined || plan === undefined) return undefined;
+  const family = input.family ?? "pm";
   const policy = input.policy ?? DEFAULT_PAGE_MEASURE_POLICY;
-  const measuresDigest = pageMeasureReviewDigestOf(plan);
-  const inputs = pageMeasureReviewInputsOf({ checks: planPageMeasuresOf(plan), claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), run, policy });
+  const measuresDigest = family === "sm" ? signedInMeasureReviewDigestOf(plan) : pageMeasureReviewDigestOf(plan);
+  const inputs = familyInputsOf(family, input, plan, policy);
   return measuresDigest === undefined || inputs.length === 0 ? undefined : { candidateDigest, at: { candidateDigest, measuresDigest, policyId: policy.id }, inputs };
 }
 
+/** The kept row of a family, as written (each under its own key, with its own entity type). */
+function keptRowItem(family: MeasureReviewFamily, workspace: DocumentKey, candidateDigest: string, rest: Record<string, unknown>): Record<string, unknown> {
+  return family === "sm"
+    ? { ...signedInMeasureReviewsKey(workspace, candidateDigest), ...rest, entityType: "SIGNED_IN_MEASURE_REVIEWS" }
+    : { ...pageMeasureReviewsKey(workspace, candidateDigest), ...rest, entityType: "PAGE_MEASURE_REVIEWS" };
+}
+
 /** BV9W: since when (ms) the measure review of this code, these checks and words and this policy has been owed (its kept row's `owedSince`), or undefined when none is kept yet. Never throws. */
-export async function pageMeasureOwedSince(store: TaskFlowDeps["store"], workspace: DocumentKey, input: Pick<PageMeasureReviewRunInput, "workflow" | "proof" | "policy">): Promise<number | undefined> {
+export async function pageMeasureOwedSince(store: TaskFlowDeps["store"], workspace: DocumentKey, input: Pick<PageMeasureReviewRunInput, "workflow" | "proof" | "policy" | "family">): Promise<number | undefined> {
   const ask = owedAsk(input);
   if (ask === undefined) return undefined;
-  const since = (await readKeptPageMeasureReviews({ store }, workspace, ask.at))?.owedSince;
+  const since = (await readKeptPageMeasureReviews({ store }, workspace, ask.at, input.family ?? "pm"))?.owedSince;
   const ms = since === undefined ? Number.NaN : Date.parse(since);
   return Number.isNaN(ms) ? undefined : ms;
 }
@@ -109,10 +152,10 @@ function callTimeOf(deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined,
 }
 
 /** BV9W: notes the review as owed before any ask (a row with no verdict, its `owedSince` now), so its own time runs even when no pass ever has the time to ask it. A row kept for these checks and words is left as it is. */
-async function noteOwed(paying: TaskFlowDeps, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string }): Promise<void> {
-  if (await readKeptPageMeasureReviews(paying, workspace, at) !== undefined) return;
+async function noteOwed(paying: TaskFlowDeps, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string }, family: MeasureReviewFamily): Promise<void> {
+  if (await readKeptPageMeasureReviews(paying, workspace, at, family) !== undefined) return;
   await paying.store.put({
-    item: { ...pageMeasureReviewsKey(workspace, at.candidateDigest), entityType: "PAGE_MEASURE_REVIEWS", ...at, attempts: 0, verdicts: [], owedSince: new Date(nowOf(paying)).toISOString(), reviewedAt: new Date(nowOf(paying)).toISOString() },
+    item: keptRowItem(family, workspace, at.candidateDigest, { ...at, attempts: 0, verdicts: [], owedSince: new Date(nowOf(paying)).toISOString(), reviewedAt: new Date(nowOf(paying)).toISOString() }) as never,
     condition: when.or(when.absent(), when.not(when.eq("measuresDigest", at.measuresDigest)), when.not(when.eq("policyId", at.policyId))),
   }).catch(() => undefined);
 }
@@ -121,13 +164,14 @@ async function pageMeasureReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input:
   const ask = owedAsk(input);
   if (ask === undefined) return "not_applicable";
   const { candidateDigest, at, inputs } = ask;
+  const family = input.family ?? "pm";
   const claimIds = inputs.map((reviewInput) => reviewInput.claimId);
   const paying: TaskFlowDeps = input.paidStore === undefined ? deps : { ...deps, store: input.paidStore };
   try {
     const location = await workspaceKeys(paying, task.workspaceId);
-    if (pageMeasureReviewsSettled(await readKeptPageMeasureReviews(paying, location.workspaceKey, at), claimIds)) return "already";
-    await noteOwed(paying, location.workspaceKey, at);
-    const claim = testReviewClaimKey(location.workspaceKey, candidateDigest, PAGE_MEASURE_REVIEW_CLAIM_ID);
+    if (pageMeasureReviewsSettled(await readKeptPageMeasureReviews(paying, location.workspaceKey, at, family), claimIds)) return "already";
+    await noteOwed(paying, location.workspaceKey, at, family);
+    const claim = testReviewClaimKey(location.workspaceKey, candidateDigest, family === "sm" ? SIGNED_IN_MEASURE_REVIEW_CLAIM_ID : PAGE_MEASURE_REVIEW_CLAIM_ID);
     const token = await claimReview(paying, claim, task.taskId);
     if (token === undefined) return "waiting";
     try {
@@ -136,7 +180,7 @@ async function pageMeasureReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input:
       await releaseClaim(paying, claim, token);
     }
   } catch (error) {
-    log(deps, { event: "page_measure_review.not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    log(deps, { event: "page_measure_review.not_kept", taskId: task.taskId, family, error: error instanceof Error ? error.name : "unknown" });
     return "unavailable";
   }
 }
@@ -144,7 +188,8 @@ async function pageMeasureReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input:
 /** Under the claim: the row read again, the owed requirements asked (or, their attempts used or their time past, kept as given up with no call), and every final verdict an earlier ask kept carried over. */
 async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, ask: { input: PageMeasureReviewRunInput; location: DocumentKey; at: { candidateDigest: string; measuresDigest: string; policyId: string }; inputs: readonly PageMeasureReviewInput[]; claimIds: readonly string[] }): Promise<TestReviewRunOutcome> {
   const { input, at } = ask;
-  const fresh = await readKeptPageMeasureReviews(paying, ask.location, at);
+  const family = input.family ?? "pm";
+  const fresh = await readKeptPageMeasureReviews(paying, ask.location, at, family);
   if (pageMeasureReviewsSettled(fresh, ask.claimIds)) return "already";
   // BVW review F4: only the requirements still owed an answer are asked again; a final verdict an earlier ask kept (reviewed, not set up, given up) stays as it was, never paid for twice nor lost to a later outage.
   const kept = (fresh?.verdicts ?? []).filter((verdict) => verdict.status !== "not_asked" && ask.claimIds.includes(verdict.claimId));
@@ -153,12 +198,11 @@ async function askUnderClaim(paying: TaskFlowDeps, task: TaskRecord, ask: { inpu
   // BV9W: the end of an owed review (its attempts used, or its own time past): final, with no call.
   const ending = input.giveUp === true || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
   const time = ending ? {} : callTimeOf(paying, input.endsAt, owed);
-  if (time === undefined) { input.onNeedsTime?.(); log(paying, { event: "page_measure_review.waiting", taskId: task.taskId, owed: owed.length }); return "waiting"; }
+  if (time === undefined) { input.onNeedsTime?.(); log(paying, { event: "page_measure_review.waiting", taskId: task.taskId, family, owed: owed.length }); return "waiting"; }
   const asked = ending ? gaveUp(owed) : await pageMeasureVerdictsOf(paying, task, owed, at.candidateDigest, time.timeoutMs);
   const now = new Date(nowOf(paying)).toISOString();
-  await paying.store.put({ item: {
-    ...pageMeasureReviewsKey(ask.location, at.candidateDigest), entityType: "PAGE_MEASURE_REVIEWS", ...at, attempts: ending ? attempts : attempts + 1,
-    verdicts: JSON.parse(JSON.stringify([...kept, ...asked])) as never, owedSince: fresh?.owedSince ?? now, reviewedAt: now,
-  } });
+  await paying.store.put({ item: keptRowItem(family, ask.location, at.candidateDigest, {
+    ...at, attempts: ending ? attempts : attempts + 1, verdicts: JSON.parse(JSON.stringify([...kept, ...asked])) as unknown, owedSince: fresh?.owedSince ?? now, reviewedAt: now,
+  }) as never });
   return "reviewed";
 }

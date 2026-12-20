@@ -124,14 +124,15 @@ export function browserCheckIdsOf(payload: { browserEvidencePageChecks?: Readonl
 /** The facts of a verification run (`runChecksStage`): the project's checks it ran and the browser, signed-in and AI behaviour checks it was sent. */
 export function checksRunFacts(input: {
   candidateDigest: string; entries: ProofPackFacts["checks"]; stopped: boolean; browserSaved: boolean | undefined; signedInRunners: readonly unknown[]; commandRuns?: readonly CommandRun[] | undefined;
-  payload: { browserEvidencePageChecks?: ReadonlyArray<{ id: string }> | undefined; browserEvidencePageMeasures?: ReadonlyArray<{ id: string }> | undefined; browserEvidenceSignedIn?: { checks: ReadonlyArray<{ id: string }> } | undefined; promptChecks?: { checks?: ReadonlyArray<{ id: string }> | undefined } | undefined };
+  payload: { browserEvidencePageChecks?: ReadonlyArray<{ id: string }> | undefined; browserEvidencePageMeasures?: ReadonlyArray<{ id: string }> | undefined; browserEvidenceSignedIn?: { checks?: ReadonlyArray<{ id: string }> | undefined; measures?: ReadonlyArray<{ id: string }> | undefined } | undefined; promptChecks?: { checks?: ReadonlyArray<{ id: string }> | undefined } | undefined };
 }): ProofPackFacts {
   const { payload } = input;
   return {
     candidateDigest: input.candidateDigest, checks: input.entries, stopped: input.stopped, browser: { attempted: input.browserSaved !== undefined, saved: input.browserSaved }, commandRuns: input.commandRuns,
     // BV: the measure checks are signed-out browser checks too (ledger kind `page_check`, ids `pm1`...), run in the same capture.
     pageChecks: browserCheckIdsOf(payload),
-    signedIn: payload.browserEvidenceSignedIn === undefined ? undefined : { checks: payload.browserEvidenceSignedIn.checks.map((check) => check.id), runnerAvailable: input.signedInRunners.some((runner) => runner !== undefined) },
+    // BVW2: the signed-in measure checks (`sm1`...) are signed-in checks too (ledger kind `signed_in`), run by the same runner after the page checks.
+    signedIn: payload.browserEvidenceSignedIn === undefined ? undefined : { checks: [...(payload.browserEvidenceSignedIn.checks ?? []), ...(payload.browserEvidenceSignedIn.measures ?? [])].map((check) => check.id), runnerAvailable: input.signedInRunners.some((runner) => runner !== undefined) },
     promptChecks: payload.promptChecks?.checks === undefined ? undefined : { checks: payload.promptChecks.checks.map((check) => check.id), attempted: !input.stopped },
   };
 }

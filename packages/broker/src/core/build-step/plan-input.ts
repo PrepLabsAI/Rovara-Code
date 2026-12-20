@@ -5,8 +5,8 @@ import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-docu
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
-import { pageChecksDigestOf, pageMeasuresDigestOf, signedInChecksDigestOf } from "../proof/page-checks-digest.js";
-import { planPageMeasuresOf } from "../proof/proof-table.js";
+import { pageChecksDigestOf, pageMeasuresDigestOf, signedInChecksDigestOf, signedInMeasuresDigestOf } from "../proof/page-checks-digest.js";
+import { planPageMeasuresOf, planSignedInMeasuresOf } from "../proof/proof-table.js";
 import { completeLedger, plannedChecksOf } from "../proof/proof-ledger.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { ArtifactReader, TaskFlowDeps } from "../task-flow/deps.js";
@@ -89,13 +89,15 @@ export async function planBaseRunsOf(artifacts: ArtifactReader | undefined, work
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"], pageMeasureRun?: ProofContext["pageMeasureRun"]): Promise<ProofContext | undefined> {
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"], pageMeasureRun?: ProofContext["pageMeasureRun"], signedInMeasureRows?: ProofContext["signedInMeasureRows"]): Promise<ProofContext | undefined> {
   const base = proofContextOf(fromDesign, plan);
   if (base === undefined) return undefined;
   // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
   const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }), ...(promptChecks === undefined ? {} : { promptChecks }), ...(browserNotRun === undefined ? {} : { browserNotRun }), ...(pictures === undefined || pictures.length === 0 ? {} : { pictures }), ...(ledger === undefined ? {} : { ledger }),
     // BV (wiring item 6): the measure run kept for exactly this code and exactly the approved plan's measure checks (`pageMeasureRunOfTask`); none: every requirement a measure check was planned for reads "couldn't check".
-    ...(pageMeasureRun === undefined ? {} : { pageMeasureRun }) };
+    ...(pageMeasureRun === undefined ? {} : { pageMeasureRun }),
+    // BVW2: the signed-in measure units' rows kept for exactly this code and exactly the approved plan's signed-in measure checks (`signedInMeasureRowsOfTask`); none: each reads "couldn't check".
+    ...(signedInMeasureRows === undefined ? {} : { signedInMeasureRows }) };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
 }
@@ -154,6 +156,16 @@ export async function signedInRowsOfTask(deps: Pick<TaskFlowDeps, "browserEviden
   const digest = signedInChecksDigestOf(plan?.structured?.signedInChecks);
   if (digest === undefined) return undefined;
   try { return await deps.browserEvidence?.signedInRowsOf?.(task, candidateDigest, digest); } catch { return undefined; }
+}
+
+/**
+ * BVW2: the signed-in measure units' rows of the task's current code that answer the CURRENT approved plan's signed-in measure checks (`browserEvidence.signedInMeasureRowsOf`), or undefined when there are none, they were kept for other
+ * checks or the read fails. Never throws.
+ */
+export async function signedInMeasureRowsOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<ProofContext["signedInMeasureRows"]> {
+  const digest = plan?.structured === undefined ? undefined : signedInMeasuresDigestOf(planSignedInMeasuresOf(plan.structured));
+  if (digest === undefined) return undefined;
+  try { return await deps.browserEvidence?.signedInMeasureRowsOf?.(task, candidateDigest, digest); } catch { return undefined; }
 }
 
 /**
