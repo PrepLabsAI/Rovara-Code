@@ -48,7 +48,15 @@ export interface SessionTaskFacts {
    * skips the session while the task's stamp is still the same (`TaskFactsSource.stamps`). Absent: the source keeps no stamp, so nothing is ever skipped.
    */
   stamp?: string | undefined;
+  /**
+   * Review SW-2296: the records the merge words ("Ready to merge", "Review needed") were computed from, each with the version it was read at (undefined: it had none), read BEFORE the rest of the facts. The summary is written only
+   * while every one is still at that version (a condition check in the same transaction), so a refresh that read a standing which was then demoted cannot write "Ready to merge" over a newer read: it fails and reads again.
+   */
+  inputGuards?: readonly SessionInputGuard[] | undefined;
 }
+
+/** One record a summary was computed from and the version it was read at (undefined: the record had no version, or was not there). */
+export interface SessionInputGuard { key: { pk: string; sk: string }; version: number | undefined }
 
 /** The stamp of a task the source cannot read (it is not there, or it is another company's): equal reads of it are equal, and the task appearing moves it. */
 export const TASK_STAMP_ABSENT = "absent";

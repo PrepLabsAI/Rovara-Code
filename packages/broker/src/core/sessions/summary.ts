@@ -14,7 +14,7 @@ import {
 import { AgentSessionRecordSchema } from "@agentx/contracts";
 import { blockedOnSpend } from "../task-view/state.js";
 import { defaultTaskDisplay } from "./display.js";
-import { TASK_STAMP_ABSENT, type SessionCostSource, type SessionTaskFacts, type TaskFactsSource } from "./facts.js";
+import { TASK_STAMP_ABSENT, type SessionCostSource, type SessionInputGuard, type SessionTaskFacts, type TaskFactsSource } from "./facts.js";
 import { SessionStore, jsonOf, sessionEventItem } from "./store.js";
 
 type Log = (entry: Record<string, unknown>) => void;
@@ -218,13 +218,13 @@ export function computeTaskState(facts: SessionTaskFacts, costUsd: number, previ
 }
 
 /** The summary of a session from its source records, and the stamp of the task's own record the facts were read from (`undefined`: the source keeps none, or the session is not a task's). */
-async function computeWithStamp(deps: SummaryDependencies, session: AgentSessionRecord): Promise<{ state: Computed | undefined; stamp: string | undefined }> {
+async function computeWithStamp(deps: SummaryDependencies, session: AgentSessionRecord): Promise<{ state: Computed | undefined; stamp: string | undefined; guards?: readonly SessionInputGuard[] | undefined }> {
   if (session.subject.kind !== "task") return { state: undefined, stamp: undefined };
   const facts = await deps.facts.read(session.orgId, session.subject.taskId);
   // A task of another company is not this session's task.
   if (facts === undefined || facts.companyId !== session.orgId || facts.taskId !== session.subject.taskId) return { state: undefined, stamp: deps.facts.stamps === undefined ? undefined : TASK_STAMP_ABSENT };
   const costUsd = await deps.cost.costUsd(session.orgId, facts.taskId);
-  return { state: computeTaskState(facts, costUsd, session.summary, (deps.now ?? (() => new Date()))().getTime()), stamp: facts.stamp };
+  return { state: computeTaskState(facts, costUsd, session.summary, (deps.now ?? (() => new Date()))().getTime()), stamp: facts.stamp, guards: facts.inputGuards };
 }
 
 
@@ -258,6 +258,8 @@ function tileOf(session: AgentSessionRecord, summary: SessionSummary, revision: 
  * its retention. An ended session never reopens, and keeps the status it ended with while its cost catches up.
  */
 export async function refreshSessionSummary(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, options: RefreshOptions = {}): Promise<"unchanged" | "updated"> {
+  // Review SW-2296: when this refresh began to read (before its first read of the task and its standings): a standing written after it is newer than what this refresh saw (`inputsAt`, the sweep's `mergeAt` check).
+  const readAt = (deps.now ?? (() => new Date()))().toISOString();
   const { result, source } = await refreshSessionSummaryOnce(deps, orgId, sessionId);
   let afterDone = true;
   if (deps.afterRefresh !== undefined) {
@@ -267,7 +269,7 @@ export async function refreshSessionSummary(deps: SummaryDependencies, orgId: Or
     }
   }
   // Only the sweep and the change-triggered refresh (`session-refresh`, the same hooks) keep the stamp, and only when every step of this refresh finished: a refresh that did not is looked at again at the next pass, never skipped.
-  if (options.recordStamp === true && afterDone && source !== undefined) await recordSourceStamp(deps, orgId, sessionId, source, options.markActive === true || result === "updated");
+  if (options.recordStamp === true && afterDone && source !== undefined) await recordSourceStamp(deps, orgId, sessionId, source, options.markActive === true || result === "updated", readAt);
   return result;
 }
 
@@ -288,16 +290,36 @@ export interface RefreshOptions {
  * Writes the stamp, the task and the time of a full refresh on the session's open-list row (the row the sweep already reads, so a pass learns a session's state at no extra read). Only while the row is there (an ended session has none).
  * A write that fails is logged and never thrown: the session then has no current stamp and the next pass refreshes it in full, which is the same as before the stamp existed.
  */
-async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, source: RefreshSource, active: boolean): Promise<void> {
+async function recordSourceStamp(deps: SummaryDependencies, orgId: OrgId, sessionId: SessionId, source: RefreshSource, active: boolean, readAt: string): Promise<void> {
   const at = (deps.now ?? (() => new Date()))().toISOString();
   try {
     await deps.store.update({
       key: openAgentSessionKey(orgId, sessionId),
-      ops: [change.set("taskId", source.taskId), change.set("stamp", source.stamp), change.set("fullAt", at), active ? change.set("activeAt", at) : change.setIfAbsent("activeAt", at)],
+      ops: [change.set("taskId", source.taskId), change.set("stamp", source.stamp), change.set("fullAt", at), change.set("inputsAt", readAt), active ? change.set("activeAt", at) : change.setIfAbsent("activeAt", at)],
       condition: when.and(when.present(), when.eq("orgId", orgId)),
     });
   } catch (error) {
     logOf(deps)({ event: "agent_session.stamp_write_failed", error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+/** What the committed change hands to the hooks. */
+interface CommittedChange { orgId: OrgId; sessionId: SessionId; session: AgentSessionRecord; summary: SessionSummary; revision: number; endedAt: string | undefined; statusChanged: boolean; stepChanged: boolean; ending: boolean }
+
+/** After a committed write: builds the session record the hooks get (a record that can't be built is logged, never thrown, and no hook runs) and runs each hook, a failing hook logged and skipped. */
+async function notifyCommitted(deps: SummaryDependencies, c: CommittedChange): Promise<void> {
+  const log: Log = logOf(deps);
+  const { orgId, sessionId, session, summary, revision, endedAt } = c;
+  let written: AgentSessionRecord;
+  try {
+    written = AgentSessionRecordSchema.parse({ ...session, summary, summaryRevision: revision, updatedAt: summary.computedAt, ...(endedAt === undefined ? {} : { endedAt }) });
+  } catch (error) {
+    log({ event: "agent_session.notice_record_invalid", orgId, sessionId, error: error instanceof Error ? error.name : "unknown" });
+    return;
+  }
+  const committed: SessionChange = { orgId, sessionId, session: written, previous: session.summary, summary, summaryRevision: revision, statusChanged: c.statusChanged, stepChanged: c.stepChanged, ended: c.ending, at: summary.computedAt };
+  for (const hook of deps.onChange ?? []) {
+    try { await hook(committed); } catch (error) { log({ event: "agent_session.notice_hook_failed", sessionId, error: error instanceof Error ? error.name : "unknown" }); }
   }
 }
 
@@ -307,7 +329,7 @@ async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const session = await sessions.get(orgId, sessionId);
     if (session === undefined) return { result: "unchanged" };
-    const { state, stamp } = await computeWithStamp(deps, session);
+    const { state, stamp, guards } = await computeWithStamp(deps, session);
     // What this read of the task was taken at: kept only when the refresh finishes (a session whose refresh did not is never skipped), and only for a task's session.
     const source = sourceOf(session, stamp);
     if (state === undefined) return outcome("unchanged", source);
@@ -348,22 +370,14 @@ async function refreshSessionSummaryOnce(deps: SummaryDependencies, orgId: OrgId
       { kind: "put", item: jsonOf(tileOf(session, summary, revision, endedAt)) },
       ...(event === undefined ? [] : [sessionEventItem({ orgId, sessionId }, event)]),
       ...(ending ? [{ kind: "delete" as const, key: openAgentSessionKey(orgId, sessionId) }] : []),
+      // Review SW-2296: every record the merge words were computed from is still at the version read (a standing demoted since fails this write, and the refresh reads again).
+      ...(guards ?? []).map((guard): TransactItem => ({ kind: "check", key: guard.key, condition: guard.version === undefined ? when.notExists("version") : when.eq("version", guard.version) })),
     ];
     const result = await deps.store.transact(items);
     // Another refresh got there first (or the event is already told): look again, once.
     if (!result.applied) continue;
     // The change is committed: a record that can't be built for the hooks is logged, never thrown.
-    let written: AgentSessionRecord;
-    try {
-      written = AgentSessionRecordSchema.parse({ ...session, summary, summaryRevision: revision, updatedAt: summary.computedAt, ...(endedAt === undefined ? {} : { endedAt }) });
-    } catch (error) {
-      log({ event: "agent_session.notice_record_invalid", orgId, sessionId, error: error instanceof Error ? error.name : "unknown" });
-      return outcome("updated", source);
-    }
-    const committed: SessionChange = { orgId, sessionId, session: written, previous: session.summary, summary, summaryRevision: revision, statusChanged, stepChanged, ended: ending, at: summary.computedAt };
-    for (const hook of deps.onChange ?? []) {
-      try { await hook(committed); } catch (error) { log({ event: "agent_session.notice_hook_failed", sessionId, error: error instanceof Error ? error.name : "unknown" }); }
-    }
+    await notifyCommitted(deps, { orgId, sessionId, session, summary, revision, endedAt, statusChanged, stepChanged, ending });
     return outcome("updated", source);
   }
   // Both reads lost their race: nothing was written, so no stamp is kept and the next pass refreshes the session again.

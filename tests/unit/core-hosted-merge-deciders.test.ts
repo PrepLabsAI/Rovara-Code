@@ -225,6 +225,8 @@ it("a hosted paid fix receipt adds to task cost and session cost without double 
   await ledger.applyChargeReceipt(receipt);
   const task = (await readTask(w.h.deps, TASK_ID))!;
   expect(await readTaskMoney({ store: w.h.store, companyId: ORG, task, hosted: true })).toMatchObject({ spentMicros: { value: 160 }, finalMicros: { value: 160 }, coverage: { finalCalls: 2 } });
+  // The merge pass's change-triggered refresh (Batch SW) kept the session's stamp, and the cost is not in the stamp: the sweep picks it up at its three-minute "due" refresh.
+  w.clock.ms += 3 * 60_000;
   await w.refresh();
   expect(await w.summary()).toMatchObject({ summary: { costUsd: 0.00016 } });
 });
