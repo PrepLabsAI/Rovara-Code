@@ -68,6 +68,9 @@ describe("run inclusion: the words", () => {
   // Kills: a loose recognizer that takes behaviour, a placement or a suite-pass line for run inclusion.
   it("never reads behaviour, a placement, CI or a suite-pass line", () => {
     for (const text of ["The clamp tests are part of the test suite and cover negative numbers", PLACEMENT, "Tests run in CI", "Tests pass with pnpm test", "The API returns 404"]) expect(isRunInclusionRequirement(text), text).toBe(false);
+    // Review TP-2309: any back-quoted words are not the project's test command (R7 reads only that one); a back-quoted plain test command still is.
+    for (const text of ["The clamp tests run in `npm run test:integration`", "The tests are run by `make lint`"]) expect(isRunInclusionRequirement(text), text).toBe(false);
+    expect(isRunInclusionRequirement("The tests are run by `npm test`")).toBe(true);
   });
   it("the planner's tag reads in any spelling", () => {
     expect(requirementKindOf("run_inclusion")).toBe("run-inclusion");
@@ -131,6 +134,11 @@ describe("run inclusion in the proof table: the beta shape (5 tests become 10)",
     expect(row(input({ changeFileStates: edited }), "3").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_new_file" });
     expect(row(input({ changeFileStates: undefined }), "3").result).not.toBe("proven");
   });
+  // Kills (review TP-2309): a report file that only ENDS like the added one (an existing nested test file of the same name) read as the added file running.
+  it("an existing nested test file of the same name is not the added file", () => {
+    const nested = [...OLD_TESTS, ...["x", "y"].map((name) => ({ name: `packages/a/${NEW_FILE}::${name}`, status: "passed" }))];
+    expect(row(input({ suiteTestNames: new Map([["required-1", nested]]), testProof: testProof() as never }), "3").ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "run_inclusion_not_in_run" });
+  });
   // Kills: the control run's count ignored (the old code's run passed as many tests as the new one).
   it("a control run that passed as many tests on the old code: Not proven", () => {
     expect(row(input({ testProof: testProof(controlRun(10, 10)) as never }), "3").ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "run_inclusion_not_more" });
@@ -183,6 +191,17 @@ describe("placement: the change's own file list", () => {
     // No tag, words alone: never a placement row.
     const untagged: PlanClaim[] = [{ id: "3", text: INCLUSION, kind: "run-inclusion", children: [{ id: "3.1", text: PLACEMENT }] }];
     expect(row(input({ plan: planOf(untagged) }), "3.1").ruleVerdict?.kind).not.toBe("change");
+  });
+  // Kills (review TP-2309): a behaviour parent whose own test is not among the new ones read from its placement part ("Proven: the change adds <path>" on a behaviour requirement).
+  it("a placement part never proves its behaviour parent", () => {
+    const plan = planOf([{ id: "1", text: "clamp returns min when the value is below min", kind: "behaviour", children: [{ id: "1.1", text: PLACEMENT, kind: "placement" }] }], { "required-1": [], "proposed-1": ["1"] });
+    (plan as { provesTests?: Record<string, string[]> }).provesTests = { "1": [`${NEW_FILE}::no such test`] };
+    const proof = testProof(controlRun(10, 5)) as { items: unknown[] };
+    proof.items = [proof.items[0], { checkId: "readiness:1", label: "node --test", granularity: "test", test: `${NEW_FILE}::clamp below`, verdict: "proves_change", reason: "failed_on_old" }];
+    const table = input({ plan, testProof: proof as never, testRules: { reviews: { [kindReviewKeyFor("1.1")]: kindReview("placement") }, testSources: [], changedSources: ["lib/clamp.mjs"] } });
+    expect(row(table, "1.1").result).toBe("proven");
+    expect(row(table, "1").result).not.toBe("proven");
+    expect(row(table, "1").ruleVerdict?.kind).not.toBe("change");
   });
   // Kills: the kind review not asked for a placement row (it would never be confirmed) or not reading the answer.
   it("the kind review is asked for placement rows and reads a placement answer", () => {

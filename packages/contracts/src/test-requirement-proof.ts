@@ -245,7 +245,8 @@ export function isSuiteRunRequirement(text: string): boolean {
  * ("... and cover negative numbers" is behaviour, never this). A false match only moves a requirement to the run-record rule, which reads Proven from that one measured fact or else Couldn't check or Not proven.
  */
 const INCLUSION_SUBJECT = String.raw`(?:the\s+|all\s+(?:of\s+)?(?:the\s+)?)?(?:[\w-]+(?:'s)?\s+){0,4}(?:tests?|specs?|test\s+(?:files?|cases?))(?:\s+(?:in|from|of)\s+\x60?[\w./-]{1,120}\x60?)?`;
-const INCLUSION_TARGET = String.raw`(?:(?:the|its|this)\s+)?(?:(?:project'?s?|repo(?:sitory)?'?s?|package'?s?|existing|default|main|regular|normal|usual|standard|whole|full|own)\s+)*(?:(?:unit\s+)?test\s+(?:commands?|runs?|scripts?|suites?|targets?|tasks?)|suites?|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|pytest|go\s+test|cargo\s+test|make\s+test|\x60[^\x60\n]{1,40}\x60)`;
+const INCLUSION_TARGET = String.raw`(?:(?:the|its|this)\s+)?(?:(?:project'?s?|repo(?:sitory)?'?s?|package'?s?|existing|default|main|regular|normal|usual|standard|whole|full|own)\s+)*(?:(?:unit\s+)?test\s+(?:commands?|runs?|scripts?|suites?|targets?|tasks?)|suites?|\x60?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|pytest|go\s+test|cargo\s+test|make\s+test)\x60?)`;
+// A named command is one of the plain test commands, back-quoted or not: never any back-quoted words (review TP-2309: "run in `npm run test:integration`" or "`make lint`" is not the project's test command, which is all R7 reads).
 const INCLUSION_TAIL = String.raw`(?:\s+(?:too|as\s+well|also|automatically))?[.!]?`;
 const INCLUSION_BE = String.raw`(?:(?:are|is|get|gets|will\s+be|must\s+be|should\s+be|be)\s+)?`;
 const RUN_INCLUSION_SHAPES = [

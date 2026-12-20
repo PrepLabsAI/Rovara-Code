@@ -1232,13 +1232,17 @@ const testFileOfId = (id: string): string | undefined => {
   const file = at > 0 ? normalFolder(id.slice(0, at)) : "";
   return /[./]/u.test(file) ? file : undefined;
 };
-/** A report's file is the added file: the same path from the repository root, from the check's own folder, or an absolute path that ends with it, in the check's own repository. */
+/**
+ * A report's file is the added file, EXACTLY: the same path from the repository root, from the check's own folder, or from the workspace root (`repo/<name>/<path>`), in the check's own repository. The worker writes a test id relative to
+ * the check's folder or the workspace root (`test-ids.ts` `relativeFile`), so an absolute path is a file outside the workspace and never the added one. Never a path that only ENDS like it (review TP-2309: an existing
+ * `packages/a/test/clamp.test.js` passing read as the added root `test/clamp.test.js` running).
+ */
 function reportFileIsAdded(file: string, cwd: string, added: { repository: string; path: string }): boolean {
   const repositoryName = /^repo\/([^/]+)/u.exec(normalFolder(cwd))?.[1];
   if (repositoryName !== undefined && added.repository.split("/").pop() !== repositoryName) return false;
   const path = normalFolder(added.path);
   const folder = insideRepository(cwd);
-  return file === path || (folder !== "" && `${folder}/${file}` === path) || file.endsWith(`/${path}`);
+  return file === path || (folder !== "" && `${folder}/${file}` === path) || (repositoryName !== undefined && file === `repo/${repositoryName}/${path}`);
 }
 /** What one whole-suite run's per-test report shows of the added test files (`RunInclusionRun`). */
 function inclusionRunOf(check: { id: string; command: { cwd: string } }, added: readonly { repository: string; path: string }[], input: RunRecordFacts, proof: TestProof | undefined): RunInclusionRun {
@@ -1679,7 +1683,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const children = claim.children ?? [];
     if (children.length === 0 || own?.reason !== "test_not_among_new") return own;
     // Its behaviour parts only (`decidingParts`): an umbrella has no proof of its own, so one whose parts are all implementation details reads them all.
-    const parts = decidingOf(children.map((child) => ({ child })), false).map((part) => verdictFromParts(part.child));
+    // A placement part (the change's file list) says only where a file is: it never stands in for its parent's behaviour (review TP-2309). With only such parts the parent keeps its own verdict.
+    const parts = decidingOf(children.map((child) => ({ child })), false).map((part) => verdictFromParts(part.child)).filter((part) => part?.kind !== "change");
+    if (parts.length === 0) return own;
     const judged = parts.flatMap((part) => (part === undefined ? [] : [part]));
     const weakest = WEAKEST_RULE_FIRST.flatMap((result) => judged.filter((part) => part.result === result))[0];
     const read = weakest ?? (judged.length === parts.length ? judged[0] : undefined);
