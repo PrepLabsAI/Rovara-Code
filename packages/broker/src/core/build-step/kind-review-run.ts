@@ -1,7 +1,7 @@
 // The kind review's runner (Batch P, lane P3; the call is `kind-review.ts`). Asked ONCE per candidate, beside the test reviews (`changed-files.ts` `testReviewsInPass`, which the publication and the merge sweep both run), and kept
 // in the test reviews' own row under `kindReviewKeyFor(claimId)`, so every read of the proof (`proofWithKeptTestRules`) already carries it and the sweep's "settled" reading already counts it.
 //
-// WHICH   Every requirement the planner tagged `detail` or `file-text` with no settled kind answer under its key for its current words (`requirementTextDigest`). A plan with none asks nothing.
+// WHICH   Every requirement the planner tagged `detail`, `file-text` or `placement` with no settled kind answer under its key for its current words (`requirementTextDigest`). A plan with none asks nothing.
 // WHO     The checking stage's model (`checkingModelOf`), through the install's `tierReviewCall`, metered and counted exactly as a test review (`meterOf`: the task's meter, then the per-head and per-task reviewer call caps). No meter,
 //         no review.
 // ONCE    Under a claim (`claimReview`) keyed by the code and the pseudo check id, the row read again after the claim is taken, the owed keys noted before the call (`noteOwed`), and every answer written by its own key (`keepReview`).
@@ -24,7 +24,7 @@ import {
 /** The most characters of one file's added text shown to the kind reviewer. All of them together are bounded by `REVIEW_PATCH_MAX_CHARS`. */
 const ADDED_FILE_MAX_CHARS = 20_000;
 
-/** The requirements a plan owes a kind review: those tagged detail or file-text, each with the words of the requirement it is part of. */
+/** The requirements a plan owes a kind review: those tagged detail, file-text or placement, each with the words of the requirement it is part of. */
 export function kindReviewRequirementsOf(claims: readonly PlanClaim[], parentText?: string): KindReviewedRequirement[] {
   return claims.flatMap((claim) => [
     ...(claim.kind !== undefined && KIND_REVIEWED_TAGS.has(claim.kind) && claim.text.trim() !== "" ? [{ id: claim.id, text: claim.text, plannedKind: claim.kind, ...(parentText === undefined ? {} : { parentText }) }] : []),

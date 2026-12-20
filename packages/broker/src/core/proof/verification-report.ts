@@ -45,6 +45,10 @@ export interface ChangedFileEntry {
   renamedFrom?: string | undefined;
   added?: number | undefined;
   removed?: number | undefined;
+  /** DEEP-CHECK-1220 Issue 2: the diff's own "new file mode" line: the file was not there before the change (a rename is not one). */
+  fileAdded?: true | undefined;
+  /** DEEP-CHECK-1220 Issue 2: the diff's own "deleted file mode" line: the change deletes the file. */
+  fileDeleted?: true | undefined;
   /** X3 Rust: a source file (not a test path) the change adds tests to in the file itself: `#[test]` functions or a `#[cfg(test)]` module. It counts as a test added. */
   inlineTestsAdded?: true | undefined;
   /** A test file the change deletes, or only takes lines out of (Plan 6 Task 16): what a fix that hides a failure by removing its test looks like. */

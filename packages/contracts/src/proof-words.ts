@@ -6,6 +6,7 @@ import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
 import { MERGE_DETAIL_IDS_MAX, uncheckedCount, type MergeProofStanding } from "./merge-proof-rules.js";
 import { redactText } from "./redaction.js";
 import { TEST_REQUIREMENT_WORDS } from "./test-requirement-proof.js";
+import { placementProofWords } from "./placement-proof.js";
 import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofCheck, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
 
 /**
@@ -59,10 +60,17 @@ export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze
   "prompt-check": "Proven: old and new prompt run on the same inputs; old failed, new passed",
   "run-record": "Proven: shown by the run",
   "file-read": "Proven: file contents read",
+  // A placement requirement's own row names the path (`provenByWordFor` with `placedPaths`: "Proven: the change adds test/clamp.test.js"); this is the line for a surface that says how without the row.
+  "change-files": "Proven: the change adds the file it names",
 });
 
 /** How one method reads for these requirements: a stand-in sign-in names the service when the requirements agree on one (read from the record's `signIn`), else says "the sign-in service". */
-export function provenByWordFor(method: ProvenBy, requirements: readonly Pick<ProofRequirement, "signIn">[] = []): string {
+export function provenByWordFor(method: ProvenBy, requirements: readonly (Pick<ProofRequirement, "signIn"> & Partial<Pick<ProofRequirement, "placedPaths" | "placedEdited">>)[] = []): string {
+  if (method === "change-files") {
+    // One requirement's own paths (owner wording 12-20); several requirements, or none named, say the fixed line.
+    const paths = requirements.length === 1 ? (requirements[0]!.placedPaths ?? []) : [];
+    return paths.length === 0 ? PROVEN_BY_WORDS[method] : placementProofWords(requirements[0]!.placedEdited === true ? "placement_edited" : "placement_added", paths);
+  }
   if (method !== "browser-signed-in-standin") return PROVEN_BY_WORDS[method];
   const providers = new Set(requirements.map((requirement) => requirement.signIn?.provider));
   const only = providers.size === 1 ? [...providers][0] : undefined;
@@ -76,7 +84,7 @@ export function provenByWordFor(method: ProvenBy, requirements: readonly Pick<Pr
  */
 export function provenByOfRuleKinds(kinds: readonly RequirementEvidenceKind[], facts: { simulatedSignIn?: boolean | undefined; scenarioSignedIn?: boolean | undefined; signedInStandIn?: boolean | undefined } = {}): ProvenBy {
   const labelOf = (kind: RequirementEvidenceKind): ProvenBy => ({
-    test: facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test", scenario: facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out", page: "browser-signed-out", prompt: "prompt-check", run: "run-record",
+    test: facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test", scenario: facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out", page: "browser-signed-out", prompt: "prompt-check", run: "run-record", change: "change-files",
     signed_in: facts.signedInStandIn === true ? "browser-signed-in-standin" : "browser-signed-in",
   } as const satisfies Record<RequirementEvidenceKind, ProvenBy>)[kind];
   const labels = kinds.map(labelOf);

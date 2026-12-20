@@ -142,6 +142,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.provesTests.v1",
   // Requirement kinds (Batch B2): this worker's plan parser (contracts plan-wire claim `kind`, `kindReason`) reads the planner's tag of each requirement's kind.
   "task.requirementKinds.v1",
+  // DEEP-CHECK-1220 Issue 2: the plan parser knows the run-inclusion and placement kinds (contracts REQUIREMENT_KINDS).
+  "task.requirementKinds.v2",
   // "Test the tests": a coding run's `mutationCheck` (the project's setting and the broker's facts); the worker decides from the diff, plants up to 8 mistakes in the changed lines and gives the builder one extra turn for survivors (verification/auto-mutation*.ts).
   MUTATION_CHECK_FEATURE,
   // NH-1: the nightly run (nightly-run.ts): the Prove sequence over the approved environment, with one rerun of failures and the coverage map, reported through the nightly action.

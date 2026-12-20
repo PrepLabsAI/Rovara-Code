@@ -237,10 +237,31 @@ export function isSuiteRunRequirement(text: string): boolean {
   return isProcessRequirement(line) && !ASK_ONLY.test(line) && SUITE_RUN_SHAPES.some((shape) => shape.test(line));
 }
 
+// ---- a requirement that the change's new tests are part of the project's own test run (DEEP-CHECK-1220 Issue 2, owner 12-20)
+/**
+ * "The clamp tests run as part of the project's test command", "The new tests are picked up by the test suite", "npm test runs the new tests": a requirement that the tests the change adds are INCLUDED in the project's own run. No test of the
+ * code can show it (a test does not show that a file is picked up by a glob), so it is a run-record requirement (`isRunRecordRequirement`): only the project's unchanged test command, run on the change and listing passing tests from the test file
+ * the change added, shows it (`run-record-proof.ts`, rule R7). CONSERVATIVE: the tests are the whole subject, the project's run (its test command, run, script or suite, or a named runner command) the whole object, and nothing else is asked
+ * ("... and cover negative numbers" is behaviour, never this). A false match only moves a requirement to the run-record rule, which reads Proven from that one measured fact or else Couldn't check or Not proven.
+ */
+const INCLUSION_SUBJECT = String.raw`(?:the\s+|all\s+(?:of\s+)?(?:the\s+)?)?(?:[\w-]+(?:'s)?\s+){0,4}(?:tests?|specs?|test\s+(?:files?|cases?))(?:\s+(?:in|from|of)\s+\x60?[\w./-]{1,120}\x60?)?`;
+const INCLUSION_TARGET = String.raw`(?:(?:the|its|this)\s+)?(?:(?:project'?s?|repo(?:sitory)?'?s?|package'?s?|existing|default|main|regular|normal|usual|standard|whole|full|own)\s+)*(?:(?:unit\s+)?test\s+(?:commands?|runs?|scripts?|suites?|targets?|tasks?)|suites?|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|pytest|go\s+test|cargo\s+test|make\s+test|\x60[^\x60\n]{1,40}\x60)`;
+const INCLUSION_TAIL = String.raw`(?:\s+(?:too|as\s+well|also|automatically))?[.!]?`;
+const INCLUSION_BE = String.raw`(?:(?:are|is|get|gets|will\s+be|must\s+be|should\s+be|be)\s+)?`;
+const RUN_INCLUSION_SHAPES = [
+  new RegExp(String.raw`^${INCLUSION_SUBJECT}\s+${INCLUSION_BE}(?:(?:run|ran|executed|included|picked\s+up|collected|discovered)\s+)?(?:as\s+)?(?:a\s+)?part\s+of\s+${INCLUSION_TARGET}${INCLUSION_TAIL}$`, "iu"),
+  new RegExp(String.raw`^${INCLUSION_SUBJECT}\s+${INCLUSION_BE}(?:run|runs|ran|executed|included|picked\s+up|collected|discovered)\s+(?:in|into|by|with|under|when|whenever)\s+${INCLUSION_TARGET}(?:\s+(?:runs?|is\s+run))?${INCLUSION_TAIL}$`, "iu"),
+  new RegExp(String.raw`^${INCLUSION_TARGET}\s+(?:now\s+|also\s+)?(?:runs|includes|picks\s+up|collects|executes)\s+${INCLUSION_SUBJECT}${INCLUSION_TAIL}$`, "iu"),
+];
+export function isRunInclusionRequirement(text: string): boolean {
+  const line = text.trim();
+  return line.length <= 200 && !isSuitePassRequirement(line) && !isProcessRequirement(line) && RUN_INCLUSION_SHAPES.some((shape) => shape.test(line));
+}
+
 /** ONE rule for "the suite passed / ran" (Fable 1213B P0-1): a suite-pass or a suite-run requirement. Only the project's own verified whole-suite run in the run record can show it (`run-record-proof.ts`). */
 export const isWholeSuiteRequirement = (text: string): boolean => isSuitePassRequirement(text) || isSuiteRunRequirement(text);
-/** A requirement the run record alone judges: a process (`isProcessRequirement`) or a suite-pass line. A test of the code, or any check the plan proposed, is never its evidence. */
-export const isRunRecordRequirement = (text: string): boolean => isProcessRequirement(text) || isSuitePassRequirement(text);
+/** A requirement the run record alone judges: a process (`isProcessRequirement`), a suite-pass line or a run-inclusion line (`isRunInclusionRequirement`). A test of the code, or any check the plan proposed, is never its evidence. */
+export const isRunRecordRequirement = (text: string): boolean => isProcessRequirement(text) || isSuitePassRequirement(text) || isRunInclusionRequirement(text);
 
 /** A requirement about what a person sees or does not see on a screen. A refusal requirement is not one. */
 export function isVisualRequirement(text: string, proofSentence?: string): boolean {

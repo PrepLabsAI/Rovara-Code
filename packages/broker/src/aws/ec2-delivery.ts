@@ -1,5 +1,5 @@
-import { PAGE_MEASURES_FEATURE, GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, REQUIREMENT_KINDS_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
-import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForRequirementKinds, asksForSignedInChecks, asksForSignUpSetup, asksForPageMeasures, withoutPageMeasuresText, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutRequirementKindsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
+import { PAGE_MEASURES_FEATURE, GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, REQUIREMENT_KINDS_FEATURE, REQUIREMENT_KINDS_V2_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
+import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForRequirementKinds, asksForNewRequirementKinds, asksForSignedInChecks, asksForSignUpSetup, asksForPageMeasures, withoutPageMeasuresText, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutRequirementKindsText, withoutNewRequirementKindsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
 import { withoutReviewBrowserEvidence, withoutReviewPicturesWhenLarge } from "./ec2-review-browser-evidence.js";
 import { MACHINE_GONE_WORDS, type MachineToCheck, type MachineVerifier } from "./machine-check.js";
@@ -474,7 +474,7 @@ async function forWorkerFeatures(
     }));
   }
   // Rung 3: the signed-in checks guidance goes only to a worker that has a real signed-in runner (`task.signedInRunner.v1`); any other would keep every signed-in row "Couldn't check".
-  const unsigned = withoutRequirementKinds(withoutProvesTests(withoutSignUpSetup(withoutSignedInChecks(withoutPageMeasures(planned, features), features), features), features), features);
+  const unsigned = withoutNewRequirementKinds(withoutRequirementKinds(withoutProvesTests(withoutSignUpSetup(withoutSignedInChecks(withoutPageMeasures(planned, features), features), features), features), features), features);
   const qualified = withoutPlanQuality(unsigned, features);
   if (qualified !== unsigned) {
     console.log(JSON.stringify({
@@ -590,6 +590,12 @@ function withoutProvesTests(invocation: WorkerInvocation, features: readonly str
 function withoutRequirementKinds(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
   if (invocation.kind !== "task" || !asksForRequirementKinds(invocation.payload.prompt) || features.includes(REQUIREMENT_KINDS_FEATURE)) return invocation;
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutRequirementKindsText(invocation.payload.prompt) } };
+}
+
+/** A planning prompt without the run-inclusion and placement kinds, for a worker that does not list "task.requirementKinds.v2": its plan parser would refuse a claim that carried one. Those rows keep their other reading, as before. */
+function withoutNewRequirementKinds(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
+  if (invocation.kind !== "task" || !asksForNewRequirementKinds(invocation.payload.prompt) || features.includes(REQUIREMENT_KINDS_V2_FEATURE)) return invocation;
+  return { ...invocation, payload: { ...invocation.payload, prompt: withoutNewRequirementKindsText(invocation.payload.prompt) } };
 }
 
 /** A planning prompt without the plan quality guidance, for a worker that does not list the plan-quality feature: it would reject a plan that carried the members the guidance names. */

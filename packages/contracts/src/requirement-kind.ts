@@ -4,9 +4,13 @@
 //   keep:      behaviour that stays as it is (a refactor, a move); its test of today's behaviour passes before and after.
 //   detail:    how the code is written (a file, a helper, where something sits); it never decides its parent.
 //   file-text: the text of a file (a document, a comment, a docstring, a constant); a check that reads the file proves it.
+//   run-inclusion: the change's new tests are part of the project's own test run ("the clamp tests run as part of npm test"). Only the run record shows it (`run-record-proof.ts`): the project's unchanged test command ran
+//              and passed tests from the test file the change added, and the run on the unchanged code could have none of them. No test of the code can show it.
+//   placement: where the request asks code or tests to go ("the tests are in test/clamp.test.js"). Only the change's own file list shows it (`placement-proof.ts`): the change adds or edits that exact path. The kind is the planner's
+//              tag, confirmed by the independent kind review, never guessed from the words when the proof is read.
 // A plan written before this member has no tags: its rows keep the word reading (the fallback). No I/O.
 
-export const REQUIREMENT_KINDS = ["behaviour", "keep", "detail", "file-text"] as const;
+export const REQUIREMENT_KINDS = ["behaviour", "keep", "detail", "file-text", "run-inclusion", "placement"] as const;
 export type RequirementKind = (typeof REQUIREMENT_KINDS)[number];
 
 /** The most characters a kind's reason holds: one short line. */
@@ -18,9 +22,11 @@ const KIND_SPELLINGS: Readonly<Record<string, RequirementKind>> = {
   keep: "keep",
   detail: "detail",
   filetext: "file-text",
+  runinclusion: "run-inclusion",
+  placement: "placement",
 };
 
-/** The kind a planner wrote, read tolerantly (`behavior`, `File_Text`, `KEEP`); undefined for anything that is not one of the four, so an unknown value leaves the row untagged (the word reading), never refuses the plan. */
+/** The kind a planner wrote, read tolerantly (`behavior`, `File_Text`, `KEEP`); undefined for anything that is not one of the kinds, so an unknown value leaves the row untagged (the word reading), never refuses the plan. */
 export function requirementKindOf(value: unknown): RequirementKind | undefined {
   if (typeof value !== "string") return undefined;
   return KIND_SPELLINGS[value.toLowerCase().replace(/[\s_-]/gu, "")];
