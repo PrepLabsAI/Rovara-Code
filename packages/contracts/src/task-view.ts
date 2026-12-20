@@ -174,7 +174,7 @@ export type TaskViewGrowthFindings = { level: string; mustFix: number; items: Ar
 
 /** The merge inputs of a task now: the same list the action door and Slack offer (`mergeProofInputsOf`), with the counts they answer. */
 /** One requirement the merge card lists as not proven: its id, its words, its state (never `proven`) and the record's reason. */
-export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShownState; reason?: string | undefined; /** The AI reviewer's own words behind a failed test review (one line, redacted): drawn behind a fold, never as the reason. */ reviewerWords?: string | undefined };
+export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShownState; reason?: string | undefined; /** The AI reviewer's own words behind a failed test review (one line, redacted): drawn behind a fold, never as the reason. */ reviewerWords?: string | undefined; /** CW 1220: `true` when the row is still being checked (its state stays `could_not_check` for a reader that knows four states, and Merge counts it so). A reader that knows the flag draws "Checking", never "Couldn't check". Absent: the row is final. */ checking?: true | undefined };
 /** The most not-proven requirements the merge move carries; the rest are counted in the summary's counts. */
 export const MERGE_UNPROVEN_LISTED_MAX = 20;
 export type TaskViewMergeApproval = {
@@ -210,7 +210,7 @@ export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObj
   reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)),
   options: listOf(z.looseObject({ id: z.string().min(1).max(128), label: shortText(80) }), 4).transform((choices) => (choices.length === 0 ? undefined : choices)), questionId: maybe(z.string().min(1).max(128)),
 });
-const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)) });
+const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)), reviewerWords: maybe(shortText(200)), checking: maybe(z.literal(true)) });
 export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
   couldNotCheck: z.number().int().nonnegative(), notProvenCount: maybe(z.number().int().nonnegative()), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
   summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
