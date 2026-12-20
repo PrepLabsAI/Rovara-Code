@@ -103,7 +103,7 @@ export { signedInCouldntCheck } from "./executor/signed-in-check.js";
 export type { SignedInCheckResult, SignedInDriver, SignedInSideName } from "./executor/signed-in-check.js";
 export type { SandboxRunInput, SandboxRunResult, SandboxRunner } from "./executor/signed-in-minters.js";
 export {
-  SIGNED_IN_STEP_ASSERTIONS_MAX, SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_PATHS, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, parseSignedInStepOutput, runSignedInStep,
+  SIGNED_IN_STEP_ASSERTIONS_MAX, SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_PATHS, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, parseSignedInStepOutput, runSignedInStep, signedInStepMeasuresOf,
 } from "./executor/signed-in-step.js";
 export { SIGNED_IN_INBOX_ENTRY } from "./executor/signed-in-inbox.js";
 export { signUpCommandsOf } from "./host/signed-in-sign-up-facts.js";

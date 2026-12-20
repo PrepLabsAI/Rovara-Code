@@ -1,6 +1,6 @@
 // TE-H1 browser evidence: the ONE place a stage of the worker asks for the before and after pictures (the CHECKS stage and the end of a coding run, IMPLEMENT, both call it). It only gathers what the stage already holds
 // (its runners, sandbox, check-report cleanup, the executor image, the broker's upload) and hands it to `saveBrowserEvidence`; the capture itself, its limits and its fixed reasons are that file's.
-import { redactText, type BrowserEvidenceRecipe, type CandidateRepository, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
+import { pageMeasureAssertionsOf, redactText, type BrowserEvidenceRecipe, type CandidateRepository, type PageCheck, type PageMeasureCheck, type SignedInDispatch } from "@agentx/contracts";
 import { saveBrowserEvidence, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
 import type { DockerCli } from "./docker-cli.js";
 import type { TaskInvocationDependencies } from "./run-task.js";
@@ -17,6 +17,8 @@ export type StageBrowserEvidenceInput = Readonly<{
   recipe: BrowserEvidenceWorkInput["recipe"];
   /** Rung 2: the approved plan's page checks (a verification run's `browserEvidencePageChecks`). Absent: none. */
   pageChecks?: readonly PageCheck[] | undefined;
+  /** BV: the approved plan's measure checks (a run's `browserEvidencePageMeasures`), judged with the page checks and under the same clean-round rule. Absent: none. */
+  pageMeasures?: readonly PageMeasureCheck[] | undefined;
   /** Rung 3: the approved plan's signed-in checks (a verification run's `browserEvidenceSignedIn`). Absent: none. */
   signedIn?: SignedInDispatch | undefined;
   repositories: BrowserEvidenceWorkInput["repositories"];
@@ -43,7 +45,7 @@ export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Prom
   const clean = input.runners.sandboxName !== undefined && input.runners.originalCode !== undefined ? { sandboxNameNow: () => input.runners.sandboxName!(), originalCode: input.runners.originalCode } : undefined;
   const signedInRunners = clean === undefined ? { signedInRunner: dependencies.signedInUnitRunner, signedInRunnerFor: dependencies.signedInRunnerFor } : {};
   const saved = saveBrowserEvidence({
-    recipe: input.recipe, ...(input.pageChecks === undefined ? {} : { pageChecks: input.pageChecks }), ...(input.signedIn === undefined ? {} : { signedIn: input.signedIn, ...signedInRunners }), repositories: input.repositories, candidateTrees: new Map(input.candidate.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: input.rootPath, runners: input.runners, sandboxName: input.sandboxName,
+    recipe: input.recipe, ...(input.pageChecks === undefined ? {} : { pageChecks: input.pageChecks }), ...measuresOfStage(input), ...(input.signedIn === undefined ? {} : { signedIn: input.signedIn, ...signedInRunners }), repositories: input.repositories, candidateTrees: new Map(input.candidate.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: input.rootPath, runners: input.runners, sandboxName: input.sandboxName,
     ...(clean === undefined ? {} : { sandboxNameNow: clean.sandboxNameNow }),
     originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? clean?.originalCode ?? gitOriginalCode, input.discardReports), keepAgentTree: keepingAgentTree, docker: input.docker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: input.signal,
     budgetMs: input.budgetMs, sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: async (message) => { await input.progress(message); },
@@ -51,6 +53,15 @@ export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Prom
   });
   return input.outcome === undefined ? saved : saved.then((accepted) => { input.outcome!.saved = accepted; return accepted; });
 }
+
+/** BV: the run input's measure checks, flat (one assertion per expectation, `pm1.1`), for a recipe with no sign-in only (signed-out pages, as the contract holds the dispatch to); nothing otherwise. */
+function measuresOfStage(input: Pick<StageBrowserEvidenceInput, "recipe" | "pageMeasures">): { pageMeasures?: ReturnType<typeof pageMeasureAssertionsOf> } {
+  if (input.pageMeasures === undefined || input.pageMeasures.length === 0 || input.recipe.signIn !== undefined) return {};
+  return { pageMeasures: pageMeasureAssertionsOf(input.pageMeasures) };
+}
+
+/** A coding run's stage without the checks that can read "Proven" (page checks and measure checks): what it runs where no clean round can judge them. */
+const picturesOnly = (stage: StageBrowserEvidenceInput): StageBrowserEvidenceInput => ({ ...stage, pageChecks: undefined, pageMeasures: undefined });
 
 /** Said when a coding run was sent page checks but could not make a clean round: its pictures are kept, its page checks are not judged. */
 export const CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE = "Rovara took the pictures in the coding run's own sandbox, so it did not judge the plan's page checks there: a page check is judged only on a clean copy of the code.";
@@ -63,12 +74,12 @@ export const CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE = "Rovara took the pictures i
  */
 export async function saveCodingRunBrowserEvidence(input: StageBrowserEvidenceInput & { cleanRound: () => Pick<ProofRound, "runners" | "close"> | undefined }): Promise<boolean> {
   const { cleanRound, ...stage } = input;
-  if (stage.pageChecks === undefined || stage.pageChecks.length === 0) return saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
+  if ((stage.pageChecks?.length ?? 0) === 0 && (stage.pageMeasures?.length ?? 0) === 0) return saveStageBrowserEvidence(picturesOnly(stage));
   const round = cleanRound();
   if (round === undefined) {
     if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = false;
     await stage.progress(CODING_PAGE_CHECKS_NOT_CLEAN_SENTENCE).catch(() => undefined);
-    return saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
+    return saveStageBrowserEvidence(picturesOnly(stage));
   }
   try {
     // The round's candidate side (its clean checkout, the trusted install, its container) is made before the capture. A side that cannot be made (an install that fails, a checkout refused) used to surface only inside the capture,
@@ -78,7 +89,7 @@ export async function saveCodingRunBrowserEvidence(input: StageBrowserEvidenceIn
       if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = false;
       await round.close().catch(() => undefined);
       await stage.progress(codingPageChecksNotMadeSentence(notMade)).catch(() => undefined);
-      return await saveStageBrowserEvidence({ ...stage, pageChecks: undefined });
+      return await saveStageBrowserEvidence(picturesOnly(stage));
     }
     if (stage.outcome !== undefined) stage.outcome.pageChecksJudged = true;
     return await saveStageBrowserEvidence({ ...stage, runners: round.runners });

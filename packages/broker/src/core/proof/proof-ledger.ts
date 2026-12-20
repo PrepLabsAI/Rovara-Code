@@ -24,9 +24,11 @@ export function selectedCommandChecksOf(policy: Pick<WorkflowCheckPolicy, "requi
 }
 
 /** Every check the plan holds that the ledger accounts for: the selected commands, the plan's page checks, signed-in checks and AI behaviour checks. (Scenarios join in P4, when the pack carries them; static readers and baseline scans are carried in every mode and have no planned row.) */
-export function plannedChecksOf(plan: Pick<PlanDocument, "pageChecks" | "signedInChecks" | "promptChecks"> | undefined, commands: ReadonlyArray<{ id: string; planner: boolean }> = []): PlannedCheck[] {
+export function plannedChecksOf(plan: Pick<PlanDocument, "pageChecks" | "pageMeasures" | "signedInChecks" | "promptChecks"> | undefined, commands: ReadonlyArray<{ id: string; planner: boolean }> = []): PlannedCheck[] {
   const planned: PlannedCheck[] = commands.map((command) => ({ checkId: command.id, kind: command.planner ? "planner_command" as const : "verified_command" as const }));
   for (const check of plan?.pageChecks ?? []) planned.push({ checkId: check.id, kind: "page_check" });
+  // BV: a measure check is a signed-out browser check, run in the same capture (`pm1`...).
+  for (const check of plan?.pageMeasures ?? []) planned.push({ checkId: check.id, kind: "page_check" });
   for (const check of plan?.signedInChecks ?? []) planned.push({ checkId: check.id, kind: "signed_in_check" });
   for (const check of plan?.promptChecks ?? []) planned.push({ checkId: check.id, kind: "prompt_check" });
   return planned.slice(0, PROOF_LEDGER_ROWS_MAX);

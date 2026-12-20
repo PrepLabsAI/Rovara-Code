@@ -1197,6 +1197,23 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
+          "measureRun": {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "string",
+                "const": "page-measure-run/v1"
+              }
+            },
+            "required": [
+              "schemaVersion"
+            ],
+            "additionalProperties": {}
+          },
+          "measureRunFor": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "attribution": {
             "type": "string",
             "enum": [

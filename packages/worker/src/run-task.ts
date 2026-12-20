@@ -101,7 +101,7 @@ import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { BrowserEvidenceWorkInput, collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
 import { codingRunBrowserRecipe, saveCodingRunBrowserEvidence, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
-import { checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutcome } from "./proof-pack.js";
+import { browserCheckIdsOf, checksRunFacts, codingRunFacts, saveProofPackV3, type BrowserStageOutcome } from "./proof-pack.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { headReportsOf, markedOriginalCode, runnersWith, workspaceReportsFor, type WorkspaceReports } from "./verification/workspace-reports.js";
@@ -1671,7 +1671,7 @@ async function runTask(
           await saveCodingRunBrowserEvidence({
             cleanRound: () => proofRoundFor({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
               testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); }, packageCache: dependencies.packageCache }),
-            outcome, recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+            outcome, recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, pageMeasures: invocation.payload.browserEvidencePageMeasures, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
             discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
             docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
           });
@@ -2010,7 +2010,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
         browserSaved = await saveStageBrowserEvidence({
-          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, signedIn: invocation.payload.browserEvidenceSignedIn, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
+          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, pageMeasures: invocation.payload.browserEvidencePageMeasures, signedIn: invocation.payload.browserEvidenceSignedIn, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
           docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
       }
@@ -2606,7 +2606,7 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
   // no evidence kept, so it is not photographed. Nothing here changes the result: a capture that fails is a progress line.
   const browserOutcome = captureBrowserEvidence !== undefined && workflowCandidateRepositories !== undefined && checks.status !== "regression" && !verificationStop.signal.aborted ? await captureBrowserEvidence(workflowCandidateRepositories) : undefined;
   // ONE-PROOF-PATH P1: the pack's ledger of the checks this run was sent (beside the files above, which stay for one release).
-  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: invocation.payload.browserEvidencePageChecks?.map((check) => check.id), cleanRerunNote }),
+  await saveProofPackV3(codingRunFacts({ candidate: workflowCandidateRepositories, checks, stopped: verificationStop.signal.aborted, browserOutcome, pageCheckIds: browserCheckIdsOf(invocation.payload), cleanRerunNote }),
     { sink: artifactSink, progress: (message) => emit("progress", { message }) });
   const checksCandidateAtResult = readReportedChecksCandidate();
   await emit("result", {

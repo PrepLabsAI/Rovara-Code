@@ -16,7 +16,7 @@
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
 import { createHash, randomUUID } from "node:crypto";
-import { change, isTestPath, untrustedDoubtsOf, keepShownByControl, ruleReadsAsKeep, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, change, isTestPath, untrustedDoubtsOf, keepShownByControl, ruleReadsAsKeep, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -24,6 +24,7 @@ import { log } from "../task-flow/support.js";
 import { checkIdOfProofItem, doubtTextFor, failedOnOldChecksOf, keepReadingOf, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { withKeptTestProof } from "../proof/kept-test-proof.js";
+import { pageMeasureReviewDigestOf, withKeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
 import { providedAwsServicesOf, withKeptTestServices } from "../proof/kept-test-services.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
@@ -32,6 +33,7 @@ import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReview
 import { NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
 import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, reviewContextOf, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
+import { proofWithVisionAt } from "./vision-review.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -212,7 +214,11 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // EMULATOR 1213: the test services of the run that checked this code (the review is told which ones Rovara provides; the pull request names them).
     const served = await withKeptTestServices({ store: deps.store, artifacts: deps.artifacts, companyId: deps.companyId }, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, measured);
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`).
-    return withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
+    const reviewed = withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
+    // BV (wiring item 5): the independent reviews of the plan's measure checks kept for this code, with the models that may never be their reviewer.
+    const withMeasures = await withKeptPageMeasureReviews(deps, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
+    // BV9: the picture check of this code rides on the same context (its kept reads, and the rows whose read is still owed), so every read of the proof sees it; it can only flag, hold or lower a row.
+    return await proofWithVisionAt(deps.store, location.workspaceKey, digest, withMeasures);
   } catch {
     return proof;
   }

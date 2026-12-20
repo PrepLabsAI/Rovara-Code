@@ -14,19 +14,22 @@ import { workspaceOperations } from "../task-flow/reads.js";
 import { taskChangeOfWorkspace } from "../task-flow/step-model.js";
 
 /** What a lighter-flow reviewer call is for: the floor's questions, or one of the grown tier's two reviews. */
-export type TierReviewPurpose = "questions" | "code_review" | "security_review";
+export type TierReviewPurpose = "questions" | "code_review" | "security_review" | "vision_review";
+
+/** BV9: a picture sent with a `vision_review` call (base64 JPEG, masked by the browser run), with the size its header says, so the call is priced on it. Never sent with any other purpose. */
+export interface TierReviewImage { mediaType: "image/jpeg"; data: string; width: number; height: number }
 
 /**
  * The install's call to a model for the lighter flow's reviewers: `prompt` is the whole text to give the model as the user's message (no system text), `model` the model the checking stage's rule chose (undefined: the
  * install's one model). It answers the model's text, or throws when the model cannot answer.
  */
-export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal }) => Promise<string>;
+export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal; /** BV9: the pictures of a `vision_review` call, sent before the prompt. */ images?: readonly TierReviewImage[] }) => Promise<string>;
 
 /**
  * Asked before every reviewer call, so the call is counted against the task's spend (Cloud's S3 wiring meters it like any model call of the task). `false`: the task may not spend more, and the call is not made
  * (the reviewer counts as unavailable: the change fails closed). Absent: nothing is metered.
  */
-export type TierReviewMeter = (input: { taskId: string; purpose: TierReviewPurpose; model: ModelSelection | undefined; promptChars: number; /** The exact text about to be sent, when the caller has it: the meter prices that, not an estimate. */ prompt?: string }) => Promise<TierMeterAnswer>;
+export type TierReviewMeter = (input: { taskId: string; purpose: TierReviewPurpose; model: ModelSelection | undefined; promptChars: number; /** The exact text about to be sent, when the caller has it: the meter prices that, not an estimate. */ prompt?: string; /** BV9: the pictures sent with the call, each with the most input tokens it can cost (`visionPictureTokens`), priced as the gateway prices them; absent: no picture. */ pictures?: ReadonlyArray<{ mediaType: "image/jpeg"; tokens: number }> }) => Promise<TierMeterAnswer>;
 /**
  * What the meter answers: `true` go; `false` the task's own spending limit; `project_cap` its project's per-task limit; `day_cap` the company's limit for the day; `spend_unknown` what the task has spent could not be read;
  * `no_room` the task has no room left; `room_short` what is left is less than the call could cost; `call_limit` this head has been asked of the reviewer as many times as it ever will be, `task_call_limit` the whole task has, until a person lets it ask
@@ -80,7 +83,7 @@ export const TIER_REVIEW_RETRY_MS = 1_000;
  * One reviewer call with its own deadline: the call is given an abort signal that fires at the deadline (a hung call is cancelled, not left running and billing), and a call that FAILED (threw before the deadline)
  * is tried once more after a short wait. A timeout is not retried. A retry can never lose a yes: only a call that gave no answer at all is repeated.
  */
-export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose }, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<string> {
+export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[] }, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<string> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new TierReviewTimeout()); }, timeoutMs); });

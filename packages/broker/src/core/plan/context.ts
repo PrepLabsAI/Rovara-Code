@@ -21,7 +21,7 @@ import { localAwsServicesOf } from "../test-env/test-services-group.js";
  * What the task's project profile says about browser proof, for the coding planner and the plan check: `appStarts` (Get ready proved the app starts: the planner is asked for page checks), `appPages` (the pages Get ready found in the app, which a
  * requirement about a page shows is checked on when its own words name none) and `signedIn` (and the app's auth facts give Rovara a sign-in path in its sandbox: it is also asked for signed-in checks). Read fail-closed: a profile that does not read says none.
  */
-export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId" | "signedInChecksPerWorker">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean; signUp: boolean; appPages: string[] }> {
+export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId" | "signedInChecksPerWorker" | "pageMeasuresPerWorker">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean; signUp: boolean; appPages: string[]; pageMeasures?: boolean }> {
   try {
     const profile = await readProjectProfile(deps.store, deps.companyId, task.project);
     const unit = provenAppUnitOf(profile);
@@ -29,7 +29,8 @@ export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "co
     const offer = signedInOfferOf(unit.app?.auth);
     const signedIn = deps.signedInChecksPerWorker === true && offer !== undefined && offer.sessionPath !== null;
     // Path b: the app's sign-in is its own sign-up form, so the plan must say how each role's test account is made (`signUpSetup`).
-    return { appStarts: true, signedIn, signUp: signedIn && offer?.sessionPath === "b", appPages: appPagesOf(profile) };
+    // BV3: measure checks are asked only where the host says its workers run them (fail closed: absent is never asked).
+    return { appStarts: true, signedIn, signUp: signedIn && offer?.sessionPath === "b", appPages: appPagesOf(profile), ...(deps.pageMeasuresPerWorker === true ? { pageMeasures: true } : {}) };
   } catch {
     return { appStarts: false, signedIn: false, signUp: false, appPages: [] };
   }
@@ -63,8 +64,8 @@ export async function localAwsOfTask(deps: Pick<TaskFlowDeps, "store" | "company
 }
 
 /** The planner's rules from the profile's browser facts: nothing unless the app starts; then the pages it has and whether a sign-in path exists. */
-const browserRulesOf = (facts: Awaited<ReturnType<typeof projectBrowserFacts>>): Pick<StructuredPlanInput, "appStarts" | "appPages" | "signedIn" | "signUp"> => (facts.appStarts
-  ? { appStarts: true, ...(facts.appPages.length === 0 ? {} : { appPages: facts.appPages }), ...(facts.signedIn ? { signedIn: true } : {}), ...(facts.signUp ? { signUp: true } : {}) }
+const browserRulesOf = (facts: Awaited<ReturnType<typeof projectBrowserFacts>>): Pick<StructuredPlanInput, "appStarts" | "appPages" | "signedIn" | "signUp" | "pageMeasures"> => (facts.appStarts
+  ? { appStarts: true, ...(facts.appPages.length === 0 ? {} : { appPages: facts.appPages }), ...(facts.signedIn ? { signedIn: true } : {}), ...(facts.signUp ? { signUp: true } : {}), ...(facts.pageMeasures === true ? { pageMeasures: true } : {}) }
   : {});
 const verifiedTestsOf = (tests: Awaited<ReturnType<typeof projectTestCommands>>): { verifiedTests?: typeof tests } => (tests.length === 0 ? {} : { verifiedTests: tests });
 

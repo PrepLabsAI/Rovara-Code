@@ -5,7 +5,7 @@
 //
 // What it never does: return "unavailable" with no reason. A stage whose model has no rate is counted at the cautious rate and the estimate says so (`priced: false`, the stage's price is "missing_price", the basis is not
 // model-priced). Every figure is in whole cents rounded UP (never promises less), so the Start quote, the plan estimate and Cloud's words show the same amount. It reads nothing and writes nothing.
-import { MUTATION_EXTRA_UP_TO_CALLS, type QuoteField, type QuoteModel, type QuotePrice, type QuoteSource } from "@agentx/contracts";
+import { MUTATION_EXTRA_UP_TO_CALLS, visionReviewTokenProfile, type QuoteField, type QuoteModel, type QuotePrice, type QuoteSource } from "@agentx/contracts";
 import {
   CALL_STAGES, CAUTIOUS_RATES, MODEL_STAGE_OF, OPTIONAL_STAGES, QUOTE_STAGES, QUOTE_STAGE_OF, defaultProfiles, mutationExtraProfile, optionalProfile, pricedFor, profileCostMicros, scaleProfile,
   type CallStage, type OptionalStage, type PlanSize, type ProfilePath, type ProfileSet, type QuoteStageName, type StageProfile, type StageRates,
@@ -67,6 +67,8 @@ export interface EstimateTaskInput {
    * The project's "test the tests" setting is Auto or Always: the build stage's "up to" includes one extra builder turn for planted mistakes no test caught (`mutationExtraUpToMicros`). The caller reads the setting; absent or false: the estimate is what it was.
    */
   mutationCheck?: boolean | undefined;
+  /** BV9: the plan's rows with pictures (`visionPictureRowsOf`): the review stage's figures include the picture check's calls for them (`visionReviewTokenProfile`). Absent or 0: the estimate is what it was. */
+  visionRows?: number | undefined;
 }
 
 /** What the automatic mutation check adds to a task's "up to": one extra builder turn at the build stage's rates (the cautious rate when none is known), in whole cents rounded up. */
@@ -119,6 +121,23 @@ const inScope = (scope: EstimateScope, name: QuoteStageName | OptionalStage): bo
 
 const LATER_STAGES: ReadonlySet<string> = new Set(["build", "test", "review", "secondReview", "eval"]);
 
+/** BV9: the picture check's calls as a stage profile (no cache use). */
+function visionProfile(rows: number): StageProfile {
+  const profile = visionReviewTokenProfile(rows);
+  const of = (part: { calls: number; input: number; output: number }) => ({ ...part, cacheRead: 0, cacheWrite: 0 });
+  return { typical: of(profile.typical), upTo: of(profile.upTo) };
+}
+
+/** What a stage carries beyond its own calls, so the stages still sum to the total. */
+function extraPartsOf(name: QuoteStageName, input: EstimateTaskInput): Part[] {
+  // "Test the tests": one extra builder turn, counted in the build stage's up-to only.
+  if (name === "build" && input.mutationCheck === true) return [{ profile: mutationExtraProfile(MUTATION_EXTRA_UP_TO_CALLS), identity: input.stages["build"] }];
+  // The picture check (BV9, always on): its calls run on the code review's model (the checking stage's rule), priced in the review stage.
+  const visionRows = input.visionRows ?? 0;
+  if (name === "review" && visionRows > 0) return [{ profile: visionProfile(visionRows), identity: input.stages["code_review"] }];
+  return [];
+}
+
 /** The estimate of a task of this path on the install's stages as they are now. Never throws on a missing price; throws only when a figure is too large to hold. */
 export function estimateTask(input: EstimateTaskInput): TaskEstimate {
   const scope = input.scope ?? "all";
@@ -131,9 +150,7 @@ export function estimateTask(input: EstimateTaskInput): TaskEstimate {
   const deferred = (name: QuoteStageName | OptionalStage, ticked: boolean): boolean => scope === "planning" && ticked && LATER_STAGES.has(name);
   for (const name of QUOTE_STAGES) {
     const members = CALL_STAGES.filter((callStage) => QUOTE_STAGE_OF[callStage] === name);
-    const parts: Part[] = members.map((callStage: CallStage) => ({ profile: set[callStage], identity: input.stages[MODEL_STAGE_OF[callStage]] }));
-    // "Test the tests": one extra builder turn, counted in the build stage's up-to only, so the stages still sum to the total.
-    if (name === "build" && input.mutationCheck === true) parts.push({ profile: mutationExtraProfile(MUTATION_EXTRA_UP_TO_CALLS), identity: input.stages["build"] });
+    const parts: Part[] = [...members.map((callStage: CallStage) => ({ profile: set[callStage], identity: input.stages[MODEL_STAGE_OF[callStage]] })), ...extraPartsOf(name, input)];
     const priced = priceStage(name, false, inScope(scope, name), parts);
     stages.push(deferred(name, true) ? { ...priced, deferred: true } : priced);
   }

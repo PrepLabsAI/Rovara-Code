@@ -3,16 +3,18 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { type LedgerRow, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, untrustedDoubtsOf, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
+import { type LedgerRow, DEFAULT_PAGE_MEASURE_POLICY, type PageMeasureRun, type PageMeasureReviewVerdict, type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, untrustedDoubtsOf, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { couldntRunReasonsOf } from "./proof-ledger.js";
 import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
+import { withVisionReads } from "./vision-lower.js";
+import type { VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import type { KeptTestServices } from "./kept-test-services.js";
-import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, promptCheckInputOf } from "./proof-table.js";
+import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -34,6 +36,13 @@ export interface ProofContext {
   pageAssertions?: readonly PageAssertionOutcome[] | undefined;
   /** The fixed reason the browser run took no picture for this code (`browserEvidence.notRunOf`), when its pack says one. Said beside the requirements a page check or pictures were planned for, instead of nothing. Absent: as before. */
   browserNotRun?: BrowserEvidenceNotRunReason | undefined;
+  /**
+   * BV4: the measured outcomes of the approved plan's measure checks (typed browser assertions) for this code, and the independent reviews of them (`reviewPageChecks`). Absent: none taken or asked, so a requirement a measure check
+   * was planned for reads "couldn't check", never Proven. `pageMeasureNotReviewers` are the builder's and the planner's model-call ids, whose word never counts as a review.
+   */
+  pageMeasureRun?: PageMeasureRun | undefined;
+  pageMeasureReviews?: readonly PageMeasureReviewVerdict[] | undefined;
+  pageMeasureNotReviewers?: readonly string[] | undefined;
   /** Rung 3: the signed-in units' rows the browser evidence run kept for exactly this code and exactly the plan's signed-in checks. Absent: none (every signed-in check then reads "Couldn't check"). */
   signedInRows?: readonly SignedInUnitRow[] | undefined;
   /** AI behaviour checks: the artifact the CHECKS run saved for exactly this code (`promptChecksOfTask`). Absent: none was saved (a requirement a prompt check was planned for then reads "could not check"). */
@@ -42,6 +51,10 @@ export interface ProofContext {
   ledger?: readonly LedgerRow[] | undefined;
   /** The pictures of the change's pages from the browser run, as the proof record carries them (`browserEvidence.picturesOf`). Absent: those the context's own `evidence.read` names, if any. A picture is evidence beside a requirement and never proves it. */
   pictures?: readonly ProofPictureInput[] | undefined;
+  /** BV9: the picture check's kept reads for this code, per requirement id (`vision-review.ts`). Applied to the table once (`withVisionReads`): a read can flag or lower a row, never raise it. Absent: no read. */
+  visionReads?: VisionReads | undefined;
+  /** BV9P: the requirements with pictures whose picture check is still owed (no settled read yet): a proven one is held as "being checked" until the reviews pass ends it (`vision-lower.ts`). Absent: none owed. */
+  visionOwed?: readonly string[] | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */
@@ -286,12 +299,13 @@ function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | unde
 
 /** The proof table of an approved plan: the one read of the workflow's checks, scenarios and kept evidence that the description's section and the drawers both use. */
 function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined, plan: PlanDocument, designLinks: ProofTableInput["designLinks"]): ProofTable {
-  return buildProofTable({
+  // BV9: the picture check flags rows and may lower a proven one (or hold it while the check is owed), never raises one; every surface reads this one table.
+  return withVisionReads(buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), doubts: untrustedDoubtsOf(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
+    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
-  });
+  }), proof?.visionReads, plan, proof?.visionOwed);
 }
 
 const requirementMaxOf = (level: number): number => (level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300);

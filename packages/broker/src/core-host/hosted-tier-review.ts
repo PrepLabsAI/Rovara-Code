@@ -12,15 +12,15 @@
 //                 and aborted with nothing back, the broker's own deadline included, or a reply with neither the gateway's figure nor token counts) is never booked as spend at its worst case: the worst case is HELD as a
 //                 pending estimate and settled at the gateway's own figure for the call (`tier-review-estimate.ts`, E2E-C-R7 INV3). After a request may have reached the model nothing is repeated (`TierReviewNoRetry`):
 //                 only a failure before anything was sent is tried once more. A booking or a hold that fails is kept, and the meter refuses the task's next call until it is booked or held.
-//   THE TOKEN     A reviewer grant of the kind `tier_review` (the Cloud gateway's kind for this): step = kind, one model, a 120 second life, a fresh jti per review (slots `tier_code`, `tier_security`), exactly the members kind, slot and
+//   THE TOKEN     A reviewer grant of the kind `tier_review` (the Cloud gateway's kind for this): step = kind, one model, a 120 second life, a fresh jti per review (slots `tier_code`, `tier_security`, `tier_questions`, and `tier_vision` for the picture check: the gateway checks the slot against the grant only, it keeps no list of them), exactly the members kind, slot and
 //                 `ceilingUsd`, the signed run price, the task's own workspace, and the call's OWN billing run as its `op` (a fresh id per call, TE2: the gateway's record of that run is exactly this call). The ceiling is this call's priced worst case: the gateway holds it inside the task's limit and the company's cap, refuses a call
 //                 past it, and returns what is unused. SKEW: a gateway that does not know the kind answers 401: the review does not run, the person reads "could not run", the change cannot merge. Deploy the Cloud gateway first.
 //   WHICH TASK    The call is made inside the tier pass for one task (`tierReviewTask`, an async scope the pass opens): a call outside it names no task and is refused. The call's own input stays exactly what the model is sent.
 //   FAIL CLOSED   No gateway settings, no task-token signer or issuer, a task that is not this company's, a payer that cannot be resolved, a model the gateway has no price for, a redirect, a body over the bound, anything
 //                 unreadable: no call, or a failed call, and the tier review is not recorded, so the change cannot merge. Nothing the gateway or the model sent is echoed.
 import { randomUUID } from "node:crypto";
-import { agentModelIdentity, agentModelName, isRovaraAiPaused, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
-import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewMeter } from "../core/build-step/tier-review-calls.js";
+import { agentModelIdentity, agentModelName, isRovaraAiPaused, VISION_MAX_OUTPUT_TOKENS, visionPictureTokens, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
+import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
 import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
@@ -29,7 +29,7 @@ import { modelKeyIssueRecorder } from "../core/model-gateway/key-issues.js";
 import { log } from "../core/task-flow/support.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";
 import { readWorkspace } from "../core/task-flow/stage-machine.js";
-import { gatewayCallUsd } from "./gateway-call-price.js";
+import { gatewayCallUsd, type PricedPicture } from "./gateway-call-price.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
 import { boundedText } from "./offered-models-http.js";
 import { runPriceReader } from "./run-price-http.js";
@@ -44,9 +44,19 @@ export const TIER_REVIEW_MESSAGES_PATH = "/v1/messages";
 export const TIER_REVIEW_STEP = "tier_review";
 /** The reviewer kind of the grant (the gateway requires the step to equal it) and the slot each review asks under: one grant, with its own ceiling and a fresh jti, per review. */
 export const TIER_REVIEW_KIND = "tier_review";
-const SLOT_OF = { code_review: "tier_code", security_review: "tier_security", questions: "tier_questions" } as const;
-/** The most a review answers (tokens): a list of findings. */
+const SLOT_OF = { code_review: "tier_code", security_review: "tier_security", questions: "tier_questions", vision_review: "tier_vision" } as const;
+/** The most a review answers (tokens): a list of findings. A picture check (BV9) answers a short JSON list. */
 const MAX_OUTPUT_TOKENS = 4_096;
+const maxOutputOf = (purpose: TierReviewPurpose | undefined): number => (purpose === "vision_review" ? VISION_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS);
+/** BV9: the pictures of a call as the price reads them: each one's media type and the most input tokens it can cost, from the size its header says (the gateway's own bound). */
+const pricedPicturesOf = (images: readonly TierReviewImage[] | undefined): PricedPicture[] => (images ?? []).map((image) => ({ mediaType: image.mediaType, tokens: visionPictureTokens(image) }));
+/** BV9: pictures ride only on a picture check, and a picture check always has some: anything else is refused before anything is read or sent. */
+function refuseMisplacedPictures(purpose: TierReviewPurpose, images: readonly TierReviewImage[] | undefined): void {
+  if (((images ?? []).length > 0) !== (purpose === "vision_review")) throw new Error(TIER_REVIEW_CALL_FAILED);
+}
+/** BV9: the user message's content: the prompt alone, or (a picture check) its pictures as inline JPEG blocks, bounded by the gateway, before the prompt. */
+const messageContentOf = (prompt: string, images: readonly TierReviewImage[] | undefined): string | Array<Record<string, unknown>> =>
+  images === undefined || images.length === 0 ? prompt : [...images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } })), { type: "text", text: prompt }];
 const REPLY_MAX_BYTES = 1_000_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 export const TIER_REVIEW_CALL_FAILED = "The tier review call did not complete.";
@@ -203,9 +213,10 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     try { return (await flow.modelAccess?.route())?.alias; } catch { return undefined; }
   };
   /** The worst this call can cost: the gateway's price for the model over the request body exactly as it is sent (JSON, so every quote and newline of the prompt counts). */
-  const worstOf = async (alias: string, user: string): Promise<{ price: RunPrice; worst: number } | undefined> => {
+  const worstOf = async (alias: string, user: string, extra: { pictures?: readonly PricedPicture[] | undefined; purpose?: TierReviewPurpose | undefined } = {}): Promise<{ price: RunPrice; worst: number } | undefined> => {
     const price = await readPrice(companyId, alias);
-    const worst = gatewayCallUsd(price, { system: "", user, maxOutputTokens: MAX_OUTPUT_TOKENS });
+    // BV9: a picture check answers a short JSON list (`VISION_MAX_OUTPUT_TOKENS`) and is priced with its pictures, as the gateway holds it.
+    const worst = gatewayCallUsd(price, { system: "", user, maxOutputTokens: maxOutputOf(extra.purpose), images: extra.pictures });
     return price === undefined || worst === undefined ? undefined : { price, worst };
   };
 
@@ -237,7 +248,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
   };
   /** What the admission's refusal of a run is on the card: the task's, the project's or the company's day limit, a spend that could not be read; anything else is not a spending limit and is not worded as one. */
   const stopOfAdmission = (code: string): Stop | "unavailable" => code === "task_cap" ? false : code === "project_task_cap" ? "project_cap" : code === "company_day_cap" ? "day_cap" : code === "spend_unknown" ? "spend_unknown" : "unavailable";
-  const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt }) => {
+  const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt, purpose, pictures }) => {
     try {
       const task = await openTask(taskId);
       if (task === undefined || !(await bookPending(taskId))) return "unavailable";
@@ -248,7 +259,7 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       const alias = await modelOf(model);
       if (alias === undefined) return "unavailable";
       // The prompt actually sent when the caller has it; else the widest it could be (the patch's characters, each at its widest in JSON, and the framing around it).
-      const priced = await worstOf(alias, prompt ?? "x".repeat(Math.max(0, promptChars) * FALLBACK_BYTES_PER_CHAR + FRAMING_BYTES));
+      const priced = await worstOf(alias, prompt ?? "x".repeat(Math.max(0, promptChars) * FALLBACK_BYTES_PER_CHAR + FRAMING_BYTES), { purpose, pictures });
       if (priced === undefined) return "unavailable";
       return priced.worst <= room ? true : refused(taskId, "worst_case_over_room", await stopOfRoom(task, "room_short"), { worstUsd: priced.worst, roomUsd: room });
     } catch {
@@ -256,13 +267,14 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     }
   };
 
-  const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal }) => {
+  const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal, images }) => {
+    refuseMisplacedPictures(purpose, images);
     const taskId = tierReviewTask.getStore()?.taskId;
     if (taskId === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     const task = await openTask(taskId);
     const alias = await modelOf(model);
     if (task === undefined || alias === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
-    const priced = await worstOf(alias, prompt);
+    const priced = await worstOf(alias, prompt, { purpose, pictures: pricedPicturesOf(images) });
     if (priced === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
     // The meter's answer is not the last word: this call's own worst case, for the prompt as it is sent, must fit in what the task has left NOW.
     if (!(priced.worst <= await options.taskRoomUsd({ taskId, companyId, project: task.project }))) throw new TierReviewCapError(await roomCapOf(task));
@@ -303,7 +315,8 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       response = await send(new URL(TIER_REVIEW_MESSAGES_PATH, settings.gatewayUrl), {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": minted.token, "anthropic-version": "2023-06-01" },
-        body: JSON.stringify({ model: alias, max_tokens: MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: prompt }] }),
+        // BV9: a picture check sends its pictures (inline JPEG, bounded by the gateway) before the prompt; every other review sends the prompt alone, as before.
+        body: JSON.stringify({ model: alias, max_tokens: maxOutputOf(purpose), messages: [{ role: "user", content: messageContentOf(prompt, images) }] }),
         signal: guard,
         // The token goes to the gateway only: a redirect is never followed.
         redirect: "manual",

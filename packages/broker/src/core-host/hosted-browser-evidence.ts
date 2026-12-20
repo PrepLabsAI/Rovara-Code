@@ -15,7 +15,11 @@ import { signedInAppOf } from "../core/proof/signed-in-app.js";
 import type { BrowserEvidenceNotRunReason, PlanDocument } from "@agentx/contracts";
 import { taskPageUrl } from "../core/decisions/open-path.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
-import { createHostedEvidence, type HostedEvidenceOptions } from "./hosted-evidence.js";
+import { createHostedEvidence, hostedEvidenceBlobs, type HostedEvidenceOptions } from "./hosted-evidence.js";
+import { readEvidenceArtifact } from "../core/proof/evidence-artifacts.js";
+import { loadEvidenceRead } from "../core/proof/evidence-keep.js";
+import { packWithBrowserPairs } from "../core/proof/browser-evidence-view.js";
+import { evidenceViewOf } from "../core/proof/evidence-pack.js";
 
 export interface HostedBrowserEvidenceOptions extends HostedEvidenceOptions {
   /** The web app's own https origin for a link outside the app (WEB_APP_ORIGIN), or none: the lines then say "on the task page, behind sign-in". */
@@ -73,6 +77,16 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
       if (task.companyId !== options.companyId) return [];
       return evidence.browserPicturesOf(task, candidateDigest);
     },
+    async pictureBytesOf(task, candidateDigest, sha256) {
+      // BV9: one picture of exactly this code's pack, read as the evidence file route reads it (the pack must name it; size, digest and kind re-checked), never another company's or another code's.
+      if (task.companyId !== options.companyId) return undefined;
+      const blobs = hostedEvidenceBlobs(options);
+      const owner = { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId };
+      const pack = packWithBrowserPairs(await loadEvidenceRead(blobs, owner, candidateDigest), candidateDigest)?.pack;
+      const view = pack === undefined ? undefined : evidenceViewOf(pack, task.taskId, () => "available");
+      const read = await readEvidenceArtifact({ store: { blobs }, authorize: async () => ({ ...owner, candidateDigest, view }) }, sha256);
+      return read.status === 200 && read.kind === "jpeg" ? read.bytes : undefined;
+    },
     async notRunOf(task, candidateDigest) {
       if (task.companyId !== options.companyId) return undefined;
       return evidence.browserNotRunOf(task, candidateDigest);
@@ -80,6 +94,10 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
     async ledgerOf(task, candidateDigest) {
       if (task.companyId !== options.companyId) return undefined;
       return evidence.proofLedgerOf(task, candidateDigest);
+    },
+    async pageMeasureRunOf(task, candidateDigest, pageMeasuresDigest) {
+      if (task.companyId !== options.companyId) return undefined;
+      return evidence.pageMeasureRunOf(task, candidateDigest, pageMeasuresDigest);
     },
     async signedInRowsOf(task, candidateDigest, signedInChecksDigest) {
       if (task.companyId !== options.companyId) return undefined;

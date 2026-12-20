@@ -376,7 +376,7 @@ describe("rung 3: the planner writes signedInChecks when the profile has a sign-
   });
 
   it("describes one unit per requirement: an admin check and a member check, one positive and one hidden each, the member's hidden is the admin's positive", () => {
-    for (const words of ["`signedInChecks`", "\"role\": \"admin\" | \"member\"", "ONE unit of exactly two checks", "exactly one positive expectation", "exactly one `hidden` expectation", "SAME element", "FAIL on the code as it is today", "not the page's own title"]) {
+    for (const words of ["`signedInChecks`", "\"role\": \"admin\" | \"member\"", "ONE unit of exactly two checks", "one to four positive expectations", "exactly one `hidden` expectation", "SAME element", "FAIL on the code as it is today", "not the page's own title"]) {
       expect(SIGNED_IN_CHECKS_GUIDANCE, words).toContain(words);
     }
   });

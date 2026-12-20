@@ -8,7 +8,7 @@
 // the sign-in issued), the app stops and its files are put back. The host's `runSignedInOnHost` (the guards, the register, the rule) is unchanged: this file only gives it a driver whose `startApp` runs the whole side and whose
 // `signIn`/`evaluate` read what the side kept. Path a uses the accounts Rovara seeds into the run's own folder in the sandbox; path c a cookie the sandbox's helper minted. A hosted provider (Clerk, Auth0, Supabase, Firebase) is served by Rovara's stand-in on the sandbox's own loopback (`signed-in-stand-in.ts`); path b (sign-up) is "couldn't check" here.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
-import { ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, shellCommandWords, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
+import { ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, shellCommandWords, signedInRoleAssertionIdsOf, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
 import {
   SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck, signUpCommandsOf, SIGNED_IN_INBOX_ENTRY,
   verifyExecutorSeccompProfile, type HostedDriverPart, type RepoLoginRunner, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
@@ -216,9 +216,10 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const check = unit.roleChecks.find((item) => item.profileId === profileId);
         const account = material.accounts.find((item) => item.profileId === profileId);
         const role = recipe.roles.find((item) => item.profileId === profileId);
-        const assertions = check === undefined ? [] : [check.positive, check.negative].flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
+        const ids = check === undefined ? [] : signedInRoleAssertionIdsOf(check);
+        const assertions = ids.flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
         const unavailable: RoleOutcome = { output: undefined, unavailable: true };
-        if (account === undefined || role === undefined || assertions.length !== 2 || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return unavailable;
+        if (account === undefined || role === undefined || ids.length < 2 || assertions.length !== ids.length || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return unavailable;
         // Path c: the session the stand-in made for this role when the app signs in through a hosted provider (none for a role it does not know), else the cookie the sandbox's own helper makes.
         const standInSession = hosted === undefined || recipe.sessionPath !== "c" ? undefined : hosted.standIn.mintSignIn(role.roleRef);
         if (standInSession === null) return unavailable;
@@ -285,9 +286,10 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const check = unit.roleChecks.find((item) => item.profileId === profileId);
         const account = material.accounts.find((item) => item.profileId === profileId);
         const role = recipe.roles.find((item) => item.profileId === profileId);
-        const assertions = check === undefined ? [] : [check.positive, check.negative].flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
+        const ids = check === undefined ? [] : signedInRoleAssertionIdsOf(check);
+        const assertions = ids.flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
         const sign = hooks?.signUpParts;
-        if (account === undefined || role === undefined || assertions.length !== 2 || sign === undefined || signUpPlan === undefined || !sign.plan(role, account).ok) return undefined;
+        if (account === undefined || role === undefined || ids.length < 2 || assertions.length !== ids.length || sign === undefined || signUpPlan === undefined || !sign.plan(role, account).ok) return undefined;
         return { account, role, assertions, sign, form: signUpPlan.forms[role.roleRef] };
       }
 
@@ -299,7 +301,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const parts = signUpRoleOf(profileId);
         if (parts === undefined) return { output: undefined, unavailable: true };
         const { account, role, assertions, sign, form } = parts;
-        const failed = (issued: SignedInStepOutput["issued"]): RoleOutcome => ({ output: { signIn: "failed", issued, verdicts: new Map(), blocked: 0, contact: [] } });
+        const failed = (issued: SignedInStepOutput["issued"]): RoleOutcome => ({ output: { signIn: "failed", issued, verdicts: new Map(), blocked: 0, contact: [], measures: new Map() } });
         // A command that makes the account runs first, in the sandbox, with the app up (a seed may need its data folder).
         if (!(await appAnswers(Math.min(deadline, now() + APP_WAIT_MS)))) return "app_did_not_start";
         if (!(await sign.before(role, account))) return failed([]);

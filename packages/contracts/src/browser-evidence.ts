@@ -456,7 +456,15 @@ type RunResult<Shot, Video = Shot> = {
   signedIn?: BrowserEvidenceSignedInRow[];
   /** Rung 3: the digest of the signed-in checks these rows answer (set by the broker from the dispatch it recorded, never by the worker). */
   signedInFor?: string;
+  /** BV5: the plan's measure checks, read on both sides of this run (BV1's `PageMeasureRun`: typed sides only). The wire holds a bounded value; it is read strictly by `readPageMeasureRun` (page-measure-facts.ts). */
+  measureRun?: BrowserEvidenceMeasureRunWire;
+  /** BV5: the digest of the measure checks this run answers (set by the broker from the dispatch it recorded, never by the worker). */
+  measureRunFor?: string;
 };
+/** The wire's own bound on a measure run: its version and a size. The strict reading is BV1's schema (`readPageMeasureRun`), applied before anything reads it. */
+export type BrowserEvidenceMeasureRunWire = { schemaVersion: "page-measure-run/v1"; [member: string]: unknown };
+export const BROWSER_EVIDENCE_MEASURE_RUN_MAX_CHARS = 40_000;
+const MeasureRunWireSchema = z.looseObject({ schemaVersion: z.literal("page-measure-run/v1") }).refine((run) => JSON.stringify(run).length <= BROWSER_EVIDENCE_MEASURE_RUN_MAX_CHARS, "a measure run is typed sides only");
 /** The wire's own bound on a signed-in row: a shape (`claimId`, `status`) and a size; the strict reading is `SignedInUnitRowSchema`, applied by the broker before a row is kept and again before it is believed. */
 export type BrowserEvidenceSignedInRow = { claimId: string; status: "ran" | "not_run"; [member: string]: unknown };
 export const BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX = 6;
@@ -484,6 +492,8 @@ const OutcomeBaseSchema = z.object({
   assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   signedIn: z.array(SignedInRowWireSchema).max(BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX).optional(),
   signedInFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  measureRun: MeasureRunWireSchema.optional(),
+  measureRunFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict();
 const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (new Set(outcome.routes.map((row) => row.route)).size !== outcome.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
@@ -493,6 +503,10 @@ const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (outcome.routes.filter((row) => row.video !== undefined).length > BROWSER_EVIDENCE_VIDEOS_MAX) context.addIssue({ code: "custom", message: "a run keeps at most the run's number of videos" });
   if (outcome.routes.reduce((sum, row) => sum + (row.video?.bytes ?? 0), 0) > BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's video byte budget" });
 });
+
+/** BV5: the check's members for the measure run (a copy) and its digest, or nothing when the run was sent no measure checks. */
+const measureRunCheckField = (outcome: Pick<BrowserEvidenceOutcome, "measureRun" | "measureRunFor">): Pick<BrowserEvidenceOutcome, "measureRun" | "measureRunFor"> =>
+  outcome.measureRun === undefined ? {} : { measureRun: { ...outcome.measureRun }, ...(outcome.measureRunFor === undefined ? {} : { measureRunFor: outcome.measureRunFor }) };
 
 /** The check's members for the signed-in rows (a copy), or nothing when the run kept none or none are tied to checks. */
 const signedInRowsField = (outcome: Pick<BrowserEvidenceOutcome, "signedIn" | "signedInFor">): { signedIn?: BrowserEvidenceSignedInRow[]; signedInFor?: string } =>
@@ -551,6 +565,8 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     ...(checked.assertions === undefined || checked.assertionsFor === undefined ? {} : { assertionsFor: checked.assertionsFor }),
     // Rung 3: the signed-in units' rows (verdicts only) and the digest of the checks they answer, beside the page assertions. The check's class stays neutral.
     ...signedInRowsField(checked),
+    // BV5: the measure checks' run (typed sides only) and the digest of the checks it answers. Absent when no measure check was sent (the pack is then as it was, byte for byte). The check's class stays neutral.
+    ...measureRunCheckField(checked),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
     ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.
@@ -615,5 +631,18 @@ export function browserEvidenceLines(outcome: BrowserEvidenceOutcome | undefined
       : `- \`${row.route}\`: ${browserEvidenceNotRunLine(row.reason)}${video(row)}`)),
     ...checked.notShown.map((row) => `- \`${row.route}\`: Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}`),
     ...(checked.moreNotShown > 0 ? [`- ${String(checked.moreNotShown)} more changed pages not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}`] : []),
+    ...measuredLine(checked, where),
   ];
+}
+
+/**
+ * BV5: the measure checks in one line of counts: how many were read on both sides and at which screen widths, and where the measured facts are. Never a locator, a value or anything of the page: those are on the task page, behind
+ * sign-in (a public pull request carries no text an app printed). No line for a run with no measure checks.
+ */
+function measuredLine(checked: BrowserEvidenceOutcome, where: string): string[] {
+  const outcomes: unknown = checked.measureRun?.["outcomes"];
+  if (checked.measureRun === undefined || checked.measureRunFor === undefined || !Array.isArray(outcomes) || outcomes.length === 0) return [];
+  const widths = [...new Set(outcomes.map((outcome: unknown) => (outcome as { viewport?: { width?: unknown } }).viewport?.width).filter((width): width is number => typeof width === "number" && Number.isInteger(width)))].sort((a, b) => a - b);
+  const sizes = widths.length === 0 ? "" : ` at ${widths.map((width) => `${String(width)} px`).join(", ")}`;
+  return [`- Measured browser checks: ${String(outcomes.length)} read on the code before and after the change${sizes}; the measured facts and outlined pictures are on the task page${where}`];
 }
