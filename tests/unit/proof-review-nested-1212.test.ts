@@ -14,7 +14,7 @@ import type { TestReviewOutcome } from "../../packages/contracts/src/test-review
 import { testRequirementProofOf, testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { ruleCheckProves } from "../../packages/broker/src/core/proof/proof-table.js";
-import { readKeptTestRules, runTestReviews, TEST_REVIEW_CALL_ESTIMATE_MAX_MS, TEST_REVIEW_CLAIM_STALE_MS, TEST_REVIEW_COMMIT_MARGIN_MS, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { readKeptTestRules, runTestReviews, TEST_REVIEW_CALL_ESTIMATE_MAX_MS, TEST_REVIEW_CLAIM_STALE_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_GAVE_UP, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
 import { publishedDiffKey, TEST_REVIEW_PRIORITY_WAITS_MAX, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -240,11 +240,13 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     for (let index = 0; index < TEST_REVIEW_SWEEPS_MAX + 2; index += 1) await verifyPublishedChanges(w.deps, taskOf(w));
     expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBe(TEST_REVIEW_SWEEPS_MAX);
-    // The proof turns up later than the bounded looks: nothing is asked by the sweep any more, and nothing was ever charged.
+    // The proof turns up later than the bounded looks: nothing is asked by the sweep any more, and nothing was ever charged. Issue 5 (beta BV-17): the rows it now holds on a test review are not left "being reviewed" for good: the
+    // reviews were already ended, so they are ended too, each a final "couldn't check" kept with no call.
     w.setProof(proof);
     await verifyPublishedChanges(w.deps, taskOf(w));
     expect(w.prompts).toHaveLength(0);
-    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("none");
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    expect(Object.values((await readKeptTestRules(w.deps, workspace, CODE.digest))?.reviews ?? {}).every((outcome) => outcome.ran === false && outcome.failure === TEST_REVIEW_GAVE_UP)).toBe(true);
   });
 
   // Kills: the sweep bound applied only with no kept row: a kept row with an open entry the rule no longer owes (an older row's requirement-id key) is read on every sweep for ever.
