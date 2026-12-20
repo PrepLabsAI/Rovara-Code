@@ -1,6 +1,8 @@
 // DEEP-CHECK-1220 Issue 2 (owner 12-20): Rovara's own reporter for Node's built-in test runner (`node --test`). Node's `junit` reporter writes `classname="test"` and no file for every test case, so a per-test report cannot say which
 // file a test came from, and the run-inclusion proof ("the new tests run as part of the project's test command") reads Couldn't check. This reporter writes the same JUnit XML Node's own `junit` reporter writes (the same nesting:
 // a test with subtests is a `<testsuite>`, a leaf is a `<testcase>`; the same `<skipped>` and `<failure>` children), plus each test case's own `file` attribute, which every node:test event carries (`data.file`).
+// Review TP2-2310: `data.file` is the file where `test()` was CALLED (Node 22, checked), not the file `node --test` loaded. A test a shared helper registers names the helper's file, so it never reads as the new test file (a missed
+// Proven, never a false one); a test the new file registers reads as the new file wherever it is loaded from, and it then really runs in the command.
 //
 // It is written into Rovara's own report folder for the run (`ReportRow.files`) and loaded by `--test-reporter=<that path>` in NODE_OPTIONS, beside the TAP reporter on stdout the check always printed. A reporter only reads the
 // runner's events: it never changes which tests run, their results, the exit code or the output on stdout. Defensive by design: an event it cannot read is skipped, and nothing in it throws out of the generator.
