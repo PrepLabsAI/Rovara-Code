@@ -81,7 +81,7 @@ describe("RUN-2 item 1: a fixed owner sentence for every reason a group can end 
         "evidence too large": "The checks produced more evidence than Rovara can keep, so they could not be decided. Retry the checks; if it happens again, tell Rovara support (code evidence too large).",
         "executor-failed": "The browser runner stopped before it finished. Retry the checks; if it happens again, tell Rovara support (code executor-failed).",
         "executor-result-mismatch": "The browser runner's report didn't match what was run, so it can't be trusted. Retry the checks; if it happens again, tell Rovara support (code executor-result-mismatch).",
-        "image-missing": "The test machine is missing the image the browser and API checks run on, so they did not start. Retry the checks; if it happens again, tell Rovara support (code image-missing).",
+        "image-missing": "The test machine is missing a part the browser and API checks need, so they did not start. Retry the checks; if it happens again, tell Rovara support (code image-missing).",
         "login-failed": "Rovara couldn't sign in as a test user. This is a problem with the project's browser testing setup, not with this change. Signed-in checks need a plain email-and-password form (Auth0, Clerk or Google sign-in isn't supported yet). Check the sign-in in your repo, then run the project setup again.",
         "mock-unavailable": "A stand-in for one of the app's outside services couldn't start. Retry the checks; if it happens again, tell Rovara support (code mock-unavailable).",
         "model-channel-unavailable": "Rovara couldn't set up the AI navigation connection for these checks. Retry the checks; if it happens again, tell Rovara support (code model-channel-unavailable).",
