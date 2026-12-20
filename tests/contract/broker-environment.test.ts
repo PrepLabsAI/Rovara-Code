@@ -55,7 +55,7 @@ const EXPECTED_RESOURCE: Record<string, string> = {
   ts: "State", ar: "Artifacts", st: "DeveloperSignInTable", id: "DeveloperSignInFunction", sl: "SlackThreads", tr: "TurnRecords", sq: "SlackRequestQueue",
   so: "SlackOrchestratorTaskRole", cs: "CompanySecretsRole", ck: "ChatGptConnectionKey", kt: "DeveloperSignInTaskTokenKey", kp: "DeveloperSignInPolicyHookKey",
   pv: "SessionsProvisioner", dl: "SessionsDeleter", ti: "HttpApi", dq: "DispatchDeadLetterQueue", sr: "SlackRequestDeadLetterQueue", dn: "DeveloperTaskNotifierNoticeDeadLetterQueue",
-  ds: "DeveloperTaskNotifierStreamFailureQueue", ce: "ChannelApiEventDeadLetters",
+  ds: "DeveloperTaskNotifierStreamFailureQueue", ce: "ChannelApiEventDeadLetters", pc: "PackageCache",
 };
 
 const logicalIdOf = (intrinsic: unknown): string => {

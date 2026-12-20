@@ -52,6 +52,7 @@ import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.j
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
 import { declareBrokerOperatorSettings } from "./broker-operator-settings.js";
 import { declarePublicApiUrl, publicApiBase, publicApiUrl, rawApiEndpoint } from "./public-api-url.js";
+import { addPackageCache } from "./package-cache.js";
 import { addBrokerDeadLetterQueues, addBrokerName, addBrokerSetting, addDerivedBrokerVariable, brokerEnvironmentName, brokerNamesParameterArn } from "./broker-names.js";
 import { CompanySignInGrants } from "./company-signin.js";
 import { DeveloperTaskNotifier } from "./developer-task-notifier.js";
@@ -273,6 +274,8 @@ export class ControlPlaneStack extends Stack {
     }
     addBrokerName(broker, naming, "stateTable", state.tableName, state.tableName);
     addBrokerName(broker, naming, "artifactBucket", artifacts.bucketName, artifacts.bucketName);
+    // PC2: the shared package cache bucket and its policy (the broker role alone); infra/lib/package-cache.ts.
+    addPackageCache(this, { naming, broker });
     addDerivedBrokerVariable(broker, naming, "AGENTX_PROJECT_SETUP_RUNTIME_CATALOG_ID", projectSetupRuntimeCatalogId);
     addDerivedBrokerVariable(broker, naming, "AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID", e2eFeatureRuntimeCatalogId);
     // Webhook lane W3: the dedicated GitHub webhook secret slot, readable by the broker's role alone (infra/lib/github-webhook.ts).
