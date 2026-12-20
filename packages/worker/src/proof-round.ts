@@ -199,7 +199,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     if (options.sealed === true && options.agentSandbox.start !== undefined) await options.agentSandbox.start();
   })());
 
-  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => containerPrefetch({ sideRoot, scratch: (prefix) => (options.mountableScratch ?? options.scratch)(prefix), newSandbox: (root) => options.newSandbox(root, "prefetch") }));
+  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => containerPrefetch({ sideRoot, scratch: (prefix) => (options.mountableScratch ?? options.scratch)(prefix), newSandbox: (root) => options.newSandbox(root, "prefetch"), storeRoot: options.dependencyRoot }));
 
   /** The clean checkout of each repository: the exact commit, written from verified objects, with its own minimal `.git`. The candidate's tree must be the tree the verdict is bound to. */
   async function checkoutRepositories(label: Side["label"], commits: ReadonlyMap<string, string>, root: string, signal: AbortSignal): Promise<void> {
