@@ -55,7 +55,22 @@ export class PassBudgetExhausted extends Error {
 
 interface SweepOptions { budgetMs?: number; pageSize?: number; companyId?: string; maxItems?: number; hasRoom?: () => boolean }
 interface SweepRun { deps: SummaryDependencies; options: SweepOptions; now: () => Date; deadline: number; maxItems: number; scanned: number; result: SweepResult; log: (entry: Record<string, unknown>) => void }
-type Row = { pk?: unknown; sk?: unknown; orgId?: unknown; sessionId?: unknown; sweptAt?: unknown; taskId?: unknown; stamp?: unknown; fullAt?: unknown; activeAt?: unknown };
+type Row = { pk?: unknown; sk?: unknown; orgId?: unknown; sessionId?: unknown; sweptAt?: unknown; taskId?: unknown; stamp?: unknown; fullAt?: unknown; activeAt?: unknown; mergeAt?: unknown; inputsAt?: unknown };
+
+/** How far apart two functions' clocks may be when the sweep compares a standing's write (`mergeAt`) with when a refresh began to read (`inputsAt`): a write that close is taken as newer (one more refresh, never a missed one). */
+export const SESSION_MERGE_SKEW_MS = 1_000;
+
+/**
+ * Review SW-2296: a merge standing of the session's task was written (`mergeAt`, put on the open-list row by the merge job's store, aws/core-job-services.ts) after its last refresh began to read (`inputsAt`), or no refresh has read
+ * since. The standing is in no stamp and its write changes no task record, so without this a demoted standing that no change-triggered refresh followed (a job that ended late, a commit that failed after it) would leave
+ * "Ready to merge" on the row until its idle tier came round. Such a row is CHANGED: refreshed first, at the active pace, whatever its tier, with no probe.
+ */
+export function standingNewer(row: Pick<Row, "mergeAt" | "inputsAt">): boolean {
+  const merged = typeof row.mergeAt === "string" ? Date.parse(row.mergeAt) : NaN;
+  if (!Number.isFinite(merged)) return false;
+  const read = typeof row.inputsAt === "string" ? Date.parse(row.inputsAt) : NaN;
+  return !Number.isFinite(read) || merged >= read - SESSION_MERGE_SKEW_MS;
+}
 
 /** No further session may be looked at: out of time, out of items, or the pass's own allowance is nearly spent (`hasRoom`). */
 const outOfRoom = (run: SweepRun): boolean => run.now().getTime() >= run.deadline || run.scanned >= run.maxItems || run.options.hasRoom?.() === false;
@@ -199,7 +214,7 @@ function windowOf(rows: readonly Row[], take: number, nowMs: number): Row[] {
 }
 
 /**
- * Looks at the rows as far as the pass's cap (`maxItems`) and allowance go. First the rows the probe cannot judge (never swept, no stamp: changed, no read needed), in the sweep's order. Then the rows with a stamp, in list order,
+ * Looks at the rows as far as the pass's cap (`maxItems`) and allowance go. First the rows the probe cannot judge (never swept, no stamp, or a standing written since the last refresh read, `standingNewer`: changed, no read needed), in the sweep's order. Then the rows with a stamp, in list order,
  * from a window that moves on each minute, a page (one batch read of the task records) at a time: with more stamped rows than the cap, every one is still probed within ceil(N / cap) minutes, whatever order the refreshes left
  * the rows in. A page starts only with room for it.
  */
@@ -208,13 +223,13 @@ async function classify(run: SweepRun, rows: readonly Row[]): Promise<{ changed:
   let looked = 0;
   // An idle session whose last full refresh is younger than its tier's pace is not probed (no read of its task's record): it is skipped, and looked at once that age has passed.
   const nowMs = run.now().getTime();
-  const probed = rows.filter((row) => probeable(run, row));
+  const probed = rows.filter((row) => probeable(run, row) && !standingNewer(row));
   const stamped = probed.filter((row) => !resting(row, nowMs)).sort((a, b) => String(a.sk).localeCompare(String(b.sk)));
   const restingCount = probed.length - stamped.length;
   looked += restingCount;
   run.result.skipped += restingCount;
   for (const row of rows) {
-    if (probeable(run, row)) continue;
+    if (probeable(run, row) && !standingNewer(row)) continue;
     if (outOfRoom(run)) return { changed, due, looked };
     run.scanned += 1; looked += 1; changed.add(row);
   }

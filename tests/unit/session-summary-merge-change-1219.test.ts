@@ -7,6 +7,7 @@ import { agentSessionKey, change, openAgentSessionKey } from "@agentx/contracts"
 import { EMPTY_PROOF, type ProofRequirement, type ProofSummary } from "../../packages/contracts/src/index.js";
 import { computeMergeStanding, summaryCheckKey, type MergeStandingFacts } from "../../packages/broker/src/core/merge/index.js";
 import { createTaskFactsSource } from "../../packages/broker/src/core-host/app/facts.js";
+import { markingStandingWrites } from "../../packages/broker/src/aws/core-job-services.js";
 import * as trackingModule from "../../packages/broker/src/services/merge-tracking.js";
 import { TASK_ID } from "../support/merge-world.js";
 
@@ -51,13 +52,16 @@ async function setup(options: { notifier?: boolean } = {}) {
   const mergePass = async () => { await services["merge-tracking"].pass({ budgetMs: 1000 }); return spy.mock.calls.at(-1)![0].onChanged; };
   const summary = async () => (await w.h.store.get(agentSessionKey(ORG, SESSION, "META")))?.["summary"] as { step?: string; display?: { state?: string } } | undefined;
   /** What the merge job writes on a head it judged: the stored standing, on its own record (no task record changes). */
-  const storeStanding = async (proof: ProofSummary) => {
+  // Every write of a standing moves its version, as the merge job's compare-and-set does (core/merge/summary-check.ts `putRecord`). `through`: the store it is written with (the merge job's marking store, or the plain one).
+  const storeStanding = async (proof: ProofSummary, through: typeof w.h.store = w.h.store) => {
     const pr = w.world.prs[0]!;
     const standing = computeMergeStanding({ ...FACTS, proof: { kind: "summary", summary: proof } })!;
     const at = w.clock.ms;
-    await w.h.store.put({ item: {
-      ...summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number), entityType: "ROVARA_CHECK", orgId: ORG, taskId: TASK_ID, repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head,
-      firstSeenAtMs: at, standing: { ...standing, at }, checkOff: true, digest: "d", version: 1,
+    const key = summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number);
+    const prior = (await w.h.store.get(key))?.["version"];
+    await through.put({ item: {
+      ...key, entityType: "ROVARA_CHECK", orgId: ORG, taskId: TASK_ID, repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head,
+      firstSeenAtMs: at, standing: { ...standing, at }, checkOff: true, digest: "d", version: (typeof prior === "number" ? prior : 0) + 1,
     } as never });
   };
   return { w, services, mergePass, before, reads, told, logs, summary, storeStanding, hooks, ORG, SESSION };
@@ -137,6 +141,45 @@ describe("review SW-2296: the refresh marks the session active and never fails s
   });
 });
 
+describe("review SW-2296: no stale Ready on the session row (zero false Ready)", () => {
+  it("a demotion that lands after a refresh read the ready standing: the refresh's write is refused and it reads again (Review, never Ready)", async () => {
+    const s = await setup();
+    const onChanged = (await s.mergePass())!;
+    expect((await s.summary())?.display?.state).toBe("needs_you");
+    // The standing turns ready (no refresh followed yet), then a refresh reads it, and the standing is demoted before that refresh writes.
+    await s.storeStanding(PROVEN);
+    s.hooks.afterRead = async () => { await s.storeStanding(PARTLY); };
+    s.reads.length = 0;
+    await onChanged(TASK_ID);
+    expect(s.reads).toHaveLength(2);
+    expect(await s.summary()).toMatchObject({ step: "Review before merging", display: { state: "needs_you" } });
+  });
+
+  it("the merge job's store marks the session's open-list row when it writes a standing (mergeAt)", async () => {
+    const s = await setup();
+    await s.mergePass();
+    expect(typeof (await s.w.h.store.get(openAgentSessionKey(s.ORG, s.SESSION)))?.["mergeAt"]).toBe("string");
+  });
+
+  it("a demotion no change-triggered refresh followed, on an idle row, after a refresh that read the ready standing and wrote nothing: the next sweep pass refreshes it (Review, not a stale Ready)", async () => {
+    const s = await setup();
+    const onChanged = (await s.mergePass())!;
+    await s.storeStanding(PROVEN);
+    await onChanged(TASK_ID);
+    expect((await s.summary())?.display?.state).toBe("ready_to_merge");
+    // The task went quiet hours ago: its row is on the 60 minute tier, and was just refreshed in full.
+    await s.w.h.store.update({ key: openAgentSessionKey(s.ORG, s.SESSION), ops: [change.set("activeAt", new Date(s.w.clock.ms - 7 * 3_600_000).toISOString())] });
+    // A refresh reads the ready standing; the merge job then demotes it (through its marking store) and tells no one (a job that ended past its slice); the refresh finds nothing to write, and ends 5 s later.
+    const marking = markingStandingWrites(s.w.h.store, s.w.h.store, s.ORG, () => new Date(s.w.clock.ms));
+    s.hooks.afterRead = async () => { s.w.clock.ms += 1_000; await s.storeStanding(PARTLY, marking); s.w.clock.ms += 5_000; };
+    await onChanged(TASK_ID);
+    expect((await s.summary())?.display?.state).toBe("ready_to_merge");
+    s.w.clock.ms += 60_000;
+    await s.services["session-sweep"].pass({ budgetMs: 1000 });
+    expect(await s.summary()).toMatchObject({ step: "Review before merging", display: { state: "needs_you" } });
+  });
+});
+
 describe("no refresh storm", () => {
   it("one change is one refresh; a burst of 40 changes at once is at most two (the one running, and one more after it that reads the records as they are then)", async () => {
     const s = await setup();
@@ -166,7 +209,8 @@ describe("no refresh storm", () => {
     s.hooks.afterRead = async () => { await s.storeStanding(PARTLY); await onChanged(TASK_ID); };
     s.reads.length = 0;
     await onChanged(TASK_ID);
-    expect(s.reads).toHaveLength(2);
+    // Three reads: the first refresh's write is refused (the standing it read was replaced, review SW-2296) and it reads again, then the one more refresh for the change that came while it ran.
+    expect(s.reads).toHaveLength(3);
     expect(await s.summary()).toMatchObject({ step: "Review before merging", display: { state: "needs_you" } });
   });
 

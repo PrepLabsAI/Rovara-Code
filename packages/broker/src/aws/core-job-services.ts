@@ -1,7 +1,7 @@
 import { readTask } from "../core/task-flow/reads.js";
 import { propagatePrFeedbackDecisions } from "../core-host/pr-feedback-routes.js";
 // Deployed job composition. No provider or policy store lives here.
-import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentSessionKey, orgScoped, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, agentSessionKey, change, openAgentSessionKey, orgScoped, when, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource } from "@agentx/contracts";
 import { CI_MODE_UNREADABLE_WORDS, checkedCiReporting, type CiReporting } from "../core-host/core-wiring-guard.js";
 
 import type { CoreService } from "../core-host/core-runtime.js";
@@ -12,6 +12,7 @@ import { createCostLedger, costUsdOf } from "../core/cost/ledger.js";
 import { createSessionService } from "../services/sessions.js";
 import { refreshSessionSummary } from "../core/sessions/summary.js";
 import { taskSessionId } from "../core/sessions/create.js";
+import { mergeStandingPk } from "../core/merge/merge-standing.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
 import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
 import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
@@ -141,6 +142,39 @@ function notifierAfterRefresh(notifier: BrokerCoreServicesOptions["notifier"], s
     if (subject?.kind !== "task" || typeof subject.taskId !== "string") return;
     await tellNotifier(notifier, store, orgId, subject.taskId, now);
   };
+}
+
+/**
+ * Review SW-2296: a store whose every applied write of a merge standing (`<task>#...` in the company's standing partition; never its proof rows) also puts the time on the task's session's open-list row (`mergeAt`), through
+ * `marks` (the company's own store, outside any job's cap). The session sweep refreshes a row whose standing is newer than its last refresh's read (`standingNewer`), so a standing that no change-triggered refresh followed
+ * (a job that ended past its slice, a commit that failed after the standing, a refused standing) still reaches the summary at once. A row that is gone (an ended session) is left gone. A failed mark is logged, never thrown.
+ */
+export function markingStandingWrites(store: TaskFlow["deps"]["store"], marks: TaskFlow["deps"]["store"], companyId: OrgId, now: () => Date, log?: (entry: Record<string, unknown>) => void): TaskFlow["deps"]["store"] {
+  const pk = mergeStandingPk(companyId);
+  const tasksOf = (keys: readonly ({ pk?: unknown; sk?: unknown } | undefined)[]): string[] =>
+    [...new Set(keys.filter((key) => key?.pk === pk && typeof key.sk === "string" && !key.sk.startsWith("proof#")).map((key) => String(key!.sk).split("#")[0]!).filter((taskId) => taskId !== ""))];
+  const mark = async (taskIds: readonly string[]): Promise<void> => {
+    for (const taskId of taskIds) {
+      try { await marks.update({ key: openAgentSessionKey(companyId, taskSessionId(taskId)), ops: [change.set("mergeAt", now().toISOString())], condition: when.and(when.present(), when.eq("orgId", companyId)) }); } catch (error) {
+        log?.({ event: "agent_session.merge_mark_failed", companyId, taskId, error: error instanceof Error ? error.name : "unknown" });
+      }
+    }
+  };
+  const applied = (result: unknown): boolean => (result as { applied?: unknown } | undefined)?.applied !== false;
+  return new Proxy(store, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (typeof value !== "function") return value;
+      if (property === "put") return async (input: { item: Record<string, unknown> }) => { const result = await (value as (i: unknown) => Promise<unknown>).call(target, input); if (applied(result)) await mark(tasksOf([input.item])); return result; };
+      if (property === "update") return async (input: { key: { pk: string; sk: string } }) => { const result = await (value as (i: unknown) => Promise<unknown>).call(target, input); if (applied(result)) await mark(tasksOf([input.key])); return result; };
+      if (property === "transact") return async (items: readonly { kind: string; key?: { pk: string; sk: string }; item?: Record<string, unknown> }[]) => {
+        const result = await (value as (i: unknown) => Promise<unknown>).call(target, items);
+        if (applied(result)) await mark(tasksOf(items.filter((item) => item.kind !== "check").map((item) => item.key ?? item.item)));
+        return result;
+      };
+      return (value as (...args: unknown[]) => unknown).bind(target);
+    },
+  });
 }
 
 /** The one notifier's turn for one task, and the OWED mark when something is still owed (a send failed, a place waits out its backoff): shared by the session refresh and the merge tracking's change. */
@@ -309,9 +343,12 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       const fixed = sweepLogEntryOf(entry);
       if (fixed === undefined) log(); else options.log?.({ ...fixed, companyId });
     };
+    // Review SW-2296: every standing the job writes marks its session's open-list row (`markingStandingWrites`). The standing is written only through the paid store (`bookStore`, services/merge-tracking.ts:794 and
+    // core/merge/merge-tracking.ts `syncSummaryCheck`), so that is the store marked.
+    const marked = (inner: TaskFlow["deps"]["store"]) => markingStandingWrites(inner, flow.deps.store, companyId, clock, options.log);
     const trackingDeps = depsFor(store);
     propagatePrFeedbackDecisions(flow.deps, trackingDeps);
-    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, paidStore: jobs?.paidStore ?? flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
+    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, paidStore: marked(jobs?.paidStore ?? flow.deps.store), people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
       ...(jobs === undefined ? {} : { jobScope: jobs.scope, jobsAtOnce: options.mergeJobsAtOnce ?? MERGE_JOBS_AT_ONCE }),
       ciMode: ci.ciMode,
       // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
