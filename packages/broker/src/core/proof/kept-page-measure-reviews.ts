@@ -4,10 +4,10 @@
 //
 // THE ROW     One per code (`PAGE_MEASURE_REVIEWS#<candidate digest>`), holding the verdicts with the digest of the measure checks they were asked for and the measure policy id. A row asked for other checks (the plan was
 //             approved again with changed measure checks on the same code) or under another policy is read as no review at all, so the new checks are asked again; it is never read for them.
-// NOT A REVIEWER (BV4-N1, decided here) A model never reviews its own plan or its own build: `pageMeasureNotReviewersOf` lists, in the reviewer-id form `pageReviewerIdOf` gives (`page-check-review:<provider>/<model>`), the
-//             model of every planning run (PLAN) and every coding run (IMPLEMENT) of the task (`install` when a run recorded no model choice: it ran on the install's one model). The proof rule (`pageMeasureProofOf`) counts no
-//             verdict from those ids, and the runner does not even ask such a model (it records "not set up": no independent reviewer is set up for this task). Independence is by MODEL, not only by call: a fresh call to the
-//             builder's own model would still be the builder judging its own work.
+// NOT A REVIEWER (BV4-N1; controller decision: rule T6 of the test proof, exactly as the test review P3 applies it) The review is a fresh, separate call (`reviewPageChecks`, reviewer id `page-check-review:<provider>/<model>`)
+//             that sees only typed data, never the builder's or the planner's own run. `pageMeasureNotReviewersOf` lists the planning (PLAN) and coding (IMPLEMENT) runs of the task as call ids (`operation:<id>`): the
+//             proof rule (`pageMeasureProofOf`) never counts a verdict that carries one of them, so the build's or the plan's own transcript or call can never stand as its review. There is no exclusion by model, as T6 has none: a
+//             fresh call to the same model counts, so measure checks can reach Proven on a single-model install, as tests can.
 import { PageMeasureReviewVerdictSchema, type DocumentKey, type PageMeasureReviewVerdict, type WorkflowSnapshot } from "@agentx/contracts";
 import { z } from "zod";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -41,12 +41,14 @@ export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store
 /** The reviewer id of a model as `pageReviewerIdOf` writes it (`page-check-review:<provider>/<model>`, or `page-check-review:install` for the install's one model). */
 export const pageReviewerIdOfModel = (model: { provider: string; modelId: string } | undefined): string => `page-check-review:${model === undefined ? "install" : `${model.provider}/${model.modelId}`}`;
 
-/** The reviewer ids that never count as a measure-check review for this task: the models of its planning and coding runs (see the top of this file). Fails closed: a store that cannot say gives `undefined`. */
+/** The id a planning or coding run carries as a would-be reviewer: its own call, never a fresh review call (`page-check-review:...`). */
+export const pageMeasureCallIdOf = (operationId: string): string => `operation:${operationId}`;
+
+/** The ids that never count as a measure-check review for this task: its planning and coding runs' own calls (see the top of this file). Fails closed: a store that cannot say gives `undefined`. */
 export async function pageMeasureNotReviewersOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string): Promise<string[] | undefined> {
   try {
     const operations = await workspaceOperations(deps, workspaceId);
-    const authors = operations.filter((operation) => operation.workflowMode === "PLAN" || operation.workflowMode === "IMPLEMENT");
-    return [...new Set(authors.map((operation) => pageReviewerIdOfModel(operation.modelChoice?.model)))].sort();
+    return operations.filter((operation) => operation.workflowMode === "PLAN" || operation.workflowMode === "IMPLEMENT").map((operation) => pageMeasureCallIdOf(operation.id)).sort();
   } catch {
     return undefined;
   }

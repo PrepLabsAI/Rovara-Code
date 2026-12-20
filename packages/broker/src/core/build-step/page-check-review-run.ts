@@ -3,8 +3,8 @@
 //
 // WHICH   Only the requirements whose verdict waits on the review alone (`pageMeasureReviewInputsOf`): the measured run is kept for this code and these checks, the change passed, a positive failed on the old code, the canary
 //         was caught. Every other requirement is decided without a review, so no call is paid for it. A plan with no measure check, or a code with no measure run, asks nothing.
-// WHO     The checking stage's model (`checkingModelOf`) through the install's `tierReviewCall`, metered as a test review (`meterOf`: the task's `code_review` meter, then the per-head and per-task reviewer call caps). Never a
-//         model that planned or built this task (`pageMeasureNotReviewersOf`): such a model is not asked, and every requirement reads "not set up". No reviewer, no meter or no model: "not set up". An outage, a cap, a timeout or a
+// WHO     The checking stage's model (`checkingModelOf`) through the install's `tierReviewCall`, metered as a test review (`meterOf`: the task's `code_review` meter, then the per-head and per-task reviewer call caps). A fresh
+//         call, as rule T6 asks of the test review (the build's own model may answer it); the build's or plan's own call never counts (`pageMeasureNotReviewersOf`, read by the proof). No reviewer, no meter or no model: "not set up". An outage, a cap, a timeout or a
 //         reply that does not read: "not asked". Both read "Couldn't check", never Proven.
 // ONCE    Under a claim keyed by the code (`claimReview`, the test reviews' own), the row read again after the claim is taken. A row whose every verdict is final (reviewed or not set up) is never asked again; one with a "not asked"
 //         is asked again on a later pass, at most `TEST_REVIEW_ATTEMPTS_MAX` times. A row asked for other measure checks or another policy is no row. Never throws.
@@ -13,11 +13,11 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
-import { pageMeasureNotReviewersOf, pageMeasureReviewsKey, readKeptPageMeasureReviews, type KeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
+import { pageMeasureReviewsKey, readKeptPageMeasureReviews, type KeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
 import { pageMeasuresDigestOf } from "../proof/page-checks-digest.js";
 import { flatClaims, planPageMeasuresOf } from "../proof/proof-table.js";
 import type { ProofContext } from "../proof/proof-section.js";
-import { pageMeasureReviewInputsOf, pageReviewerIdOf, reviewPageChecks } from "./page-check-review.js";
+import { pageMeasureReviewInputsOf, reviewPageChecks } from "./page-check-review.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
 import { TEST_REVIEW_ATTEMPTS_MAX, claimReview, meterOf, releaseClaim, testReviewClaimKey, type TestReviewRunOutcome } from "./test-review-run.js";
 
@@ -41,14 +41,11 @@ export function pageMeasureReviewsSettled(kept: KeptPageMeasureReviews | undefin
 
 const notSetUp = (inputs: readonly PageMeasureReviewInput[]): PageMeasureReviewVerdict[] => inputs.map((reviewInput) => ({ status: "not_set_up", claimId: reviewInput.claimId }));
 
-/** The verdicts for these requirements: the call, or for every one the reason no call could be made (no reviewer, no meter, no model, a model that planned or built the task). Never throws. */
+/** The verdicts for these requirements: the call, or for every one the reason no call could be made (no reviewer, no meter, no model). Never throws. */
 export async function pageMeasureVerdictsOf(paying: TaskFlowDeps, task: TaskRecord, inputs: readonly PageMeasureReviewInput[], candidateDigest: string): Promise<PageMeasureReviewVerdict[]> {
   if (paying.tierReviewCall === undefined || paying.tierReviewMeter === undefined) return notSetUp(inputs);
   const checking = await checkingModelOf(paying, task.workspaceId).catch(() => undefined);
   if (checking === undefined) return notSetUp(inputs);
-  const notReviewers = await pageMeasureNotReviewersOf(paying, task.workspaceId);
-  // A model that planned or built this task never reviews its checks (the rule would not count it): no call is paid, and the row says no independent reviewer is set up.
-  if (notReviewers === undefined || checking.sameModelAsChecked || notReviewers.includes(pageReviewerIdOf(checking))) return notSetUp(inputs);
   const promptChars = JSON.stringify(inputs).length;
   return reviewPageChecks({ call: paying.tierReviewCall, model: checking, inputs, meter: meterOf(paying, task, checking, candidateDigest, promptChars) }).catch(() => inputs.map((reviewInput): PageMeasureReviewVerdict => ({ status: "not_asked", claimId: reviewInput.claimId })));
 }

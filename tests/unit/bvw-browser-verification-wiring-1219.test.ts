@@ -129,18 +129,23 @@ function keptRun(captured: BrowserEvidenceCaptured, stored: Record<string, unkno
 
 type Reply = "agrees" | "disagrees" | "outage";
 /** The review and the proof row: a company whose checking model is not the one that planned or built the task, asked once through the real runner and read back through `proofWithKeptTestRules`. */
-async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, options: { checkingModel?: string; plant?: string } = {}) {
+/** The task's own planning and coding runs (their call ids are what may never stand as a review). */
+const PLAN_OP = "55555555-5555-4555-8555-555555555555";
+const BUILD_OP = "66666666-6666-4666-8666-666666666666";
+/** `singleModel`: an install with one model and no per-step rule (the code review is answered by the very model that planned and built). */
+async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, options: { checkingModel?: string; plant?: string; singleModel?: boolean } = {}) {
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const taskId = randomUUID();
   const task = { taskId, companyId: ORG, workspaceId: "ws-bvw", project: "fx-web", startingRevision: 1, title: "Green shipped badge", workflow: workflowOf(taskId) };
   await store.put({ item: { ...workspaceKey(ORG, task.workspaceId), entityType: "WORKSPACE", companyId: ORG } });
-  for (const [mode, modelId] of [["PLAN", "planner"], ["IMPLEMENT", "builder"]] as const) {
-    await store.put({ item: { ...operationKey(ORG, task.workspaceId, randomUUID()), entityType: "OPERATION", companyId: ORG, workflowMode: mode, createdAt: now, fence: mode === "PLAN" ? 1 : 2, modelChoice: { model: { provider: "test", modelId } } } });
+  for (const [mode, modelId, id] of [["PLAN", "planner", PLAN_OP], ["IMPLEMENT", "builder", BUILD_OP]] as const) {
+    await store.put({ item: { ...operationKey(ORG, task.workspaceId, id), id, entityType: "OPERATION", companyId: ORG, workflowMode: mode, createdAt: now, fence: mode === "PLAN" ? 1 : 2, modelChoice: { model: { provider: "test", modelId } } } });
   }
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,
-    stepModels: { choose: async () => ({ ok: true, step: { model: { provider: "test", modelId: options.checkingModel ?? "reviewer" }, thinkingLevel: null, sameModelAsChecked: false } }) },
+    ...(options.singleModel === true ? { installModel: async () => ({ provider: "test", modelId: "builder" }) }
+      : { stepModels: { choose: async () => ({ ok: true, step: { model: { provider: "test", modelId: options.checkingModel ?? "reviewer" }, thinkingLevel: null, sameModelAsChecked: options.checkingModel === "builder" } }) } }),
     tierReviewCall: async ({ prompt }: { prompt: string }) => {
       prompts.push(prompt);
       if (reply === "outage") throw new Error("the model host is down");
@@ -260,18 +265,21 @@ describe.skipIf(skipWithoutChromium)("BVW end to end in a real Chromium: plan ->
     expect(row.evidence.map((entry) => entry.label)).toContain("Browser check (measured): the browser check was not reviewed");
   });
 
-  it("a model that built the task is never its reviewer: no call is paid, and the row says no review is set up", async () => {
+  it("T6: a fresh call to the same model as the build counts (the checking rule picked the build's model)", async () => {
     const { row, prompts } = await reviewedRow(measured, "agrees", { checkingModel: "builder" });
-    expect(prompts).toHaveLength(0);
-    expect(row.result).not.toBe("proven");
-    expect(row.evidence.map((entry) => entry.label)).toContain("Browser check (measured): the review of browser checks is not set up");
+    expect(prompts).toHaveLength(1);
+    expect(row.result).toBe("proven");
   });
 
-  it("a kept agreement from a model that built the task never counts (the proof reads the list of models that may not review)", async () => {
-    const { row } = await reviewedRow(measured, "agrees", { plant: "page-check-review:test/builder" });
-    expect(row.result).not.toBe("proven");
-    const control = await reviewedRow(measured, "agrees", { plant: "page-check-review:test/reviewer" });
-    expect(control.row.result).toBe("proven");
+  it("T6: a single-model install reaches Proven, as tests can (one model planned, built and reviews in a fresh call)", async () => {
+    const { row, prompts } = await reviewedRow(measured, "agrees", { singleModel: true });
+    expect(prompts).toHaveLength(1);
+    expect(row.result).toBe("proven");
+  });
+
+  it("T6: the build's or the plan's own call never counts as the review; a fresh call by the same model does", async () => {
+    for (const own of [`operation:${BUILD_OP}`, `operation:${PLAN_OP}`]) expect((await reviewedRow(measured, "agrees", { plant: own })).row.result).not.toBe("proven");
+    expect((await reviewedRow(measured, "agrees", { plant: "page-check-review:test/builder" })).row.result).toBe("proven");
   });
 
   it("Couldn't check: a worker without the feature is sent no measure checks, measures nothing, and its pictures run as before", async () => {
