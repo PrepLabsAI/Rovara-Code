@@ -4,7 +4,7 @@
 //                   is owed (the merge gate's structural `reviewPending`), and the hold always ends (a read, a final failure, the attempts used, or the pass's end of the owed reviews); each row is asked by one asker
 //                   only, metered once per call, and a paid read is never asked again; the pass's time and Batch TR's estimate gate decide whether a call is started at all.
 import { describe, expect, it } from "vitest";
-import { NOT_PROVEN_WHY_WORDS, VISION_CALL_PICTURE_BYTES_MAX, VISION_PENDING_WORDS, reviewPendingCount } from "@agentx/contracts";
+import { MERGE_PROOF_WORDS, NOT_PROVEN_WHY_WORDS, VISION_CALL_PICTURE_BYTES_MAX, VISION_HELD_REASON, mergePendingWordsOf, mergeProofRefusal, mergeProofStandingOf, picturePendingCount, reviewPendingCount } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { TierReviewNoRetry, TierReviewTimeout, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
@@ -74,9 +74,16 @@ describe("the picture check can only flag, hold or lower a row", () => {
     const before = await w.proofNow();
     expect(before?.visionOwed).toEqual(["c1"]);
     const held = applied(before, provenRow());
-    expect(held).toMatchObject({ result: "passed", ruleVerdict: { result: "could_not_check", reason: "review_not_asked", kind: "page", provenBy: [], words: `Not proven yet: ${VISION_PENDING_WORDS}` } });
+    // Review F3/F4: the hold has its own reason and words; the record marks it pending (Merge refused) AND picture-pending (the refusal says screenshots, not tests).
+    expect(held).toMatchObject({ result: "passed", ruleVerdict: { result: "could_not_check", reason: VISION_HELD_REASON, kind: "page", provenBy: [], words: "Not proven yet: the picture check hasn't finished" } });
     const summary = buildProofSummary({ table: tableOf([held]), checkResults: [] });
     expect(reviewPendingCount(summary), "Merge is refused while the check is owed").toBe(1);
+    expect(picturePendingCount(summary)).toBe(1);
+    const standing = mergeProofStandingOf(summary);
+    expect(standing).toMatchObject({ reviewPending: 1, picturePending: 1 });
+    expect(mergeProofRefusal(standing, {})).toEqual({ kind: "pending", words: "Rovara is still checking the screenshots; try again in a few minutes." });
+    // Beside a test review still being asked, the words stay the tests' (the screenshots are not all it waits on).
+    expect(mergePendingWordsOf({ reviewPending: 2, picturePending: 1 })).toBe(MERGE_PROOF_WORDS.reviewPending);
     // A row that is not proven has nothing the check could lower: it is never held.
     expect(applied(before, plainRow("passed"))).toEqual(plainRow("passed"));
     await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
@@ -233,11 +240,15 @@ describe("the reviews pass and the merge job see the picture check as owed", () 
     const w = await world();
     await ensureRow(w.deps, w.workspace, DIGEST, []);
     expect(await testReviewsState(w.deps, w.workspace, DIGEST)).toBe("settled");
-    expect(await reviewsStateOf(w.deps, w.workspace, DIGEST), "nothing noted yet: the test reviews' own state").toBe("settled");
+    // Review F2: nothing noted yet, but the proof owes the row a picture check (it is held): the task is NOT settled. The callers give `reviewsStateOf` the proof's owed rows (`picturesOwedOf`).
+    const picturesOwed = async (): Promise<boolean> => ((await w.proofNow())?.visionOwed ?? []).length > 0;
+    expect((await w.proofNow())?.visionOwed).toEqual(["c1"]);
+    expect(await reviewsStateOf(w.deps, w.workspace, DIGEST, picturesOwed), "nothing noted, a row held: unsettled").toBe("unsettled");
     await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF, endsAt: w.clock.ms });
-    expect(await reviewsStateOf(w.deps, w.workspace, DIGEST)).toBe("unsettled");
+    expect(await reviewsStateOf(w.deps, w.workspace, DIGEST, picturesOwed)).toBe("unsettled");
     await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
-    expect(await reviewsStateOf(w.deps, w.workspace, DIGEST)).toBe("settled");
+    expect(await reviewsStateOf(w.deps, w.workspace, DIGEST, picturesOwed)).toBe("settled");
+    expect((await w.proofNow())?.visionOwed).toBeUndefined();
   });
 });
 

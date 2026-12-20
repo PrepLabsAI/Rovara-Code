@@ -2,10 +2,10 @@
 // gate all see the same rows. It can only FLAG or LOWER a row, never raise one:
 //   - every row with a kept read carries it (`ProofRow.vision`: the outcome, the signal and the card's fixed words), look rows ("for you to judge") included;
 //   - a `proven` row the picture check disagrees with becomes `passed`, "Not proven: the picture check disagrees" (`visionLoweredResult`, the one function that changes a result for a read);
-//   - BV9P: a `proven` row whose picture check is still owed (`visionOwed`: the reviews pass has not kept a settled read yet) is held as "being checked" (`passed`, the rule's `review_not_asked`, the record's structural
-//     `reviewPending`), exactly as a requirement whose test is still being reviewed, so no merge runs ahead of a check that could lower it. The pass always ends it (a read, or `gave_up`); the row is then what the read says;
+//   - BV9P: a `proven` row whose picture check is still owed (`visionOwed`: the reviews pass has not kept a settled read yet) is held as "being checked" (`passed`, the hold's own reason `picture_check_pending`, the record's structural
+//     `reviewPending` with `picturePending`), exactly as a requirement whose test is still being reviewed, so no merge runs ahead of a check that could lower it. The pass always ends it (a read, or `gave_up`); the row is then what the read says;
 //   - a row with no read and nothing owed, a read that did not run, or any other result is left exactly as it was.
-import { NOT_PROVEN_WHY_WORDS, VISION_PENDING_WORDS, visionCardWords, visionLoweredResult, visionSignalOf, type PlanClaim, type PlanDocument, type VisionReads, type VisionRowKind } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, VISION_HELD_REASON, VISION_HELD_WORDS, visionCardWords, visionLoweredResult, visionSignalOf, type PlanClaim, type PlanDocument, type VisionReads, type VisionRowKind } from "@agentx/contracts";
 import type { ProofRow, ProofTable } from "./proof-table.js";
 import { pictureCoversOf } from "./proof-pictures.js";
 
@@ -18,13 +18,13 @@ export function visionRowKindOf(plan: Pick<PlanDocument, "claims" | "noCheck"> |
   return claim?.kind === "keep" ? "keep" : "change";
 }
 
-/** A proven row held while its picture check is owed: checked, not proven yet, with the rule's "still being reviewed" reason (the merge gate's structural signal), never Proven until the check ends. */
+/** A proven row held while its picture check is owed: checked, not proven yet, with the hold's own reason (`picture_check_pending`: the record marks it `reviewPending` and `picturePending`), never Proven until the check ends. */
 function heldForVision(row: ProofRow): ProofRow {
   if (row.result !== "proven") return row;
   const kind = row.ruleVerdict?.kind ?? "page";
   return {
     ...row, result: "passed",
-    ruleVerdict: { kind, simulatedSignIn: false, ...row.ruleVerdict, result: "could_not_check", reason: "review_not_asked", provenBy: [], words: `Not proven yet: ${VISION_PENDING_WORDS}` },
+    ruleVerdict: { kind, simulatedSignIn: false, ...row.ruleVerdict, result: "could_not_check", reason: VISION_HELD_REASON, provenBy: [], words: VISION_HELD_WORDS },
   };
 }
 

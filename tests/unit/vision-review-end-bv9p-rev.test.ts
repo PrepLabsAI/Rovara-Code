@@ -10,9 +10,12 @@ import { change, PROOF_RULES_VERSION, testReviewKeyForRequirement, type PlanDocu
 import { replyForEach } from "../support/test-review-replies.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
-import { claimReview, runTestReviews, testReviewClaimKey, testReviewsKey } from "../../packages/broker/src/core/build-step/test-review-run.js";
-import { VISION_REVIEW_CHECK_ID, proofWithVisionAt, visionReviewsState } from "../../packages/broker/src/core/build-step/vision-review.js";
-import { publishedDiffKey, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { claimReview, runTestReviews, testReviewClaimKey, testReviewsKey, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { VISION_REVIEW_ATTEMPTS_MAX, VISION_REVIEW_CHECK_ID, proofWithVisionAt, visionRequirementDigest, visionReviewsKey, visionReviewsState } from "../../packages/broker/src/core/build-step/vision-review.js";
+import { TierReviewUnsupported } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { withVisionReads } from "../../packages/broker/src/core/proof/vision-lower.js";
+import type { ProofRow } from "../../packages/broker/src/core/proof/proof-table.js";
+import { descriptionInputsOf, publishedDiffKey, reviewOwedTestsOfTask, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
@@ -57,6 +60,9 @@ function jpeg(width: number, height: number): Uint8Array {
   return Uint8Array.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 0x3f, 0, 0xff, 0xd9]);
 }
 
+/** p1 is the OLD picture, p2 the NEW one: the new one looks as the look row asks. */
+const VISION_AGREES = JSON.stringify({ pictures: [{ id: "p1", verdict: "looks_wrong", reason: "wrong_colour", region: null }, { id: "p2", verdict: "looks_right", reason: "matches_requirement", region: null }] });
+
 /** A sweep's world. `host`: the code host answers for the pull request at its head (else the project names no repository, so the host cannot be read). */
 function world(options: { host?: boolean } = {}) {
   const store = new MemoryDocumentStore();
@@ -65,6 +71,7 @@ function world(options: { host?: boolean } = {}) {
   const bodies: string[] = [];
   const logs: Array<Record<string, unknown>> = [];
   let clock = Date.parse(now);
+  const vision: { pictures: "shown" | "none" | "fault"; calls: number; answer: () => Promise<string> } = { pictures: "shown", calls: 0, answer: async () => VISION_AGREES };
   const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
   const registry = createAdapterRegistry();
   registry.register("code-host", "fake", {
@@ -79,12 +86,15 @@ function world(options: { host?: boolean } = {}) {
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
     codeHosts: registry, projects: { revision: async () => (options.host === true ? { definition } : undefined) },
     designReview: { proofContext: async () => proof },
-    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply(prompt); },
+    tierReviewCall: async ({ prompt, purpose }: { prompt: string; purpose: string }) => {
+      if (purpose === "vision_review") { vision.calls += 1; return await vision.answer(); }
+      prompts.push(prompt); return reply(prompt);
+    },
     tierReviewMeter: async () => true,
-    browserEvidence: { linesOf: async () => [], picturesOf: async () => [PICTURE], pictureBytesOf: async () => jpeg(1280, 720) },
+    browserEvidence: { linesOf: async () => [], picturesOf: async () => { if (vision.pictures === "fault") throw new Error("read failed"); return vision.pictures === "none" ? [] : [PICTURE]; }, pictureBytesOf: async () => jpeg(1280, 720) },
   };
   const task = { taskId, workspaceId: "ws-1", project: "fx-node", startingRevision: 1, title: "Add a status route", workflow: workflowOf() };
-  return { deps: deps as never, task: task as never, store, prompts, reads, bodies, logs, advance: (ms: number) => { clock += ms; } };
+  return { deps: deps as never, task: task as never, store, prompts, reads, bodies, logs, vision, advance: (ms: number) => { clock += ms; } };
 }
 
 /**
@@ -119,10 +129,171 @@ describe("BV9P: the W9/D2 end of the owed reviews also ends the picture check", 
     // Not done: the picture check is still owed, so the end is not marked and a later sweep ends it.
     expect((await w.store.get(verifiedFilesKey(workspace, FOLLOW_UP.digest)))?.["testReviewGaveUp"]).toBeUndefined();
     await w.store.delete({ key: testReviewClaimKey(workspace, FOLLOW_UP.digest, VISION_REVIEW_CHECK_ID) });
+    // The next sweep asks the picture check (its own time is not past: review F2, it is never given up unasked at the test reviews' end) and it settles.
     await verifyPublishedChanges(w.deps, w.task);
+    expect(w.vision.calls).toBe(1);
     expect(await visionReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("settled");
     expect((await proofWithVisionAt(w.store, workspace, FOLLOW_UP.digest, proof))?.visionOwed).toBeUndefined();
-    expect((await w.store.get(verifiedFilesKey(workspace, FOLLOW_UP.digest)))?.["testReviewGaveUp"]).toBe(true);
     expect(w.prompts).toHaveLength(0);
+  });
+});
+
+// ---- Review F2 (controller: option (a)): a row the proof holds for its picture check always has its task due, and the check always ends.
+
+const LOOK = "3";
+/** A proven row on the look requirement, as the table would carry it, to read the hold on (the table holds per requirement id). */
+const provenLook = (): ProofRow => ({ claimId: LOOK, requirement: "The status page looks tidy", evidence: [], result: "proven", ruleVerdict: { result: "proven", reason: "page_proven" as never, kind: "page", provenBy: ["page"], words: "Proven", simulatedSignIn: false } });
+/** What every surface reads for the code now (`descriptionInputsOf`, the same `proofWithVisionAt`): the rows still owed a picture check, and the proven look row as the table shows it. */
+async function surfaces(w: ReturnType<typeof world>) {
+  const read = (await descriptionInputsOf(w.deps, w.task, workflowOf(), FOLLOW_UP.digest)).proof;
+  const owed = read?.visionOwed ?? [];
+  return { owed, look: withVisionReads({ rows: [provenLook()], notTested: [] }, read?.visionReads, PAGE_PLAN, read?.visionOwed).rows[0]! };
+}
+/** The merge job's verify of the code (Lane R: it only puts the task on the pass's due list). How many times it did. */
+async function mergeJob(w: ReturnType<typeof world>): Promise<number> {
+  let due = 0;
+  await verifyPublishedChanges(w.deps, w.task, undefined, { reviewsOwed: async () => { due += 1; } });
+  return due;
+}
+/** The test reviews of the code settled by the publication's own verify, with the picture check NOT noted (`pictures`: how the browser pictures read meanwhile). Returns the workspace key. */
+async function settledWithNothingNoted(w: ReturnType<typeof world>, pictures: "none" | "fault"): Promise<Awaited<ReturnType<typeof followUpCutOff>>> {
+  w.vision.pictures = pictures;
+  const workspace = await followUpCutOff(w);
+  w.advance(TEST_REVIEW_QUIET_MS + 1);
+  await verifyPublishedChanges(w.deps, w.task);
+  expect(await testReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("settled");
+  expect(await visionReviewsState(w.deps, workspace, FOLLOW_UP.digest), "nothing noted").toBe("none");
+  return workspace;
+}
+
+describe("BV9P review F2: a held row always has its task due, and the picture check always ends", () => {
+  // Kills: `reviewsStateOf` reading a code with nothing noted as "settled" (the task never due while its proven row is held, Merge refused for good: tasks in flight at the release).
+  it("in flight at the release: settled test reviews and a held row are put on the pass, asked once, and end", async () => {
+    const w = world({ host: true });
+    await settledWithNothingNoted(w, "none");
+    // The release: the proof now has the pictures, and the row is held.
+    w.vision.pictures = "shown";
+    const before = await surfaces(w);
+    expect(before.owed).toEqual([LOOK]);
+    expect(before.look).toMatchObject({ result: "passed", ruleVerdict: { reason: "picture_check_pending" } });
+    expect(await mergeJob(w), "the held row puts the task on the pass's due list").toBe(1);
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("reviewed");
+    expect(w.vision.calls).toBe(1);
+    const after = await surfaces(w);
+    expect(after.owed).toEqual([]);
+    expect(after.look.result, "an agreeing read leaves the measurement: Proven").toBe("proven");
+    expect(await mergeJob(w)).toBe(0);
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("settled");
+    expect(w.vision.calls).toBe(1);
+  });
+
+  // Kills: the `testReviewGaveUp` early stops ("settled") leaving a check first owed after the end unasked.
+  it("pictures unreadable while the reviews ended, then readable: the task is put back on the pass and the check ends", async () => {
+    const w = world({ host: true });
+    const workspace = await settledWithNothingNoted(w, "fault");
+    await w.store.update({ key: verifiedFilesKey(workspace, FOLLOW_UP.digest), ops: [change.set("testReviewGaveUp", true)] });
+    w.vision.pictures = "shown";
+    expect((await surfaces(w)).owed).toEqual([LOOK]);
+    expect(await mergeJob(w)).toBe(1);
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("reviewed");
+    expect((await surfaces(w)).owed).toEqual([]);
+    expect(await mergeJob(w)).toBe(0);
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("settled");
+  });
+
+  // Kills: a company with no vision model asked forever (the attempts not counted on this path).
+  it("no vision model for the company: asked at most the attempts, then 'couldn't check', the hold ends and nothing is due", async () => {
+    const w = world({ host: true });
+    await settledWithNothingNoted(w, "none");
+    w.vision.pictures = "shown";
+    w.vision.answer = async () => { throw new TierReviewUnsupported(); };
+    for (let pass = 0; pass < VISION_REVIEW_ATTEMPTS_MAX + 3; pass += 1) await reviewOwedTestsOfTask(w.deps, w.task, {});
+    expect(w.vision.calls).toBe(VISION_REVIEW_ATTEMPTS_MAX);
+    const after = await surfaces(w);
+    expect(after.owed).toEqual([]);
+    expect(after.look.result, "a check that could not run leaves the measurement").toBe("proven");
+    expect(after.look.vision?.words).toContain("couldn't check");
+    expect(await mergeJob(w)).toBe(0);
+  });
+
+  // Kills: a check that waits on every pass (another asker's claim) holding the row past its own time.
+  it("a check that keeps waiting ends at its own time (from when it was first owed), as gave_up with no call", async () => {
+    const w = world({ host: true });
+    const workspace = await settledWithNothingNoted(w, "none");
+    w.vision.pictures = "shown";
+    const claim = testReviewClaimKey(workspace, FOLLOW_UP.digest, VISION_REVIEW_CHECK_ID);
+    expect(await claimReview(w.deps, claim, "other-task")).toBeDefined();
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("waiting");
+    expect(await visionReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("unsettled");
+    w.advance(TEST_REVIEW_GIVE_UP_MS - 60_000);
+    expect(await claimReview(w.deps, claim, "other-task"), "the other asker's claim went stale; it takes it again").toBeDefined();
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("waiting");
+    w.advance(TEST_REVIEW_GIVE_UP_MS);
+    // Ended by its own time (a claim held for the code reads as an ask left unfinished, so the test reviews' end may be the path that ends it): either way, `gave_up` with no call.
+    expect(["reviewed", "ended"]).toContain(await reviewOwedTestsOfTask(w.deps, w.task, {}));
+    expect(w.vision.calls).toBe(0);
+    const row = await w.store.get(visionReviewsKey(workspace, FOLLOW_UP.digest));
+    expect((row?.["reads"] as Record<string, unknown>)[LOOK]).toEqual({ ran: false, failure: "gave_up" });
+    expect((await surfaces(w)).owed).toEqual([]);
+    expect(await mergeJob(w)).toBe(0);
+  });
+
+  // Kills: the picture check's own time not applied on its own path (a check that never gets the time to start, the test reviews settled, holding the row for good).
+  it("test reviews settled, a check that never has time to start: it ends at its own time as gave_up, with no call", async () => {
+    const w = world({ host: true });
+    const workspace = await settledWithNothingNoted(w, "none");
+    w.vision.pictures = "shown";
+    const short = (): { endsAt: number } => ({ endsAt: Date.parse(now) });
+    // Each pass is already at its end: nothing is started (Batch TR), the check stays owed and the task due.
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, short())).toBe("waiting");
+    expect(await testReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("settled");
+    expect(await mergeJob(w)).toBe(1);
+    w.advance(TEST_REVIEW_GIVE_UP_MS);
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, short())).toBe("reviewed");
+    expect(w.vision.calls).toBe(0);
+    const row = await w.store.get(visionReviewsKey(workspace, FOLLOW_UP.digest));
+    expect((row?.["reads"] as Record<string, unknown>)[LOOK]).toEqual({ ran: false, failure: "gave_up" });
+    expect((await surfaces(w)).owed).toEqual([]);
+  });
+
+  // Kills: the test reviews' end (timed from the verify) giving up a picture check first owed only now, unasked.
+  it("the test reviews' end, long after the verify, still asks a picture check first owed now", async () => {
+    const w = world();
+    await followUpCutOff(w);
+    w.vision.pictures = "shown";
+    w.advance(TEST_REVIEW_GIVE_UP_MS);
+    await verifyPublishedChanges(w.deps, w.task);
+    expect(w.logs.some((entry) => entry["event"] === "test_review.gave_up"), "the test reviews were ended").toBe(true);
+    expect(w.vision.calls, "the picture check was asked, not given up").toBe(1);
+    expect((await surfaces(w)).owed).toEqual([]);
+  });
+
+  // The invariant, over every state the code can be in once its test reviews are settled: whenever a surface holds a row, the merge job puts the task on the pass and the pass does not drop it; and within a bounded number of
+  // passes nothing is held.
+  it("over every state: a held row is never left with nothing due, and the hold ends within a few passes", async () => {
+    const visionRows = ["none", "cut_short", "settled"] as const;
+    for (const gaveUp of [false, true]) for (const earlier of ["none", "fault"] as const) for (const kept of visionRows) {
+      const label = `${String(gaveUp)}/${earlier}/${kept}`;
+      const w = world({ host: true });
+      const workspace = await settledWithNothingNoted(w, earlier);
+      if (gaveUp) await w.store.update({ key: verifiedFilesKey(workspace, FOLLOW_UP.digest), ops: [change.set("testReviewGaveUp", true)] });
+      if (kept !== "none") {
+        const outcome = kept === "settled" ? { ran: false, failure: "review_error" } : { ran: false, failure: "cut_short" };
+        await w.store.put({ item: { ...visionReviewsKey(workspace, FOLLOW_UP.digest), entityType: "VISION_REVIEWS", candidateDigest: FOLLOW_UP.digest, reviewedAt: now, owedSince: now, reads: { [LOOK]: outcome }, asked: { [LOOK]: visionRequirementDigest("The status page looks tidy") }, attempts: { [LOOK]: 1 }, owed: { [LOOK]: visionRequirementDigest("The status page looks tidy") } } });
+      }
+      w.vision.pictures = "shown";
+      let passes = 0;
+      for (;;) {
+        const { owed, look } = await surfaces(w);
+        const held = look.result !== "proven";
+        if (owed.length === 0) { expect(held, label).toBe(false); break; }
+        expect(await mergeJob(w), `${label}: a held row puts the task on the due list`).toBe(1);
+        const outcome = await reviewOwedTestsOfTask(w.deps, w.task, {});
+        expect(outcome, `${label}: the pass never drops a task with a held row`).not.toBe("settled");
+        passes += 1;
+        expect(passes, `${label}: the hold ends within the attempts`).toBeLessThanOrEqual(VISION_REVIEW_ATTEMPTS_MAX);
+      }
+      expect(await mergeJob(w), label).toBe(0);
+    }
   });
 });

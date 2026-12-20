@@ -304,7 +304,23 @@ async function noteVisionOwed(store: TaskFlowDeps["store"], workspace: DocumentK
 }
 
 async function ensureVisionRow(store: TaskFlowDeps["store"], workspace: DocumentKey, digest: string, at: string): Promise<void> {
-  await store.put({ item: { ...visionReviewsKey(workspace, digest), entityType: "VISION_REVIEWS", candidateDigest: digest, reviewedAt: at, reads: {}, asked: {}, attempts: {}, owed: {} }, condition: when.absent() });
+  await store.put({ item: { ...visionReviewsKey(workspace, digest), entityType: "VISION_REVIEWS", candidateDigest: digest, reviewedAt: at, owedSince: at, reads: {}, asked: {}, attempts: {}, owed: {} }, condition: when.absent() });
+}
+
+/**
+ * BV9P review F2: since when (ms) this code's picture check has been owed: the time its kept row was made (`owedSince`; a row an earlier build made reads its `reviewedAt`), or undefined when there is none yet. The
+ * reviews pass ends the picture check by this time, not by when the code was verified, so a check first owed long after the verify (a task in flight at the release, pictures read late) is still asked. Never throws.
+ */
+export async function visionOwedSince(store: TaskFlowDeps["store"], workspace: DocumentKey, digest: string): Promise<number | undefined> {
+  try {
+    const row = await store.get(visionReviewsKey(workspace, digest));
+    if (row === undefined || row["candidateDigest"] !== digest) return undefined;
+    const at = typeof row["owedSince"] === "string" ? row["owedSince"] : row["reviewedAt"];
+    const ms = typeof at === "string" ? Date.parse(at) : Number.NaN;
+    return Number.isNaN(ms) ? undefined : ms;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Writes one row's outcome into the code's kept row, by the row's own id; every other kept read stays as it is. */

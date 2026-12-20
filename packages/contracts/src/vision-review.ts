@@ -224,7 +224,13 @@ export const VISION_PICTURE_BYTES_MAX = 1_500_000;
  */
 export const VISION_CALL_PICTURE_BYTES_MAX = 2_700_000;
 /** BV9P: the words of a proven row whose picture check is still owed (`vision-lower.ts`): held as "being checked", like a test still being reviewed, until the read is kept or ends. */
-export const VISION_PENDING_WORDS = "the picture check has not looked yet";
+export const VISION_PENDING_WORDS = "the picture check hasn't finished";
+/** BV9P review F3: the rule reason of a proven row held while its picture check is owed. Its own reason (not the test review's `review_not_asked`), so every surface can say what it waits on; the record marks it
+ * `picturePending` beside the structural `reviewPending`, so Merge is refused exactly as for a test review still being asked. */
+export const VISION_HELD_REASON = "picture_check_pending";
+export type VisionHeldReason = typeof VISION_HELD_REASON;
+/** The held row's sentence (`requirementProofWords` for `VISION_HELD_REASON`). */
+export const VISION_HELD_WORDS = `Not proven yet: ${VISION_PENDING_WORDS}`;
 
 /** The gateway's header bound for a JPEG (inline-image.ts `MAX_JPEG_HEADER_BYTES`). */
 const JPEG_HEADER_BYTES_MAX = 64 * 1024;

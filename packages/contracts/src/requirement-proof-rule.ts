@@ -7,6 +7,7 @@ import type { TestReviewOutcome } from "./test-review-verdict.js";
 import { signedInProofWords, type SignedInProofReason } from "./signed-in-plan.js";
 import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofResult } from "./page-checks.js";
 import { PROMPT_PROOF_WORDS, type PromptProofReason, type PromptProofResult } from "./prompt-checks.js";
+import { VISION_HELD_REASON, VISION_HELD_WORDS, type VisionHeldReason } from "./vision-review.js";
 
 /**
  * One rule for what proves a requirement, over the kinds of evidence that can carry it: a test in the task's own change (`test-requirement-proof.ts`), a browser or API scenario
@@ -24,7 +25,8 @@ import { PROMPT_PROOF_WORDS, type PromptProofReason, type PromptProofResult } fr
  */
 
 export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt" | "run";
-export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | SignedInProofReason | PromptProofReason | RunRecordReason;
+/** BV9P: `VisionHeldReason` is never a verdict of a kind; only the picture check's hold (`vision-lower.ts`) sets it on a proven row while its read is owed. */
+export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | SignedInProofReason | PromptProofReason | RunRecordReason | VisionHeldReason;
 
 export interface RequirementProofVerdict {
   claimId: string;
@@ -70,6 +72,7 @@ const WEAKNESS: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, che
 
 /** The fixed sentence of a verdict. */
 export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review">): string {
+  if (verdict.reason === VISION_HELD_REASON) return VISION_HELD_WORDS;
   if (verdict.kind === "signed_in") return signedInProofWords(verdict.reason as SignedInProofReason);
   if (verdict.kind === "run") return RUN_RECORD_WORDS[verdict.reason as RunRecordReason];
   if (verdict.kind === "prompt") return PROMPT_PROOF_WORDS[verdict.reason as PromptProofReason];

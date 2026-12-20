@@ -29,7 +29,7 @@ import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, type MergeProofStanding } from "@agentx/contracts";
+import { MERGE_FAILED_REASON_MAX, mergePendingWordsOf, type MergeProofStanding } from "@agentx/contracts";
 import { routeNotServed, errorBody,
   AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, notAllowedWords, when,
   type AuditEvent, type AuditSink, type DocumentKey, type OrgId, type OrgRole, type Principal,
@@ -219,7 +219,7 @@ async function readinessView(input: HostedMergeInput, deps: MergeDependencies, r
  */
 function readinessAnswerOf(input: { view: { ready: boolean; message?: string | undefined }; code: ReadinessCode | undefined; approvalWaived: typeof SOLO_OWNER_BASIS | undefined; shown: Pick<Readiness, "risk" | "heads">; proof: MergeProofStanding | undefined }): Readiness {
   const { view, code, approvalWaived, shown, proof } = input;
-  if ((proof?.reviewPending ?? 0) > 0) return { ready: false, message: MERGE_PROOF_WORDS.reviewPending, ...shown };
+  if ((proof?.reviewPending ?? 0) > 0) return { ready: false, message: mergePendingWordsOf(proof!), ...shown };
   return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown, ...(proof === undefined ? {} : { proof }) } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(code === undefined ? {} : { reason: code }), ...shown };
 }
 
