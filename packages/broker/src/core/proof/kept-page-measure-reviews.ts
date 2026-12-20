@@ -8,8 +8,11 @@
 //             that sees only typed data, never the builder's or the planner's own run. `pageMeasureNotReviewersOf` lists the planning (PLAN) and coding (IMPLEMENT) runs of the task as call ids (`operation:<id>`): the
 //             proof rule (`pageMeasureProofOf`) never counts a verdict that carries one of them, so the build's or the plan's own transcript or call can never stand as its review. There is no exclusion by model, as T6 has none: a
 //             fresh call to the same model counts, so measure checks can reach Proven on a single-model install, as tests can.
-import { PageMeasureReviewVerdictSchema, type DocumentKey, type PageMeasureReviewVerdict, type WorkflowSnapshot } from "@agentx/contracts";
+import { createHash } from "node:crypto";
+import { PageMeasureReviewVerdictSchema, canonicalJson, type DocumentKey, type PageMeasureReviewVerdict, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { z } from "zod";
+import { pageMeasuresDigestOf } from "./page-checks-digest.js";
+import { flatClaims, planPageMeasuresOf } from "./proof-table.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { workspaceOperations } from "../task-flow/reads.js";
@@ -19,6 +22,20 @@ import type { ProofContext } from "./proof-section.js";
 /** Where the measure-check reviews of one code are kept. */
 export const pageMeasureReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `PAGE_MEASURE_REVIEWS#${candidateDigest}` });
 
+/**
+ * What a kept review was asked about (BVW review F3): the digest of the plan's measure checks AND the words of every requirement they prove, as the reviewer was shown them. The reviewer judged whether the checks say what the
+ * requirement says, so an agreement kept for other words (the plan approved again with a requirement reworded, on the same code and the same checks) is no review of the new words, as `requirementTextDigest` holds for the test
+ * reviews. Undefined when the plan has no measure check. Only the review row is keyed by it; the measure run stays bound to the checks alone (`pageMeasuresDigestOf`).
+ */
+export function pageMeasureReviewDigestOf(plan: Pick<PlanDocument, "claims">): string | undefined {
+  const checks = planPageMeasuresOf(plan);
+  const measuresDigest = pageMeasuresDigestOf(checks);
+  if (measuresDigest === undefined) return undefined;
+  const proved = new Set(checks.flatMap((check) => check.proves));
+  const words = flatClaims(plan.claims).filter((claim) => proved.has(claim.id)).map((claim) => [claim.id, claim.text]).sort(([left], [right]) => (left! < right! ? -1 : left! > right! ? 1 : 0));
+  return createHash("sha256").update(canonicalJson({ measuresDigest, words }), "utf8").digest("hex");
+}
+
 /** What a kept row holds: the verdicts, how many times they were asked, and what they were asked for. */
 export interface KeptPageMeasureReviews { verdicts: PageMeasureReviewVerdict[]; attempts: number }
 
@@ -26,7 +43,7 @@ const RowSchema = z.object({
   candidateDigest: z.string(), measuresDigest: z.string(), policyId: z.string(), attempts: z.number().int().min(0).max(100), verdicts: z.array(PageMeasureReviewVerdictSchema).max(200),
 }).passthrough();
 
-/** The kept reviews of exactly this code, these measure checks (`measuresDigest`) and this policy; undefined when there are none, they were asked for something else, or the row does not read. Never throws. */
+/** The kept reviews of exactly this code, these measure checks and requirement words (`measuresDigest`: `pageMeasureReviewDigestOf`) and this policy; undefined when there are none, they were asked for something else, or the row does not read. Never throws. */
 export async function readKeptPageMeasureReviews(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, at: { candidateDigest: string; measuresDigest: string; policyId: string }): Promise<KeptPageMeasureReviews | undefined> {
   try {
     const parsed = RowSchema.safeParse(await deps.store.get(pageMeasureReviewsKey(workspace, at.candidateDigest)));

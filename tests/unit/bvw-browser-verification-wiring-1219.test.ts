@@ -26,7 +26,7 @@ import { runPageMeasureReviews } from "../../packages/broker/src/core/build-step
 import { proofWithKeptTestRules } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { pageMeasureReviewsKey } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
+import { pageMeasureReviewDigestOf, pageMeasureReviewsKey } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { planDocument } from "../support/plan-documents.js";
@@ -133,7 +133,7 @@ type Reply = "agrees" | "disagrees" | "outage";
 const PLAN_OP = "55555555-5555-4555-8555-555555555555";
 const BUILD_OP = "66666666-6666-4666-8666-666666666666";
 /** `singleModel`: an install with one model and no per-step rule (the code review is answered by the very model that planned and built). */
-async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, options: { checkingModel?: string; plant?: string; singleModel?: boolean } = {}) {
+async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, options: { checkingModel?: string; plant?: string; plantAt?: { measuresDigest?: string; policyId?: string }; singleModel?: boolean } = {}) {
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const taskId = randomUUID();
@@ -158,7 +158,7 @@ async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, option
   // `plant`: a settled agreement kept by that reviewer id, as if an earlier asker had written it (no call is made).
   if (options.plant !== undefined) {
     const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
-    await store.put({ item: { ...pageMeasureReviewsKey(workspace, CODE.digest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: pageMeasuresDigestOf(CHECKS), policyId: DEFAULT_PAGE_MEASURE_POLICY.id, attempts: 1, verdicts: [{ status: "reviewed", claimId: "1", reviewerId: options.plant, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["pm1"] }] } as never });
+    await store.put({ item: { ...pageMeasureReviewsKey(workspace, CODE.digest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: options.plantAt?.measuresDigest ?? pageMeasureReviewDigestOf(PLAN), policyId: options.plantAt?.policyId ?? DEFAULT_PAGE_MEASURE_POLICY.id, attempts: 1, verdicts: [{ status: "reviewed", claimId: "1", reviewerId: options.plant, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["pm1"] }] } as never });
   }
   const outcome = await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof });
   const read = await proofWithKeptTestRules(deps, task, task.workflow, proof);
@@ -226,6 +226,40 @@ describe("BVW: the dispatch member and the per-worker strip", () => {
   });
 });
 
+describe("BVW review F4: a review asked again asks only the requirements still owed an answer", () => {
+  const two: PageMeasureCheck[] = [{ id: "pm1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: badge }] }, { id: "pm2", proves: ["2"], route: "/", expect: [{ kind: "visible", by: { text: "PAID", caseSensitive: true } }] }];
+  const plan2 = planDocument({ claims: [{ id: "1", text: "The order status shows SHIPPED" }, { id: "2", text: "The order status shows PAID" }], decisions: [], pageMeasures: two });
+  const side = (result: "fail" | "pass") => (result === "fail" ? { result, reads: [{ type: "absent" as const, what: "element" as const }, { type: "absent" as const, what: "element" as const }] } : { result, reads: [{ type: "flag" as const, value: true }, { type: "flag" as const, value: true }] });
+  const run = { schemaVersion: "page-measure-run/v1" as const, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, outcomes: ["pm1.1", "pm2.1"].map((id) => ({ id, viewport: { width: 1280, height: 720 }, before: side("fail"), after: side("pass") })) };
+  it("keeps the first answer, asks the second requirement alone, and both read their verdicts", async () => {
+    const store = new MemoryDocumentStore();
+    const taskId = randomUUID();
+    const task = { taskId, companyId: ORG, workspaceId: "ws-bvw-f4", project: "fx-web", startingRevision: 1, title: "t", workflow: workflowOf(taskId) };
+    await store.put({ item: { ...workspaceKey(ORG, task.workspaceId), entityType: "WORKSPACE", companyId: ORG } });
+    const asked: string[][] = [];
+    const deps = {
+      store, companyId: ORG, now: () => new Date(now), log: () => undefined,
+      stepModels: { choose: async () => ({ ok: true, step: { model: { provider: "test", modelId: "reviewer" }, thinkingLevel: null, sameModelAsChecked: false } }) },
+      tierReviewCall: async ({ prompt }: { prompt: string }) => {
+        const ids = [...prompt.matchAll(/"id":"(\d)"/gu)].map((match) => match[1]!);
+        asked.push(ids);
+        // The first call answers requirement 1 only (2 is "not asked"); the next answers whatever it is asked.
+        return JSON.stringify({ answers: (asked.length === 1 ? ["1"] : ids).map((id) => ({ id, agrees: true, reason: "the check says it" })) });
+      },
+      tierReviewMeter: async () => true,
+    } as never;
+    const proof = { plan: plan2, pageMeasureRun: run } as unknown as ProofContext;
+    expect(await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof })).toBe("reviewed");
+    expect(await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof })).toBe("reviewed");
+    expect(await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof })).toBe("already");
+    expect(asked).toEqual([["1", "2"], ["2"]]);
+    const workspace = (await workspaceKeys(deps, task.workspaceId)).workspaceKey;
+    const row = await store.get(pageMeasureReviewsKey(workspace, CODE.digest)) as unknown as { verdicts: Array<{ claimId: string; status: string }>; attempts: number };
+    expect(row.attempts).toBe(2);
+    expect(row.verdicts.map((verdict) => [verdict.claimId, verdict.status]).sort()).toEqual([["1", "reviewed"], ["2", "reviewed"]]);
+  });
+});
+
 describe.skipIf(skipWithoutChromium)("BVW end to end in a real Chromium: plan -> dispatch -> worker -> pack -> review -> proof row", () => {
   let measured: ReturnType<typeof keptRun>;
   let stored: Record<string, unknown>;
@@ -280,6 +314,18 @@ describe.skipIf(skipWithoutChromium)("BVW end to end in a real Chromium: plan ->
   it("T6: the build's or the plan's own call never counts as the review; a fresh call by the same model does", async () => {
     for (const own of [`operation:${BUILD_OP}`, `operation:${PLAN_OP}`]) expect((await reviewedRow(measured, "agrees", { plant: own })).row.result).not.toBe("proven");
     expect((await reviewedRow(measured, "agrees", { plant: "page-check-review:test/builder" })).row.result).toBe("proven");
+  });
+
+  it("BVW review F3: an agreement kept for other requirement words, other checks or another policy is no review of these; the review is asked again", async () => {
+    const reworded = planDocument({ claims: [{ id: "1", text: "The order status shows SHIPPED on a red badge" }], decisions: [], pageMeasures: CHECKS });
+    const otherChecks = planDocument({ claims: PLAN.claims, decisions: [], pageMeasures: [{ ...CHECKS[0]!, route: "/orders" }] });
+    for (const plantAt of [{ measuresDigest: pageMeasureReviewDigestOf(reworded)! }, { measuresDigest: pageMeasureReviewDigestOf(otherChecks)! }, { measuresDigest: pageMeasuresDigestOf(CHECKS)! }, { policyId: "page-measure-policy/v9" }]) {
+      const { row, prompts, outcome } = await reviewedRow(measured, "disagrees", { plant: "page-check-review:test/reviewer", plantAt });
+      expect(outcome).toBe("reviewed");
+      expect(prompts).toHaveLength(1);
+      expect(row.result).not.toBe("proven");
+    }
+    expect(pageMeasureReviewDigestOf(reworded)).not.toBe(pageMeasureReviewDigestOf(PLAN));
   });
 
   it("Couldn't check: a worker without the feature is sent no measure checks, measures nothing, and its pictures run as before", async () => {

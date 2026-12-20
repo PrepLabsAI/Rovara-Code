@@ -21,11 +21,10 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
-import { checkIdOfProofItem, doubtTextFor, failedOnOldChecksOf, keepReadingOf, planPageMeasuresOf, planRuleCheckProves } from "../proof/proof-table.js";
+import { checkIdOfProofItem, doubtTextFor, failedOnOldChecksOf, keepReadingOf, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { withKeptTestProof } from "../proof/kept-test-proof.js";
-import { withKeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
-import { pageMeasuresDigestOf } from "../proof/page-checks-digest.js";
+import { pageMeasureReviewDigestOf, withKeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
 import { providedAwsServicesOf, withKeptTestServices } from "../proof/kept-test-services.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
@@ -216,7 +215,7 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // Each kept answer is read only for the words its requirement still has (`requirementTextDigest`).
     const reviewed = withTestRules(served, await readKeptTestRules(deps, location.workspaceKey, digest, proofRulesOf(measured?.testProof), claimTextsOf(proof.plan)));
     // BV (wiring item 5): the independent reviews of the plan's measure checks kept for this code, with the models that may never be their reviewer.
-    return await withKeptPageMeasureReviews(deps, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasuresDigestOf(planPageMeasuresOf(proof.plan)), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
+    return await withKeptPageMeasureReviews(deps, task, workflow, reviewed, { measuresDigest: proof.plan === undefined ? undefined : pageMeasureReviewDigestOf(proof.plan), policyId: DEFAULT_PAGE_MEASURE_POLICY.id });
   } catch {
     return proof;
   }

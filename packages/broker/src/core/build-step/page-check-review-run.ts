@@ -13,8 +13,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
-import { pageMeasureReviewsKey, readKeptPageMeasureReviews, type KeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
-import { pageMeasuresDigestOf } from "../proof/page-checks-digest.js";
+import { pageMeasureReviewDigestOf, pageMeasureReviewsKey, readKeptPageMeasureReviews, type KeptPageMeasureReviews } from "../proof/kept-page-measure-reviews.js";
 import { flatClaims, planPageMeasuresOf } from "../proof/proof-table.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import { pageMeasureReviewInputsOf, reviewPageChecks } from "./page-check-review.js";
@@ -62,7 +61,7 @@ async function pageMeasureReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input:
   if (candidateDigest === undefined || plan === undefined || run === undefined) return "not_applicable";
   const policy = input.policy ?? DEFAULT_PAGE_MEASURE_POLICY;
   const checks = planPageMeasuresOf(plan);
-  const measuresDigest = pageMeasuresDigestOf(checks);
+  const measuresDigest = pageMeasureReviewDigestOf(plan);
   const inputs = pageMeasureReviewInputsOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), run, policy });
   if (measuresDigest === undefined || inputs.length === 0) return "not_applicable";
   const claimIds = inputs.map((reviewInput) => reviewInput.claimId);
@@ -77,7 +76,10 @@ async function pageMeasureReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input:
     try {
       const fresh = await readKeptPageMeasureReviews(paying, location.workspaceKey, at);
       if (pageMeasureReviewsSettled(fresh, claimIds)) return "already";
-      const verdicts = await pageMeasureVerdictsOf(paying, task, inputs, candidateDigest);
+      // BVW review F4: only the requirements still owed an answer are asked again; a final verdict an earlier ask kept (reviewed, not set up) stays as it was, never paid for twice nor lost to a later outage.
+      const kept = (fresh?.verdicts ?? []).filter((verdict) => verdict.status !== "not_asked" && claimIds.includes(verdict.claimId));
+      const owed = inputs.filter((reviewInput) => !kept.some((verdict) => verdict.claimId === reviewInput.claimId));
+      const verdicts = [...kept, ...await pageMeasureVerdictsOf(paying, task, owed, candidateDigest)];
       await paying.store.put({ item: {
         ...pageMeasureReviewsKey(location.workspaceKey, candidateDigest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest, measuresDigest, policyId: policy.id, attempts: (fresh?.attempts ?? 0) + 1,
         verdicts: JSON.parse(JSON.stringify(verdicts)) as never, reviewedAt: (deps.now?.() ?? new Date()).toISOString(),
