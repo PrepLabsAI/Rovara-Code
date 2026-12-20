@@ -3,7 +3,7 @@
 // of an image ever reaches a public description.
 import { DEFAULT_PAGE_MEASURE_POLICY, VISION_VIEWPORTS, browserEvidenceOutcomeOfPack, pageViewportSizeOf, type EvidencePackRead, type PageMeasureCheck, type PlanClaim, type PlanDocument, type VisionViewport } from "@agentx/contracts";
 import type { ProofPictureInput } from "./proof-summary.js";
-import { planPageMeasuresOf, planSignedInMeasuresOf } from "./proof-table.js";
+import { planPageMeasuresOf } from "./proof-table.js";
 
 /**
  * A page whose run kept no trace has no failed-request count to report: it reads 0 and 0 and carries NO `trace`, so the record never claims a page "made more failed requests" it did not measure. A page that has a trace carries the trace
@@ -73,10 +73,11 @@ function measureViewportOf(check: Pick<PageMeasureCheck, "viewport">): VisionVie
 }
 
 /**
- * The plan's measured checks a picture can cover: its signed-out measure checks and (BVW2) its signed-in measure checks. A signed-in measure check is covered exactly the same way, and only by pictures at exactly its screen
- * size (`measureViewportOf`): never by a picture of another size, so a picture never stands in for a screen the check did not measure.
+ * The plan's measured checks a picture can cover: its SIGNED-OUT measure checks only, each only by pictures at exactly its screen size (`measureViewportOf`). Owner decision 2026-12-20 (REVIEW-BVW2-2306 BVW2-4): the signed-in
+ * measure checks (`signedInMeasures`) are not covered, as rung 3's signed-in page checks are not. The run's pictures are taken signed out (a signed-in dispatch goes only with a recipe that has no sign-in), so a picture of a
+ * signed-in route shows a page neither role sees: it is neither shown beside a signed-in row nor read by the picture check, until real signed-in pictures exist.
  */
-const measureChecksOf = (plan: Pick<PlanDocument, "claims">): Array<Pick<PageMeasureCheck, "route" | "viewport" | "proves">> => [...planPageMeasuresOf(plan), ...planSignedInMeasuresOf(plan)];
+const measureChecksOf = (plan: Pick<PlanDocument, "claims">): Array<Pick<PageMeasureCheck, "route" | "viewport" | "proves">> => planPageMeasuresOf(plan);
 
 /**
  * Owner decision 2026-12-19 (the picture check fully on, REVIEW-BV9W-2303 F2): each requirement a measure check proves is covered by the pictures of that check's page at that check's screen size, when the run took one, for the

@@ -32,6 +32,7 @@ import { descriptionInputsOf, publishedDiffKey, reviewOwedTestsOfTask, verifiedF
 import { TierReviewNoRetry } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
+import { pictureCoversOf } from "../../packages/broker/src/core/proof/proof-pictures.js";
 import { signedInMeasureReviewDigestOf, signedInMeasureReviewsKey } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -200,7 +201,7 @@ function keptRows(captured: BrowserEvidenceCaptured, stored: Record<string, unkn
 
 type Reply = "agrees" | "disagrees" | "outage";
 /** The `sm` review and the proof row: asked once through the real runner (a checking model that did not plan or build), read back through `proofWithKeptTestRules`. */
-async function reviewedRow(rows: SignedInMeasureUnitRow[] | undefined, reply: Reply) {
+async function reviewedRow(rows: SignedInMeasureUnitRow[] | undefined, reply: Reply, pictures?: ProofContext["pictures"]) {
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const taskId = randomUUID();
@@ -217,13 +218,13 @@ async function reviewedRow(rows: SignedInMeasureUnitRow[] | undefined, reply: Re
     tierReviewMeter: async () => true,
   } as never;
   const { artifacts, workflow } = approved(PLAN);
-  const proof = await proofContextWithBaseRuns(artifacts, workflow as never, undefined, { structured: PLAN }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows) as ProofContext;
+  const proof = await proofContextWithBaseRuns(artifacts, workflow as never, undefined, { structured: PLAN }, undefined, undefined, undefined, undefined, pictures, undefined, undefined, rows) as ProofContext;
   const outcome = await runSignedInMeasureReviews(deps, task as never, { workflow: task.workflow, proof });
   const read = await proofWithKeptTestRules(deps, task, task.workflow, proof);
   const table = proofParts(task.workflow, read)!.table;
   const row = table.rows.find((entry) => entry.claimId === "1")!;
   const summary = buildProofSummary({ table, checkResults: [] });
-  return { outcome, row, prompts, summary, again: await runSignedInMeasureReviews(deps, task as never, { workflow: task.workflow, proof }) };
+  return { outcome, row, prompts, summary, read, again: await runSignedInMeasureReviews(deps, task as never, { workflow: task.workflow, proof }) };
 }
 
 const unitOf = (rows: SignedInMeasureUnitRow[] | undefined) => rows?.find((row) => row.claimId === "1");
@@ -246,6 +247,19 @@ describe.skipIf(skipWithoutChromium)("BVW2: a signed-in measured browser check, 
     expect(reviewed.prompts[0]).toContain('"role":"member"');
     expect(reviewed.row.result).toBe("proven");
     expect(reviewed.row.ruleVerdict).toMatchObject({ result: "proven", kind: "signed_in" });
+    expect(reviewed.summary.requirements.find((requirement) => requirement.id === "1")?.status).toBe("proven");
+  }, 240_000);
+
+  it("owner 2026-12-20 (BVW2-4): with the run's signed-out pictures of its page, a signed-in measured row is owed no picture read, held by none, shown beside none, and reads Proven on its measures and an agreeing review", async () => {
+    const stored = await dispatched();
+    const rows = keptRows((await workerRun(stored, [BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_MEASURES_FEATURE], "candidate")).captured, stored);
+    const pictures = [{ page: "/settings", before: "evidence:aa", after: "evidence:bb", consoleErrors: { before: 0, after: 0 }, failedRequests: { before: 0, after: 0 } }];
+    const reviewed = await reviewedRow(rows, "agrees", pictures);
+    expect(reviewed.read?.visionOwed ?? []).not.toContain("1");
+    expect(reviewed.row.ruleVerdict).toMatchObject({ result: "proven", kind: "signed_in", reason: "proven" });
+    expect(reviewed.row.result).toBe("proven");
+    expect(pictureCoversOf(PLAN, pictures)?.get("1")).toBeUndefined();
+    expect(reviewPendingCount(reviewed.summary)).toBe(0);
     expect(reviewed.summary.requirements.find((requirement) => requirement.id === "1")?.status).toBe("proven");
   }, 240_000);
 

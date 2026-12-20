@@ -4,7 +4,7 @@
 //   - the worker: the feature goes with the runner and is withheld while the image lacks the measure code; its step plan members per role;
 //   - the executor's run: the measure sides per role, a failed sign-in, a driver that cannot measure, roles measured under different policies, a leak;
 //   - the runner's units: counted after the page units, and every unit kept as a row;
-//   - the broker: the digest binding, the pack reader, the ledger, the picture covers (only at exactly the check's screen size), the review's own row.
+//   - the broker: the digest binding, the pack reader, the ledger, the picture covers (none for a signed-in measured row: owner 2026-12-20), the review's own row.
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PAGE_MEASURE_POLICY, E2E_ACCOUNTS_FILE_SEED_PROFILE, SIGNED_IN_MEASURES_FEATURE, SignedInRecipeSchema, browserEvidenceCheck, parsePlanDocument, planFromWire, signedInMeasureProofOf, signedInMeasureRowsOfPack,
@@ -25,7 +25,7 @@ import { structuredPlanRules } from "../../packages/broker/src/core/plan/prompts
 import { withoutUnsupportedSignedInChecks } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
 import { signedInMeasuresDigestOf, signedInMeasuresDigestOfDispatch, withSignedInMeasuresDigest } from "../../packages/broker/src/core/proof/page-checks-digest.js";
 import { plannedChecksOf } from "../../packages/broker/src/core/proof/proof-ledger.js";
-import { coveringPicturesOf, pictureCoversOf } from "../../packages/broker/src/core/proof/proof-pictures.js";
+import { coveringPicturesOf, measurePicturesOf, pictureCoversOf } from "../../packages/broker/src/core/proof/proof-pictures.js";
 import { signedInMeasureInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { pageMeasureReviewDigestOf, signedInMeasureReviewDigestOf } from "../../packages/broker/src/core/proof/kept-page-measure-reviews.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
@@ -270,15 +270,17 @@ describe("the broker's binding and reading of the rows", () => {
     expect(signedInMeasureInputOf(settingsPlan({ signedInMeasures: undefined }), { ...input, rows: undefined })).toEqual({});
   });
 
-  it("the picture check covers a signed-in measured row only with pictures at exactly its screen size", () => {
+  it("owner 2026-12-20 (BVW2-4): a signed-in measured row is never covered by the run's (signed-out) pictures; a signed-out measured row on the same page still is, at exactly its screen size", () => {
     const desktop = { page: "/settings" };
     const phone = { page: "/settings", viewport: "phone" };
-    expect(pictureCoversOf(settingsPlan(), [desktop])?.get("1")).toEqual(["/settings"]);
-    const phonePlan = settingsPlan({ signedInMeasures: CHECKS.map((check) => ({ ...check, viewport: { preset: "phone" as const } })) });
-    expect(pictureCoversOf(phonePlan, [desktop])?.get("1")).toBeUndefined();
-    expect(coveringPicturesOf(phonePlan, [desktop, phone]).get("1")).toEqual([phone]);
-    // A width no picture is taken at is covered by no picture.
-    expect(pictureCoversOf(settingsPlan({ signedInMeasures: CHECKS.map((check) => ({ ...check, viewport: { width: 414 } })) }), [desktop, phone])?.get("1")).toBeUndefined();
+    expect(pictureCoversOf(settingsPlan(), [desktop, phone])?.get("1")).toBeUndefined();
+    expect(coveringPicturesOf(settingsPlan(), [desktop, phone]).get("1") ?? []).toEqual([]);
+    expect(measurePicturesOf(settingsPlan())).toEqual([]);
+    // The same requirement measured signed out: covered by its page's picture at its own size only.
+    const signedOut = settingsPlan({ signedInMeasures: undefined, pageMeasures: [{ id: "pm1", proves: ["1"], route: "/settings", viewport: { preset: "phone" }, expect: [{ kind: "visible", by: dialog }] }] });
+    expect(pictureCoversOf(signedOut, [desktop])?.get("1")).toBeUndefined();
+    expect(coveringPicturesOf(signedOut, [desktop, phone]).get("1")).toEqual([phone]);
+    expect(measurePicturesOf(signedOut)).toEqual([{ page: "/settings", viewport: "phone" }]);
   });
 
   it("the `sm` review's row is keyed by the checks AND the words they prove, and never by the signed-out measure checks' digest", () => {
