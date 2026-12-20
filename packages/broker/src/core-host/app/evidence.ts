@@ -20,7 +20,7 @@ import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 import { dropBrowserEvidenceUpload, readBrowserEvidenceUpload } from "../../core/proof/browser-evidence-upload.js";
 import { browserPicturesOf } from "../../core/proof/proof-pictures.js";
 import type { ProofPictureInput } from "../../core/proof/proof-summary.js";
-import { pageChecksDigestOfDispatch, signedInChecksDigestOfDispatch, withPageChecksDigest, withSignedInDigest } from "../../core/proof/page-checks-digest.js";
+import { pageChecksDigestOfDispatch, pageMeasuresDigestOfDispatch, signedInChecksDigestOfDispatch, withPageChecksDigest, withPageMeasuresDigest, withSignedInDigest } from "../../core/proof/page-checks-digest.js";
 import { readEvidenceArtifact, type EvidenceRead } from "../../core/proof/evidence-artifacts.js";
 import { loadReviewBrowserEvidence } from "../../core/proof/browser-evidence-review.js";
 import type { OperationRecord, TaskRecord } from "../../core/task-flow/records.js";
@@ -129,7 +129,7 @@ export function createLocalEvidence(options: {
       const uploaded = await readBrowserEvidenceUpload(uploads, operation);
       // N3: a run that was sent no recipe because Rovara has no proven way to start the app is still SAID in the proof: one "Couldn't check" row, no pictures, no setup ask (an upload, when there is one, always wins).
       // Rung 2: the verdicts are kept with the digest of the page checks the broker itself sent this run (its dispatch record, never the worker's word); verdicts it cannot tie to the checks it sent are not kept at all.
-      const browser: BrowserEvidenceCaptured | undefined = uploaded !== undefined ? withSignedInDigest(withPageChecksDigest(uploaded, pageChecksDigestOfDispatch(operation.dispatch.payload)), signedInChecksDigestOfDispatch(operation.dispatch.payload)) : (input.browserNotRun === undefined ? undefined : { isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: input.browserNotRun });
+      const browser: BrowserEvidenceCaptured | undefined = uploaded !== undefined ? withPageMeasuresDigest(withSignedInDigest(withPageChecksDigest(uploaded, pageChecksDigestOfDispatch(operation.dispatch.payload)), signedInChecksDigestOfDispatch(operation.dispatch.payload)), pageMeasuresDigestOfDispatch(operation.dispatch.payload)) : (input.browserNotRun === undefined ? undefined : { isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: input.browserNotRun });
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // An approved environment the task did not use says which words apply (the pin's), instead of the generic "No approved test environment".

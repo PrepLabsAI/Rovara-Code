@@ -780,6 +780,9 @@ function evidencePackV2Schemas(mode: Mode) {
     /** Rung 3: the signed-in units' rows (verdicts only; read back strictly by `signedInRowsOfPack`) and the digest of the signed-in checks they answer. */
     signedIn: z.array(z.looseObject({ claimId: z.string().min(1).max(60), status: z.enum(["ran", "not_run"]) }).refine((row) => JSON.stringify(row).length <= 6_000, "a signed-in row is verdicts only")).max(6).optional(),
     signedInFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+    /** BV5: the plan's measure checks read on both sides (typed sides only; read back strictly by `readPageMeasureRun`) and the digest of the checks it answers. */
+    measureRun: z.looseObject({ schemaVersion: z.literal("page-measure-run/v1") }).refine((run) => JSON.stringify(run).length <= 40_000, "a measure run is typed sides only").optional(),
+    measureRunFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     attribution: z.enum(EVIDENCE_ATTRIBUTIONS).optional(),
     trust: z.enum(EVIDENCE_TRUST_CLASSES).optional(),
     proofBasis: z.enum(PROOF_BASES).optional(),

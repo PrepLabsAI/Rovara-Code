@@ -874,7 +874,7 @@
     "packages/worker/src/agent-run/grounding.ts": 43,
     "packages/worker/src/agent-run/run-agent-step.ts": 39,
     "packages/worker/src/artifacts.ts": 1,
-    "packages/worker/src/browser-evidence-run.ts": 36,
+    "packages/worker/src/browser-evidence-run.ts": 35,
     "packages/worker/src/cancel-invocation.ts": 8,
     "packages/worker/src/check-round-runners.ts": 11,
     "packages/worker/src/check-sandbox.ts": 89,
