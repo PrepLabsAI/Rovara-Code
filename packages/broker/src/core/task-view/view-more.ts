@@ -69,7 +69,8 @@ function mergeUnprovenOf(proof: ProofSummary): TaskViewMergeUnproven[] {
   return consistentProof(proof).requirements.flatMap((requirement): TaskViewMergeUnproven[] => {
     const state = requirementShownState(requirement);
     if (requirement.status === "proven" && state === "proven") return [];
-    return [{ id: requirement.id, text: redactText(requirement.text), state: state === "proven" ? "not_proven" : state, ...(requirement.reason === undefined ? {} : { reason: redactText(requirement.reason) }), ...(requirement.reviewerWords === undefined ? {} : { reviewerWords: redactText(requirement.reviewerWords) }) }];
+    // DEEP-CHECK 1220 Issue 3: the merge card keeps its four states and counts a row still being checked as Couldn't check (`proofMergeCounts`), with its own reason; a reader that knows only four keeps the row.
+    return [{ id: requirement.id, text: redactText(requirement.text), state: state === "proven" ? "not_proven" : state === "checking" ? "could_not_check" : state, ...(requirement.reason === undefined ? {} : { reason: redactText(requirement.reason) }), ...(requirement.reviewerWords === undefined ? {} : { reviewerWords: redactText(requirement.reviewerWords) }) }];
   }).slice(0, MERGE_UNPROVEN_LISTED_MAX);
 }
 

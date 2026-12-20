@@ -154,9 +154,9 @@ export function checkCounts(proof: ProofSummary): Record<CheckResult, number> {
 export function proofRequirementsSentence(proof: ProofSummary): string {
   const consistent = consistentProof(proof);
   const counts = proofCounts(consistent);
-  // DEEP-CHECK 1220 Issue 3: results still coming in are said as that, never "Couldn't check" (a failed check is final and is said first).
+  // DEEP-CHECK 1220 Issue 3: results still coming in are said as that, never "Couldn't check". A failure is final and wins: a failed check or a failed requirement is never hidden behind "Checking".
   const checking = checkingSentence(consistent);
-  if (checking !== undefined && checkCounts(consistent).fail === 0) return checking;
+  if (checking !== undefined && checkCounts(consistent).fail === 0 && proofShownCounts(consistent).failed === 0) return checking;
   if (consistent.level === "could_not_run") return counts.total === 0 ? "Couldn't check: no check could run." : `Couldn't check: no check could run for ${counts.total} ${noun(counts.total)}.`;
   if (counts.total === 0) return "Not proven: the plan names no requirement to prove.";
   if (consistent.level === "proven") return `Proven: ${counts.proven} of ${counts.total} ${noun(counts.total)}.`;

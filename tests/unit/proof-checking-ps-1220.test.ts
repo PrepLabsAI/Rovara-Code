@@ -12,6 +12,8 @@ import { checkResultsNotInYet, proofParts } from "../../packages/broker/src/core
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import type { ProofRow } from "../../packages/broker/src/core/proof/proof-table.js";
 import { proofSummaryOfParts } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { mergeApprovalOf } from "../../packages/broker/src/core/task-view/view-more.js";
+import { TaskViewMergeApprovalSchema } from "../../packages/contracts/src/task-view.js";
 import { failedOnBase } from "../support/recorded-base-runs.js";
 
 const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -170,3 +172,49 @@ describe("a record an older Code stored reads as it always did", () => {
   });
 });
 
+
+describe("review PS-2307: failed wins, no Checking forever, the merge card keeps four states", () => {
+  const proven: ProofRequirement = { id: "1", text: "One", status: "proven", provenBy: "test", evidence: [{ kind: "check", label: "t1", link: "" }], state: "proven" };
+  const failed: ProofRequirement = { id: "2", text: "Two", status: "not_proven", evidence: [], state: "failed", reason: "a check that asserts it failed" };
+  const checking: ProofRequirement = { id: "3", text: "Three", status: "not_checked", evidence: [], state: "checking", reason: TEST_REQUIREMENT_WORDS.review_not_asked, reviewPending: true };
+
+  it("a failed requirement is never hidden behind the Checking sentence", () => {
+    const record: ProofSummary = { level: "partly_proven", requirements: [proven, failed, checking], checks: [], pictures: [], notChecked: [] };
+    expect(proofRequirementsSentence(record)).not.toMatch(/^Checking/u);
+    expect(proofSafeSentence(record).tone).toBe("blocked");
+  });
+
+  it("a stopped task's owed review reads its final Couldn't check, never Checking forever (the merge refusal flag stays)", () => {
+    const reviewed: ProofRow = {
+      claimId: "2", requirement: "The export has the table's columns", result: "proven", evidence: [{ kind: "check", label: "The t2 test passes", state: "proven" }],
+      ruleVerdict: { result: "could_not_check", reason: "review_not_asked", kind: "test", provenBy: [], words: TEST_REQUIREMENT_WORDS.review_not_asked, simulatedSignIn: false },
+    };
+    const live = buildProofSummary({ table: { rows: [reviewed], notTested: [] }, checkResults: [{ checkId: "t2", status: "PASS" }] });
+    const stopped = buildProofSummary({ table: { rows: [reviewed], notTested: [] }, checkResults: [{ checkId: "t2", status: "PASS" }], stopped: true });
+    expect(live.requirements[0]?.state).toBe("checking");
+    expect(stopped.requirements[0]).toMatchObject({ state: "could_not_check", reviewPending: true });
+    expect(mergeProofStandingOf(stopped)).toEqual(mergeProofStandingOf(live));
+    // The task view passes it for every stopped workflow.
+    const closed = recordOf(workflowOf({ stage: "CLOSED", state: "COMPLETE" }));
+    expect(closed.requirements.every((requirement) => requirement.state !== "checking")).toBe(true);
+  });
+
+  it("while results are pending, only the test rule's 'did not run' waits; any other rule verdict keeps its final state", () => {
+    const row = (reason: "test_not_run" | "test_old_code_does_not_build"): ProofRow => ({
+      claimId: "1", requirement: "Orders can be exported", result: "not_tested", evidence: [{ kind: "check", label: "The t1 test passes", state: "not_checked" }],
+      ruleVerdict: { result: "could_not_check", reason, kind: "test", provenBy: [], words: TEST_REQUIREMENT_WORDS[reason], simulatedSignIn: false },
+    });
+    const notRun = buildProofSummary({ table: { rows: [row("test_not_run")], notTested: [] }, checkResults: [], checksPending: true });
+    const noBuild = buildProofSummary({ table: { rows: [row("test_old_code_does_not_build")], notTested: [] }, checkResults: [], checksPending: true });
+    expect(notRun.requirements[0]?.state).toBe("checking");
+    expect(noBuild.requirements[0]?.state).toBe("could_not_check");
+  });
+
+  it("the merge card lists a row still being checked as Couldn't check, so a reader that knows four states keeps it", () => {
+    const core = { action: { id: "task.merge", label: "Merge", allowed: true, binding: { revision: 7, digest: "a".repeat(16) } } } as never;
+    const record: ProofSummary = { level: "partly_proven", requirements: [proven, checking], checks: [], pictures: [], notChecked: [] };
+    const approval = mergeApprovalOf(core, record, []);
+    expect(approval?.notProven?.map((row) => [row.id, row.state, row.reason])).toEqual([["3", "could_not_check", TEST_REQUIREMENT_WORDS.review_not_asked]]);
+    expect(TaskViewMergeApprovalSchema.parse(approval).notProven?.length).toBe(1);
+  });
+});

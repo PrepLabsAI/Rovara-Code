@@ -4,7 +4,7 @@ import { NOT_PROVEN_WHY_WORDS, type EvidencePackRead, provenRequirementCount, re
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
-import { checkResultsNotInYet, proofCheckResults, proofParts, type ProofContext } from "../proof/proof-section.js";
+import { checkResultsNotInYet, proofCheckResults, proofParts, workflowStopped, type ProofContext } from "../proof/proof-section.js";
 import { testProofLinesOf } from "../proof/proof-table.js";
 import { alreadyFailingForResults, readableFailingTests } from "../proof/verification-result.js";
 import { baselineIdsFor } from "./failing-before.js";
@@ -97,7 +97,7 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
   const summary = buildProofSummary({
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     // DEEP-CHECK 1220 Issue 3: the one "not in yet" rule `requirementProofOf` reads too, so a requirement whose checks are still running reads Checking here, never Couldn't check.
-    ...(checkResultsNotInYet(workflow) ? { checksPending: true } : {}),
+    ...(checkResultsNotInYet(workflow) ? { checksPending: true } : {}), ...(workflowStopped(workflow) ? { stopped: true } : {}),
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {

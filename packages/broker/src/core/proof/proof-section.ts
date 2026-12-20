@@ -224,13 +224,16 @@ export function proofCheckResults(workflow: WorkflowSnapshot): ProofCheckResult[
   return recorded === undefined ? [] : recordedCheckResults(workflow, recorded);
 }
 
+/** A blocked, closed or merged task waits on nothing more: a check result or a review it never got is final (Couldn't check), never "Checking" forever. */
+export const workflowStopped = (workflow: Pick<WorkflowSnapshot, "state" | "stage">): boolean => workflow.state === "BLOCKED" || workflow.stage === "CLOSED" || workflow.stage === "MERGED";
+
 /**
  * DEEP-CHECK 1220 Issue 3: THE one rule for "the check results of the task's current code are not in yet". The checks of the candidate are still running: a candidate exists, no result is recorded for it, the task is not review only, and
  * the workflow has not stopped (a blocked, closed or merged task waits on nothing more, so what did not run is final: Couldn't check). The requirement counts (`requirementProofOf`) send nothing then, and the proof record
  * (`readProofOfTask`) reads such requirements as Checking, never Couldn't check.
  */
 export function checkResultsNotInYet(workflow: WorkflowSnapshot): boolean {
-  if (workflow.candidate === undefined || workflow.state === "BLOCKED" || workflow.stage === "CLOSED" || workflow.stage === "MERGED") return false;
+  if (workflow.candidate === undefined || workflowStopped(workflow)) return false;
   return proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true;
 }
 
