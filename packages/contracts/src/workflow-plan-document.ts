@@ -17,6 +17,8 @@ import { PlanSetupChangesSchema, SETUP_CHANGE_AGENT_WORDS, SETUP_CHANGE_CARD_WOR
 import { ExpectedTestChangeSchema, EXPECTED_TEST_CHANGES_MAX, type ExpectedTestChange } from "./test-changes.js";
 import { parsePlanJson, tolerantPlanObject } from "./plan-tolerant-shape.js";
 import { PageChecksSchema, type PageCheck } from "./page-checks.js";
+import { PageMeasureChecksSchema, type PageMeasureCheck } from "./page-measures.js";
+import { pageMeasureCheckLine } from "./page-measure-words.js";
 import { PromptChecksSchema, PromptRunnerSchema, type PromptCheck, type PromptRunner } from "./prompt-checks.js";
 import { SignedInChecksSchema, type SignedInCheck } from "./signed-in-plan.js";
 import { SIGN_UP_SETUP_AGENT_WORDS, SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_TITLE, SignUpSetupSchema, signUpSetupLines, type SignUpSetup } from "./signed-in-sign-up-setup.js";
@@ -104,6 +106,11 @@ export interface PlanDocument {
    * `visible`, `hidden`, `text`. Approved with the plan and frozen with its digest, so the coder cannot edit one; the executor evaluates them on the base code and on the change (page-checks.ts). Absent: the plan asks for no page check.
    */
   pageChecks?: PageCheck[] | undefined;
+  /**
+   * Coding plans only (BV3, typed browser assertions: `page-measures.ts`). Checks that MEASURE a page of the running app that needs no sign-in: a resolved style, where an element sits, whether the page fits a screen size, a state, what the
+   * accessibility tree says; at a named screen size, with typed steps before the reads. Data, never code. Approved with the plan and frozen with its digest. Asked only of a planner whose install runs them; absent: none.
+   */
+  pageMeasures?: PageMeasureCheck[] | undefined;
   /** Rung 3: signed-in page checks, each as a role (see `signed-in-plan.ts`); run on the base code and on the change as that role, and proven only by the signed-in rule. */
   signedInChecks?: SignedInCheck[] | undefined;
   /** Path b (SIGNEDIN-SIGNUP): how each test account of the signed-in checks is made, for an app whose sign-in is its own sign-up form (see `signed-in-sign-up-setup.ts`). Approved with the plan and frozen with its digest. Absent: the plan has none. */
@@ -298,6 +305,7 @@ const planBodyShape = {
   provesTests: z.record(z.string().min(1).max(60), z.array(z.string().trim().min(1).max(500)).min(1).max(20)).optional(),
   noCheck: NoCheckSchema.optional(),
   pageChecks: PageChecksSchema.optional(),
+  pageMeasures: PageMeasureChecksSchema.optional(),
   signedInChecks: SignedInChecksSchema.optional(),
   signUpSetup: SignUpSetupSchema.optional(),
   promptChecks: PromptChecksSchema.optional(),
@@ -442,6 +450,13 @@ function pageChecksIssues(plan: PlanDocument): string[] {
   if (plan.pageChecks === undefined) return [];
   const claimIds = new Set(planClaimIds(plan));
   return plan.pageChecks.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `pageChecks: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
+}
+
+/** Plain-English problems in `pageMeasures`: every requirement a measure check proves must be a claim of the plan (a check that proves nothing the plan has could never decide a row). */
+function pageMeasuresIssues(plan: PlanDocument): string[] {
+  if (plan.pageMeasures === undefined) return [];
+  const claimIds = new Set(planClaimIds(plan));
+  return plan.pageMeasures.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `pageMeasures: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
 }
 
 /** Plain-English problems in `promptChecks`: every requirement a case speaks to must be a claim of the plan, and the checks need their runner. */
@@ -646,6 +661,7 @@ const KIND_ONLY_MEMBERS: ReadonlyArray<{ member: string; kind: PlanDocumentKind;
   { member: "e2e", kind: "plan", message: "the plan: E2E intent belongs only in the coding plan" },
   { member: "setupChanges", kind: "plan", message: "the plan: setup changes belong only in the coding plan" },
   { member: "pageChecks", kind: "plan", message: "the plan: page checks belong only in the coding plan" },
+  { member: "pageMeasures", kind: "plan", message: "the plan: measure checks belong only in the coding plan" },
   { member: "signedInChecks", kind: "plan", message: "the plan: signed-in checks belong only in the coding plan" },
   { member: "signUpSetup", kind: "plan", message: "the plan: the sign-up setup belongs only in the coding plan" },
   { member: "promptChecks", kind: "plan", message: "the plan: AI behaviour checks belong only in the coding plan" },
@@ -694,7 +710,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   if (Object.hasOwn(json, "scenarioProves") && input.kind !== "plan") errors.push("the plan: scenarioProves belongs only in the coding plan");
   else errors.push(...scenarioProvesIssues(plan));
   errors.push(...proofWordsIssues(plan));
-  errors.push(...pageChecksIssues(plan), ...signedInChecksIssues(plan), ...signUpSetupIssues(plan), ...promptChecksIssues(plan));
+  errors.push(...pageChecksIssues(plan), ...pageMeasuresIssues(plan), ...signedInChecksIssues(plan), ...signUpSetupIssues(plan), ...promptChecksIssues(plan));
   if (errors.length > 0) return { ok: false, errors: capErrors(errors) };
 
   if (input.kind !== "plan" || input.checks === undefined) return { ok: true, plan };
@@ -720,7 +736,7 @@ export function readCanonicalPlan(json: string): PlanDocument | undefined {
   if (!isRecord(raw) || rawClaimDepth(raw["claims"]) > PLAN_CLAIM_DEPTH_MAX) return undefined;
   const parsed = PlanDocumentSchema.safeParse(raw);
   if (!parsed.success) return undefined;
-  return treeIssues(parsed.data, undefined).length === 0 && checksIssues(parsed.data).length === 0 && scenarioProvesIssues(parsed.data).length === 0 && proofWordsIssues(parsed.data).length === 0 && pageChecksIssues(parsed.data).length === 0 && signedInChecksIssues(parsed.data).length === 0 && designIssues(parsed.data, new Set(planClaimIds(parsed.data))).length === 0 ? parsed.data : undefined;
+  return treeIssues(parsed.data, undefined).length === 0 && checksIssues(parsed.data).length === 0 && scenarioProvesIssues(parsed.data).length === 0 && proofWordsIssues(parsed.data).length === 0 && pageChecksIssues(parsed.data).length === 0 && pageMeasuresIssues(parsed.data).length === 0 && signedInChecksIssues(parsed.data).length === 0 && designIssues(parsed.data, new Set(planClaimIds(parsed.data))).length === 0 ? parsed.data : undefined;
 }
 
 export function planClaimCount(plan: PlanDocument): number {
@@ -1153,7 +1169,7 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
   out.push("## Not changing", ...plan.notChanging.map((entry) => `- ${line(entry)}`));
   out.push(...expectedTestChangeLines(plan));
   out.push(...notInPlanLines(plan));
-  out.push(...pageCheckLines(plan), ...signedInCheckLines(plan), ...signUpSetupSectionLines(plan), ...promptCheckLines(plan));
+  out.push(...pageCheckLines(plan), ...pageMeasureLines(plan), ...signedInCheckLines(plan), ...signUpSetupSectionLines(plan), ...promptCheckLines(plan));
   out.push("## Risks", ...plan.risks.map((entry) => `- ${line(entry)}`));
   out.push(...ownerCommentLines(owner?.comments ?? []));
   return `${out.join("\n")}\n`;
@@ -1166,6 +1182,10 @@ export const expectedTestChangeLines = (plan: PlanDocument): string[] => (plan.e
 /** The plan's "Browser checks" section (rung 2): each page, what it must show and the requirements it proves, or nothing when the plan has none. The coder reads it; it cannot change it (it is frozen with the plan's digest). */
 export const pageCheckLines = (plan: PlanDocument): string[] => (plan.pageChecks === undefined || plan.pageChecks.length === 0 ? []
   : ["## Browser checks", ...plan.pageChecks.map((check) => `- ${line(check.id)} on ${line(check.route)} (proves ${check.proves.map((id) => line(id)).join(", ")}): ${check.expect.map((entry) => `${entry.kind} ${"name" in entry.by ? `${entry.by.role} named "${line(entry.by.name)}"` : `text "${line(entry.by.text)}"`}${entry.equals === undefined ? "" : ` equal to "${line(entry.equals)}"`}`).join("; ")}`)]);
+
+/** The plan's "Browser measurements" section (BV3): each measure check's page, screen size, steps and what it measures, in fixed words. The coder reads it; it cannot change it (frozen with the plan's digest). Nothing when the plan has none. */
+export const pageMeasureLines = (plan: PlanDocument): string[] => (plan.pageMeasures === undefined || plan.pageMeasures.length === 0 ? []
+  : ["## Browser measurements", ...plan.pageMeasures.map((check) => `- ${line(pageMeasureCheckLine(check))}`)]);
 
 /** The plan's "Signed-in browser checks" section (rung 3): each page as the role that opens it, what it must show and the requirements it proves, or nothing. Frozen with the plan's digest like the page checks. */
 export const signedInCheckLines = (plan: PlanDocument): string[] => (plan.signedInChecks === undefined || plan.signedInChecks.length === 0 ? []

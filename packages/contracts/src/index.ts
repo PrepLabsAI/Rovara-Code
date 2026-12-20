@@ -302,6 +302,7 @@ export * from "./page-measures.js";
 export * from "./page-measure-judge.js";
 export * from "./page-measure-proof.js";
 export * from "./page-measure-facts.js";
+export * from "./page-measure-words.js";
 export * from "./prompt-checks.js";
 export * from "./prompt-checks-card.js";
 export * from "./prompt-checks-digest.js";

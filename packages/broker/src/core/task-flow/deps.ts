@@ -483,6 +483,11 @@ export interface TaskFlowDeps {
    */
   signedInChecksPerWorker?: boolean;
   /**
+   * BV3: set by a host whose workers' executor evaluates measure checks (`PAGE_MEASURES_FEATURE`) and whose dispatch sends a plan's `pageMeasures` to them. Then, and only then, a coding planner of a project whose app starts is
+   * also asked for `pageMeasures` (typed browser assertions). Absent: never asked, so styling stays `noCheck` "appearance" and no plan carries a check nothing would run.
+   */
+  pageMeasuresPerWorker?: boolean;
+  /**
    * TE-H1 browser evidence (DEC 241), on a laptop and on a hosted company (core-host/hosted-browser-evidence.ts). `recipe`: the project's recipe from the owner's own settings, or undefined for off; it is read fail-closed, so anything
    * unreadable is off. A rerun of the checks that carries it asks the worker for before and after screenshots of the changed pages. `linesOf`: the text lines the pull request description adds about them (never an image).
    * Absent: nothing is asked, and the description is exactly what it was.

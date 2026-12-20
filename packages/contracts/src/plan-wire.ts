@@ -129,6 +129,59 @@ const WirePageExpectSchema = z.object({
   equals: z.string().optional().describe("kind text only: the exact text expected"),
 }).strict();
 
+// ---- measure checks (BV3; the document's `pageMeasures`, `page-measures.ts`). The document holds unions (an expectation by kind, a test by op, a locator as role and name or text); the wire form is flat: one expectation object
+// whose `kind` and `op` say which members are used, a locator object whose members are all optional. `pageMeasureOf` builds the document's shape back, and the reader refuses a wrong combination in its own words.
+
+const WireMeasureLocatorSchema = z.object({
+  role: z.string().optional().describe("the element's ARIA role (button, heading, link, status...), with `name`; leave out when you use `text`"),
+  name: z.string().optional().describe("with `role`: the element's accessible name"),
+  text: z.string().optional().describe("instead of role and name: text the element shows"),
+  exact: z.boolean().optional().describe("true: the whole text or name must match, letter case included"),
+  caseSensitive: z.boolean().optional().describe("true: a part of the text, but letter case must match (SHIPPED is not shipped)"),
+}).strict();
+
+const WireMeasureStepSchema = z.object({
+  do: z.enum(["click", "hover", "focus", "fill", "press"]).describe("the action, before the reads, on the old and the new code alike"),
+  target: WireMeasureLocatorSchema.optional().describe("the element acted on (for press: optional, the element focused first)"),
+  value: z.string().optional().describe("fill only: the plain text typed"),
+  key: z.enum(["Tab", "Shift+Tab", "Enter", "Escape", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]).optional().describe("press only: the key"),
+  times: z.number().optional().describe("press only: how many times, 1 to 10"),
+}).strict();
+
+const WireMeasureExpectSchema = z.object({
+  kind: z.enum(["visible", "hidden", "text", "style", "layout", "fits", "state", "accessible", "focusTrap"]).describe("what is measured; set only the members that kind (and its op) uses"),
+  by: WireMeasureLocatorSchema.optional().describe("the element measured (every kind but fits and urlIs; for focusTrap, the dialog)"),
+  op: z.string().optional().describe("style: colourIs, colourDiffersFrom, equalsKeyword, atLeast, atMost; layout: rightOf, leftOf, above, below, inside, noOverlap, alignedWith, inViewportHalf, widthAtMost, widthAtLeast, heightAtMost, heightAtLeast, notCovered; state: focused, focusWithin, expanded, checked, disabled, pressed, selected, urlIs; accessible: hasName, hasRole, contrastAtLeast, targetAtLeast, axeRulePasses"),
+  other: WireMeasureLocatorSchema.optional().describe("the second element: style colourDiffersFrom (from), layout relations and alignedWith (of), accessible axeRulePasses (within), focusTrap (the opener)"),
+  equals: z.string().optional().describe("text: the exact text expected"),
+  property: z.string().optional().describe("style: the CSS property, such as color, background-color, font-weight, font-size, text-transform"),
+  colourHex: z.string().optional().describe("style colourIs: an exact #rrggbb from the request or a design token (preferred)"),
+  colourFamily: z.string().optional().describe("style colourIs: instead of colourHex, a plain colour word such as green or red"),
+  keyword: z.string().optional().describe("style equalsKeyword: the keyword, such as uppercase, underline or italic"),
+  value: z.number().optional().describe("style atLeast or atMost: the number (px for sizes)"),
+  px: z.number().optional().describe("layout sizes, accessible targetAtLeast: pixels"),
+  edge: z.enum(["left", "right", "top", "bottom", "centreX", "centreY"]).optional().describe("layout alignedWith: the edge"),
+  half: z.enum(["left", "right"]).optional().describe("layout inViewportHalf: the half of the screen"),
+  flag: z.boolean().optional().describe("state (not urlIs): the state's expected value"),
+  path: z.string().optional().describe("state urlIs: the path the page ends on"),
+  accessibleName: z.string().optional().describe("accessible hasName: the expected accessible name"),
+  accessibleRole: z.string().optional().describe("accessible hasRole: the expected ARIA role"),
+  ratio: z.number().optional().describe("accessible contrastAtLeast: the WCAG ratio, such as 4.5"),
+  rule: z.string().optional().describe("accessible axeRulePasses: the rule id, such as button-name or color-contrast"),
+  inside: z.array(WireMeasureLocatorSchema).optional().describe("fits: elements that must be fully in view"),
+  tabs: z.number().optional().describe("focusTrap: how many Tab presses, 2 to 20"),
+}).strict();
+
+const WirePageMeasureSchema = z.object({
+  id: z.string().describe("pm1, pm2 and so on"),
+  proves: z.array(z.string()).describe("the IDs of the requirements this check proves"),
+  route: z.string().describe("the page's path on the app's own address, such as /orders"),
+  viewport: z.string().optional().describe("phone, tablet or desktop (the default); leave out for desktop"),
+  viewportWidth: z.number().optional().describe("instead of viewport: a width in px that the requirement itself names"),
+  steps: z.array(WireMeasureStepSchema).optional().describe("typed actions before the reads (up to 8)"),
+  expect: z.array(WireMeasureExpectSchema),
+}).strict();
+
 /** One pass rule of an AI behaviour check, flat: `text` goes with contains, not_contains, regex and rubric; `max` with max_chars; json_valid has neither. */
 const WirePromptRuleSchema = z.object({
   kind: z.enum(["rubric", "contains", "not_contains", "regex", "json_valid", "max_chars"]).describe("rubric: a sentence a judge reads; the others are exact rules checked in code"),
@@ -219,6 +272,7 @@ const planShape = {
   signedInChecks: z.array(WireSignedInCheckSchema).optional().describe("only when the prompt asks for signed-in checks: what a page shows to an admin and to a member, tied to the requirements it proves"),
   signUpSetup: WireSignUpSetupSchema.optional().describe("only when the prompt asks for the sign-up setup of the signed-in checks: how each test account is made"),
   pageChecks: z.array(WirePageCheckSchema).optional().describe("only when the prompt asks for page checks: what a page of the running app must show, tied to the requirements it proves"),
+  pageMeasures: z.array(WirePageMeasureSchema).optional().describe("only when the prompt asks for measure checks: what a page of the running app must measure (a style, a position, a fit at a screen size, a state), tied to the requirements it proves"),
   promptChecks: z.array(WirePromptCheckSchema).optional().describe("only when the prompt asks for AI behaviour checks: inputs for the app's AI feature and the rules an answer must pass, run on the old and the new prompt"),
   promptRunner: WirePromptRunnerSchema.optional().describe("with promptChecks: the one command that makes the app answer one input"),
 };
@@ -241,7 +295,7 @@ function present(entry: Json): Json {
 }
 
 /** The optional lists a strict provider may fill with an empty list to say "none": an empty one is the same as one left out (the reader wants at least one entry in each). */
-const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "signedInChecks", "promptChecks"];
+const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "pageMeasures", "signedInChecks", "promptChecks"];
 /** The plan's own `risks` is required (it may hold "None"); only the design's `risks` is optional. */
 const isOptionalList = (key: string, inside: string | undefined): boolean => OPTIONAL_LISTS.includes(key) && (key !== "risks" || inside === "design");
 
@@ -328,6 +382,73 @@ function pageCheckOf(check: Json): Json {
   return { ...check, expect };
 }
 
+/** A measure locator as the document holds it: a switch the planner set false is a switch left out (the document has only `true`). */
+function measureLocatorOf(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  return present({ role: raw["role"], name: raw["name"], text: raw["text"], exact: raw["exact"] === false ? undefined : raw["exact"], caseSensitive: raw["caseSensitive"] === false ? undefined : raw["caseSensitive"] });
+}
+
+function measureStepOf(step: Json): Json {
+  return present({ do: step["do"], target: measureLocatorOf(step["target"]), value: step["value"], key: step["key"], times: step["times"] });
+}
+
+const SIZE_OPS: readonly unknown[] = ["widthAtMost", "widthAtLeast", "heightAtMost", "heightAtLeast"];
+const only = (wanted: boolean, value: unknown): unknown => (wanted ? value : undefined);
+
+function styleTestOf(op: unknown, item: Json): Json {
+  const colour = item["colourHex"] !== undefined ? { hex: item["colourHex"] } : item["colourFamily"] !== undefined ? { family: item["colourFamily"] } : undefined;
+  return present({ op, colour: only(op === "colourIs", colour), from: only(op === "colourDiffersFrom", measureLocatorOf(item["other"])), keyword: only(op === "equalsKeyword", item["keyword"]), value: only(op === "atLeast" || op === "atMost", item["value"]) });
+}
+
+function layoutTestOf(op: unknown, item: Json): Json {
+  const sized = SIZE_OPS.includes(op);
+  const related = op !== "inViewportHalf" && op !== "notCovered" && !sized;
+  return present({ op, of: only(related, measureLocatorOf(item["other"])), edge: only(op === "alignedWith", item["edge"]), half: only(op === "inViewportHalf", item["half"]), px: only(sized, item["px"]) });
+}
+
+function stateTestOf(op: unknown, item: Json): Json {
+  return op === "urlIs" ? present({ op, path: item["path"] }) : present({ op, by: measureLocatorOf(item["by"]), value: item["flag"] });
+}
+
+function accessibleTestOf(op: unknown, item: Json): Json {
+  const axe = op === "axeRulePasses";
+  return present({
+    op, by: only(!axe, measureLocatorOf(item["by"])), name: only(op === "hasName", item["accessibleName"]), role: only(op === "hasRole", item["accessibleRole"]),
+    ratio: only(op === "contrastAtLeast", item["ratio"]), px: only(op === "targetAtLeast", item["px"]), rule: only(axe, item["rule"]), within: only(axe, measureLocatorOf(item["other"])),
+  });
+}
+
+/** The members of a measure test the document's op takes (`page-measures.ts`); the reader names a missing one. */
+const MEASURE_TEST_OF: Readonly<Record<string, (op: unknown, item: Json) => Json>> = { style: styleTestOf, layout: layoutTestOf, state: stateTestOf, accessible: accessibleTestOf };
+const measureTestOf = (kind: "style" | "layout" | "state" | "accessible", item: Json): Json => MEASURE_TEST_OF[kind]!(item["op"], item);
+
+/** One measure expectation as the document holds it, from the flat wire object. */
+function measureExpectOf(item: Json): Json {
+  const kind = item["kind"];
+  const by = measureLocatorOf(item["by"]);
+  switch (kind) {
+    case "visible": case "hidden": return present({ kind, by });
+    case "text": return present({ kind, by, equals: item["equals"] });
+    case "style": return present({ kind, by, property: item["property"], test: measureTestOf(kind, item) });
+    case "layout": return present({ kind, by, test: measureTestOf(kind, item) });
+    case "fits": return present({ kind, inside: Array.isArray(item["inside"]) && item["inside"].length > 0 ? (item["inside"] as unknown[]).map(measureLocatorOf) : undefined });
+    case "state": case "accessible": return present({ kind, test: measureTestOf(kind, item) });
+    case "focusTrap": return present({ kind, dialog: by, opener: measureLocatorOf(item["other"]), tabs: item["tabs"] });
+    default: return present({ ...item });
+  }
+}
+
+/** A list of objects, each mapped; any other value is passed on as it is, for the reader to name. */
+const listMapped = (value: unknown, map: (item: Json) => Json): unknown => (Array.isArray(value) ? (value as unknown[]).filter(isRecord).map(map) : value);
+
+/** A measure check as the document holds it: the screen size as a preset or a width, an empty step list left out, each expectation built back from its flat form. */
+function pageMeasureOf(check: Json): Json {
+  const viewport = check["viewportWidth"] !== undefined ? { width: check["viewportWidth"] } : check["viewport"] !== undefined ? { preset: check["viewport"] } : undefined;
+  const steps = Array.isArray(check["steps"]) && check["steps"].length > 0 ? (check["steps"] as unknown[]).filter(isRecord).map(measureStepOf) : undefined;
+  const expect = Array.isArray(check["expect"]) ? (check["expect"] as unknown[]).filter(isRecord).map(measureExpectOf) : check["expect"];
+  return present({ id: check["id"], proves: check["proves"], route: check["route"], viewport, steps, expect });
+}
+
 /** The sign-up setup as the document holds it. A form sign-up that does not say whether it confirms by email does not (a form that then needs a mail ends "couldn't check", never a pass). */
 function signUpSetupOf(raw: unknown): unknown {
   if (!isRecord(raw) || !Array.isArray(raw["roles"])) return raw;
@@ -365,6 +486,7 @@ export function planFromWire(args: unknown): Json {
   set("signedInChecks", Array.isArray(wire["signedInChecks"]) ? (wire["signedInChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["signedInChecks"]);
   set("signUpSetup", signUpSetupOf(wire["signUpSetup"]));
   set("pageChecks", Array.isArray(wire["pageChecks"]) ? (wire["pageChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["pageChecks"]);
+  set("pageMeasures", listMapped(wire["pageMeasures"], pageMeasureOf));
   for (const [member, value] of Object.entries(promptMembersOf(wire))) set(member, value);
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);
