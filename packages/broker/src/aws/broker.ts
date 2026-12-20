@@ -7451,9 +7451,11 @@ function buildBrokerHandler(callbackSigningKey: string) {
     (credentialRef, repositoryUrl, access) => githubCredentials.resolve(credentialRef, repositoryUrl, access),
   );
   // Lane E2 step 6: the core engine's root. Every new task of a member company starts on it (#1275).
+  // PC2: the environment is read once here and handed to both the root and the package cache wiring.
+  const environment = process.env;
   const coreRoot = createBrokerCoreRoot({
     applicationSource: (repositoryUrl, commit) => githubCredentials.captureE2ESourceSnapshot(repositoryUrl, commit),
-    env: process.env,
+    env: environment,
     documentClient,
     stateTableName: requiredEnvironment("STATE_TABLE_NAME"),
     signInTableName: process.env.DEVELOPER_SIGNIN_TABLE_NAME,
@@ -7461,7 +7463,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     repositoryGrantKey: repositoryGrantSigningKey,
     repositoryCredential: (credentialRef, repositoryUrl, access) => githubCredentials.resolve(credentialRef, repositoryUrl, access),
     // PC2: the shared package cache bucket, signed with the broker's own identity (the only one its bucket policy lets in). No bucket on this install: undefined, and the callback is not served.
-    packageCache: () => packageCacheObjectsFrom(process.env, s3),
+    packageCache: () => packageCacheObjectsFrom(environment, s3),
     checkTaskPerson: async (task, developerId, admission) => {
       if (signIn === undefined) throw new Error("task person proof is unavailable");
       const deps = developerTaskRouteDependencies({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), developer: signIn, now: Date.now, ...slackCompany },

@@ -44,7 +44,7 @@
     "packages/broker/src/aws/broker-environment-init.ts": 1,
     "packages/broker/src/aws/broker-handler.ts": 3,
     "packages/broker/src/aws/broker-model-access.ts": 1,
-    "packages/broker/src/aws/broker.ts": 76,
+    "packages/broker/src/aws/broker.ts": 75,
     "packages/broker/src/aws/canary-session.ts": 2,
     "packages/broker/src/aws/capacity-metrics.ts": 1,
     "packages/broker/src/aws/channel-api-lambda.ts": 1,
