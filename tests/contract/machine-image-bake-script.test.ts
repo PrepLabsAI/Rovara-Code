@@ -192,8 +192,13 @@ describe("machine-image.sh seed", () => {
     mkdirSync(join(dir, "vol"), { recursive: true });
     writeFileSync(join(seed, ".complete"), "");
     writeFileSync(join(seed, "image"), "layers");
+    // CS-1219: the seed copies only images the launch names (the manifest bake wrote) and only when a timed read says it ends in time; this small seed reads at once.
+    writeFileSync(join(seed, "manifest.json"), `{"schema":1,"images":["${WORKER}","${EXECUTOR}","${VERIFIER}"]}\n`);
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    if (spawnSync("bash", ["-c", "command -v timeout"]).status !== 0) { writeFileSync(join(bin, "timeout"), '#!/bin/bash\nshift; exec "$@"\n'); chmodSync(join(bin, "timeout"), 0o755); }
     layout({ seed, root });
-    const result = spawnSync("bash", [script, "seed", root], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ROVARA_SEED_DIR: seed, HOME: dir } });
+    const result = spawnSync("bash", [script, "seed", root, WORKER, EXECUTOR, VERIFIER], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, ROVARA_SEED_DIR: seed, HOME: dir } });
     return { result, root, dir };
   };
 

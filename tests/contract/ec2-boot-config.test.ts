@@ -149,7 +149,7 @@ describe("EC2 worker user data", () => {
 
   it("gives the worker the host's Docker and keeps Docker's data on the workspace volume (#121)", () => {
     expect(bootScript).toContain("readonly DOCKER_DATA_ROOT=$MOUNT_PATH/.docker");
-    expect(bootScript).toContain(`printf '{"data-root": "%s"}\\n' "$DOCKER_DATA_ROOT" >/etc/docker/daemon.json`);
+    expect(bootScript).toContain(`printf '{"data-root": "%s"%s}\\n' "$DOCKER_DATA_ROOT" "$p" >/etc/docker/daemon.json`);
     // The daemon starts only after the workspace is mounted, so its data root is on the volume.
     expect(bootScript.indexOf("mount_workspace \"$device\"")).toBeLessThan(bootScript.indexOf("  ensure_docker\n"));
     expect(workerLauncher).toContain('args=(run --rm --name "$WORKER_CONTAINER" --network host --env-file "$WORKER_ENV_FILE" --volume "$MOUNT_PATH:$MOUNT_PATH")');
@@ -189,7 +189,7 @@ describe("EC2 worker user data", () => {
     expect(bootScript.indexOf("systemctl restart docker.service")).toBeLessThan(bootScript.indexOf("  wall_off_containers\n}\n"));
     // EGRESS-BOOT-RACE: the restart has a time limit, and Docker is waited for (retry on `docker info`) between the restart and the firewall, whose first rule needs the daemon's DOCKER-USER chain.
     const ensureDockerBody = /^ensure_docker\(\) \{\n([\s\S]*?)\n\}\n/m.exec(bootScript)?.[1] ?? "";
-    const restart = ensureDockerBody.indexOf('timeout "$(try_seconds 120)s" systemctl restart docker.service\n');
+    const restart = ensureDockerBody.indexOf('timeout "$(try_seconds 120)s" systemctl restart docker.service ||');
     const answers = ensureDockerBody.indexOf('retry "Docker did not answer after its restart" timeout "$(try_seconds 15)s" docker info\n');
     expect(restart).toBeGreaterThan(-1);
     expect(answers).toBeGreaterThan(restart);
@@ -301,12 +301,25 @@ function runBootFunction(name: string, args: string[], environment: Record<strin
 
 describe("the baked machine image seeds a new workspace volume's Docker store (MACHINE-IMAGE)", () => {
   const machineImageScript = new URL("../../infra/machine-image.sh", import.meta.url).pathname;
-  const seeded = (options: { complete?: boolean; existingStore?: "image" | "volumes-only"; failCopy?: boolean; unreadable?: boolean } = {}) => {
+  const worker = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx/worker@sha256:${"b".repeat(64)}`;
+  const verifier = /^readonly CONTAINED_IMAGE=(\S+)$/m.exec(bootScript)?.[1] ?? "";
+  // The images the seed was baked with (bake writes this manifest) and the images the launch passes; equal unless a test says otherwise.
+  const baked = [worker, executorImage, verifier];
+  const seeded = (options: { complete?: boolean; existingStore?: "image" | "volumes-only"; failCopy?: boolean; unreadable?: boolean; launch?: string[]; seedKiB?: number; readBytes?: number } = {}) => {
     const root = mkdtempSync(join(tmpdir(), "boot-seed-"));
     const seed = join(root, "seed");
     const data = join(root, "volume", ".docker");
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    // CI runs on Linux (coreutils timeout); a Mac without it gets a stand-in that runs the command without a limit.
+    if (spawnSync("bash", ["-c", "command -v timeout"]).status !== 0) { writeFileSync(join(bin, "timeout"), '#!/bin/bash\nshift; exec "$@"\n'); chmodSync(join(bin, "timeout"), 0o755); }
+    // A seed this large reads too slowly to copy within the budget (the stand-in du reports it; the timed read of the small test seed is what it is).
+    if (options.seedKiB !== undefined) { writeFileSync(join(bin, "du"), `#!/bin/bash\nprintf '%s\\t%s\\n' ${String(options.seedKiB)} "$3"\n`); chmodSync(join(bin, "du"), 0o755); }
+    // A fixed timed read: the stand-in tar gives this many bytes, so the rate the gate sees is readBytes / 5 per second.
+    if (options.readBytes !== undefined) { writeFileSync(join(bin, "tar"), `#!/bin/bash\nhead -c ${String(options.readBytes)} /dev/zero\n`); chmodSync(join(bin, "tar"), 0o755); }
     mkdirSync(join(seed, "image", "overlay2"), { recursive: true });
     writeFileSync(join(seed, "image", "overlay2", "repositories.json"), "{}");
+    writeFileSync(join(seed, "manifest.json"), `{"schema":1,"images":[${baked.map((ref) => `"${ref}"`).join(",")}]}\n`);
     if (options.complete !== false) writeFileSync(join(seed, ".complete"), "");
     if (options.existingStore === "image") { mkdirSync(join(data, "image"), { recursive: true }); writeFileSync(join(data, "image", "mine"), "keep"); }
     // The reviewer's shape: a data root with a volume in it and no image/ directory yet.
@@ -316,7 +329,7 @@ describe("the baked machine image seeds a new workspace volume's Docker store (M
     if (options.failCopy === true) writeFileSync(join(root, "not-a-directory"), "");
     // A copy that starts and then fails: one file of the seed cannot be read.
     if (options.unreadable === true) { writeFileSync(join(seed, "image", "zzz-unreadable"), "x"); chmodSync(join(seed, "image", "zzz-unreadable"), 0o000); }
-    const ran = spawnSync("bash", [machineImageScript, "seed", dataRoot], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ROVARA_SEED_DIR: seed } });
+    const ran = spawnSync("bash", [machineImageScript, "seed", dataRoot, ...(options.launch ?? baked)], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, ROVARA_SEED_DIR: seed } });
     return { ran, data, dataRoot, volume: join(root, "volume") };
   };
   const asRoot = process.getuid?.() === 0;
@@ -359,6 +372,66 @@ describe("the baked machine image seeds a new workspace volume's Docker store (M
     expect(ran.stderr).toContain("pulling instead");
     expect(existsSync(dataRoot)).toBe(false);
   });
+  // CS-1219: on beta the seed was always one release behind the launch, and the lazily loaded root volume read it at about 16 MB/s, so the 120 s copy never finished and
+  // every layer was pulled anyway: two minutes of every cold start for nothing. These must fail on the old seed, which copied whatever it held, however slowly.
+  it("skips the copy when the seed holds another worker image than the launch's: the pulls fetch everything", () => {
+    const { ran, data, volume } = seeded({ launch: [worker.replace(/b{64}$/u, "c".repeat(64)), executorImage, verifier] });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("seed skipped: other images");
+    expect(existsSync(data)).toBe(false);
+    expect(existsSync(volume) ? readdirSync(volume) : []).toEqual([]);
+  });
+  it("skips the copy when the launch has no executor image and the seed has one (the image lists must be equal, not overlap)", () => {
+    const { ran, data } = seeded({ launch: [worker, "", verifier] });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("seed skipped: other images");
+    expect(existsSync(data)).toBe(false);
+  });
+  it("skips the copy when a timed read says it would not end within its budget", () => {
+    // 64 GiB at the rate the small test seed reads: far past 90 s at any rate a disk gives.
+    const { ran, data } = seeded({ seedKiB: 64 * 1024 * 1024 * 1024 });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("seed skipped: too slow");
+    expect(existsSync(data)).toBe(false);
+  });
+  it("holds the copy to its 90 s budget: at 1 MiB/s a 89 MiB seed is copied and a 92 MiB seed is not", () => {
+    const fast = seeded({ seedKiB: 89 * 1024, readBytes: 5 * 1024 * 1024 });
+    expect(fast.ran.status, fast.ran.stderr).toBe(0);
+    expect(fast.ran.stderr).toContain("seeded Docker from the machine image");
+    const slow = seeded({ seedKiB: 92 * 1024, readBytes: 5 * 1024 * 1024 });
+    expect(slow.ran.status, slow.ran.stderr).toBe(0);
+    expect(slow.ran.stderr).toContain("seed skipped: too slow");
+    expect(existsSync(slow.data)).toBe(false);
+  });
+  it("skips a call that does not name the launch's images (a boot script older than the gate)", () => {
+    const root = mkdtempSync(join(tmpdir(), "boot-seed-old-"));
+    mkdirSync(join(root, "seed"));
+    writeFileSync(join(root, "seed", ".complete"), "");
+    const ran = spawnSync("bash", [machineImageScript, "seed", join(root, ".docker")], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ROVARA_SEED_DIR: join(root, "seed") } });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("seed skipped: no images");
+    expect(existsSync(join(root, ".docker"))).toBe(false);
+  });
+  it("is refused by a machine image baked before the gate: its seed takes no image arguments, so the boot goes straight to the pulls", () => {
+    // The dispatch of infra/machine-image.sh as every machine image up to build 46 has it, word for word; its seed is replaced by one that would copy.
+    const oldDispatch = `set -euo pipefail
+die() { echo "FAILED: $*" >&2; exit 1; }
+seed() { mkdir -p "$1"; }
+main() {
+  [[ \${1:-} != seed || $# -ne 2 ]] || { seed "$2"; return; }
+  [[ $# -eq 4 ]] || die "usage: machine-image.sh bake|verify <region> <settings prefix> <verifier image>"
+  REGION=$2 PREFIX=$3 VERIFIER=$4
+  case $1 in bake) bake ;; verify) verify ;; *) die "unknown command $1" ;; esac
+}
+main "$@"`;
+    const root = mkdtempSync(join(tmpdir(), "boot-seed-oldimage-"));
+    const ran = spawnSync("bash", ["-c", oldDispatch, "machine-image.sh", "seed", join(root, ".docker"), worker, executorImage, verifier], { encoding: "utf8" });
+    expect(ran.status).not.toBe(0);
+    expect(existsSync(join(root, ".docker"))).toBe(false);
+    // And without an executor image the call still has five arguments, which the old dispatch refuses too.
+    expect(spawnSync("bash", ["-c", oldDispatch, "machine-image.sh", "seed", join(root, ".docker"), worker, "", verifier]).status).not.toBe(0);
+    expect(existsSync(join(root, ".docker"))).toBe(false);
+  });
   it("never removes an existing data root in any branch of the seed function", () => {
     const script = readFileSync(machineImageScript, "utf8");
     const body = /^seed\(\) \{\n([\s\S]*?)\n\}\n/m.exec(script)?.[1] ?? "";
@@ -368,7 +441,7 @@ describe("the baked machine image seeds a new workspace volume's Docker store (M
   });
   it("is called by ensure_docker after Docker's data root is written and before Docker first starts, and is optional (the stock image has no such file)", () => {
     const body = /^ensure_docker\(\) \{\n([\s\S]*?)\n\}\n/m.exec(bootScript)?.[1] ?? "";
-    const call = body.indexOf("rovara-machine-image; [ ! -x $m ] || $m seed");
+    const call = body.indexOf('rovara-machine-image; [ ! -x $m ] || $m seed "$DOCKER_DATA_ROOT" "$AGENTX_WORKER_IMAGE" "${EXECUTOR_IMAGE:-}" "$CONTAINED_IMAGE"');
     expect(call).toBeGreaterThan(body.indexOf("daemon.json"));
     expect(call).toBeLessThan(body.indexOf("systemctl restart docker.service"));
     expect(body.slice(call, body.indexOf("\n", call))).toContain("|| true");
@@ -858,5 +931,33 @@ describe("saved environment builder boot field", () => {
     for (const image of [savedEnvBuilderImage.replace("@sha256:", ":"), savedEnvBuilderImage.replace("111122223333", "999999999999"), savedEnvBuilderImage.replace("agentx-test", "other"), "moby/buildkit:latest"]) {
       expect(() => Ec2WorkerBootConfigSchema.parse({ ...config, savedEnvBuilderImage: image })).toThrow();
     }
+  });
+});
+
+// CS-1219: the boot's phases reach CloudWatch through the worker's start line, so a cold start can be measured without the instance's console.
+describe("boot phase marks", () => {
+  const phaseLine = bootScript.split("\n").find((line) => line.startsWith("phase() {")) ?? "";
+  const mainBody = /^main\(\) \{\n([\s\S]*?)\n\}\n/m.exec(bootScript)?.[1] ?? "";
+
+  it("appends name:epoch-seconds pairs in the order they are marked", () => {
+    expect(phaseLine).not.toBe("");
+    const ran = spawnSync("bash", ["-c", `set -euo pipefail\n${phaseLine}\nphase start; phase mounted; phase worker-image; printf '%s' "$P"`], { encoding: "utf8" });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toMatch(/^start:\d{10},mounted:\d{10},worker-image:\d{10}$/u);
+  });
+
+  it("marks every phase of the boot in order and hands the list to the worker before the worker starts", () => {
+    const marks = [...mainBody.matchAll(/^ {2}phase ([a-z-]+)$/gmu)].map((match) => match[1]);
+    expect(marks).toEqual(["start", "mounted", "docker", "worker-image", "images", "worker"]);
+    const at = (text: string) => { const index = mainBody.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index; };
+    expect(at("  phase start")).toBeLessThan(at("  require_configuration"));
+    expect(at("  phase mounted")).toBeLessThan(at("  ensure_docker"));
+    expect(at("  phase docker")).toBeLessThan(at('  pull_worker_image "$region"'));
+    expect(at("  phase worker-image")).toBeLessThan(at("pull_executor_image || true"));
+    // The last mark comes after the test-services and egress stages, and the list is in worker.env before the unit starts.
+    expect(at("  phase worker\n")).toBeGreaterThan(at("test_services_stage"));
+    expect(at("  phase worker\n")).toBeGreaterThan(at("sandbox_egress_stage"));
+    expect(at('  echo "AGENTX_BOOT_PHASES=$P" >>"$WORKER_ENV_FILE"')).toBeGreaterThan(at("  phase worker\n"));
+    expect(at('  echo "AGENTX_BOOT_PHASES=$P" >>"$WORKER_ENV_FILE"')).toBeLessThan(at('systemctl enable --now "$WORKER_UNIT"'));
   });
 });

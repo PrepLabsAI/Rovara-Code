@@ -97,6 +97,22 @@ describe("worker startup log line", () => {
     expect(lines[0]!.json.invocationFeatures).toEqual(["task.readiness"]);
   });
 
+  // CS-1219: boot.sh's phase marks (AGENTX_BOOT_PHASES) reach CloudWatch on this line, so a cold start can be split into its phases from the logs alone.
+  it("carries the boot's phase marks as numbers, in boot order", () => {
+    const { sink, lines } = capture();
+    logWorkerStarted(sink, { env: { AGENTX_BOOT_PHASES: "start:1766185285,mounted:1766185299,docker:1766185312,worker-image:1766185377,images:1766185403,worker:1766185458" }, containedRuntime: readyRuntime, invocationFeatures: [] });
+    expect(lines[0]!.json.bootPhases).toEqual({ start: 1766185285, mounted: 1766185299, docker: 1766185312, "worker-image": 1766185377, images: 1766185403, worker: 1766185458 });
+    expect(Object.keys(lines[0]!.json.bootPhases as object)).toEqual(["start", "mounted", "docker", "worker-image", "images", "worker"]);
+  });
+
+  it.each(["", "start", "start:17661852", "Start:1766185285", "start:1766185285,", `start:1766185285 ${"x"}`, `start:1766185285,${SECRETS[0]}:1766185286`, Array.from({ length: 21 }, (_, i) => `p:${String(1766185285 + i)}`).join(",")])(
+    "leaves out phase marks of any other shape (%j)", (value) => {
+      const { sink, lines } = capture();
+      logWorkerStarted(sink, { env: { AGENTX_BOOT_PHASES: value }, containedRuntime: readyRuntime, invocationFeatures: [] });
+      expect(lines[0]!.json).not.toHaveProperty("bootPhases");
+      for (const secret of SECRETS) expect(lines[0]!.line).not.toContain(secret);
+    });
+
   it("reads the installed pi-ai version", () => {
     const expected = (JSON.parse(readFileSync(join(import.meta.dirname, "../../node_modules/@earendil-works/pi-ai/package.json"), "utf8")) as { version: string }).version;
     expect(readPiAiVersion()).toBe(expected);

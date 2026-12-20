@@ -29,6 +29,7 @@ readonly WORKER_PORT=8080
 readonly FAILURE_FILE=/run/agentx-boot-failure
 
 log() { printf 'agentx-boot: %s\n' "$*" >&2; }
+phase() { P+=${P:+,}$1:$(date +%s); }
 fail() {
   log "FAILED: $*"
   printf '%s\n' "$*" >"$FAILURE_FILE" || true
@@ -216,18 +217,19 @@ install_docker_package() {
 }
 
 ensure_docker() {
+  local p=
   [ -f /etc/dnf/dnf.conf ] && { grep -q ^exclude= /etc/dnf/dnf.conf || echo 'exclude=kernel*' >>/etc/dnf/dnf.conf; }
   command -v docker >/dev/null || retry "could not install Docker: package download failed" install_docker_package
   install -d -m 0755 /etc/docker
-  printf '{"data-root": "%s"}\n' "$DOCKER_DATA_ROOT" >/etc/docker/daemon.json
-  m=/usr/local/libexec/rovara-machine-image; [ ! -x $m ] || $m seed "$DOCKER_DATA_ROOT" || true # MACHINE-IMAGE seeds a new volume
+  [[ ${AGENTX_TEST_SERVICES:-} != 1 ]] || p=', "default-address-pools": [{"base":"172.18.0.0/15","size":24},{"base":"172.20.0.0/14","size":24},{"base":"172.24.0.0/14","size":24},{"base":"172.28.0.0/16","size":24},{"base":"192.168.0.0/16","size":24}]'
+  printf '{"data-root": "%s"%s}\n' "$DOCKER_DATA_ROOT" "$p" >/etc/docker/daemon.json
+  m=/usr/local/libexec/rovara-machine-image; [ ! -x $m ] || $m seed "$DOCKER_DATA_ROOT" "$AGENTX_WORKER_IMAGE" "${EXECUTOR_IMAGE:-}" "$CONTAINED_IMAGE" || true
   systemctl enable docker.service
-  timeout "$(try_seconds 120)s" systemctl restart docker.service
+  timeout "$(try_seconds 120)s" systemctl restart docker.service || { [[ $p ]] && printf '{"data-root": "%s"}\n' "$DOCKER_DATA_ROOT" >/etc/docker/daemon.json && { systemctl reset-failed docker.service; timeout "$(try_seconds 120)s" systemctl restart docker.service; } || false; }
   retry "Docker did not answer after its restart" timeout "$(try_seconds 15)s" docker info
   wall_off_containers
 }
 
-# Untrusted containers (rvb*, rvi*) cannot reach IMDS, the host or private ranges; only VPC DNS stays open.
 readonly FIREWALL_UNIT=rovara-container-firewall.service
 wall_off_containers() {
   install -d -o root -g root -m 0755 /usr/local/libexec
@@ -274,7 +276,6 @@ EOF
   systemctl enable "$FIREWALL_UNIT" && bash /usr/local/libexec/rovara-container-firewall || fail "could not wall containers off from the host and private networks"
 }
 
-# The password goes from the AWS CLI to Docker through a pipe, never through the log.
 registry_login() {
   timeout "$(try_seconds 60)" aws ecr get-login-password --region "$1" \
     | timeout "$(try_seconds 60)" docker login --username AWS --password-stdin "$2"
@@ -309,7 +310,6 @@ pull_executor_image() {
   return 1
 }
 
-# Root-only: nothing here is secret today, but it must not become world-readable.
 write_worker_environment() {
   local region=$1
   install -d -m 0700 "$(dirname "$WORKER_ENV_FILE")"
@@ -450,7 +450,6 @@ sandbox_egress_stage() {
   timeout "$(try_seconds 60)" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat "$AGENTX_WORKER_IMAGE" /opt/agentx/packages/worker/ec2/sandbox-egress.sh >"$f" && . "$f" && sandbox_egress_main
 }
 
-# Opt-in TEST qualification (AGENTX_E2E_QUALIFICATION_*): its own unit, so it cannot fail the boot.
 write_e2e_qualification_script() {
   install -d -o root -g root -m 0755 /usr/local/libexec
   cat >/usr/local/libexec/agentx-e2e-qualification <<'QUALIFICATION'
@@ -548,6 +547,7 @@ start_e2e_qualification() {
 }
 
 main() {
+  phase start
   BOOT_STEP="read the boot configuration"
   require_configuration
   log "booting workspace $AGENTX_WORKSPACE_ID generation $AGENTX_SESSION_GENERATION"
@@ -561,17 +561,23 @@ main() {
   prepare_filesystem "$device"
   mount_workspace "$device"
   prepare_contained_runtime_directories
+  phase mounted
   BOOT_STEP="set up Docker"
   ensure_docker
+  phase docker
   BOOT_STEP="download the worker image"
   pull_worker_image "$region"
+  phase worker-image
   if [[ "$CONTAINED_RUNTIME_AVAILABLE_BOOT" == true ]]; then pull_contained_image || true; fi
   pull_executor_image || true
+  phase images
   BOOT_STEP="start the worker"
   write_worker_environment "$region"
   write_worker_unit "$region" "$instance_id"
   [[ ${AGENTX_TEST_SERVICES:-} != 1 ]] || test_services_stage "$region" || log "no test services on this worker (not fatal)"
   if [[ ${AGENTX_SANDBOX_EGRESS:-} == gateway ]]; then BOOT_STEP="set up the sandbox egress gateway"; sandbox_egress_stage || fail "could not set up the sandbox egress gateway"; fi
+  phase worker
+  echo "AGENTX_BOOT_PHASES=$P" >>"$WORKER_ENV_FILE"
   systemctl daemon-reload
   systemctl enable --now "$WORKER_UNIT"
   log "worker started"
