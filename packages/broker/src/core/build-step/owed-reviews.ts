@@ -10,8 +10,12 @@
 //   - ASKED     by the pass like the test reviews (its claim, the pass's time, Batch TR's estimate gate), also once the test reviews are settled or ended (`owedReviewsAfterTests`).
 //   - ENDED     each by its own bounds: its attempts (`VISION_REVIEW_ATTEMPTS_MAX` / `TEST_REVIEW_ATTEMPTS_MAX`), or its own time (`TEST_REVIEW_GIVE_UP_MS` from `owedSince`, when it was first owed: never from the verify, so a review first owed
 //               late is still asked). The end keeps a final "couldn't check" (`gave_up`) with NO call, and the pending flag drops.
+// DEEP-CHECK-FU-1220 Issue 5 (beta BV-17): the review of Rovara's own tests is held to the same rule. Its asker, attempts and end are its own (`test-review-run.ts`, `changed-files.ts` `reviewOwedTests`, W9's time from the verify),
+// but whether a row waits on it is read from the same table (`testReviewHeldOf`), never from the kept row alone: a kept row whose answers are all settled said "settled" while the table still held 2 requirements on keys no asker had
+// asked or noted, so the task was never due and W9's end never ran.
 import type { DocumentKey, WorkflowSnapshot } from "@agentx/contracts";
-import type { ProofContext } from "../proof/proof-section.js";
+import { proofParts, type ProofContext } from "../proof/proof-section.js";
+import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { pageMeasureOwedOf, pageMeasureOwedSince, runPageMeasureReviews, runSignedInMeasureReviews, signedInMeasureOwedOf } from "./page-check-review-run.js";
@@ -74,3 +78,13 @@ export const OWED_REVIEW_KINDS: readonly OwedReviewKind[] = [MEASURE_REVIEW, SIG
 
 /** Whether the proof still owes any of them a row. */
 export const anyReviewOwed = (proof: ProofContext | undefined): boolean => OWED_REVIEW_KINDS.some((kind) => kind.owedOf(proof).length > 0);
+
+/**
+ * Issue 5: the requirements the table holds on the review of Rovara's own test: the test rule reads `review_not_asked` (the merge gate's "tests" hold, `proof-summary.ts` `pendingOf`). Read from the table every surface reads
+ * (`proofParts` over the proof with the kept answers and the verified file list), so a key the kept row never asked or noted is seen.
+ */
+export const testReviewHeldOf = (workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): string[] =>
+  (proofParts(workflow, proof, read)?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked").map((row) => row.claimId);
+
+/** Whether the table holds any row on an owed review of any kind: a test review (`testReviewHeldOf`), a measure review or a picture check (`anyReviewOwed`). */
+export const anyReviewHeld = (workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): boolean => anyReviewOwed(proof) || testReviewHeldOf(workflow, proof, read).length > 0;
