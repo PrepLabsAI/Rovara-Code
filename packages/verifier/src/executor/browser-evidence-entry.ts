@@ -7,8 +7,8 @@ import type { Browser } from "playwright-core";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import {
-  BrowserEvidenceExecutorLineSchema, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_SIGN_IN_ENV, BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
-  browserEvidenceVideoEligible, decodeBrowserEvidenceExecutorPlan, traceField, decodeBrowserEvidenceSignInEnv, isWebm, withDefaultMasks, DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf,
+  BrowserEvidenceExecutorLineSchema, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_SIGN_IN_ENV, BROWSER_EVIDENCE_STATE_PICTURES_MAX, BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
+  browserEvidenceExecutorOutputMax, browserEvidenceVideoEligible, decodeBrowserEvidenceExecutorPlan, traceField, decodeBrowserEvidenceSignInEnv, isWebm, withDefaultMasks, DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf,
   type BrowserEvidenceExecutorLine, type BrowserEvidenceExecutorPlan, type PageMeasureAssertion, type PageMeasurePolicy,
 } from "@agentx/contracts";
 import type { BrowserEvidenceDriver } from "./browser-evidence.js";
@@ -41,9 +41,22 @@ type MeasureLine = Extract<BrowserEvidenceExecutorLine, { t: "measure" }>;
 type MeasureAnswered = Map<string, { viewport: MeasureLine["viewport"]; side: unknown; canary?: unknown }>;
 
 /** BV5: the side a page's capture reads its measure checks for, and its own measure assertions as the driver takes them (none: no option). */
-function measuresOfPage(plan: BrowserEvidenceExecutorPlan, route: string): { side: "before" | "after"; ids: readonly string[]; options: { measures?: PageMeasureAssertion[] } } {
+function measuresOfPage(plan: BrowserEvidenceExecutorPlan, route: string): { side: "before" | "after"; ids: readonly string[]; options: { measures?: PageMeasureAssertion[]; statePictures?: true } } {
   const measures: PageMeasureAssertion[] = (plan.measures ?? []).filter((measure) => measure.route === route).map((measure) => ({ id: measure.id, route: measure.route, viewport: measure.viewport, steps: measure.steps, expectation: measure.expectation }));
-  return { side: plan.measureSide ?? "after", ids: measures.map((measure) => measure.id), options: measures.length === 0 ? {} : { measures } };
+  // PCV: the state pictures are taken in the measure visits' wake, so only for a page that has measure checks.
+  return { side: plan.measureSide ?? "after", ids: measures.map((measure) => measure.id), options: measures.length === 0 ? {} : { measures, ...(plan.statePictures === true ? { statePictures: true as const } : {}) } };
+}
+
+type StateLine = Extract<BrowserEvidenceExecutorLine, { t: "state" }>;
+/** PCV: the page's state pictures as lines, each checked against its schema (a picture over the cap, a size out of range is left out, never guessed), and only when the plan asked for them. */
+function stateLinesOf(plan: BrowserEvidenceExecutorPlan, route: string, given: unknown): StateLine[] {
+  if (plan.statePictures !== true || !Array.isArray(given)) return [];
+  return (given as unknown[]).flatMap((row): StateLine[] => {
+    const { checks, viewport, bytes } = (typeof row === "object" && row !== null ? row : {}) as Record<string, unknown>;
+    if (!(bytes instanceof Uint8Array)) return [];
+    const line = { t: "state" as const, route, checks, viewport, jpegBase64: Buffer.from(bytes).toString("base64") };
+    return BrowserEvidenceExecutorLineSchema.safeParse(line).success ? [line as StateLine] : [];
+  });
 }
 
 /** BV5: keeps the driver's side of each of the page's own measure assertions, once. */
@@ -97,6 +110,7 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
   const ledger = createAssertionLedger(plan.assertions, plan.routes, "browser evidence plan is not valid");
   const measured: MeasureAnswered = new Map();
   const taken: Array<{ line: BrowserEvidenceExecutorLine; video?: Uint8Array }> = [];
+  const stateLines: StateLine[] = [];
   for (const route of plan.routes) {
     const left = deadline - now();
     let line: BrowserEvidenceExecutorLine = { t: "shot", route, ok: false, reason: "time_limit" };
@@ -107,6 +121,7 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
         const answer = await deps.driver.capture(asked.side, route, { maskSelectors, timeoutMs: Math.min(plan.pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route), ...asked.options });
         ledger.keep("after", route, answer);
         keepMeasures(measured, asked.ids, answer.measures);
+        stateLines.push(...stateLinesOf(plan, route, answer.states));
         if (answer.ok) line = { t: "shot", route, ok: true, consoleErrors: answer.consoleErrors, ...traceField(answer.trace), jpegBase64: Buffer.from(answer.bytes).toString("base64") };
         else line = { t: "shot", route, ok: false, reason: answer.reason };
         // A page the driver calls "withheld" (a mask had to rewrite its text, or it could not be read) was not showing fixture data only, healthy or not: the line says so, and it takes every recording of this side with it.
@@ -147,7 +162,22 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
   // One line per assertion, in the plan's order: a verdict the driver did not give (the page did not load, the time ran out) is "not_run", never a pass.
   lines.push(...ledger.lines("after"));
   lines.push(...measureLinesOf(plan, measured, deps.measurePolicy));
+  lines.push(...stateLinesWithin(plan, lines, stateLines));
   return lines;
+}
+
+/** PCV: the state lines to print last, in order, while they fit the side's whole bound (what does not fit is left out: the picture check then has no picture for that visit). */
+function stateLinesWithin(plan: BrowserEvidenceExecutorPlan, printed: readonly BrowserEvidenceExecutorLine[], stateLines: readonly StateLine[]): StateLine[] {
+  const bound = browserEvidenceExecutorOutputMax({ video: plan.video === true, statePictures: plan.statePictures === true });
+  const sizeOf = (line: BrowserEvidenceExecutorLine): number => Buffer.byteLength(JSON.stringify(line), "utf8") + 1;
+  let used = printed.reduce((sum, line) => sum + sizeOf(line), 0);
+  const out: StateLine[] = [];
+  for (const line of stateLines.slice(0, BROWSER_EVIDENCE_STATE_PICTURES_MAX)) {
+    if (used + sizeOf(line) > bound) continue;
+    used += sizeOf(line);
+    out.push(line);
+  }
+  return out;
 }
 
 /** Whether a page's line is one a recording may be kept for (`browserEvidenceVideoEligible`): a page that failed, or showed errors. */

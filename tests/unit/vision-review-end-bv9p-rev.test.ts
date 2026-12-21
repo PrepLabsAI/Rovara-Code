@@ -33,8 +33,11 @@ const PLAN: PlanDocument = {
   checks: { proposed: [SUITE], proves: { "proposed-1": ["1", "2"] }, expectOnBase: { "proposed-1": "fail" } },
 };
 const IDS = ["1", "2"];
-/** A third requirement left to a person ("for you to judge", a look row): the picture check owes it a read. */
-const PAGE_PLAN: PlanDocument = { ...PLAN, claims: [...PLAN.claims, { id: "3", text: "The status page looks tidy" }], noCheck: { "3": { kind: "appearance", reason: "how it looks" } } } as never;
+/**
+ * A third requirement a page check proves (PCV: the picture check asks only a row a picture can show and a read could change; a look row a person judges is never asked): its page check failed on the old code and passes on the
+ * new, so it reads Proven and the picture check owes it a read.
+ */
+const PAGE_PLAN: PlanDocument = { ...PLAN, claims: [...PLAN.claims, { id: "3", text: "The status page shows the service name" }], pageChecks: [{ id: "pc1", route: "/status", proves: ["3"], expect: [{ kind: "visible", by: { text: "service name" } }] }] } as never;
 const TEST_PATCH = ["@@ -0,0 +1,5 @@", "+import { app } from '../src/app';", "+test('status', async () => {", "+  const response = await app.inject('/status');", "+  expect(response.statusCode).toBe(200);", "+});"].join("\n");
 const patched = [{ path: "test/route.test.ts", status: "added", patch: TEST_PATCH }, { path: "src/app.ts", status: "modified", patch: "@@ -1 +1,2 @@\n+app.get('/status', () => ({ service: 'fx' }))" }];
 const files = { files: [{ repository: "fx-node", path: "src/app.ts", added: 1, removed: 0 }, { repository: "fx-node", path: "test/route.test.ts", added: 5, removed: 0 }], complete: true };
@@ -42,7 +45,7 @@ const testProof = {
   schemaVersion: 1, candidateDigest: FOLLOW_UP.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION,
   items: [{ checkId: "readiness:0", label: SUITE.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }],
 } as never;
-const proof: ProofContext = { plan: PAGE_PLAN, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed" } };
+const proof: ProofContext = { plan: PAGE_PLAN, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed" }, pageAssertions: [{ id: "pc1.1", before: "fail", after: "pass" }] };
 const pullRequest = { repositoryId: "fx-node", number: 49, url: "https://github.com/acme/fx-node/pull/49", headSha: HEAD, candidateDigest: FOLLOW_UP.digest, required: true, state: "OPEN" };
 function workflowOf(): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: FOLLOW_UP.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
@@ -142,7 +145,7 @@ describe("BV9P: the W9/D2 end of the owed reviews also ends the picture check", 
 
 const LOOK = "3";
 /** A proven row on the look requirement, as the table would carry it, to read the hold on (the table holds per requirement id). */
-const provenLook = (): ProofRow => ({ claimId: LOOK, requirement: "The status page looks tidy", evidence: [], result: "proven", ruleVerdict: { result: "proven", reason: "page_proven" as never, kind: "page", provenBy: ["page"], words: "Proven", simulatedSignIn: false } });
+const provenLook = (): ProofRow => ({ claimId: LOOK, requirement: "The status page shows the service name", evidence: [], result: "proven", ruleVerdict: { result: "proven", reason: "page_proven" as never, kind: "page", provenBy: ["page"], words: "Proven", simulatedSignIn: false } });
 /** What every surface reads for the code now (`descriptionInputsOf`, the same `proofWithVisionAt`): the rows still owed a picture check, and the proven look row as the table shows it. */
 async function surfaces(w: ReturnType<typeof world>) {
   const read = (await descriptionInputsOf(w.deps, w.task, workflowOf(), FOLLOW_UP.digest)).proof;

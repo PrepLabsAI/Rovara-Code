@@ -6,7 +6,7 @@
 // and no system text is added.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, reviewGateFor, type GateJob, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
+import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, visionModelFor, reviewGateFor, type GateJob, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt, type TierReviewer } from "../decisions/tier-reviewer.js";
 import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -144,6 +144,17 @@ export async function checkingModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "s
   }
   const install = await deps.installModel?.().catch(() => undefined);
   return { model: install === undefined ? undefined : { provider: install.provider, modelId: install.modelId }, sameModelAsChecked: true };
+}
+
+/**
+ * PCV (owner 12-20): the picture check's own model slot. The checking stage's rule is asked as before (its refusal, the person's change of the models for this task, the build's model), and its choice is then held to the
+ * slot's strength (`visionModelFor`): reading pictures is not the code review's job, and the code review's model (Haiku 5.5 on beta) answered 29 of 45 reads unsure. The call is billed as every tier review is, once per call.
+ */
+export async function visionModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "installModel" | "companyId">, workspaceId: string): Promise<CheckingModel> {
+  const checking = await checkingModelOf(deps, workspaceId);
+  if (checking.refused !== undefined) return checking;
+  const chosen = visionModelFor(checking.model);
+  return chosen.swapped ? { model: chosen.model as ModelSelection, sameModelAsChecked: false } : checking;
 }
 
 /** The text of a model's answer as JSON: the whole text, or the one fenced block in it. Anything else is returned as the text itself, which the readers refuse (malformed fails closed). */

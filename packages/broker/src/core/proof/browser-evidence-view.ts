@@ -4,9 +4,34 @@
 //   - The rows go on the pack's version 1 form (`loadEvidencePack`, which leaves the `visual` check out, so a picture never reads as a passed check). The pictures are served by the evidence file route only while this view names them.
 //   - BV5: the measured rows of the same pack (`measuredRowsOfPack`): one line of measured facts per measure assertion, the screen size it was read at, and the measured element's boxes to outline on the page's pictures, for the
 //     card. Only for a run bound to exactly the plan's measure checks (`measureRunFor`, the broker's own digest of the checks it sent). Evidence for a person: the verdict is BV1's proof rule, never these rows.
-import { DEFAULT_PAGE_MEASURE_POLICY, EVIDENCE_SCENARIOS_MAX, browserEvidenceOutcomeOfPack, pageMeasureFactRows, readPageMeasureRun, type EvidencePack, type EvidencePackRead, type PageMeasureCheck, type PageMeasureFactRow, type PageMeasurePolicy, type PageMeasureRun } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, EVIDENCE_SCENARIOS_MAX, VISION_VIEWPORTS, browserEvidenceOutcomeOfPack, browserEvidenceStatePairsOfPack, type VisionViewport, pageMeasureFactRows, readPageMeasureRun, type EvidencePack, type EvidencePackRead, type PageMeasureCheck, type PageMeasureFactRow, type PageMeasurePolicy, type PageMeasureRun } from "@agentx/contracts";
 import { evidencePackOfRead } from "./evidence-keep.js";
 import { pageMeasuresDigestOf } from "./page-checks-digest.js";
+import type { ProofStatePicture } from "./proof-pictures.js";
+
+/** PCV: the screen size's name under the default measure policy, when it is exactly one of the picture check's sizes; none otherwise (such a pair is not read). */
+function visionViewportOfSize(size: { width: number; height: number }): VisionViewport | undefined {
+  return VISION_VIEWPORTS.find((name) => { const known = DEFAULT_PAGE_MEASURE_POLICY.viewports[name]; return known?.width === size.width && known.height === size.height; });
+}
+
+/**
+ * PCV: the state pictures of the task's current pack (one pair per measure visit, taken after its steps at its screen size), as the picture check reads them: only for exactly this code, read strictly, each at a screen size the
+ * picture check names. Never part of the task page's view (`packWithBrowserPairs`): they are not a page's pictures.
+ */
+export function browserStatePicturesOf(read: EvidencePackRead | undefined, candidateDigest: string | undefined): ProofStatePicture[] {
+  if (read?.status !== "v2") return [];
+  return browserEvidenceStatePairsOfPack(read.pack, candidateDigest).flatMap((pair) => {
+    const viewport = visionViewportOfSize(pair.viewport);
+    return viewport === undefined ? [] : [{ page: pair.route, checks: [...pair.checks], viewport, before: `evidence:${pair.before.sha256}`, after: `evidence:${pair.after.sha256}` }];
+  });
+}
+
+/** PCV: the pack with its state pictures added as `browser` rows, for the picture check's OWN read of one picture's bytes (`pictureBytesOf`): the evidence file route then serves them to that read. Never shown on the task page. */
+export function packWithStatePairs(viewed: { pack: EvidencePack } | undefined, read: EvidencePackRead | undefined, candidateDigest: string | undefined): EvidencePack | undefined {
+  if (viewed === undefined || read?.status !== "v2") return viewed?.pack;
+  const rows = browserEvidenceStatePairsOfPack(read.pack, candidateDigest).map((pair, index) => ({ scenarioId: `state-${String(index + 1)}`, strip: { before: [pair.before], after: [pair.after] } }));
+  return rows.length === 0 ? viewed.pack : { ...viewed.pack, browser: [...viewed.pack.browser, ...rows] };
+}
 
 /** The task's pack (version 1 form) with the browser-evidence pairs of a version 2 pack as `browser` rows, and how many rows were added. Undefined when the pack is missing or has no version 1 form. */
 export function packWithBrowserPairs(read: EvidencePackRead | undefined, candidateDigest: string | undefined): { pack: EvidencePack; browserRows: number } | undefined {

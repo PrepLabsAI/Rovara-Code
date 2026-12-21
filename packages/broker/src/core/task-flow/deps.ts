@@ -70,6 +70,7 @@ import type { ApplicationE2ESeams } from "../e2e/application-seams.js";
 import type { AskSurface, KnowledgeContext, LearnedContext, RovaraSkillFile, WikiContext } from "@agentx/contracts";
 import type { LessonsUsedSection } from "../proof/pull-request-body.js";
 import type { ProofPictureInput } from "../proof/proof-summary.js";
+import type { ProofStatePicture } from "../proof/proof-pictures.js";
 
 /** Who is acting, as the identity adapter vouched for them. `client` is the surface's own name for itself (an AI tool, the CLI). */
 export interface TaskCaller {
@@ -509,6 +510,8 @@ export interface TaskFlowDeps {
     pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
     /** The pictures of exactly this code's pack as the proof record carries them (one per page the browser run showed, addressed `evidence:<sha256>`), or none. A fault is no answer. Read only. */
     picturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofPictureInput[]>;
+    /** PCV: the pictures of exactly this code's pack taken after each measure visit's steps, at its screen size (`ProofContext.statePictures`), for the picture check only; none when there are none. A fault is no answer. Read only. */
+    statePicturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofStatePicture[]>;
     /** BV9: the bytes of one picture (a JPEG) of exactly this code's pack, by its SHA-256, for the picture check; undefined when the pack does not name it or it cannot be read. A fault is no answer. Read only. */
     pictureBytesOf?(task: TaskRecord, candidateDigest: string, sha256: string): Promise<Uint8Array | undefined>;
     /** The fixed reason the pack of exactly this code says its browser proof took no picture (`app_not_started`, `no_page_to_open`, ...), or undefined when it took some or says nothing. A fault is no answer. Read only. */

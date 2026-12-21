@@ -5,18 +5,11 @@
 //   - BV9P: a `proven` row whose picture check is still owed (`visionOwed`: the reviews pass has not kept a settled read yet) is held as "being checked" (`passed`, the hold's own reason `picture_check_pending`, the record's structural
 //     `reviewPending` with `picturePending`), exactly as a requirement whose test is still being reviewed, so no merge runs ahead of a check that could lower it. The pass always ends it (a read, or `gave_up`); the row is then what the read says;
 //   - a row with no read and nothing owed, a read that did not run, or any other result is left exactly as it was.
-import { NOT_PROVEN_WHY_WORDS, VISION_HELD_REASON, VISION_HELD_WORDS, visionCardWords, visionLoweredResult, visionSignalOf, type PlanClaim, type PlanDocument, type VisionReads, type VisionRowKind } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, VISION_HELD_REASON, VISION_HELD_WORDS, visionCardWords, visionLoweredResult, visionSignalOf, type PlanDocument, type VisionReads } from "@agentx/contracts";
 import type { ProofRow, ProofTable } from "./proof-table.js";
-import { measurePicturesOf, pictureCoversOf } from "./proof-pictures.js";
+import { visionAskableCountOf, visionRowKindOf } from "./vision-asks.js";
 
-const flatClaims = (claims: readonly PlanClaim[]): PlanClaim[] => claims.flatMap((claim) => [claim, ...flatClaims(claim.children ?? [])]);
-
-/** What a requirement is to the picture check: a look row the plan leaves to a person, a requirement that keeps what is there, else a change. */
-export function visionRowKindOf(plan: Pick<PlanDocument, "claims" | "noCheck"> | undefined, claimId: string): VisionRowKind {
-  if (plan?.noCheck?.[claimId]?.kind === "appearance") return "judged";
-  const claim = plan === undefined ? undefined : flatClaims(plan.claims).find((entry) => entry.id === claimId);
-  return claim?.kind === "keep" ? "keep" : "change";
-}
+export { visionRowKindOf } from "./vision-asks.js";
 
 /** A proven row held while its picture check is owed: checked, not proven yet, with the hold's own reason (`picture_check_pending`: the record marks it `reviewPending` and `picturePending`), never Proven until the check ends. */
 function heldForVision(row: ProofRow): ProofRow {
@@ -34,7 +27,7 @@ export function withVisionRead(row: ProofRow, reads: VisionReads, plan: Pick<Pla
   const held = owed.has(row.claimId) ? heldForVision(row) : row;
   if (outcome === undefined) return held;
   const kind = visionRowKindOf(plan, row.claimId);
-  const signal = visionSignalOf(outcome, kind);
+  const signal = visionSignalOf(outcome);
   const result = visionLoweredResult(held.result, signal);
   const lowered = result !== held.result;
   const vision = { outcome, signal, kind, words: visionCardWords(outcome, kind, lowered) };
@@ -54,11 +47,9 @@ export function withVisionReads(table: ProofTable, reads: VisionReads | undefine
 }
 
 /**
- * For the estimate: how many requirements of a plan will get pictures (a page check's requirement and its parts, a measure check's at its screen size, a look row the plan leaves to a person), so the picture check's calls are
- * priced before the run. Every page check's and measure check's page is taken as shown (the run shows them all when it can), and a look row is covered by any shown page.
+ * For the estimate: how many requirements of a plan the picture check may ask (PCV: `visionAskableCountOf`, the requirements a page check or a visual measure check names directly, never a look row or an implementation
+ * detail), so its calls are priced before the run.
  */
 export function visionPictureRowsOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck"> | undefined): number {
-  if (plan === undefined) return 0;
-  const pages = [...new Set([...(plan.pageChecks ?? []).map((check) => check.route), "/"])];
-  return pictureCoversOf(plan, [...pages.map((page) => ({ page })), ...measurePicturesOf(plan)])?.size ?? 0;
+  return visionAskableCountOf(plan);
 }

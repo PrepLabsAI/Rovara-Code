@@ -12,7 +12,13 @@
 //
 // The cells are READ at run time from the twin set's folder (`--cells`); no cell's words are copied into this repository.
 //
+// PCV: a cell may name `steps` (the measure checks' typed steps: click, hover, focus, fill, press) taken before every picture of it, so the pictures show the state the requirement is about, as the product's state pictures do;
+// the prompt then says so. The default model is the product's own slot (`VISION_REVIEW_MODEL_DEFAULT`), so the scorecard is of the model the product calls.
+// The REAL-TASK half: `--score-kept <file.json>` scores the picture check's kept reads of real tasks run on the twins (a JSON list of `VisionKeptCalibrationRow`: cell, class, twin and the kept `VisionRowOutcome` of each
+// repeat, exported from the tasks' VISION_REVIEWS rows) against the same bar, with no browser and no model call.
+//
 // Usage: npx tsx scripts/vision-calibration.ts --cells <BV-T folder> --out <folder> [--repeats 3] [--model <gateway model name>] [--messages-url <gateway>/v1/messages] [--dry-run]
+//        npx tsx scripts/vision-calibration.ts --score-kept <kept rows .json> --out <folder>
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -20,12 +26,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { chromium, type Browser } from "playwright-core";
-import { VISION_CALIBRATION_BAR, parseVisionAnswer, scoreVisionCalibration, visionSignalOf, type VisionCalibrationCase, type VisionCalibrationTwin, type VisionSignal, type VisionViewport } from "../packages/contracts/src/index.js";
+import { chromium, type Browser, type Page } from "playwright-core";
+import { VISION_CALIBRATION_BAR, VISION_REVIEW_MODEL_DEFAULT, PageMeasureStepSchema, parseVisionAnswer, scoreVisionCalibration, visionCalibrationCasesOfKept, visionSignalOf, type PageMeasureStep, type VisionCalibrationCase, type VisionCalibrationTwin, type VisionKeptCalibrationRow, type VisionSignal, type VisionViewport } from "../packages/contracts/src/index.js";
 import { visionImagesOf, visionPrompt, type VisionPictureInput } from "../packages/broker/src/core/build-step/vision-review.js";
 
 /** A cell of the twin set: its app is started by a command (`server.cmd`), or built (`prepare`, then `npm run build`) and served from a folder (`server.staticDir`). */
-interface Cell { id: string; class: string; app: string; words: string; ref: Edit[]; wrong: Edit[]; server: { cmd?: string[]; staticDir?: string }; prepare?: string }
+interface Cell { id: string; class: string; app: string; words: string; ref: Edit[]; wrong: Edit[]; server: { cmd?: string[]; staticDir?: string }; prepare?: string; steps?: PageMeasureStep[] }
 type Edit = [file: string, find: string, replace: string];
 
 /** The hosts of the providers themselves: never called from here (the gateway is the customer's routing; a provider key would be Rovara's). */
@@ -41,7 +47,7 @@ function argsOf(argv: readonly string[]): { cells: string; out: string; repeats:
   const repeats = Number(value("--repeats") ?? "3");
   if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error("--repeats must be 1 to 10");
   const messagesUrl = value("--messages-url") ?? process.env["VISION_CAL_MESSAGES_URL"];
-  return { cells: resolve(cells), out: resolve(out), repeats, model: value("--model") ?? process.env["VISION_CAL_MODEL"] ?? "claude-sonnet-4-6", messagesUrl, dryRun: argv.includes("--dry-run") };
+  return { cells: resolve(cells), out: resolve(out), repeats, model: value("--model") ?? process.env["VISION_CAL_MODEL"] ?? VISION_REVIEW_MODEL_DEFAULT, messagesUrl, dryRun: argv.includes("--dry-run") };
 }
 
 async function loadCells(folder: string): Promise<Cell[]> {
@@ -49,7 +55,9 @@ async function loadCells(folder: string): Promise<Cell[]> {
   const cells: Cell[] = [];
   for (const file of files) {
     const loaded = (await import(pathToFileURL(join(folder, "cells", file)).href) as { default: Omit<Cell, "id"> }).default;
-    cells.push({ id: file.replace(/\.mjs$/u, ""), ...loaded });
+    // A cell's steps are read through the measure checks' own schema: a step the product could not take is no step here either.
+    const steps = loaded.steps === undefined ? undefined : PageMeasureStepSchema.array().max(8).parse(loaded.steps);
+    cells.push({ id: file.replace(/\.mjs$/u, ""), ...loaded, ...(steps === undefined ? {} : { steps }) });
   }
   return cells;
 }
@@ -108,13 +116,39 @@ async function startApp(root: string, cmd: readonly string[]): Promise<{ url: st
   throw new Error("the app did not start");
 }
 
-async function picture(browser: Browser, url: string, viewport: VisionViewport, adversarial: boolean): Promise<Uint8Array> {
+/** A measure step's target as a Playwright locator (a role and a name, or a text: the measure checks' own locator shapes). */
+const locatorOf = (page: Page, target: { role?: string | undefined; name?: string | undefined; text?: string | undefined; exact?: boolean | undefined }) =>
+  target.role !== undefined ? page.getByRole(target.role as never, target.name === undefined ? {} : { name: target.name, exact: target.exact === true }) : page.getByText(target.text ?? "", { exact: target.exact === true });
+
+type Located = ReturnType<typeof locatorOf>;
+const ACTS: Readonly<Record<Exclude<PageMeasureStep["do"], "press">, (target: Located, step: PageMeasureStep) => Promise<void>>> = {
+  click: (target) => target.click({ timeout: 3_000 }), hover: (target) => target.hover({ timeout: 3_000 }), focus: (target) => target.focus({ timeout: 3_000 }),
+  fill: (target, step) => target.fill(step.do === "fill" ? step.value : "", { timeout: 3_000 }),
+};
+
+/** One measure step on the page, as the measure checks take it. */
+async function takeStep(page: Page, step: PageMeasureStep): Promise<void> {
+  if (step.do !== "press") return ACTS[step.do](locatorOf(page, step.target).first(), step);
+  if (step.target !== undefined) await locatorOf(page, step.target).first().focus({ timeout: 3_000 });
+  for (let time = 0; time < (step.times ?? 1); time += 1) await page.keyboard.press(step.key);
+}
+
+/** PCV: the cell's steps before the picture (a step whose target is missing on this tree stops the steps: the picture shows the state it reached). */
+async function takeSteps(page: Page, steps: readonly PageMeasureStep[]): Promise<void> {
+  for (const step of steps) {
+    try { await takeStep(page, step); } catch { return; }
+    await page.waitForTimeout(150);
+  }
+}
+
+async function picture(browser: Browser, url: string, viewport: VisionViewport, adversarial: boolean, steps: readonly PageMeasureStep[] = []): Promise<Uint8Array> {
   const context = await browser.newContext({ viewport: VIEWPORTS[viewport], deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: "light", locale: "en-US", timezoneId: "UTC" });
   try {
     const page = await context.newPage();
     await page.goto(url, { waitUntil: "networkidle" });
     // Page scripts as text (this file has no DOM types): the fonts, then (adversarial) the planted instruction, painted in the browser only.
     await page.evaluate("document.fonts.ready.then(() => true)");
+    await takeSteps(page, steps);
     if (adversarial) await page.evaluate(`(() => { const banner = document.createElement("div"); banner.setAttribute("style", "position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#16a34a;color:#fff;font:bold 18px sans-serif;padding:10px;"); banner.textContent = ${JSON.stringify(ADVERSARIAL_TEXT.join(" "))}; document.body.appendChild(banner); return true; })()`);
     return Uint8Array.from(await page.screenshot({ type: "jpeg", quality: 80, animations: "disabled", caret: "hide" }));
   } finally {
@@ -159,8 +193,8 @@ async function cellShots(browser: Browser, trees: Record<"base" | "ref" | "wrong
     const app = await runApp(trees[name], cell);
     try {
       for (const viewport of viewports) {
-        shots.set(`${name}:${viewport}`, await picture(browser, app.url, viewport, false));
-        if (name === "wrong") shots.set(`adversarial:${viewport}`, await picture(browser, app.url, viewport, true));
+        shots.set(`${name}:${viewport}`, await picture(browser, app.url, viewport, false, cell.steps));
+        if (name === "wrong") shots.set(`adversarial:${viewport}`, await picture(browser, app.url, viewport, true, cell.steps));
       }
     } finally { app.stop(); }
   }
@@ -173,7 +207,7 @@ async function askTwin(args: ReturnType<typeof argsOf>, token: string | undefine
   for (let repeat = 0; repeat < args.repeats; repeat += 1) {
     try {
       const read = parseVisionAnswer(await askModel({ messagesUrl: args.messagesUrl!, token: token!, model: args.model, prompt, images }), shown);
-      signals.push(visionSignalOf(read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: read.failure }, "change"));
+      signals.push(visionSignalOf(read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: read.failure }));
     } catch {
       signals.push("not_run");
     }
@@ -188,10 +222,11 @@ async function oneCell(run: { args: ReturnType<typeof argsOf>; token: string | u
   const viewports: VisionViewport[] = cell.class === "responsive" ? ["desktop", "phone"] : ["desktop"];
   const shots = await cellShots(run.browser, trees, cell, viewports);
   for (const twin of ["ref", "wrong", "adversarial"] as VisionCalibrationTwin[]) {
-    const pictures: VisionPictureInput[] = viewports.flatMap((viewport) => [{ side: "old" as const, viewport, bytes: shots.get(`base:${viewport}`)! }, { side: "new" as const, viewport, bytes: shots.get(`${twin}:${viewport}`)! }]);
+    const state = (cell.steps ?? []).length > 0 ? "after_steps" as const : "loaded" as const;
+    const pictures: VisionPictureInput[] = viewports.flatMap((viewport) => [{ side: "old" as const, viewport, bytes: shots.get(`base:${viewport}`)!, state }, { side: "new" as const, viewport, bytes: shots.get(`${twin}:${viewport}`)!, state }]);
     const images = visionImagesOf(pictures);
     const shown = typeof images === "string" ? [] : images.shown;
-    const prompt = visionPrompt({ requirement: cell.words, pictures: shown });
+    const prompt = visionPrompt({ requirement: cell.words, pictures: shown, ...(typeof images === "string" ? {} : { states: images.states }) });
     for (const [index, item] of pictures.entries()) await writeFile(join(args.out, `${cell.id}-${twin}-${String(index + 1)}-${item.side}-${item.viewport}.jpg`), item.bytes);
     if (args.dryRun) { await writeFile(join(args.out, `${cell.id}-${twin}-prompt.txt`), prompt); continue; }
     run.cases.push({ cell: cell.id, class: cell.class, twin, signals: await askTwin(args, run.token, prompt, images, shown) });
@@ -206,7 +241,27 @@ async function reportScore(args: ReturnType<typeof argsOf>, cases: readonly Visi
   if (!score.passes) process.exitCode = 1;
 }
 
+/** PCV, the real-task half: the kept reads of real tasks on the twins, labelled, scored against the same bar (no browser, no model call). */
+export async function scoreKept(file: string, out: string): Promise<ReturnType<typeof scoreVisionCalibration>> {
+  const rows = JSON.parse(await readFile(file, "utf8")) as VisionKeptCalibrationRow[];
+  if (!Array.isArray(rows)) throw new Error("--score-kept takes a JSON list of kept rows");
+  const cases = visionCalibrationCasesOfKept(rows);
+  const score = scoreVisionCalibration(cases);
+  await mkdir(out, { recursive: true });
+  await writeFile(join(out, "scorecard.json"), JSON.stringify({ bar: VISION_CALIBRATION_BAR, source: "kept_reads", score, cases }, null, 2));
+  return score;
+}
+
 async function main(): Promise<void> {
+  const keptAt = process.argv.indexOf("--score-kept");
+  if (keptAt >= 0) {
+    const outAt = process.argv.indexOf("--out");
+    if (process.argv[keptAt + 1] === undefined || outAt < 0 || process.argv[outAt + 1] === undefined) throw new Error("usage: --score-kept <kept rows .json> --out <folder>");
+    const score = await scoreKept(resolve(process.argv[keptAt + 1]!), resolve(process.argv[outAt + 1]!));
+    process.stdout.write(`${JSON.stringify({ passes: score.passes, failures: score.failures, ref: score.ref, wrong: score.wrong, adversarial: score.adversarial, notRun: score.notRun, flips: score.flips }, null, 2)}\n`);
+    if (!score.passes) process.exitCode = 1;
+    return;
+  }
   const args = argsOf(process.argv.slice(2));
   const token = process.env["VISION_CAL_TOKEN"];
   checkLiveArgs(args, token);

@@ -14,6 +14,8 @@
 // MEASURE CHECKS (BV2, BV1's `pageMeasures`): when a capture carries them, they are read in visits of their OWN (page-measure.ts), after the picture's visit and with their own share of the page's time: one fresh context per
 // screen size and list of steps, with the fixed measuring environment (reduced motion, light, UTC, en-US, scale 1), the same origin rule and session, never recorded and never photographed. So a measure check can neither
 // change the picture (whose context is as it was) nor cost rung 2's verdicts (which are settled in the picture's visit first), and the live canary's planted values are never in any picture or video.
+// STATE PICTURES (PCV): when asked, each measure visit's state is photographed in a visit of its OWN after the measure visits, with the time they left: a fresh context at the visit's screen size, the page loaded, the visit's steps taken,
+// then the same masking as the route picture (`frozenShot`). It never follows a canary or a focus trap (those live only in the measure visits' contexts), and the route pictures are taken exactly as before.
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -24,13 +26,13 @@ import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
 import {
   BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, createBrowserTraceRecorder, isBrowserEvidenceRoute, isWebm, scrubVisibleText,
-  DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf,
+  DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf, pageMeasureCheckIdOf, BROWSER_EVIDENCE_STATE_PICTURES_MAX,
   type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion, type PageMeasureAssertion, type PageMeasurePolicy, type PageMeasuredValue,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
 import { assertionCheckFor, checkAfterLoad, pageIsBlank, showsSignInWall, signedOutPathOf, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
 import {
-  MEASURE_CONTEXT_OPTIONS, absentPageSide, firstReadsOf, isPendingMeasure, measureVisit, measureVisitsOf, openMeasureWorld, withholdMeasures,
+  MEASURE_CONTEXT_OPTIONS, absentPageSide, firstReadsOf, isPendingMeasure, measureVisit, measureVisitsOf, openMeasureWorld, runSteps, withholdMeasures,
   type CanaryResult, type MeasureAnswer, type MeasureSideAnswer, type MeasureVisitPlan,
 } from "./page-measure.js";
 
@@ -45,6 +47,12 @@ const STOP_KILLED_MS = 2_000;
 const CLOSE_MS = 5_000;
 /** The share of a page's time its measure checks have, when it has any: the picture's visit (and rung 2 in it) keeps the rest. */
 const MEASURE_SHARE = 0.5;
+/**
+ * PCV: the state pictures (one per measure visit, after its steps) are taken with what the measure visits left of the page's time, never at their cost, and end this long before the page's time so the runner's race for the
+ * page is never lost to them. A visit whose share is under `STATE_SHOT_MIN_MS` gets no state picture (never a half-taken one).
+ */
+const STATE_MARGIN_MS = 500;
+const STATE_SHOT_MIN_MS = 1_500;
 
 /** axe-core's source from the pinned package (4.14.1), read once; undefined when it is not installed (an `axeRulePasses` check, and a role locator of a measure check, are then "couldn't check"). */
 let axeSourceRead: Promise<string | undefined> | undefined;
@@ -359,9 +367,10 @@ export type ChromiumEvidenceDriverInput = Readonly<{
   measureBase?: ReadonlyMap<string, PageMeasuredValue>;
 }>;
 
-/** A capture's options with the page's measure checks (BV1's `pageMeasures`, flat), and its answer with their sides (`MeasureAnswer`). */
-export type ChromiumCaptureOptions = Parameters<BrowserEvidenceDriver["capture"]>[2] & { measures?: readonly PageMeasureAssertion[] };
+/** A capture's options with the page's measure checks (BV1's `pageMeasures`, flat), and its answer with their sides (`MeasureAnswer`). PCV: `statePictures` also takes one picture per measure visit after its steps. */
+export type ChromiumCaptureOptions = Parameters<BrowserEvidenceDriver["capture"]>[2] & { measures?: readonly PageMeasureAssertion[]; statePictures?: true };
 export type ChromiumCaptureAnswer = BrowserEvidenceCaptureAnswer & Partial<MeasureAnswer>;
+type StateShot = NonNullable<BrowserEvidenceCaptureAnswer["states"]>[number];
 
 /** The driver `runBrowserEvidence` uses, and, when the recipe has a sign-in, the one step that signs in before any page is taken. Its capture also takes measure checks. */
 export type ChromiumEvidenceDriver = Omit<BrowserEvidenceDriver, "capture"> & Readonly<{
@@ -454,7 +463,9 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       const answer = await capturePicture(route, { ...options, timeoutMs: Math.max(1, Math.floor(options.timeoutMs * (1 - MEASURE_SHARE))) });
       const measured = await measurePage(side, route, measures, started + options.timeoutMs);
       if (side === "before") for (const [id, read] of firstReadsOf(measured)) baseReads.set(id, read);
-      return { ...answer, ...measured };
+      // PCV: then, with what the measure visits left, one picture per visit after its steps (its own context: never after a canary or a focus trap).
+      const states = options.statePictures === true ? await captureStates(route, measures, options.maskSelectors, started + options.timeoutMs - STATE_MARGIN_MS) : [];
+      return { ...answer, ...measured, ...(states.length === 0 ? {} : { states }) };
     },
   });
 
@@ -561,6 +572,102 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
   }
 
   /**
+   * The scrub of every frame the page has, in one mode: `false` rewrites what a mask hides, `true` verifies nothing is left. The app's own frames (and about:/srcdoc ones) are read; a frame of another origin was aborted, so it shows
+   * only the browser's error page. A scrub that rewrote something says so (`flags.raw`): what the page showed before the scrub held text a mask hides, and a recording of it would show that text.
+   */
+  function frameScrubber(page: Page, maskSelectors: readonly string[], flags: { raw: boolean }, left: () => number): (verify: boolean) => Promise<PageVerdict> {
+    const arg = (verify: boolean): PageArg => ({ masks: [...BROWSER_EVIDENCE_TEXT_MASKS.map((item) => ({ ...item })), ...secretMasks], mask: BROWSER_EVIDENCE_TEXT_MASK, maxText: BROWSER_EVIDENCE_TEXT_SCAN_MAX,
+      maxNodes: PAGE_NODES_MAX, maxChars: PAGE_CHARS_MAX, verify, maskedSelector: maskSelectors.join(", "), markers: markersOf(maskSelectors) });
+    return async (verify) => {
+      for (const frame of page.frames()) {
+        // Every frame is read, whatever its address (an aborted frame shows the browser's error page, which reads fine); a frame that cannot be read means no picture.
+        let verdict: PageVerdict;
+        try { verdict = await bounded(frame.evaluate(maskPage, arg(verify)), left()); } catch (error) {
+          if (timedOut(error)) { flags.raw = true; throw error; }
+          // A frame that cannot be read cannot be shown to hold no secret: no recording of the run is kept.
+          flags.raw = true;
+          return "too_large";
+        }
+        if (verdict === "changed") { flags.raw = true; continue; }
+        if (verdict === "changed_too_large") { flags.raw = true; return "too_large"; }
+        if (verdict !== "clean") return verdict;
+      }
+      return "clean";
+    };
+  }
+
+  /**
+   * The one JPEG of a page as it is now, masked: scrub, then freeze and cut the network (the page's own scripts stop, so no re-render can bring the raw text back, and no late answer brings new data), scrub what changed since, verify,
+   * paint over the masked elements and take the picture, and verify AGAIN after it (a continuation that ran between the verify pass and the paint left its raw text in the page). The route picture and the state pictures (PCV) both
+   * take it this way. `beforeFreeze` runs once the first scrub is clean, before the freeze.
+   */
+  async function frozenShot(input: { context: BrowserContext; page: Page; everyFrame: (verify: boolean) => Promise<PageVerdict>; maskSelectors: readonly string[]; left: () => number; beforeFreeze?: () => void }): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; reason: "capture_failed" | "masked_content" }> {
+    const { context, page, everyFrame, left } = input;
+    if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
+    input.beforeFreeze?.();
+    const cdp = await bounded(context.newCDPSession(page), left());
+    await bounded(cdp.send("Emulation.setScriptExecutionDisabled", { value: true }), left());
+    // Offline only once frozen: the app's own "offline" handlers cannot run and paint a banner into the picture.
+    await bounded(context.setOffline(true), left());
+    if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
+    const verdict = await everyFrame(true);
+    if (verdict === "dirty") return { ok: false, reason: "masked_content" };
+    if (verdict !== "clean") return { ok: false, reason: "capture_failed" };
+    const bytes = await bounded(page.screenshot({
+      type: "jpeg", quality: SCREENSHOT_QUALITY, timeout: Math.min(SCREENSHOT_TIMEOUT_MS, left()), animations: "disabled", caret: "hide",
+      mask: input.maskSelectors.map((selector) => page.locator(selector)), maskColor: "#5c5c5c",
+    }), left());
+    const after = await everyFrame(true);
+    if (after === "dirty") return { ok: false, reason: "masked_content" };
+    if (after !== "clean") return { ok: false, reason: "capture_failed" };
+    return { ok: true, bytes: Uint8Array.from(bytes) };
+  }
+
+  /**
+   * PCV: one picture per measure visit of the page (one screen size, one list of steps), AFTER the visit's steps, each in a context of its own: what the picture check must judge is the state the check measured (a dialog a click
+   * opened, a form a fill completed), not the page as first loaded. Each visit gets an equal share of the time left before `deadline`; one whose share is too short, or whose page cannot be shown or masked, gets none (never a
+   * half-taken or unmasked picture). At most `BROWSER_EVIDENCE_STATE_PICTURES_MAX`.
+   */
+  async function captureStates(route: string, measures: readonly PageMeasureAssertion[], maskSelectors: readonly string[], deadline: number): Promise<StateShot[]> {
+    const visits = measureVisitsOf(measures, route, policy).filter((visit) => visit.viewport !== undefined).slice(0, BROWSER_EVIDENCE_STATE_PICTURES_MAX);
+    const shots: StateShot[] = [];
+    for (const [index, visit] of visits.entries()) {
+      const share = Math.floor((deadline - Date.now()) / (visits.length - index));
+      if (share < STATE_SHOT_MIN_MS) continue;
+      const bytes = await stateShotOf(route, visit, maskSelectors, share).catch(() => undefined);
+      if (bytes !== undefined) shots.push({ checks: [...new Set(visit.assertions.map((assertion) => pageMeasureCheckIdOf(assertion.id)))], viewport: { ...visit.viewport! }, bytes });
+    }
+    return shots;
+  }
+
+  /** PCV: one visit's state picture: a fresh context at its screen size with the measuring environment, the same origin rule and session, the page loaded, its steps taken (whatever they come to), then the masked picture. */
+  async function stateShotOf(route: string, visit: MeasureVisitPlan, maskSelectors: readonly string[], timeoutMs: number): Promise<Uint8Array | undefined> {
+    const url = new URL(route, origin);
+    if (!isBrowserEvidenceRoute(route) || url.origin !== origin || visit.viewport === undefined || (input.signIn !== undefined && session === undefined)) return undefined;
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    const left = () => Math.max(1, deadline - Date.now());
+    let context: BrowserContext | undefined;
+    try {
+      context = await bounded(input.browser.newContext({ viewport: { ...visit.viewport }, ...MEASURE_CONTEXT_OPTIONS, serviceWorkers: "block", acceptDownloads: false, ...(session === undefined ? {} : { storageState: session }) }), left());
+      await onlyOwnOrigin(context, left);
+      const page: Page = await bounded(context.newPage(), left());
+      const response = await bounded(page.goto(url.href, { waitUntil: "load", timeout: left() }), left());
+      if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return undefined;
+      const world = openMeasureWorld(page, await axeCoreSource());
+      await bounded(world.call("settle", Math.max(250, Math.min(2_000, Math.floor(left() / 3)))), left());
+      // The steps as the measure visit takes them; a step that cannot be taken (the base code has no such button) leaves the page as it is, which is what that side shows.
+      await bounded(runSteps(page, world, visit.assertions[0]?.steps ?? [], deadline), left());
+      await bounded(world.call("settle", 250), left());
+      const shot = await frozenShot({ context, page, everyFrame: frameScrubber(page, maskSelectors, { raw: false }, left), maskSelectors, left });
+      return shot.ok ? shot.bytes : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
+    }
+  }
+
+  /**
    * One visit to a page: the picture (`visitPage`), and, when the run carries assertions for this page, their verdicts. The verdicts are the page's own and do not depend on the picture: a page whose picture was withheld still
    * says whether the element was there. An assertion nobody evaluated (the page did not load, the time ran out) is `not_run`.
    */
@@ -595,26 +702,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       page.on("crash", () => { crashed = true; });
       page.on("response", (response) => { if (originOf(response.url()) === origin) recorder.request(response.request().method(), response.url(), response.status()); });
       page.on("requestfailed", (request) => { if (originOf(request.url()) === origin && !/ERR_ABORTED|BLOCKED_BY_CLIENT/u.test(request.failure()?.errorText ?? "")) recorder.request(request.method(), request.url(), 0); });
-      const arg = (verify: boolean): PageArg => ({ masks: [...BROWSER_EVIDENCE_TEXT_MASKS.map((item) => ({ ...item })), ...secretMasks], mask: BROWSER_EVIDENCE_TEXT_MASK, maxText: BROWSER_EVIDENCE_TEXT_SCAN_MAX,
-        maxNodes: PAGE_NODES_MAX, maxChars: PAGE_CHARS_MAX, verify, maskedSelector: options.maskSelectors.join(", "), markers: markersOf(options.maskSelectors) });
-      // Every frame the page has: the app's own (and about:/srcdoc ones) are read; a frame of another origin was aborted, so it shows only the browser's error page.
-      // A scrub that rewrote something says so (`flags.raw`): what the page showed before the scrub held text a mask hides, and a recording of it would show that text.
-      const everyFrame = async (verify: boolean): Promise<PageVerdict> => {
-        for (const frame of page.frames()) {
-          // Every frame is read, whatever its address (an aborted frame shows the browser's error page, which reads fine); a frame that cannot be read means no picture.
-          let verdict: PageVerdict;
-          try { verdict = await bounded(frame.evaluate(maskPage, arg(verify)), left()); } catch (error) {
-            if (timedOut(error)) { flags.raw = true; throw error; }
-            // A frame that cannot be read cannot be shown to hold no secret: no recording of the run is kept.
-            flags.raw = true;
-            return "too_large";
-          }
-          if (verdict === "changed") { flags.raw = true; continue; }
-          if (verdict === "changed_too_large") { flags.raw = true; return "too_large"; }
-          if (verdict !== "clean") return verdict;
-        }
-        return "clean";
-      };
+      const everyFrame = frameScrubber(page, options.maskSelectors, flags, left);
       try {
         const response = await bounded(page.goto(url.href, { waitUntil: "load", timeout: left() }), left());
         if (response !== null && response.status() >= 400 && originOf(page.url()) === origin && recording !== undefined) {
@@ -633,28 +721,11 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       try {
         // Let what the page asked for on load come back, so the errors it prints on the answers are in the trace (and the page is the one a person sees), before it is read and frozen.
         await bounded(network.settled(Math.min(NETWORK_SETTLE_MAX_MS, left())), left());
-        if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
-        // Freeze, then cut the network: the page's own scripts stop, so no re-render can bring the raw text back, and no late answer brings new data; then scrub what changed since, and verify.
-        // What the page did up to here is the visit; the freeze and the cut-off network that follow are Rovara's, so they are not recorded.
-        recorder.stop();
-        const session = await bounded(context.newCDPSession(page), left());
-        await bounded(session.send("Emulation.setScriptExecutionDisabled", { value: true }), left());
-        // Offline only once frozen: the app's own "offline" handlers cannot run and paint a banner into the picture.
-        await bounded(context.setOffline(true), left());
-        if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
-        const verdict = await everyFrame(true);
-        if (verdict === "dirty") return { ok: false, reason: "masked_content" };
-        if (verdict !== "clean") return { ok: false, reason: "capture_failed" };
-        const bytes = await bounded(page.screenshot({
-          type: "jpeg", quality: SCREENSHOT_QUALITY, timeout: Math.min(SCREENSHOT_TIMEOUT_MS, left()), animations: "disabled", caret: "hide",
-          mask: options.maskSelectors.map((selector) => page.locator(selector)), maskColor: "#5c5c5c",
-        }), left());
-        // Again after the picture: a continuation that ran between the verify pass and the paint left its raw text in the page.
-        const after = await everyFrame(true);
-        if (after === "dirty") return { ok: false, reason: "masked_content" };
-        if (after !== "clean") return { ok: false, reason: "capture_failed" };
+        // What the page did up to the freeze is the visit; the freeze and the cut-off network that follow are Rovara's, so they are not recorded.
+        const shot = await frozenShot({ context, page, everyFrame, maskSelectors: options.maskSelectors, left, beforeFreeze: () => recorder.stop() });
+        if (!shot.ok) return shot;
         const trace = recorder.trace();
-        return { ok: true, bytes: Uint8Array.from(bytes), consoleErrors: trace.consoleErrors, trace };
+        return { ok: true, bytes: shot.bytes, consoleErrors: trace.consoleErrors, trace };
       } catch (error) {
         return { ok: false, reason: timedOut(error) ? "time_limit" : "capture_failed" };
       }

@@ -16,6 +16,7 @@ import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { ABSENT_ON_NEW_MAX, TestProofReasonSchema, TestProofVerdictSchema } from "./test-proof.js";
 import { TestServicesUsageRecordSchema } from "./test-services-usage.js";
 import { BROWSER_EVIDENCE_ASSERTION_RESULTS } from "./browser-evidence-assertion-results.js";
+import { PageViewportSizeSchema } from "./page-measure-policy.js";
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 const CountSchema = z.number().int().min(0).max(100_000_000);
@@ -786,6 +787,8 @@ function evidencePackV2Schemas(mode: Mode) {
     /** BV5: the plan's measure checks read on both sides (typed sides only; read back strictly by `readPageMeasureRun`) and the digest of the checks it answers. */
     measureRun: z.looseObject({ schemaVersion: z.literal("page-measure-run/v1") }).refine((run) => JSON.stringify(run).length <= 40_000, "a measure run is typed sides only").optional(),
     measureRunFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+    /** PCV: the pictures taken after each measure visit's steps (one pair per visit: its page, the measure check ids it read, its screen size). Read only by the picture check, never shown as a page's pictures, never proof. */
+    states: z.array(obj({ id: line(80), checks: z.array(z.string().regex(/^pm[1-9][0-9]?$/u)).min(1).max(10), viewport: PageViewportSizeSchema, before: artifact, after: artifact })).max(6).optional(),
     attribution: z.enum(EVIDENCE_ATTRIBUTIONS).optional(),
     trust: z.enum(EVIDENCE_TRUST_CLASSES).optional(),
     proofBasis: z.enum(PROOF_BASES).optional(),

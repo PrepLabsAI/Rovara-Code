@@ -1,4 +1,4 @@
-import { TASK_CEILING_BOOTSTRAP_USD, agentModelName, type MutationCheckSetting, type TaskModelChange } from "@agentx/contracts";
+import { TASK_CEILING_BOOTSTRAP_USD, VISION_REVIEW_STAGE, agentModelName, visionModelFor, type MutationCheckSetting, type TaskModelChange } from "@agentx/contracts";
 import { mutationQuoteExtra } from "../core/cost/mutation-quote.js";
 import { RATE_READ_FAILED, quoteOfRead, readStateOf, type PreviewRateQuote, type PreviewRateReader } from "./start-estimates-rate-read.js";
 import type { StageIdentity } from "../core/cost/estimate-service.js";
@@ -15,6 +15,12 @@ const un = { state: "unavailable", reason: "not_measured" } as const;
 const unreadable = { state: "unavailable", reason: "unreadable" } as const;
 /** A stage's identity from the gateway's rate quote of its model: the one place a quote becomes what an estimate prices (the start estimate and the price a pattern is shown at read it the same way). */
 export const identityOfQuote = (quote: PreviewRateQuote): StageIdentity => ({ model: av(quote.model), source: av(quote.source), price: av(quote.ref), rates: quote.rates });
+/** PCV: the picture check's own slot (`visionModelFor` of the code review's model), unpriced until the rate loop quotes it; the code review's model unread: unread too. */
+function visionStageOf(review: StageIdentity | undefined): StageIdentity {
+ const model = review?.model;
+ const vision = model?.state === "available" ? visionModelFor(model.value).model as typeof model.value : undefined;
+ return { model: vision === undefined ? unreadable : av(vision), source: un, price: { state: "unavailable", reason: "missing_price" } };
+}
 export async function hostedPreviewContext(input: { store: DocumentStore; companyId: OrgId; project: string; now: () => Date; rateQuote?: PreviewRateReader | undefined; /** Told, for each step whose model was read at the gateway, how the read came out (a failed read is not an unpriced model: the next-call bound fails closed on it); a step whose model choice threw is told "read_failed" too. */ onRateRead?: ((stage: string, state: "quoted" | "not_priced" | "read_failed") => void) | undefined; workflowVersion?: string; settings?: HostedAdmissionSettings | undefined; projectTaskCap?: ProjectTaskCap | undefined; defaultRoute: () => Promise<InvocationModelRoute | undefined>; /** A person's change of the models for the task this reads for (the next call is priced on the model the change names). */ modelChange?: TaskModelChange | undefined; /** The project's "test the tests" setting (the code settings' record): Auto or Always puts its extra builder turn into the quotes' "up to". A setting that cannot be read counts as Auto, the default. */ mutationCheck?: ((project: string) => Promise<MutationCheckSetting | undefined>) | undefined }): Promise<PreviewContext> {
  const { store, companyId, project, settings } = input;
  const stages: PreviewContext["stages"] = {};
@@ -29,6 +35,8 @@ export async function hostedPreviewContext(input: { store: DocumentStore; compan
   } catch { input.onRateRead?.(stage, "read_failed"); /* No model is invented after a failed read; a bound that depends on it is unknown. */ }
   stages[stage] = { model, source: un, price: { state: "unavailable", reason: "missing_price" } };
  }
+ // PCV: the picture check's own slot, quoted with the steps so its calls are priced at its own model's rate.
+ stages[VISION_REVIEW_STAGE] = visionStageOf(stages["code_review"]);
  let expiresAt: string | undefined;
  if (input.rateQuote !== undefined) {
   const reads = new Map<string, ReturnType<PreviewRateReader>>();

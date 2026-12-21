@@ -5,7 +5,7 @@
 //
 // What it never does: return "unavailable" with no reason. A stage whose model has no rate is counted at the cautious rate and the estimate says so (`priced: false`, the stage's price is "missing_price", the basis is not
 // model-priced). Every figure is in whole cents rounded UP (never promises less), so the Start quote, the plan estimate and Cloud's words show the same amount. It reads nothing and writes nothing.
-import { MUTATION_EXTRA_UP_TO_CALLS, visionReviewTokenProfile, type QuoteField, type QuoteModel, type QuotePrice, type QuoteSource } from "@agentx/contracts";
+import { MUTATION_EXTRA_UP_TO_CALLS, VISION_REVIEW_STAGE, visionReviewTokenProfile, type QuoteField, type QuoteModel, type QuotePrice, type QuoteSource } from "@agentx/contracts";
 import {
   CALL_STAGES, CAUTIOUS_RATES, MODEL_STAGE_OF, OPTIONAL_STAGES, QUOTE_STAGES, QUOTE_STAGE_OF, defaultProfiles, mutationExtraProfile, optionalProfile, pricedFor, profileCostMicros, scaleProfile,
   type CallStage, type OptionalStage, type PlanSize, type ProfilePath, type ProfileSet, type QuoteStageName, type StageProfile, type StageRates,
@@ -132,9 +132,9 @@ function visionProfile(rows: number): StageProfile {
 function extraPartsOf(name: QuoteStageName, input: EstimateTaskInput): Part[] {
   // "Test the tests": one extra builder turn, counted in the build stage's up-to only.
   if (name === "build" && input.mutationCheck === true) return [{ profile: mutationExtraProfile(MUTATION_EXTRA_UP_TO_CALLS), identity: input.stages["build"] }];
-  // The picture check (BV9, always on): its calls run on the code review's model (the checking stage's rule), priced in the review stage.
+  // The picture check (BV9, always on): PCV, its calls run on its own model slot (`VISION_REVIEW_STAGE`: the code review's provider, at least Sonnet), priced in the review stage; a context that names no slot prices the code review's.
   const visionRows = input.visionRows ?? 0;
-  if (name === "review" && visionRows > 0) return [{ profile: visionProfile(visionRows), identity: input.stages["code_review"] }];
+  if (name === "review" && visionRows > 0) return [{ profile: visionProfile(visionRows), identity: input.stages[VISION_REVIEW_STAGE] ?? input.stages["code_review"] }];
   return [];
 }
 

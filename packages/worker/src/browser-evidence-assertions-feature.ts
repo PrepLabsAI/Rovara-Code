@@ -1,4 +1,4 @@
-import { BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL, BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL, BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_STATES_IMAGE_LABEL, BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE } from "@agentx/contracts";
 import { createProcessDockerCli, type DockerCli } from "@agentx/verifier";
 
 const INSPECT_TIMEOUT_MS = 10_000;
@@ -28,4 +28,12 @@ export function executorImageRunsPageAssertions(image: string, docker: DockerCli
  */
 export function executorImageRunsPageMeasures(image: string, docker: DockerCli = createProcessDockerCli()): Promise<boolean> {
   return executorImageHasLabel(image, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE, docker);
+}
+
+/**
+ * PCV: whether the executor image on this host takes the state pictures (one per measure visit, after its steps): the image carries `io.rovara.browser-evidence.states`. The worker lists `task.browserEvidenceStates.v1` only while this
+ * is true: an older image refuses a plan with `statePictures` whole, which would cost the run its pictures and measures too.
+ */
+export function executorImageTakesStatePictures(image: string, docker: DockerCli = createProcessDockerCli()): Promise<boolean> {
+  return executorImageHasLabel(image, BROWSER_EVIDENCE_STATES_IMAGE_LABEL, BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE, docker);
 }

@@ -159,7 +159,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     const BROWSER_CODING_ASSERTIONS = "task.browserEvidenceCodingAssertions.v1";
     // BV: the measure checks run in that capture container too, and are listed only while the image carries their own label (measure code and the pinned axe-core).
     const PAGE_MEASURES = "task.browserEvidenceMeasures.v1";
-    expect(monitor.executor.withholdableInvocationFeatures).toEqual([FEATURE, V2, BASELINE, "task.workflowE2EAgentSteps.v1", REPLAY, DRY_RUN, "task.workflowE2EMidStepSync.v1", BROWSER, BROWSER_VIDEO, BROWSER_CODING, BROWSER_ASSERTIONS, BROWSER_CODING_ASSERTIONS, PAGE_MEASURES, "task.signedInMeasures.v1"]);
+    expect(monitor.executor.withholdableInvocationFeatures).toEqual([FEATURE, V2, BASELINE, "task.workflowE2EAgentSteps.v1", REPLAY, DRY_RUN, "task.workflowE2EMidStepSync.v1", BROWSER, BROWSER_VIDEO, BROWSER_CODING, BROWSER_ASSERTIONS, BROWSER_CODING_ASSERTIONS, PAGE_MEASURES, "task.signedInMeasures.v1", "task.browserEvidenceStates.v1"]);
     const before = await pingOf(monitor);
     expect(before.body.invocationFeatures).not.toContain(BASELINE);
     // Task 3.4: the string for version 2 admissions (web and API groups in one plan) is listed and withheld with the application CHECKS feature, so a worker that cannot run application rounds never claims it.
