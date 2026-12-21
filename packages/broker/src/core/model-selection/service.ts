@@ -131,6 +131,11 @@ export interface ModelSelectionService {
      */
     stepUpFacts?: (() => Promise<StepUpFacts>) | undefined;
   }): Promise<StepChoice>;
+  /**
+   * PCV review (owner 12-20): whether the company may use this model and its account offers it now: no model rule of the company turns it off (`turnedOffBy`, as a person's change for a task is checked) and a source can serve
+   * it (`canServe`). Read only; a read that fails is false (never a model the company did not allow).
+   */
+  offers(model: ModelIdentifier): Promise<boolean>;
   state(): Promise<ModelSelectionState>;
   apply(owner: Principal, body: unknown, context: { fresh: boolean }): Promise<ChangeResult>;
   /** What a change to the company record would do: the record before and after, and each change with its effects in fixed words. Changes nothing; a token may read it. */
@@ -634,6 +639,15 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
     return saved.ok ? { ok: true, revision: saved.revision, lessSafe: saved.lessSafe } : saved;
   }
   return {
+    async offers(model) {
+      try {
+        const policy = await readModelSelectionPolicy(deps.store, orgId);
+        if (turnedOffBy(effectiveModelRules(policy.rules, policy.setup), model) !== undefined) return false;
+        return await deps.seams.canServe(model);
+      } catch {
+        return false;
+      }
+    },
     async choose(input) {
       let ctx: Context;
       try { ctx = await context(false, input.change?.model); } catch { return { ok: false, code: "MODEL_STALE", words: wordsFor("MODEL_STALE") }; }

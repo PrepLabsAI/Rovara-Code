@@ -18,8 +18,8 @@ import { baselineCacheEnabled } from "../../core/test-env/switch.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 
 import { dropBrowserEvidenceUpload, readBrowserEvidenceUpload } from "../../core/proof/browser-evidence-upload.js";
-import { browserPicturesOf } from "../../core/proof/proof-pictures.js";
-import { pageMeasureRunOfPack } from "../../core/proof/browser-evidence-view.js";
+import { browserPicturesOf, type ProofStatePicture } from "../../core/proof/proof-pictures.js";
+import { browserStatePicturesOf, pageMeasureRunOfPack } from "../../core/proof/browser-evidence-view.js";
 import type { ProofPictureInput } from "../../core/proof/proof-summary.js";
 import { pageChecksDigestOfDispatch, pageMeasuresDigestOfDispatch, signedInChecksDigestOfDispatch, signedInMeasuresDigestOfDispatch, withPageChecksDigest, withPageMeasuresDigest, withSignedInDigest, withSignedInMeasuresDigest } from "../../core/proof/page-checks-digest.js";
 import { readEvidenceArtifact, type EvidenceRead } from "../../core/proof/evidence-artifacts.js";
@@ -45,6 +45,8 @@ export interface LocalEvidence {
   pageAssertionsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Promise<BrowserEvidenceAssertionRow[] | undefined>;
   /** The pictures of the pack of exactly this code as the proof record carries them (one per page that was shown, each addressed `evidence:<sha256>`), or an empty list (none taken, another candidate's, or a pack that does not read). Read only. */
   browserPicturesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofPictureInput[]>;
+  /** PCV: the pictures of the pack of exactly this code taken after each measure visit's steps (for the picture check only), or an empty list. Read only. */
+  browserStatePicturesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofStatePicture[]>;
   /** The fixed reason the pack of exactly this code says its browser proof took no picture, or undefined (it took some, says nothing, or the pack does not read). */
   browserNotRunOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidenceNotRunReason | undefined>;
   /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept. */
@@ -180,6 +182,10 @@ export function createLocalEvidence(options: {
     async browserPicturesOf(task, candidateDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return browserPicturesOf(read, candidateDigest);
+    },
+    async browserStatePicturesOf(task, candidateDigest) {
+      const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
+      return browserStatePicturesOf(read, candidateDigest);
     },
     async browserNotRunOf(task, candidateDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);

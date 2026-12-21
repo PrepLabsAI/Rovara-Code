@@ -11,6 +11,12 @@ import { planPageMeasuresOf } from "./proof-table.js";
  */
 const NOT_MEASURED = { before: 0, after: 0 } as const;
 
+/**
+ * PCV: one measure visit's pictures (a page, one screen size, one list of steps), taken after the steps on each side. `checks` are the plan's measure check ids the visit read (`pm1`, `pm3`), `before` and `after` the pictures
+ * (`evidence:<sha256>`). Only the picture check reads these: they show the state a check measured, which the page's own pictures (as first loaded) may not.
+ */
+export interface ProofStatePicture { page: string; checks: readonly string[]; viewport: VisionViewport; before: string; after: string }
+
 export function browserPicturesOf(read: EvidencePackRead | undefined, candidateDigest: string | undefined): ProofPictureInput[] {
   if (read?.status !== "v2") return [];
   const outcome = browserEvidenceOutcomeOfPack(read.pack, candidateDigest);
@@ -66,7 +72,7 @@ function appearanceCovers(plan: Pick<PlanDocument, "claims" | "noCheck">, shown:
  * The screen size of the run's pictures a measure check was measured at: the size its viewport means under the policy the table judges it by (`DEFAULT_PAGE_MEASURE_POLICY`, as `proof-section.ts`), when a picture size is exactly
  * that size; else none (a size no picture is taken at: its pictures would show another screen, so none covers it).
  */
-function measureViewportOf(check: Pick<PageMeasureCheck, "viewport">): VisionViewport | undefined {
+export function measureViewportOf(check: Pick<PageMeasureCheck, "viewport">): VisionViewport | undefined {
   const size = pageViewportSizeOf(check.viewport, DEFAULT_PAGE_MEASURE_POLICY);
   if (size === undefined) return undefined;
   return VISION_VIEWPORTS.find((name) => { const picture = DEFAULT_PAGE_MEASURE_POLICY.viewports[name]; return picture?.width === size.width && picture.height === size.height; });
@@ -116,7 +122,7 @@ export function pictureCoversOf(plan: CoverPlan | undefined, pictures: readonly 
 }
 
 /**
- * The pictures the picture check reads for each requirement (`visionRowsOf`): every picture of a page that covers it (`pictureCoversOf`), and, for a page a measure check alone covers it by, only the pictures at the check's
+ * The pictures shown beside each requirement, per picture (PCV: the picture check no longer reads these: it reads only the pictures of the state each check measured, `vision-asks.ts`): every picture of a page that covers it (`pictureCoversOf`), and, for a page a measure check alone covers it by, only the pictures at the check's
  * screen size. In the order the pictures are given. Empty when there is nothing to cover.
  */
 export function coveringPicturesOf<P extends CoverPicture>(plan: CoverPlan | undefined, pictures: readonly P[]): ReadonlyMap<string, readonly P[]> {

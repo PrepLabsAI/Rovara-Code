@@ -6,7 +6,7 @@
 // and no system text is added.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, reviewGateFor, type GateJob, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
+import { GROWTH_FINDINGS_ITEMS_MAX, GROWTH_FINDING_TEXT_MAX, redactText, visionModelFor, reviewGateFor, type GateJob, type ModelIdentifier, type ModelSelection } from "@agentx/contracts";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt, type TierReviewer } from "../decisions/tier-reviewer.js";
 import type { CapLimit } from "../merge/grown-owed.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -117,12 +117,34 @@ export interface CheckingModel {
   sameModelAsChecked: boolean;
   /** The rule refused every model (none fits): the reviewers cannot run, and the change fails closed. */
   refused?: string | undefined;
+  /**
+   * PCV review (owner 12-20): nobody set this model: it is the rule's default, unlocked choice (the built-in, recipe or personal-plan default, the install's one model, or a pin the migration kept from before). A company lock or
+   * pin, a setup slot, a step-up, a project's choice or a person's change for the task is never this: the picture check then runs on exactly that model.
+   */
+  defaultChoice?: true | undefined;
+}
+
+/** The rule's reasons for a model nobody set (`StepModel.reason`). */
+const DEFAULT_REASONS: ReadonlySet<string> = new Set(["BUILTIN_DEFAULT", "RECIPE_DEFAULT", "PERSONAL_PLAN_DEFAULT", "INSTALL_MODEL"]);
+/** Whether the rule's choice is its default, unlocked one: no lock, and either no record of who set it with a default reason, or only the pin the migration kept from before (the install default written down). */
+function isDefaultChoice(step: { reason: string; pick?: { rule: string } | undefined }): boolean {
+  if (step.reason === "COMPANY_LOCK") return false;
+  return step.pick === undefined ? DEFAULT_REASONS.has(step.reason) : step.pick.rule === "KEPT_FROM_BEFORE";
 }
 
 /** The rule's choice for the code review, told the person's change of the models for this task (if it names the code review's model) as at every other step. */
 async function chooseCodeReview(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "companyId">, workspaceId: string, reference: ModelIdentifier | undefined) {
   const change = await taskChangeOfWorkspace(deps, workspaceId);
   return deps.stepModels!.choose({ stage: "code_review", reference, ...(change === undefined ? {} : { change }) });
+}
+
+/** The rule's chosen step as the checking model: its model and thinking level, whether it is the build's model, and whether nobody set it (`defaultChoice`). */
+function checkingOfStep(step: { model: ModelIdentifier; thinkingLevel?: ModelSelection["thinkingLevel"] | null; sameModelAsChecked?: boolean; reason: string; pick?: { rule: string } | undefined }): CheckingModel {
+  return {
+    model: { provider: step.model.provider, modelId: step.model.modelId, ...(step.thinkingLevel === null || step.thinkingLevel === undefined ? {} : { thinkingLevel: step.thinkingLevel }) },
+    sameModelAsChecked: step.sameModelAsChecked === true,
+    ...(isDefaultChoice(step) ? { defaultChoice: true as const } : {}),
+  };
 }
 
 /** The checking stage's choice for this task (the code-review stage, told the model the build ran on). Without a per-step rule, the install's one model checks, and it is the build's. */
@@ -136,14 +158,29 @@ export async function checkingModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "s
     // A rule that fails is not a rule that chose nothing: no silent fall back to the install's (perhaps weaker) model.
     let outcome: Awaited<ReturnType<NonNullable<typeof deps.stepModels>["choose"]>>;
     try { outcome = await chooseCodeReview(deps, workspaceId, reference); } catch { return { model: undefined, sameModelAsChecked: false, refused: "the checking stage's model rule could not be read" }; }
-    if (outcome.ok) {
-      const step = outcome.step;
-      return { model: { provider: step.model.provider, modelId: step.model.modelId, ...(step.thinkingLevel === null || step.thinkingLevel === undefined ? {} : { thinkingLevel: step.thinkingLevel }) }, sameModelAsChecked: step.sameModelAsChecked === true };
-    }
+    if (outcome.ok) return checkingOfStep(outcome.step);
     if (!outcome.ok && outcome.code !== "NO_MODEL") return { model: undefined, sameModelAsChecked: false, refused: outcome.words };
   }
   const install = await deps.installModel?.().catch(() => undefined);
-  return { model: install === undefined ? undefined : { provider: install.provider, modelId: install.modelId }, sameModelAsChecked: true };
+  return { model: install === undefined ? undefined : { provider: install.provider, modelId: install.modelId }, sameModelAsChecked: true, defaultChoice: true };
+}
+
+/**
+ * PCV (owner 12-20): the picture check's own model slot. The checking stage's rule is asked as before (its refusal, the person's change of the models for this task, the build's model). Only when its choice is the default,
+ * unlocked one (`defaultChoice`) is it held to the slot's strength (`visionModelFor`), and only to a model the company allows and its account offers (`stepModels.offers`): reading pictures is not the code review's job, and the
+ * code review's default model (Haiku 5.5 on beta) answered 29 of 45 reads unsure. A model somebody set is used as set (owner 12-20, review PCV-2320 F2). The call is billed as every tier review is, once per call.
+ */
+export async function visionModelOf(deps: Pick<TaskFlowDeps, "stepModels" | "store" | "installModel" | "companyId">, workspaceId: string): Promise<CheckingModel> {
+  const checking = await checkingModelOf(deps, workspaceId);
+  // PCV review (owner 12-20, respect locks): a model somebody set (a lock, a pin, a setup slot, a project's choice, a person's change for the task) is used exactly as set.
+  if (checking.refused !== undefined || checking.defaultChoice !== true || checking.model === undefined) return checking;
+  const chosen = visionModelFor(checking.model);
+  if (!chosen.swapped || chosen.model === undefined) return checking;
+  // Only a model the company allows and its account offers now; one that cannot be checked is not moved to.
+  const offers = deps.stepModels?.offers;
+  if (offers === undefined || !(await offers({ provider: chosen.model.provider, modelId: chosen.model.modelId }).catch(() => false))) return checking;
+  const thinking = checking.model.thinkingLevel;
+  return { model: { provider: chosen.model.provider, modelId: chosen.model.modelId, ...(thinking === undefined ? {} : { thinkingLevel: thinking }) }, sameModelAsChecked: false };
 }
 
 /** The text of a model's answer as JSON: the whole text, or the one fenced block in it. Anything else is returned as the text itself, which the readers refuse (malformed fails closed). */

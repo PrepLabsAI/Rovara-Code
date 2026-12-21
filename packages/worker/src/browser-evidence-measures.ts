@@ -1,7 +1,7 @@
 // BV5: how the plan's measure checks (BV1's `pageMeasures`, flat) join the pictures' run in the worker, as rung 2's page checks do (`browser-evidence-page-checks.ts`): their pages are visited first whether a changed file picked
 // them or not, the capture program is sent them with the side it reads them for (only the change's side runs the canary, planting the base side's first reads), and its measure lines are read strictly: after the app's line, for an
 // id that was asked for, once, under one policy. A side nobody printed is left out, and the runner reads it "couldn't check" (`not_run`), never a pass.
-import { DEFAULT_PAGE_MEASURE_POLICY, type BrowserEvidenceExecutorLine, type BrowserEvidencePick, type PageMeasureAssertion, type PageMeasuredValue } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, browserEvidenceStateKeyOf, type BrowserEvidenceExecutorLine, type BrowserEvidencePick, type PageMeasureAssertion, type PageMeasuredValue } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceSide } from "@agentx/verifier";
 import { pagesWithPageChecks } from "./browser-evidence-page-checks.js";
 
@@ -57,4 +57,29 @@ export function firstMeasureReads(answers: ReadonlyMap<string, BrowserEvidenceCa
   const reads = new Map<string, PageMeasuredValue>();
   for (const answer of answers?.values() ?? []) for (const row of answer.measures ?? []) if (row.side.result !== "could_not_check" && row.side.reads[0] !== undefined) reads.set(row.id, row.side.reads[0]);
   return reads;
+}
+
+// ---- PCV: the state pictures (one per measure visit, after its steps)
+
+type StateLine = Extract<BrowserEvidenceExecutorLine, { t: "state" }>;
+
+/** Whether the run asks for state pictures: only beside measure checks, and only when the dispatch said so. */
+export const statesAsked = (asked: boolean | undefined, measures: readonly PageMeasureAssertion[] | undefined): boolean => asked === true && (measures?.length ?? 0) > 0;
+
+/** The executor plan's member for the state pictures, or nothing. */
+export const statesPlanField = (asked: boolean | undefined, measures: readonly PageMeasureAssertion[] | undefined): { statePictures?: true } => (statesAsked(asked, measures) ? { statePictures: true } : {});
+
+/** Whether a state line is one the program may print here: after the app's line, on a side that asked for them, for a page that was asked for, once per visit (page, checks, screen size). Keeps it when it is. */
+export function takeStateLine(line: StateLine, state: { appPrinted: boolean; asked: boolean; routes: readonly string[]; seen: Map<string, StateLine> }): boolean {
+  if (!state.appPrinted || !state.asked || !state.routes.includes(line.route)) return false;
+  const key = browserEvidenceStateKeyOf({ route: line.route, checks: [...line.checks].sort(), viewport: line.viewport });
+  if (state.seen.has(key)) return false;
+  state.seen.set(key, line);
+  return true;
+}
+
+/** A page's answer member for its state pictures: the ones the program printed for it, or nothing. */
+export function statesOnPage(route: string, printed: ReadonlyMap<string, StateLine>): { states?: Array<{ checks: string[]; viewport: { width: number; height: number }; bytes: Uint8Array }> } {
+  const states = [...printed.values()].filter((line) => line.route === route).map((line) => ({ checks: [...line.checks], viewport: { ...line.viewport }, bytes: new Uint8Array(Buffer.from(line.jpegBase64, "base64")) }));
+  return states.length === 0 ? {} : { states };
 }

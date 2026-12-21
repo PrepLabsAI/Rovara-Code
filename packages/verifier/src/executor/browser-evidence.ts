@@ -16,6 +16,7 @@ import {
 import { CAPTURE_SCREENSHOT_MAX_BYTES } from "./capture.js";
 import { pageMeasureRunOf, type CanaryResult, type MeasureSideAnswer } from "./page-measure.js";
 import { createAssertionLedger } from "./browser-evidence-ledger.js";
+import { createStateBook } from "./browser-evidence-states.js";
 
 export type BrowserEvidenceSide = "before" | "after";
 export type { BrowserEvidenceCaptured };
@@ -28,12 +29,14 @@ export type BrowserEvidenceVideoAnswer = { video?: Uint8Array; videoNotKept?: "o
 export type BrowserEvidenceAssertionAnswer = { assertions?: Array<{ id: string; result: BrowserEvidenceAssertionResult }> };
 /** BV5: the sides of the page's measure assertions on this side (BV2's `MeasureSideAnswer`), whatever became of its picture. */
 export type BrowserEvidenceMeasureAnswer = { measures?: MeasureSideAnswer[] };
-export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer & BrowserEvidenceAssertionAnswer & BrowserEvidenceMeasureAnswer;
+/** PCV: one picture per measure visit of the page, taken after the visit's steps at its screen size: the measure check ids it read, the size, the JPEG. */
+export type BrowserEvidenceStateAnswer = { states?: Array<{ checks: string[]; viewport: { width: number; height: number }; bytes: Uint8Array }> };
+export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer & BrowserEvidenceAssertionAnswer & BrowserEvidenceMeasureAnswer & BrowserEvidenceStateAnswer;
 export type BrowserEvidenceDriver = Readonly<{
   /** Starts the project's app for this side (the base checkout or the candidate) and waits until it answers. Anything but "ready" means it did not start. */
   startApp(side: BrowserEvidenceSide, options: { timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit" | "sign_in_failed">;
   /** Opens one route of the app, masks it and takes one JPEG. */
-  capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[]; measures?: readonly PageMeasureAssertion[] }): Promise<BrowserEvidenceCaptureAnswer>;
+  capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[]; measures?: readonly PageMeasureAssertion[]; statePictures?: true }): Promise<BrowserEvidenceCaptureAnswer>;
   /** Stops what `startApp` started for this side. Called once after every `startApp`, whatever it answered. */
   stopApp(side: BrowserEvidenceSide): Promise<void>;
 }>;
@@ -54,6 +57,8 @@ export type BrowserEvidenceRunInput = Readonly<{
   measures?: readonly PageMeasureAssertion[];
   /** BV5: the policy the measure checks are read and judged under; the proposed default when absent. */
   measurePolicy?: PageMeasurePolicy;
+  /** PCV: each page with measure checks also takes one picture per measure visit after its steps (`states`, paired across the sides). Absent: none, and the result has no `states`. */
+  statePictures?: boolean;
   driver: BrowserEvidenceDriver;
   /** The run's credential scan (the executor's `CredentialRedactor`) over the JPEG bytes (and a video's): defence in depth only (see the file header). */
   redactor?: Readonly<{ contains(bytes: Uint8Array): boolean }>;
@@ -187,6 +192,7 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
   // Rung 2: the assertions are the plan's (checked again by the schema before they get here); each one is on a page of the run, once. A verdict nobody gave reads `not_run`.
   const ledger = createAssertionLedger(input.assertions, routes, INVALID);
   const measureBook = createMeasureBook(input.measures, routes, INVALID);
+  const stateBook = createStateBook({ asked: input.statePictures, asks: (route) => measureBook.asks(route), redactor: input.redactor });
   const now = input.now ?? Date.now;
   const started = now();
   const deadline = started + lower(input.limits?.runMs, BROWSER_EVIDENCE_RUN_MS);
@@ -220,9 +226,10 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
         const left = deadline - now();
         const recording = wantVideo && side === "after";
         if (left <= 0) { fail(route, "time_limit"); continue; }
-        const answer = await within(() => driver.capture(side, route, { maskSelectors, timeoutMs: Math.min(pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route), ...measureBook.optionsFor(route) }), Math.min(pageMs, left));
+        const answer = await within(() => driver.capture(side, route, { maskSelectors, timeoutMs: Math.min(pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route), ...measureBook.optionsFor(route), ...stateBook.optionsFor(route) }), Math.min(pageMs, left));
         ledger.keep(side, route, answer);
         measureBook.keep(side, route, answer);
+        stateBook.keep(side, route, answer);
         const shot = answer === TIMED_OUT ? "time_limit" : keepShot(answer, input.redactor);
         if (shot === "masked_content") leaked = true;
         if (typeof shot === "string") fail(route, shot);
@@ -268,5 +275,5 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
     }
     return { ...result, videoNotKept: found.notKept };
   });
-  return { ...base, durationMs: Math.max(0, now() - started), routes: results, ...ledger.rows(), ...measureBook.run(input.measurePolicy) };
+  return { ...base, durationMs: Math.max(0, now() - started), routes: results, ...ledger.rows(), ...measureBook.run(input.measurePolicy), ...stateBook.pairs() };
 }

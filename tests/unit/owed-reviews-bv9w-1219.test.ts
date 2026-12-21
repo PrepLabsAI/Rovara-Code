@@ -45,7 +45,7 @@ const COLOUR_CHECKS: PageMeasureCheck[] = [{ id: "pm1", proves: ["1"], route: "/
 /** A visible-only check (no canary): the invariant's grid runs on a fixed measure run, so it runs on every machine. */
 const VISIBLE_CHECKS: PageMeasureCheck[] = [{ id: "pm1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: badge }] }];
 const FIXED_RUN: PageMeasureRun = { schemaVersion: "page-measure-run/v1", policyId: DEFAULT_PAGE_MEASURE_POLICY.id, outcomes: [{ id: "pm1.1", viewport: { width: 1280, height: 720 }, before: { result: "fail", reads: [{ type: "absent", what: "element" }, { type: "absent", what: "element" }] }, after: { result: "pass", reads: [{ type: "flag", value: true }, { type: "flag", value: true }] } }] } as never;
-/** Claim 1 is measured; claim 2 is a look row a person judges from the pictures (the picture check owes it a read). */
+/** Claim 1 is measured; claim 2 is a look row a person judges from the pictures (PCV: never asked, no read can change its result). */
 const planOf = (checks: PageMeasureCheck[]): PlanDocument => planDocument({ claims: [{ id: "1", text: MEASURED }, { id: "2", text: LOOK }], decisions: [], pageMeasures: checks, noCheck: { "2": { kind: "appearance", reason: "how it looks" } } as never });
 const recipe: BrowserEvidenceRecipe = { startCommand: "npm run start", port: 4321, routes: [{ path: "/", files: ["**"] }], mask: [] };
 const CODE = createCandidateManifest([{ repositoryId: "fx-web", commitSha: "e".repeat(40), treeSha: "9".repeat(40), baseCommitSha: "6".repeat(40) }]);
@@ -275,9 +275,10 @@ describe("Owner 2026-12-19: the picture check covers a row proven by measured br
 
   it("a measure-proven row with pictures is owed a picture read; a measure row at a screen size no picture is taken at is not", async () => {
     const w = await world({ plan, run: FIXED_RUN });
-    expect((await w.surfaces()).pictureOwed).toEqual(["1", "2"]);
+    // PCV: the look row "2" (a person judges it; no read can change its result) is never owed a read.
+    expect((await w.surfaces()).pictureOwed).toEqual(["1"]);
     const phone = await world({ plan: planOf([{ ...VISIBLE_CHECKS[0]!, viewport: { preset: "phone" } }]), run: FIXED_RUN });
-    expect((await phone.surfaces()).pictureOwed, "the run's pictures are desktop: they do not show the phone screen the check measured").toEqual(["2"]);
+    expect((await phone.surfaces()).pictureOwed, "the run's pictures are desktop: they do not show the phone screen the check measured").toEqual([]);
   });
 
   it("held, then checked: an agreeing read keeps it Proven", async () => {
@@ -333,7 +334,7 @@ describe("Owner 2026-12-19: the picture check covers a row proven by measured br
     await w.store.put({ item: { ...pageMeasureReviewsKey(w.workspace, CODE.digest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: pageMeasureReviewDigestOf(mixed)!, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, attempts: 1, owedSince: now, reviewedAt: now,
       verdicts: [{ status: "reviewed", claimId: "1", reviewerId: "page-check-review:test/reviewer", policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["pm1"] }, { status: "not_asked", claimId: "3" }] } });
     const before = await w.surfaces();
-    expect(before.pictureOwed).toEqual(["1", "2"]);
+    expect(before.pictureOwed, "PCV: claim 3's phone screen has no picture of its state; the look row 2 is never asked").toEqual(["1"]);
     expect(before.rows.find((row) => row.claimId === "3")?.ruleVerdict?.reason).toBe("review_not_asked");
     expect(before.measuredReason).toBe("picture_check_pending");
     expect(before.standing).toMatchObject({ reviewPending: 2, picturePending: 1, measurePending: 1 });

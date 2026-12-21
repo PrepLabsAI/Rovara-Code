@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 /**
- * BV9: the picture check (owner decision 2026-12-16: FULLY ON from the first release, no shadow mode, no switch). A separate model call looks at the before and after pictures of every requirement row that has
- * pictures (a page-check row, a "for you to judge" look row), for the old and the new code at each screen size, and gives a typed read per picture: `looks_right`, `looks_wrong` or `unsure`, a fixed reason code
+ * BV9: the picture check (owner decision 2026-12-16: FULLY ON from the first release, no shadow mode, no switch). A separate model call looks at the before and after pictures of a requirement row (PCV: only one a picture can
+ * show and a read could change, with the pictures of the state its checks measured: broker `vision-asks.ts`), for the old and the new code at each screen size, and gives a typed read per picture: `looks_right`, `looks_wrong` or `unsure`, a fixed reason code
  * and, optionally, the region of the picture it means.
  *
  * WHAT IT MAY DO   FLAG a row, or LOWER it: a row the measurements proved, that the picture check says looks wrong, is no longer counted Proven ("Not proven: the picture check disagrees"). Its read is shown
@@ -159,15 +159,15 @@ export type VisionRowKind = "change" | "keep" | "judged";
 export type VisionSignal = "agrees" | "disagrees" | "unsure" | "not_run";
 
 /**
- * The row's signal from its reads. `disagrees` when any NEW picture looks wrong, or, for a change row, any OLD picture already looks right (the measured failure on the old code is then in doubt). `agrees` only when
- * every new picture looks right (and, for a change row, no old one does). Anything else is `unsure`. A check that did not run is `not_run`.
+ * The row's signal from its reads. PCV (owner 12-20, DEEP-CHECK-FU-1220 issue 4): a lowering needs POSITIVE evidence that the NEW code looks wrong. `disagrees` only when a NEW picture looks wrong. An OLD picture that already
+ * looks right is never, by itself, a reason to doubt the change (a guard or a part that was already true before the change looks right on both sides: BV-06 1.4 was lowered that way on correct work); the measured failure on the
+ * old code is the proof's, not the picture's. `agrees` when every new picture looks right. Anything else (an unsure read, no new picture) is `unsure`, which never lowers. A check that did not run is `not_run`. The row's kind
+ * no longer changes the signal; it is kept for the card's words.
  */
-export function visionSignalOf(outcome: VisionRowOutcome | undefined, kind: VisionRowKind): VisionSignal {
+export function visionSignalOf(outcome: VisionRowOutcome | undefined): VisionSignal {
   if (outcome === undefined || !outcome.ran) return "not_run";
   const fresh = outcome.reads.filter((read) => read.side === "new");
-  const old = outcome.reads.filter((read) => read.side === "old");
   if (fresh.some((read) => read.verdict === "looks_wrong")) return "disagrees";
-  if (kind === "change" && old.some((read) => read.verdict === "looks_right")) return "disagrees";
   if (fresh.length === 0 || fresh.some((read) => read.verdict !== "looks_right")) return "unsure";
   return "agrees";
 }
@@ -195,15 +195,51 @@ const sideWords = (side: VisionSide): string => (side === "new" ? "the new code"
  * The card's line for a row's picture check (BV5 shows it beside the pictures of every UI row), in fixed words only. A lowered row says so ("Review needed: the picture check disagrees").
  */
 export function visionCardWords(outcome: VisionRowOutcome | undefined, kind: VisionRowKind, lowered = false): string {
-  const signal = visionSignalOf(outcome, kind);
+  const signal = visionSignalOf(outcome);
   if (outcome === undefined || !outcome.ran) return `Picture check: couldn't check (${outcome === undefined ? VISION_FAILURE_WORDS.review_error : VISION_FAILURE_WORDS[outcome.failure]}). ${VISION_NOT_PROOF_WORDS}`;
   if (signal === "disagrees") {
-    const worst = outcome.reads.find((read) => read.side === "new" && read.verdict === "looks_wrong") ?? outcome.reads.find((read) => read.side === "old" && read.verdict === "looks_right")!;
-    const why = worst.verdict === "looks_wrong" ? VISION_REASON_WORDS[worst.reason] : "the old code already looks as the requirement asks";
-    return `${lowered ? "Review needed: the picture check disagrees" : "Picture check: looks wrong"} (${why}, on ${VISION_VIEWPORT_WORDS[worst.viewport]}, ${sideWords(worst.side)}). ${VISION_NOT_PROOF_WORDS}`;
+    const worst = outcome.reads.find((read) => read.side === "new" && read.verdict === "looks_wrong")!;
+    return `${lowered ? "Review needed: the picture check disagrees" : "Picture check: looks wrong"} (${VISION_REASON_WORDS[worst.reason]}, on ${VISION_VIEWPORT_WORDS[worst.viewport]}, ${sideWords(worst.side)}). ${VISION_NOT_PROOF_WORDS}`;
   }
   if (signal === "agrees") return `Picture check: looks right. ${VISION_NOT_PROOF_WORDS}`;
   return `Picture check: unsure. ${VISION_NOT_PROOF_WORDS}`;
+}
+
+/**
+ * PCV: the picture check's own model slot (owner 12-20: "a dedicated, stronger vision reviewer"). The checking stage's model (the code review's, often the small one) is not chosen for reading pictures; the picture check
+ * asks this Claude family on the SAME provider routing the checking stage uses (the customer's gateway, the customer's account), unless the checking stage's own model is already of a family at least this strong. The family
+ * is a calibration input: `scripts/vision-calibration.ts` defaults to the same model, so the scorecard is of the model the product calls.
+ */
+export const VISION_REVIEW_MODEL_FAMILY = "sonnet" as const;
+/** The model's version the slot asks for (the latest Claude Sonnet). */
+export const VISION_REVIEW_MODEL_VERSION = "5-5" as const;
+/** The slot's model in the Anthropic API's naming (the family and version above, after the maker's prefix), the calibration script's default. */
+export const VISION_REVIEW_MODEL_DEFAULT = `claude-${VISION_REVIEW_MODEL_FAMILY}-${VISION_REVIEW_MODEL_VERSION}` as const;
+/** The estimate's key for the slot's identity (its model and the gateway's rates for it), beside the step stages' (`code_review`, ...). */
+export const VISION_REVIEW_STAGE = "vision_review" as const;
+/** Claude families by strength (a higher number is stronger): the slot never swaps a stronger checking model for a weaker one. */
+export const CLAUDE_FAMILY_RANK: Readonly<Record<"haiku" | "sonnet" | "opus", number>> = { haiku: 1, sonnet: 2, opus: 3 };
+
+/** A Claude model id's family and the place its name sits in, per provider naming: the Anthropic API's bare name, Bedrock's (with any geography prefix or none) and OpenRouter's (maker slash name, minor version after a dot). An id with a release date (eight digits) and, on Bedrock, a `-v1:0` version is read too. */
+const CLAUDE_ID: Readonly<Record<string, RegExp>> = {
+  anthropic: /^(claude-)(haiku|sonnet|opus)(-\d+(?:-\d+)?(?:-\d{8})?)$/u,
+  "amazon-bedrock": /^((?:[a-z]{2,6}\.)?anthropic\.claude-)(haiku|sonnet|opus)(-\d+(?:-\d+)?(?:-\d{8})?(?:-v\d+(?::\d+)?)?)$/u,
+  openrouter: /^(anthropic\/claude-)(haiku|sonnet|opus)(-\d+(?:\.\d+)?)$/u,
+};
+/** The slot's version in each provider's naming (OpenRouter writes the minor version after a dot). */
+const SLOT_VERSION: Readonly<Record<string, string>> = { anthropic: `-${VISION_REVIEW_MODEL_VERSION}`, "amazon-bedrock": `-${VISION_REVIEW_MODEL_VERSION}`, openrouter: `-${VISION_REVIEW_MODEL_VERSION.replace("-", ".")}` };
+
+/**
+ * PCV: the picture check's model for a checking stage's model. A Claude model of a family at least as strong as the slot's (`VISION_REVIEW_MODEL_FAMILY`) is kept as it is; a weaker Claude model (the code review's Haiku) is
+ * swapped for the slot's model on the SAME provider and in the same naming (the same geography on Bedrock), so it goes through the same routing, account and gateway. Any other model is kept (no Claude on that provider is
+ * known to be reachable): `swapped` says which.
+ */
+export function visionModelFor<M extends { provider: string; modelId: string }>(model: M | undefined): { model: M | { provider: string; modelId: string } | undefined; swapped: boolean } {
+  const match = model === undefined ? null : CLAUDE_ID[model.provider]?.exec(model.modelId) ?? null;
+  if (model === undefined || match === null) return { model, swapped: false };
+  const family = match[2] as keyof typeof CLAUDE_FAMILY_RANK;
+  if (CLAUDE_FAMILY_RANK[family] >= CLAUDE_FAMILY_RANK[VISION_REVIEW_MODEL_FAMILY]) return { model, swapped: false };
+  return { model: { provider: model.provider, modelId: `${match[1]!}${VISION_REVIEW_MODEL_FAMILY}${SLOT_VERSION[model.provider]!}` }, swapped: true };
 }
 
 /**
@@ -385,4 +421,14 @@ export function scoreVisionCalibration(cases: readonly VisionCalibrationCase[], 
   };
   const failures = calibrationFailures(score, bar);
   return { ...score, passes: failures.length === 0, failures };
+}
+
+/**
+ * PCV: the real-task half of the calibration. The twin cells are also run as real tasks (beta, the owner's capped budget), and the picture check's KEPT reads of each task (`VISION_REVIEWS` rows, `VisionRowOutcome` per
+ * requirement) are labelled with the cell, its class and the twin the task built. Each labelled row is one case; each kept outcome of it (one per repeat of the task) is one signal, read with the same rule the product
+ * uses (`visionSignalOf`). A requirement the product never asked (no kept outcome) is a `not_run` signal: the gate counts it against the not-run bar, never as a pass. Scored with `scoreVisionCalibration`.
+ */
+export interface VisionKeptCalibrationRow { cell: string; class: string; twin: VisionCalibrationTwin; outcomes: ReadonlyArray<VisionRowOutcome | undefined> }
+export function visionCalibrationCasesOfKept(rows: readonly VisionKeptCalibrationRow[]): VisionCalibrationCase[] {
+  return rows.map((row) => ({ cell: row.cell, class: row.class, twin: row.twin, signals: (row.outcomes.length === 0 ? [undefined] : row.outcomes).map((outcome) => visionSignalOf(outcome === undefined ? undefined : readVisionRowOutcome(outcome))) }));
 }

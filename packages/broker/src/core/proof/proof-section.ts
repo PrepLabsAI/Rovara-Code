@@ -10,6 +10,7 @@ import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import { withVisionReads } from "./vision-lower.js";
+import type { ProofStatePicture } from "./proof-pictures.js";
 import type { VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
@@ -57,6 +58,11 @@ export interface ProofContext {
   ledger?: readonly LedgerRow[] | undefined;
   /** The pictures of the change's pages from the browser run, as the proof record carries them (`browserEvidence.picturesOf`). Absent: those the context's own `evidence.read` names, if any. A picture is evidence beside a requirement and never proves it. */
   pictures?: readonly ProofPictureInput[] | undefined;
+  /**
+   * PCV: the pictures the browser run took AFTER each measure check's steps, at that check's own screen size (one before and after pair per measure visit: a page, a screen size and a list of steps), from the pack of this code
+   * (`browserEvidence.statePicturesOf`). Read ONLY by the picture check (`vision-review.ts`), which must judge the state the check measured, never the page as first loaded. Never shown as a page's pictures. Absent: none taken.
+   */
+  statePictures?: readonly ProofStatePicture[] | undefined;
   /** BV9: the picture check's kept reads for this code, per requirement id (`vision-review.ts`). Applied to the table once (`withVisionReads`): a read can flag or lower a row, never raise it. Absent: no read. */
   visionReads?: VisionReads | undefined;
   /** BV9P: the requirements with pictures whose picture check is still owed (no settled read yet): a proven one is held as "being checked" until the reviews pass ends it (`vision-lower.ts`). Absent: none owed. */

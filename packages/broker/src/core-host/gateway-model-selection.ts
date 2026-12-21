@@ -125,7 +125,7 @@ export const HOSTED_MODEL_WORDS = {
 /** What the deployed core hands the pages and the engine for one company. */
 export interface AgentModelChoice {
   /** The per-step rule the engine chooses a step's model with (`TaskFlowDeps.stepModels`): `choose` only. */
-  readonly stepModels: Pick<ModelSelectionService, "choose">;
+  readonly stepModels: Pick<ModelSelectionService, "choose" | "offers">;
   /** The rule for one page request (reads, and the company's change when the page proved a fresh sign-in): the audit sink names the caller it came through. */
   service(audit?: AuditSink): ModelSelectionService;
   /** Every model the gateway offers the company now (the picker's whole list). Throws OfferedModelsUnavailable. */
@@ -286,7 +286,7 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
     const mutation = inputs.mutationCheck === undefined ? {} : await mutationQuoteExtra(project === undefined ? async () => undefined : inputs.mutationCheck, project ?? "");
     return patternPrices({ store: history }, { orgId: inputs.companyId, project, slots, mutationCheck: mutation.mutationCheck, identityOf: (model) => { const quote = quoteOf(model); return quote === undefined ? undefined : identityOfQuote(quote); } });
   };
-  return { stepModels: { choose }, service, offered: () => view.list(), offeredGroups: () => view.groups(), ...(priceSetup === undefined ? {} : { priceSetup }) };
+  return { stepModels: { choose, offers: (model) => throughList.offers(model) }, service, offered: () => view.list(), offeredGroups: () => view.groups(), ...(priceSetup === undefined ? {} : { priceSetup }) };
 }
 
 /**
