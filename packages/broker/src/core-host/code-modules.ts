@@ -131,7 +131,7 @@ export function codeAdapterModules(deps: CodeModuleDeps): CoreAdapterModule[] {
       create: () => {
         const given = deps.workerMachines!;
         requireFunctions("workerMachines", given, ["companyOfWorkspace", "binding", "stopInstance", "sign", "post", "ping", "verifyMachine"]);
-        requireFunctions("workerMachines.sessions", given.sessions, ["get", "ensureSession", "deleteSession", "claimStop", "requestStop", "markStopped"]);
+        requireFunctions("workerMachines.sessions", given.sessions, ["get", "ensureSession", "deleteSession", "claimStop", "requestStop", "markStopped", "releaseForResume"]);
         return new SessionWorkerFleet(given);
       },
     })]),
