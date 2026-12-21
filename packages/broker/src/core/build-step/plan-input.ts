@@ -89,7 +89,7 @@ export async function planBaseRunsOf(artifacts: ArtifactReader | undefined, work
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"], pageMeasureRun?: ProofContext["pageMeasureRun"], signedInMeasureRows?: ProofContext["signedInMeasureRows"]): Promise<ProofContext | undefined> {
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"], browserNotRun?: ProofContext["browserNotRun"], pictures?: ProofContext["pictures"], ledger?: ProofContext["ledger"], pageMeasureRun?: ProofContext["pageMeasureRun"], signedInMeasureRows?: ProofContext["signedInMeasureRows"], statePictures?: ProofContext["statePictures"]): Promise<ProofContext | undefined> {
   const base = proofContextOf(fromDesign, plan);
   if (base === undefined) return undefined;
   // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
@@ -97,7 +97,9 @@ export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undef
     // BV (wiring item 6): the measure run kept for exactly this code and exactly the approved plan's measure checks (`pageMeasureRunOfTask`); none: every requirement a measure check was planned for reads "couldn't check".
     ...(pageMeasureRun === undefined ? {} : { pageMeasureRun }),
     // BVW2: the signed-in measure units' rows kept for exactly this code and exactly the approved plan's signed-in measure checks (`signedInMeasureRowsOfTask`); none: each reads "couldn't check".
-    ...(signedInMeasureRows === undefined ? {} : { signedInMeasureRows }) };
+    ...(signedInMeasureRows === undefined ? {} : { signedInMeasureRows }),
+    // PCV: the pictures taken after each measure visit's steps (`statePicturesOfTask`), for the picture check only.
+    ...(statePictures === undefined || statePictures.length === 0 ? {} : { statePictures }) };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
 }
@@ -136,6 +138,11 @@ export async function proofLedgerOfTask(deps: Pick<TaskFlowDeps, "browserEvidenc
  */
 export async function browserPicturesOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string): Promise<ProofContext["pictures"]> {
   try { return await deps.browserEvidence?.picturesOf?.(task, candidateDigest); } catch { return undefined; }
+}
+
+/** PCV: the pictures of the task's current code taken after each measure visit's steps (`browserEvidence.statePicturesOf`), or undefined (none, no seam, or the read fails). Never throws. */
+export async function statePicturesOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string): Promise<ProofContext["statePictures"]> {
+  try { return await deps.browserEvidence?.statePicturesOf?.(task, candidateDigest); } catch { return undefined; }
 }
 
 /**

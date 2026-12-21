@@ -3,13 +3,14 @@
 // too proves nothing: the builder is told, in words that name the test, and has ONE extra turn (extension.ts). Whatever it still shows after that turn is recorded on
 // the check report (`newTests`) and the task goes on. This file is only the reading of the comparison: which tests did not prove the change, what the builder is
 // told, and what the report records. It runs nothing and imports no language or tool.
-import { redactText, type CheckEntry, type CheckReport, type TestProof, type TestProofItem } from "@agentx/contracts";
+import { redactText, type CheckEntry, type CheckReport, type CommandRun, type TestProof, type TestProofItem } from "@agentx/contracts";
 import type { CheckPlan } from "./checks.js";
 
 export type NewTestsComparison =
   /** Nothing to compare: documentation or configuration only. (No new or changed test is the proof's own `no_changed_tests`.) */
   | { kind: "exempt" }
-  | { kind: "compared"; proof: TestProof };
+  /** `cleanReports`: only when the comparison was made on a clean proof round (clean-build-proof.ts): that round's own per-command reports (Rovara's, not the agent's); absent for a comparison made in the agent's sandbox. */
+  | { kind: "compared"; proof: TestProof; cleanReports?: readonly CommandRun[] };
 
 export interface NewTestsComparisonInput {
   plan: CheckPlan;

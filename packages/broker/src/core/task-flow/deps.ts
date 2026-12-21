@@ -70,6 +70,7 @@ import type { ApplicationE2ESeams } from "../e2e/application-seams.js";
 import type { AskSurface, KnowledgeContext, LearnedContext, RovaraSkillFile, WikiContext } from "@agentx/contracts";
 import type { LessonsUsedSection } from "../proof/pull-request-body.js";
 import type { ProofPictureInput } from "../proof/proof-summary.js";
+import type { ProofStatePicture } from "../proof/proof-pictures.js";
 
 /** Who is acting, as the identity adapter vouched for them. `client` is the surface's own name for itself (an AI tool, the CLI). */
 export interface TaskCaller {
@@ -509,6 +510,8 @@ export interface TaskFlowDeps {
     pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
     /** The pictures of exactly this code's pack as the proof record carries them (one per page the browser run showed, addressed `evidence:<sha256>`), or none. A fault is no answer. Read only. */
     picturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofPictureInput[]>;
+    /** PCV: the pictures of exactly this code's pack taken after each measure visit's steps, at its screen size (`ProofContext.statePictures`), for the picture check only; none when there are none. A fault is no answer. Read only. */
+    statePicturesOf?(task: TaskRecord, candidateDigest: string): Promise<readonly ProofStatePicture[]>;
     /** BV9: the bytes of one picture (a JPEG) of exactly this code's pack, by its SHA-256, for the picture check; undefined when the pack does not name it or it cannot be read. A fault is no answer. Read only. */
     pictureBytesOf?(task: TaskRecord, candidateDigest: string, sha256: string): Promise<Uint8Array | undefined>;
     /** The fixed reason the pack of exactly this code says its browser proof took no picture (`app_not_started`, `no_page_to_open`, ...), or undefined when it took some or says nothing. A fault is no answer. Read only. */
@@ -575,8 +578,9 @@ export interface TaskFlowDeps {
   /**
    * The install's per-step model rule: the model each workflow step runs on, chosen as the step is handed to a worker and kept on the operation. Absent: every step runs on `modelAccess`'s one model, as before.
    * Where it answers, its route replaces `modelAccess.route()` for that step (the worker is told that route, and the model proxy's grant names it).
+   * PCV review: `offers` says whether the company may use a model and its account offers it now; absent, it is not known, and the picture check never moves to a model it cannot check.
    */
-  stepModels?: Pick<ModelSelectionService, "choose">;
+  stepModels?: Pick<ModelSelectionService, "choose"> & Partial<Pick<ModelSelectionService, "offers">>;
   /**
    * Whether the model gateway quotes a price for a model ("quoted"), has no price for it ("not_priced"), or could not be asked just now ("read_failed"), so what a call on it costs can be bounded against a task's limit. A person's change of a
    * task's model is refused unless the model is quoted: for "not_priced" with words that say choose another model, for "read_failed" with words that say try again. Absent: this install does not price calls at a gateway, and nothing is refused for it.

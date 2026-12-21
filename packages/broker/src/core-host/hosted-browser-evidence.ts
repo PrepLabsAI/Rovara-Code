@@ -18,7 +18,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createHostedEvidence, hostedEvidenceBlobs, type HostedEvidenceOptions } from "./hosted-evidence.js";
 import { readEvidenceArtifact } from "../core/proof/evidence-artifacts.js";
 import { loadEvidenceRead } from "../core/proof/evidence-keep.js";
-import { packWithBrowserPairs } from "../core/proof/browser-evidence-view.js";
+import { packWithBrowserPairs, packWithStatePairs } from "../core/proof/browser-evidence-view.js";
 import { evidenceViewOf } from "../core/proof/evidence-pack.js";
 
 export interface HostedBrowserEvidenceOptions extends HostedEvidenceOptions {
@@ -77,12 +77,18 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
       if (task.companyId !== options.companyId) return [];
       return evidence.browserPicturesOf(task, candidateDigest);
     },
+    async statePicturesOf(task, candidateDigest) {
+      if (task.companyId !== options.companyId) return [];
+      return evidence.browserStatePicturesOf(task, candidateDigest);
+    },
     async pictureBytesOf(task, candidateDigest, sha256) {
       // BV9: one picture of exactly this code's pack, read as the evidence file route reads it (the pack must name it; size, digest and kind re-checked), never another company's or another code's.
+      // PCV: the pack's state pictures (taken after each measure visit's steps) are named for this read too, and only for it: the task page's view is unchanged.
       if (task.companyId !== options.companyId) return undefined;
       const blobs = hostedEvidenceBlobs(options);
       const owner = { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId };
-      const pack = packWithBrowserPairs(await loadEvidenceRead(blobs, owner, candidateDigest), candidateDigest)?.pack;
+      const packRead = await loadEvidenceRead(blobs, owner, candidateDigest);
+      const pack = packWithStatePairs(packWithBrowserPairs(packRead, candidateDigest), packRead, candidateDigest);
       const view = pack === undefined ? undefined : evidenceViewOf(pack, task.taskId, () => "available");
       const read = await readEvidenceArtifact({ store: { blobs }, authorize: async () => ({ ...owner, candidateDigest, view }) }, sha256);
       return read.status === 200 && read.kind === "jpeg" ? read.bytes : undefined;

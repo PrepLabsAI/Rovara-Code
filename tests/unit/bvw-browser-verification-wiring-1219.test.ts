@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_FEATURE, DEFAULT_PAGE_MEASURE_POLICY, PAGE_MEASURES_FEATURE, WorkerInvocationSchema, browserEvidenceCheck, canonicalPlanJson, decodeBrowserEvidenceUpload,
+  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, DEFAULT_PAGE_MEASURE_POLICY, PAGE_MEASURES_FEATURE, WorkerInvocationSchema, browserEvidenceCheck, canonicalPlanJson, decodeBrowserEvidenceUpload,
   type BrowserEvidenceCaptured, type BrowserEvidenceRecipe, type PageMeasureCheck, type PlanDocument,
 } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
@@ -196,12 +196,13 @@ describe("BVW: the dispatch member and the per-worker strip", () => {
     const log: Array<{ event: string }> = [];
     const old = structuredClone(stored);
     withoutUnsupportedPageMeasures(old, [BROWSER_EVIDENCE_FEATURE], (entry) => log.push(entry));
-    const { browserEvidencePageMeasures: _gone, ...rest } = stored;
-    void _gone;
+    // PCV: the state pictures go with the measure checks, so a worker that takes no measure checks is sent neither.
+    const { browserEvidencePageMeasures: _gone, browserEvidenceStatePictures: _states, ...rest } = stored;
+    void _gone; void _states;
     expect(old).toEqual(rest);
-    expect(log).toEqual([{ event: "browser_evidence_page_measures_dropped_unsupported_worker" }]);
+    expect(log).toEqual([{ event: "browser_evidence_state_pictures_dropped_unsupported_worker" }, { event: "browser_evidence_page_measures_dropped_unsupported_worker" }]);
     const current = structuredClone(stored);
-    withoutUnsupportedPageMeasures(current, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE], (entry) => log.push(entry));
+    withoutUnsupportedPageMeasures(current, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE], (entry) => log.push(entry));
     expect(current).toEqual(stored);
     // The checks never outlive the recipe: a coding run sent without it is sent without them.
     const coding = { ...structuredClone(stored), workflowMode: "IMPLEMENT", evidenceCapture: true };

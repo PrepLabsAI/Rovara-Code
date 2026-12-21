@@ -1244,6 +1244,136 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
+          "states": {
+            "maxItems": 6,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[^\\p{Cc}\\p{Cf}]*$"
+                },
+                "checks": {
+                  "minItems": 1,
+                  "maxItems": 10,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^pm[1-9][0-9]?$"
+                  }
+                },
+                "viewport": {
+                  "type": "object",
+                  "properties": {
+                    "width": {
+                      "type": "integer",
+                      "minimum": 240,
+                      "maximum": 3840
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 240,
+                      "maximum": 4000
+                    }
+                  },
+                  "required": [
+                    "width",
+                    "height"
+                  ],
+                  "additionalProperties": false
+                },
+                "before": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "jpeg",
+                        "webm",
+                        "trace_zip",
+                        "api_sample_json",
+                        "log_txt"
+                      ]
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "retentionClass": {
+                      "type": "string",
+                      "enum": [
+                        "evidence-short",
+                        "evidence-std",
+                        "evidence-record"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "sha256",
+                    "bytes",
+                    "retentionClass"
+                  ],
+                  "additionalProperties": false
+                },
+                "after": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "jpeg",
+                        "webm",
+                        "trace_zip",
+                        "api_sample_json",
+                        "log_txt"
+                      ]
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "retentionClass": {
+                      "type": "string",
+                      "enum": [
+                        "evidence-short",
+                        "evidence-std",
+                        "evidence-record"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "sha256",
+                    "bytes",
+                    "retentionClass"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "checks",
+                "viewport",
+                "before",
+                "after"
+              ],
+              "additionalProperties": false
+            }
+          },
           "attribution": {
             "type": "string",
             "enum": [

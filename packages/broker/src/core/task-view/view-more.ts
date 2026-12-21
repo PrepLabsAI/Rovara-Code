@@ -2,8 +2,9 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type MergeHostHold, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, withMergeAsk,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type MergeHostHold, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type WorkflowSnapshot, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, withMergeAsk,
 } from "@agentx/contracts";
+import { proofIsOfEarlierVersion } from "../proof/proof-section.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import { personMergeView, type TaskStandings } from "../merge/merge-standing.js";
 import { isFindingAccept, type OverrideRow } from "../task-flow/overrides.js";
@@ -64,13 +65,18 @@ export function mergeRowOf(core: TaskViewCore, proof: ProofSummary | undefined, 
   return { view, ...(proof?.summary === undefined ? {} : { rowProof: { level: proof.level, counts: proof.summary.counts } }) };
 }
 
+/** CW 1220: the proof record as the task page is served it. While a fix round builds, the record is the PREVIOUS version's: the served copy says so (`earlierVersion`; never stored, never read by the merge or the Check). Otherwise the record as it is. */
+export function servedProofOf(proof: ProofSummary | undefined, workflow: Pick<WorkflowSnapshot, "state" | "stage" | "candidate"> | undefined): ProofSummary | undefined {
+  return proof !== undefined && workflow !== undefined && proofIsOfEarlierVersion(workflow) ? { ...proof, earlierVersion: true } : proof;
+}
+
 /** The requirements the record does not count as proven, in its order, each with its own state and reason (redacted again: the merge card is read by every decider). */
 function mergeUnprovenOf(proof: ProofSummary): TaskViewMergeUnproven[] {
   return consistentProof(proof).requirements.flatMap((requirement): TaskViewMergeUnproven[] => {
     const state = requirementShownState(requirement);
     if (requirement.status === "proven" && state === "proven") return [];
-    // DEEP-CHECK 1220 Issue 3: the merge card keeps its four states and counts a row still being checked as Couldn't check (`proofMergeCounts`), with its own reason; a reader that knows only four keeps the row.
-    return [{ id: requirement.id, text: redactText(requirement.text), state: state === "proven" ? "not_proven" : state === "checking" ? "could_not_check" : state, ...(requirement.reason === undefined ? {} : { reason: redactText(requirement.reason) }), ...(requirement.reviewerWords === undefined ? {} : { reviewerWords: redactText(requirement.reviewerWords) }) }];
+    // DEEP-CHECK 1220 Issue 3 + CW 1220: the row's `state` stays one of the four (a row still being checked is `could_not_check`, as `proofMergeCounts` counts it, so Merge and an older reader do not move); `checking: true` says it is only being checked, so a reader that knows the flag draws "Checking: <reason>".
+    return [{ id: requirement.id, text: redactText(requirement.text), state: state === "proven" ? "not_proven" : state === "checking" ? "could_not_check" : state, ...(state === "checking" ? { checking: true as const } : {}), ...(requirement.reason === undefined ? {} : { reason: redactText(requirement.reason) }), ...(requirement.reviewerWords === undefined ? {} : { reviewerWords: redactText(requirement.reviewerWords) }) }];
   }).slice(0, MERGE_UNPROVEN_LISTED_MAX);
 }
 

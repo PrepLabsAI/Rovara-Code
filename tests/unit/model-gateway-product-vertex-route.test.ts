@@ -53,7 +53,7 @@ describe("Vertex product route: the journey", () => {
     // Same price as the Gemini journey: 10 x $1/M + 5 x $2/M = 20 micros, settled to the project and the agent company row.
     expect((await g.productMeter.read(productScope)).map((r) => r.spentMicros)).toEqual([20, 20, 20]);
     expect((await g.productMeter.read(productScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 20, reservedMicros: 0 });
-    expect(g.logs).toContainEqual({ event: "settled", costMicros: 20, estimated: false, appliedMaxOutputTokens: 100, route: "product" });
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", costMicros: 20, estimated: false, appliedMaxOutputTokens: 100, route: "product" }));
   });
   it("whole answers and the global location and v1beta1 work; the token is reused across calls", async () => {
     const g = await vertexGateway({ key: fed("pool-a", { location: "global" }), transport: async () => ({ status: 200, body: (async function* () { yield Buffer.from(JSON.stringify({ candidates: [{ finishReason: "STOP" }], usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1 } })); })() }) });

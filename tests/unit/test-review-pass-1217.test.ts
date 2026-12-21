@@ -169,7 +169,8 @@ describe("Lane R: the merge job never asks a review of Rovara's own test", () =>
       const w = world({ host: true });
       await w.verified({ diff: true });
       if (end === "settled") { w.advance(TEST_REVIEW_QUIET_MS + 1); await verifyPublishedChanges(w.deps, w.task()); expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled"); }
-      else await w.store.update({ key: verifiedFilesKey(await w.workspace(), CODE.digest), ops: [change.set("testReviewGaveUp", true)] });
+      // Ended for real (W9's time past, the publication's own sweep, no call): a mark alone over rows still "being reviewed" is a hold, and Issue 5 puts that on the list until it ends.
+      else { w.advance(TEST_REVIEW_GIVE_UP_MS + 1); await verifyPublishedChanges(w.deps, w.task()); expect((await w.store.get(verifiedFilesKey(await w.workspace(), CODE.digest)))?.["testReviewGaveUp"], end).toBe(true); }
       const before = w.prompts.length;
       let owed = 0;
       await verifyPublishedChanges(w.deps, w.task(), undefined, { reviewsOwed: async () => { owed += 1; } });

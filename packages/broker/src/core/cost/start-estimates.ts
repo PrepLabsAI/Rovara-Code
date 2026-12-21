@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SETUP_PATTERNS, STAGE_IDS, TASK_CEILING_BOOTSTRAP_USD, patternStageModels, type DocumentStore, type ModelIdentifier, type OrgId, type SetupPattern, type SetupSlots } from "@agentx/contracts";
+import { SETUP_PATTERNS, STAGE_IDS, TASK_CEILING_BOOTSTRAP_USD, VISION_REVIEW_STAGE, patternStageModels, visionModelFor, type DocumentStore, type ModelIdentifier, type OrgId, type SetupPattern, type SetupSlots } from "@agentx/contracts";
 import { parsePreviewV2, type EstimateBasis, type PathQuote, type PreviewRequestV2, type PreviewV2, type QuoteField, type QuoteLimit, type StageQuote } from "@agentx/contracts";
 import { calibratedProfiles } from "./calibration.js";
 import { estimateTask, type EstimateStages, type StageIdentity, type TaskEstimate } from "./estimate-service.js";
@@ -94,6 +94,9 @@ export function patternEstimateStages(models: Readonly<Record<string, ModelIdent
  const missing: StageIdentity = { model: un, source: un, price: { state: "unavailable", reason: "missing_price" } };
  const stages: EstimateStages = {};
  for (const stage of STAGE_IDS) { const model = models[stage]; stages[stage] = (model === undefined ? undefined : identityOf(model)) ?? missing; }
+ // PCV: the picture check's own slot, on the code review's provider (`visionModelFor`), priced at its own model's rate.
+ const vision = visionModelFor(models["code_review"]).model;
+ stages[VISION_REVIEW_STAGE] = (vision === undefined ? undefined : identityOf(vision)) ?? missing;
  stages["designReview"] = { model: un, source: un, price: un }; stages["secondReview"] = { model: un, source: un, price: un }; stages["eval"] = { model: un, source: un, price: un };
  return stages;
 }

@@ -56,7 +56,8 @@ export interface SessionWorkerMachinesDependencies {
   companyId: OrgId;
   /** Broker restriction: the broker cannot end an instance, so stop asks the session's reaper to (the volume is kept); live health and dispatch refuse. Absent preserves dispatcher behavior. */
   brokerOnly?: boolean;
-  sessions: Pick<SessionManager, "get" | "ensureSession" | "deleteSession" | "claimStop" | "requestStop" | "markStopped"> & Partial<Pick<SessionManager, "releaseForResume">>;
+  /** `releaseForResume` is required: every install that parks tasks must be able to give a parked workspace's machine and volume back (an optional one was left out of the broker's wiring, so no release ever held). */
+  sessions: Pick<SessionManager, "get" | "ensureSession" | "deleteSession" | "claimStop" | "requestStop" | "markStopped" | "releaseForResume">;
   /** The company a workspace belongs to (its record's company), or undefined when there is no such workspace. Read on every call, never cached. */
   companyOfWorkspace: (workspaceId: string) => Promise<OrgId | undefined>;
   /** Where the workspace's worker runs (the install's own subnets and launch template on Code's deployment; never a binding a company writes). Asked only for a workspace of this adapter's company. */
@@ -239,7 +240,6 @@ export class SessionWorkerMachines implements WorkerMachines {
   async releaseVolume(machineId: string): Promise<void> {
     const owned = await this.#ownedSession(machineId);
     if (owned === undefined) return;
-    if (this.#deps.sessions.releaseForResume === undefined) throw new MachineError("rejected", "this install's sessions cannot release a volume of an open workspace");
     try {
       await this.#deps.sessions.releaseForResume(owned.workspaceId);
     } catch (error) {

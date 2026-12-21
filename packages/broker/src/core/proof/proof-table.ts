@@ -340,11 +340,17 @@ export interface PageMeasureTableInput {
  * BV4: the measure-check part of `ProofTableInput` for a plan: its measure checks judged by `pageMeasureProofOf` over the run's measured outcomes and the independent reviews. Nothing for a plan with no measure check. A pure function: a
  * missing run, a missing review or a run under other rules reads "couldn't check", never Proven.
  */
-export function pageMeasureInputOf(plan: Pick<PlanDocument, "claims">, input: PageMeasureTableInput): { pageMeasures?: readonly PageMeasureProofVerdict[] } {
+export function pageMeasureInputOf(plan: Pick<PlanDocument, "claims">, input: PageMeasureTableInput, ledger?: ReadonlyMap<string, CouldntRunReason>): { pageMeasures?: readonly PageMeasureProofVerdict[] } {
   const checks = planPageMeasuresOf(plan);
   if (checks.length === 0) return {};
   const notRun = input.browserNotRun === "app_not_started" || input.browserNotRun === "no_page_to_open" ? input.browserNotRun : undefined;
-  const verdicts = pageMeasureProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), run: input.run, notRun, reviews: input.reviews, notReviewers: input.notReviewers, policy: input.policy });
+  const judged = pageMeasureProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), run: input.run, notRun, reviews: input.reviews, notReviewers: input.notReviewers, policy: input.policy });
+  // Deep check 12-20, issue 1b: a measure check no run took says why, from the ledger ("the check was not run (<reason>)": no recipe, the capture off), as a page check's does. "Did not run on the change" stays only for a check
+  // that was sent and did not run. A verdict from a real run keeps its own reason: this can only name a reason, never lift a verdict.
+  const verdicts = input.run !== undefined ? judged : judged.map((verdict) => {
+    const reason = verdict.reason === "candidate_not_run" ? ledgerVerdictReasonFor(ledger, verdict.checkIds) : undefined;
+    return reason === undefined ? verdict : { ...verdict, reason };
+  });
   return verdicts.length === 0 ? {} : { pageMeasures: verdicts };
 }
 

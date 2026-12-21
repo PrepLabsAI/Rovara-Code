@@ -18,12 +18,12 @@ import type { ScenarioProofResult } from "./scenario-proof.js";
  *  R7. (DEEP-CHECK-1220 Issue 2, owner 12-20.) The requirement says the change's new tests are part of the project's own test run (`isRunInclusionRequirement`). It is shown by the run ("Proven: shown by the run") only when every run of the
  *      project's whole suite in the record reads `passed` as in R1 (so the command is the project's own verified one and unchanged: a change to how the suite runs is R4, a weakened suite R1a, a failure R2), the change ADDED a test file
  *      (so the run on the unchanged code could hold none of its tests), and a run's per-test report names that file for tests that PASSED. When a trusted control run of the same check on the unchanged code says how many tests passed
- *      there, the change's run passed more. A report that names no test's file (node:test's JUnit names none) is Couldn't check, never Proven; a report that names files and none of the new file's is Not proven.
+ *      there, the change's run passed more. A run that kept no per-test report at all (`run_inclusion_no_report`) and a report that names no test's file (`run_inclusion_no_file_names`: node:test's old JUnit names none) are each Couldn't check, never Proven, and say which; a report that names files and none of the new file's is Not proven.
  *      When the change adds several test files and the requirement names none, only a file the plan ties to it counts (its linked checks' files, its parts' paths); with none tied it is Couldn't check (review TP-2309 follow-up 2).
  * The weakest run wins, like every other kind.
  */
 export const RUN_RECORD_REASONS = ["run_passed", "run_failed", "run_failed_before", "run_suite_weakened", "run_not_run", "run_setup_changed", "run_setup_unknown", "run_no_tests_shown", "run_not_recorded", "run_pass_not_recorded", "run_not_shown",
-  "run_includes_new_tests", "run_inclusion_no_new_file", "run_inclusion_no_file_names", "run_inclusion_not_in_run", "run_inclusion_not_more", "run_inclusion_not_recorded", "run_inclusion_not_tied"] as const;
+  "run_includes_new_tests", "run_inclusion_no_new_file", "run_inclusion_no_report", "run_inclusion_no_file_names", "run_inclusion_not_in_run", "run_inclusion_not_more", "run_inclusion_not_recorded", "run_inclusion_not_tied"] as const;
 export type RunRecordReason = (typeof RUN_RECORD_REASONS)[number];
 
 /** The fixed sentences. Plain words with no check output, command or requirement text in them. */
@@ -41,6 +41,7 @@ export const RUN_RECORD_WORDS: Readonly<Record<RunRecordReason, string>> = {
   run_not_shown: "Couldn't check: this asks for something to be done and told that a run of the test suite does not show",
   run_includes_new_tests: "Shown by the run: the project's unchanged test command ran and passed tests from the test file the change adds",
   run_inclusion_no_new_file: "Couldn't check: the change adds no new test file, so the run cannot show which of its tests are new",
+  run_inclusion_no_report: "Couldn't check: the test run kept no per-test report, so Rovara cannot tell the new tests ran in it",
   run_inclusion_no_file_names: "Couldn't check: the test run's report does not name each test's file, so Rovara cannot tell the new tests ran in it",
   run_inclusion_not_in_run: "Not proven: the project's test command ran, but its report shows no passing test from the test file the change adds",
   run_inclusion_not_more: "Not proven: the project's test command passed no more tests on the change than on the unchanged code",
@@ -104,7 +105,9 @@ function inclusionOfPassedRuns(facts: RunInclusionFacts): [ScenarioProofResult, 
   if (facts.untied === true) return ["could_not_check", "run_inclusion_not_tied"];
   if (facts.runs.some((run) => run.moreThanBefore === false)) return ["checked_not_proven", "run_inclusion_not_more"];
   if (facts.runs.some((run) => run.report === "read" && run.newFilePassed > 0)) return ["proven", "run_includes_new_tests"];
-  if (facts.runs.some((run) => run.report !== "read")) return ["could_not_check", "run_inclusion_no_file_names"];
+  // Two different gaps, said apart: no per-test report at all (`no_report`), or a report that names no test's file (`no_file_names`). The no-report words are used only when every unread run kept no report; a report that exists but names no file always says so.
+  const unread = facts.runs.filter((run) => run.report !== "read");
+  if (unread.length > 0) return ["could_not_check", unread.every((run) => run.report === "no_report") ? "run_inclusion_no_report" : "run_inclusion_no_file_names"];
   return ["checked_not_proven", "run_inclusion_not_in_run"];
 }
 

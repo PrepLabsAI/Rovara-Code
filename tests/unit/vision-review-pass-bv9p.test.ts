@@ -21,9 +21,10 @@ const WS = "ws-1";
 const DIGEST = "d1";
 const TASK = { taskId: "t1", companyId: COMPANY, workspaceId: WS, project: "demo" } as never;
 const WORKFLOW = { candidate: { digest: DIGEST } } as never;
-const PLAN = { claims: [{ id: "c1", text: "The badge is green" }], pageChecks: [{ id: "k1", route: "/orders", proves: ["c1"], expect: "visible" }] };
+// PCV: the row is asked only while a read could change it: its page check reads Proven (failed on the old code, passes on the new; the assertion names the badge).
+const PLAN = { claims: [{ id: "c1", text: "The badge is green" }], pageChecks: [{ id: "pc1", route: "/orders", proves: ["c1"], expect: [{ kind: "visible", by: { text: "badge" } }] }] };
 const PICTURE = { page: "/orders", before: "evidence:aa", after: "evidence:bb", consoleErrors: { before: 0, after: 0 }, failedRequests: { before: 0, after: 0 }, bytes: { before: 1, after: 1 } };
-const PROOF = { plan: PLAN, pictures: [PICTURE] } as unknown as ProofContext;
+const PROOF = { plan: PLAN, pictures: [PICTURE], pageAssertions: [{ id: "pc1.1", before: "fail", after: "pass" }] } as unknown as ProofContext;
 
 function jpeg(width: number, height: number): Uint8Array {
   return Uint8Array.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 0x3f, 0, 0xff, 0xd9]);

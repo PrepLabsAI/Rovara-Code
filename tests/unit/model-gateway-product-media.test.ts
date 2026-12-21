@@ -205,7 +205,7 @@ describe("the product route end to end", () => {
     const bodyBytes = g.productCalls[0]!.body.byteLength;
     expect(held).toBe(Math.ceil(((bodyBytes - 4000 + 128) * 3_000_000 + 100 * 2_000_000) / 1e6));
     expect((await g.productMeter.read(productScope)).every((r) => r.spentMicros === 476 && r.reservedMicros === 0)).toBe(true);
-    expect(g.logs).toContainEqual({ event: "settled", costMicros: 476, estimated: false, appliedMaxOutputTokens: 100, route: "product" });
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", costMicros: 476, estimated: false, appliedMaxOutputTokens: 100, route: "product" }));
   });
   it("an audio call on the project's own key has no receipt and is still checked after it runs: it is sent although its hold passes the month, settles in full through the plain settle, and the next call is refused", async () => {
     const g = await productGateway({ media: source(), ceilingMicros: 100, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 100 }), transport: async () => ({ status: 200, body: geminiAnswer({ promptTokenCount: 200, candidatesTokenCount: 10, promptTokensDetails: [{ modality: "TEXT", tokenCount: 72 }, { modality: "AUDIO", tokenCount: 128 }] }) }) });
@@ -275,7 +275,7 @@ describe("media with no price of its own (row says supported, lists none): 3x th
     expect(held).toBe(Math.ceil(((bodyBytes - 4000 + 128) * 3_000_000 + 100 * 2_000_000) / 1e6));
     // 72 text x 1 + 128 audio x 3 + 10 out x 2 = 476, estimated.
     expect((await g.productMeter.read(productScope))[0]!.spentMicros).toBe(476);
-    expect(g.logs).toContainEqual({ event: "settled", costMicros: 476, estimated: true, appliedMaxOutputTokens: 100, route: "product" });
+    expect(g.logs).toContainEqual(expect.objectContaining({ event: "settled", costMicros: 476, estimated: true, appliedMaxOutputTokens: 100, route: "product" }));
     const [row] = (await g.productMeter.pendingFor({ provider: "gemini", model: "gemini-2.5-flash" }, 5)).items;
     expect(row!.usage.audioInput).toBe(128);
     const exact = { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, priceVersion: 2, origin: { source: "litellm" as const, fetchedAt: now } };

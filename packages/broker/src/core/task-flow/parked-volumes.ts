@@ -6,7 +6,7 @@
 //
 // Never lose work: a task with anything unpublished (code not yet on a pull request, a step that stopped part way, a pull request being changed) is never released. When no parked task is safe to release the task is parked anyway and the person's
 // count of held volumes is logged once a day (`task_flow.parked_over_bound`); a place is never kept for it.
-import { change, when, type StoredDocument } from "@agentx/contracts";
+import { MachineError, change, when, type DocumentKey, type StoredDocument } from "@agentx/contracts";
 import { releaseAdmission } from "./admission.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { chargeRowKey, chargeRowPages } from "./charge-rows.js";
@@ -61,14 +61,27 @@ async function stillClaimed(deps: TaskFlowDeps, claimed: WorkspaceRecord): Promi
   return now !== undefined && now.volumeReleasedAt !== undefined && now.status === "READY" && now.activeOperationId === null && now.fence === claimed.fence;
 }
 
-/** Destroys the claimed workspace's machine and volume, only while it is still claimed. False when it is not, or the destroy failed (logged). */
-async function destroyed(deps: TaskFlowDeps, release: (machineId: string) => Promise<void>, workspace: WorkspaceRecord, machineId: string, taskId: string): Promise<boolean> {
+/**
+ * Takes the claim back after the adapter refused the release (`rejected`: a later try would be refused the same way), so the workspace never says its volume was released while it keeps its machine and volume. Fenced on the workspace as
+ * it was claimed and on its machine: a step that started since holds the workspace under a newer fence and is left alone.
+ */
+async function unclaim(deps: TaskFlowDeps, workspaceKey: DocumentKey, workspace: WorkspaceRecord, machineId: string): Promise<void> {
+  await deps.store.transact([{
+    kind: "update", key: workspaceKey, ops: [change.remove("volumeReleasedAt"), change.set("updatedAt", iso(deps))],
+    condition: when.and(when.exists("volumeReleasedAt"), when.eq("status", "READY"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), when.eq(["machine", "machineId"], machineId)),
+  }]).catch(() => undefined);
+}
+
+/** Destroys the claimed workspace's machine and volume, only while it is still claimed. False when it is not, or the destroy failed (logged; a refusal takes the claim back). */
+async function destroyed(deps: TaskFlowDeps, release: (machineId: string) => Promise<void>, workspace: WorkspaceRecord, workspaceKey: DocumentKey, machineId: string, taskId: string): Promise<boolean> {
   if (!(await stillClaimed(deps, workspace))) return false;
   try {
     await release(machineId);
     return true;
   } catch (error) {
-    log(deps, { event: "task_flow.parked_volume_release_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+    const code = error instanceof MachineError ? error.code : undefined;
+    log(deps, { event: "task_flow.parked_volume_release_failed", taskId, error: error instanceof Error ? error.name : "unknown", ...(code === undefined ? {} : { code }) });
+    if (code === "rejected") await unclaim(deps, workspaceKey, workspace, machineId);
     return false;
   }
 }
@@ -111,7 +124,7 @@ export async function releaseParkedVolume(deps: TaskFlowDeps, task: TaskRecord):
   // 2. Destroy the machine and its volume (idempotent). A fault leaves the claim: the next pass destroys it again. Read again first: a preparation started since the claim (a resume) holds the workspace under a newer fence, and the
   // machine id names the workspace's machine of any generation (the session adapter's id is the workspace's), so destroying it then would take the new machine from under that preparation.
   const machineId = workspace.machine?.machineId;
-  if (machineId !== undefined && !(await destroyed(deps, release, workspace, machineId, task.taskId))) return false;
+  if (machineId !== undefined && !(await destroyed(deps, release, workspace, location.workspaceKey, machineId, task.taskId))) return false;
   // 3. Forget the machine and say so on the parked row (so the person's count of held volumes goes down). Fenced on the workspace as it was claimed: a step that started since has its own machine to keep.
   const done = await deps.store.transact([
     { kind: "update", key: location.workspaceKey, ops: [change.remove("machine"), change.remove("machineReservationId"), ...(machineId === undefined ? [] : [change.set("releasedMachineId", machineId)]), change.set("updatedAt", at)], condition: when.and(when.exists("volumeReleasedAt"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), machineId === undefined ? when.notExists("machine") : when.eq(["machine", "machineId"], machineId)) },

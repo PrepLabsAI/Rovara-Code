@@ -10,6 +10,7 @@ import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import { withVisionReads } from "./vision-lower.js";
+import type { ProofStatePicture } from "./proof-pictures.js";
 import type { VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
@@ -57,6 +58,11 @@ export interface ProofContext {
   ledger?: readonly LedgerRow[] | undefined;
   /** The pictures of the change's pages from the browser run, as the proof record carries them (`browserEvidence.picturesOf`). Absent: those the context's own `evidence.read` names, if any. A picture is evidence beside a requirement and never proves it. */
   pictures?: readonly ProofPictureInput[] | undefined;
+  /**
+   * PCV: the pictures the browser run took AFTER each measure check's steps, at that check's own screen size (one before and after pair per measure visit: a page, a screen size and a list of steps), from the pack of this code
+   * (`browserEvidence.statePicturesOf`). Read ONLY by the picture check (`vision-review.ts`), which must judge the state the check measured, never the page as first loaded. Never shown as a page's pictures. Absent: none taken.
+   */
+  statePictures?: readonly ProofStatePicture[] | undefined;
   /** BV9: the picture check's kept reads for this code, per requirement id (`vision-review.ts`). Applied to the table once (`withVisionReads`): a read can flag or lower a row, never raise it. Absent: no read. */
   visionReads?: VisionReads | undefined;
   /** BV9P: the requirements with pictures whose picture check is still owed (no settled read yet): a proven one is held as "being checked" until the reviews pass ends it (`vision-lower.ts`). Absent: none owed. */
@@ -243,6 +249,14 @@ export function checkResultsNotInYet(workflow: WorkflowSnapshot): boolean {
   return proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true;
 }
 
+/**
+ * CW 1220: the proof record of this task is of an EARLIER version: a candidate exists, but a fix round is building its replacement (the stage is before Verify) and the task has not stopped. The counts and rows are the previous version's; the
+ * task page says so (`ProofSummary.earlierVersion`) instead of showing them as where the task stands. A stopped task keeps showing what it last had.
+ */
+export function proofIsOfEarlierVersion(workflow: Pick<WorkflowSnapshot, "state" | "stage" | "candidate">): boolean {
+  return workflow.candidate !== undefined && !workflowStopped(workflow) && (workflow.stage === "UNDERSTAND" || workflow.stage === "PLAN" || workflow.stage === "PLAN_CRITIQUE" || workflow.stage === "PLAN_REVIEW" || workflow.stage === "IMPLEMENT");
+}
+
 /** The results recorded for code that is no longer the candidate (the task page shows them, labelled as earlier); none when the results are for the current code or there are none. */
 export function earlierProofCheckResults(workflow: WorkflowSnapshot): ProofCheckResult[] {
   const recorded = workflow.verification;
@@ -337,7 +351,7 @@ function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefine
   return withVisionReads(buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), doubts: untrustedDoubtsOf(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
+    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
   }), proof?.visionReads, plan, proof?.visionOwed);
 }

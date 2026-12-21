@@ -1,7 +1,7 @@
 import { workspaceKeys } from "../../core/task-flow/workspace-location.js";
 // Lane L12, slice 3: proof on a laptop. When a task's checks are recorded for a candidate (a coding run's report, or a rerun of the checks), the evidence of that run is assembled and kept (Cloud's
 // `keepEvidenceAfterChecks`, `aws/broker/evidence-wiring.ts`), so the proof page and the pull request have something to show:
-//   - what the worker saved as `evidence-raw.json` for that operation (a rerun of the checks asks for it; a coding run saves none, and the pack then holds only what the broker itself knows: its own verdict for each check);
+//   - what the worker saved as `evidence-raw.json` for that operation (a rerun of the checks asks for it; a coding run saves only the tests its clean proof round reported, when it made one, and otherwise none: the pack then holds only what the broker itself knows, its own verdict for each check);
 //   - the data guard (the verifier's `scanText`) looks at everything before it is kept, and again at the built pack; a pack that fails it is not kept;
 //   - the pack and the output tails go to the `object-storage` point. Objects there are WRITE-ONCE: the tails are content-addressed (writing the same bytes again changes nothing), and the pack is the one object a
 //     re-check of the same code replaces, with the documented opt-in (`overwrite: true` in `evidence-keep.ts`: one pack per task and candidate digest).
@@ -18,8 +18,8 @@ import { baselineCacheEnabled } from "../../core/test-env/switch.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 
 import { dropBrowserEvidenceUpload, readBrowserEvidenceUpload } from "../../core/proof/browser-evidence-upload.js";
-import { browserPicturesOf } from "../../core/proof/proof-pictures.js";
-import { pageMeasureRunOfPack } from "../../core/proof/browser-evidence-view.js";
+import { browserPicturesOf, type ProofStatePicture } from "../../core/proof/proof-pictures.js";
+import { browserStatePicturesOf, pageMeasureRunOfPack } from "../../core/proof/browser-evidence-view.js";
 import type { ProofPictureInput } from "../../core/proof/proof-summary.js";
 import { pageChecksDigestOfDispatch, pageMeasuresDigestOfDispatch, signedInChecksDigestOfDispatch, signedInMeasuresDigestOfDispatch, withPageChecksDigest, withPageMeasuresDigest, withSignedInDigest, withSignedInMeasuresDigest } from "../../core/proof/page-checks-digest.js";
 import { readEvidenceArtifact, type EvidenceRead } from "../../core/proof/evidence-artifacts.js";
@@ -45,6 +45,8 @@ export interface LocalEvidence {
   pageAssertionsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Promise<BrowserEvidenceAssertionRow[] | undefined>;
   /** The pictures of the pack of exactly this code as the proof record carries them (one per page that was shown, each addressed `evidence:<sha256>`), or an empty list (none taken, another candidate's, or a pack that does not read). Read only. */
   browserPicturesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofPictureInput[]>;
+  /** PCV: the pictures of the pack of exactly this code taken after each measure visit's steps (for the picture check only), or an empty list. Read only. */
+  browserStatePicturesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofStatePicture[]>;
   /** The fixed reason the pack of exactly this code says its browser proof took no picture, or undefined (it took some, says nothing, or the pack does not read). */
   browserNotRunOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidenceNotRunReason | undefined>;
   /** ONE-PROOF-PATH P1: the ledger kept for exactly this code (one row per planned check: ran, or could not run and why), or undefined when none was kept. */
@@ -180,6 +182,10 @@ export function createLocalEvidence(options: {
     async browserPicturesOf(task, candidateDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return browserPicturesOf(read, candidateDigest);
+    },
+    async browserStatePicturesOf(task, candidateDigest) {
+      const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
+      return browserStatePicturesOf(read, candidateDigest);
     },
     async browserNotRunOf(task, candidateDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);

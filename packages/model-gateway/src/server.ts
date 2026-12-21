@@ -44,6 +44,7 @@ import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BY
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
+import { StreamTimes, type StreamTimingFields } from "./stream-timing.js";
 import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, firstEventTime, reasoningElapsedMs, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
@@ -78,7 +79,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
 export type GatewayLogEvent = { /** `customer_source_over_estimate` (B5-HOLDS): a bill over its hold (the fair estimate) but not over the call's ceiling; it latches no stop and is not counted by the settle-failure alarm. */ event: "customer_source_over_reservation" | "customer_source_over_estimate"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number; /** GATEWAY-LIMIT-1215 */ iss?: string; pid?: string; routeClass?: "product" | "agent" | "answers" | "learning"; stopId?: string; /** B5-HOLDS */ ceilingMicros?: number; latched?: boolean }
-  | { event: "source_stop_refused"; iss: string; cid: string; pid: string; source: "bedrock_byo" | "openrouter"; routeClass: "product" | "agent" | "answers" | "learning"; stopClass: "product" | "agent" | "answers" | "learning" | "legacy"; stopPid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number; overageMicros?: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers"; /** B5-HOLDS, customer-paid calls only (own Bedrock, OpenRouter): the hold, the ceiling, the text size and the input tokens billed, so hold accuracy is one log query. */ payer?: "bedrock_byo" | "openrouter"; heldMicros?: number; ceilingMicros?: number; textBytes?: number; inputTokens?: number } | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+  | { event: "source_stop_refused"; iss: string; cid: string; pid: string; source: "bedrock_byo" | "openrouter"; routeClass: "product" | "agent" | "answers" | "learning"; stopClass: "product" | "agent" | "answers" | "learning" | "legacy"; stopPid?: string; stopId?: string; stoppedAt?: number; costMicros?: number; heldMicros?: number; overageMicros?: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers"; /** B5-HOLDS, customer-paid calls only (own Bedrock, OpenRouter): the hold, the ceiling, the text size and the input tokens billed, so hold accuracy is one log query. */ payer?: "bedrock_byo" | "openrouter"; heldMicros?: number; ceilingMicros?: number; textBytes?: number; inputTokens?: number } & StreamTimingFields | { event: "overrun_busy"; company: string; cause?: "price_estimated" | "input_unbounded" | "prompt_cache" } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | { event: "answers_model_swapped"; company: string; from: string; to: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "strict_tools_retried"; route: "agent"; payer?: string; upstreamStatus: number; retriedStatus?: number } | { event: "price_doubt_charged"; /** The fixed reason words, comma-separated (log fields are scalars). */ reasons: string; charge: DoubtCharge } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** The live model catalog (model-catalog-view.ts): the own-key sources serve its offered models beyond their seeds, and an operator's hide wins. Absent: the seeds only, as before. */
   catalog?: Pick<CatalogLive, "keyModelServed"> & Partial<Pick<CatalogLive, "rovaraUnpriced" | "rovaraHidden" | "checkFailed" | "checkPassed" | "retiredAt" | "loaded">>;
@@ -1089,6 +1090,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   // BC2-1219 (owner 2026-12-19, F2): when the gateway read the provider's FIRST stream event (the first bytes of the answer it streams): the time bound starts here,
   // not at the send (queueing and prompt prefill are not generation). NaN until then: the bound falls back to the send (reasoningElapsedMs).
   let firstEventAt = Number.NaN;
+  // GT-1220 (REVIEW-BC2-2279 B1): the other stream times the `settled` line reports (stream-timing.ts), all on the gateway's own clock: the provider's response head, the first output a caller can see, and when the stream ended. NaN until they happen.
+  const times = new StreamTimes();
   const unexpectedRouterWrite = (value: TokenUsage | undefined): boolean => cacheWritesForbidden && (value?.cacheWrite ?? 0) > 0;
   // How the call ended, for an events route's settle: the refusal word last answered, or a complete answer.
   let refusedCode: string | undefined; let completed = false;
@@ -1165,7 +1168,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         cost = chargeValue(receipt.amountMicros)!; estimated = receipt.status !== "final";
         if (route.provider === "openrouter" && unpriced !== "unknown" && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
         if (customerReview && sessionCall !== undefined && await deps.reviewerGrants?.charge(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, cost) === false) log({ event: "settle_failed" });
-      } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, pendingEstimate(route, estimateRecord)); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }), ...holdAccuracyFields(route, reservedMicros, reservedCeiling, failureInput, settlementUsage) });
+      } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, pendingEstimate(route, estimateRecord)); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }), ...holdAccuracyFields(route, reservedMicros, reservedCeiling, failureInput, settlementUsage), ...times.fields({ sentAt, firstEventAt, failure, provider: route.provider, model: settlementModel, hold: failureInput }) });
       settled = { ok: true, micros: cost, estimated };
       if (route.overReservation !== undefined && callClaims !== undefined && cost > reservedMicros) {
         log({ event: "product_over_reservation" });
@@ -1514,6 +1517,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         failedFirst = undefined;
       }
     }
+    times.answered(now(), guarded.streaming, route.provider);
     if (provider.status < 200 || provider.status >= 300) {
       // The answer of the send that failed last: the one already read above (no retry was asked or made), else this one's.
       const failureBytes = failedFirst !== undefined ? failedFirst.bytes : await failureBytesOf(provider);
@@ -1533,6 +1537,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       try { next = await wait(stream.next()); } catch (error) { if (!controller.signal.aborted) providerFault = true; throw error; }
       if (next.done) break;
       firstEventAt = firstEventTime(firstEventAt, next.value.byteLength, now);
+      times.read(next.value, now);
       if (await taskEnded()) { stoppedByUs = true; throw new Error("provider unavailable"); }
       received += next.value.byteLength;
       total += next.value.byteLength; if (total > MAX_RESPONSE_BYTES) throw new Error("provider unavailable");
@@ -1540,6 +1545,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (guarded.streaming) { usage.push(next.value); if (safe.bytes.length) await wait(sink.write(safe.bytes)); }
       else output.push(safe.bytes);
     }
+    times.ended(now());
     const last = scanner.finish();
     if (guarded.streaming) { if (last.length) await wait(sink.write(last)); }
     else {
@@ -1583,6 +1589,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const cause: FailedCallCause | "not_sent" = error instanceof NotSentError ? "not_sent" : controller.signal.aborted || stoppedByUs ? "aborted" : providerFault ? "provider" : "gateway";
     const phase = failedCallPhase({ streaming: streamed, answered: provider !== undefined || answerBroke, received, progress: streamProgress() });
     if (cause !== "not_sent") failure = { cause, phase };
+    times.failed(now());
     log({ event: "provider_error", reason: providerErrorReason(cause, phase) });
     const notSent = !head && error instanceof NotSentError ? route?.notSent?.() : undefined;
     try { if (head) sink.destroy(); else if (notSent !== undefined) await respond(notSent.status, notSent.code, notSent.message, notSent.headers); else await respond(502, "provider_error", "provider unavailable", cost > 0 ? { [CHARGED_FAULT_HEADER]: "1" } : {}); } catch { sink.destroy(); }
