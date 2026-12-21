@@ -578,8 +578,9 @@ export interface TaskFlowDeps {
   /**
    * The install's per-step model rule: the model each workflow step runs on, chosen as the step is handed to a worker and kept on the operation. Absent: every step runs on `modelAccess`'s one model, as before.
    * Where it answers, its route replaces `modelAccess.route()` for that step (the worker is told that route, and the model proxy's grant names it).
+   * PCV review: `offers` says whether the company may use a model and its account offers it now; absent, it is not known, and the picture check never moves to a model it cannot check.
    */
-  stepModels?: Pick<ModelSelectionService, "choose">;
+  stepModels?: Pick<ModelSelectionService, "choose"> & Partial<Pick<ModelSelectionService, "offers">>;
   /**
    * Whether the model gateway quotes a price for a model ("quoted"), has no price for it ("not_priced"), or could not be asked just now ("read_failed"), so what a call on it costs can be bounded against a task's limit. A person's change of a
    * task's model is refused unless the model is quoted: for "not_priced" with words that say choose another model, for "read_failed" with words that say try again. Absent: this install does not price calls at a gateway, and nothing is refused for it.

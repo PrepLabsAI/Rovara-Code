@@ -220,10 +220,10 @@ export const VISION_REVIEW_STAGE = "vision_review" as const;
 /** Claude families by strength (a higher number is stronger): the slot never swaps a stronger checking model for a weaker one. */
 export const CLAUDE_FAMILY_RANK: Readonly<Record<"haiku" | "sonnet" | "opus", number>> = { haiku: 1, sonnet: 2, opus: 3 };
 
-/** A Claude model id's family and the place its name sits in, per provider naming: the Anthropic API's bare name, Bedrock's (with any geography prefix or none) and OpenRouter's (maker slash name, minor version after a dot). */
+/** A Claude model id's family and the place its name sits in, per provider naming: the Anthropic API's bare name, Bedrock's (with any geography prefix or none) and OpenRouter's (maker slash name, minor version after a dot). An id with a release date (eight digits) and, on Bedrock, a `-v1:0` version is read too. */
 const CLAUDE_ID: Readonly<Record<string, RegExp>> = {
-  anthropic: /^(claude-)(haiku|sonnet|opus)(-\d+(?:-\d+)?)$/u,
-  "amazon-bedrock": /^((?:[a-z]{2,6}\.)?anthropic\.claude-)(haiku|sonnet|opus)(-\d+(?:-\d+)?(?:-v\d+(?::\d+)?)?)$/u,
+  anthropic: /^(claude-)(haiku|sonnet|opus)(-\d+(?:-\d+)?(?:-\d{8})?)$/u,
+  "amazon-bedrock": /^((?:[a-z]{2,6}\.)?anthropic\.claude-)(haiku|sonnet|opus)(-\d+(?:-\d+)?(?:-\d{8})?(?:-v\d+(?::\d+)?)?)$/u,
   openrouter: /^(anthropic\/claude-)(haiku|sonnet|opus)(-\d+(?:\.\d+)?)$/u,
 };
 /** The slot's version in each provider's naming (OpenRouter writes the minor version after a dot). */

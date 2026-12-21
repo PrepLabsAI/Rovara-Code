@@ -240,7 +240,8 @@ describe("cause 4: the picture check's own, stronger model slot", () => {
   });
 
   it("the run asks the slot's model, not the code review's Haiku; a refused rule stays refused", async () => {
-    const haiku = { stepModels: { choose: async () => ({ ok: true, step: { model: { provider: "anthropic", modelId: "claude-haiku-5-5" }, sameModelAsChecked: false } }) } };
+    // The code review's default, unlocked Haiku, on an account that offers Sonnet 5.5 (PCV review: a model somebody set is never moved; vision-model-locks-pcv-1220).
+    const haiku = { stepModels: { choose: async () => ({ ok: true, step: { model: { provider: "anthropic", modelId: "claude-haiku-5-5" }, sameModelAsChecked: false, reason: "BUILTIN_DEFAULT" } }), offers: async () => true } };
     const store = (await world()).store;
     const deps = { store, companyId: COMPANY, ...haiku } as never;
     expect((await visionModelOf(deps, WS)).model).toEqual({ provider: "anthropic", modelId: "claude-sonnet-5-5" });

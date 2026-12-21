@@ -54,7 +54,8 @@ async function world() {
   const deps = {
     store, companyId: COMPANY, now: () => new Date(),
     // The checking stage's rule picks the code review's Haiku, as on beta.
-    stepModels: { choose: async () => ({ ok: true, step: { model: HAIKU, sameModelAsChecked: false } }) },
+    // The code review's default, unlocked model (nobody set it), on an account that offers Sonnet 5.5 (PCV review: only then is it moved).
+    stepModels: { choose: async () => ({ ok: true, step: { model: HAIKU, sameModelAsChecked: false, reason: "BUILTIN_DEFAULT" } }), offers: async () => true },
     tierReviewCall: built.call, tierReviewMeter: built.meter,
     browserEvidence: { pictureBytesOf: async () => jpeg(1280, 720) },
   } as never;
