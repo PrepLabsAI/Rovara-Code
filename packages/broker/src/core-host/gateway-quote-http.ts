@@ -35,7 +35,10 @@ export function gatewayRateQuoteReader(input: Omit<OfferedModelsHttpInputs, "sig
         const body = answer.body as { state?: unknown; value?: unknown } | null;
         const parsed = body?.state === "available" ? RateQuoteV1Schema.safeParse(body.value) : undefined;
         if (parsed === undefined || !parsed.success) throw new GatewayAnswerUnusableError(WORDS, { reason: "bad_body", status: 200 });
-        if (Date.parse(parsed.data.asOf) > now || Date.parse(parsed.data.expiresAt) <= now) throw new GatewayAnswerUnusableError(WORDS, { reason: "expired", status: 200 });
+        // PQ-1220: the quote is judged at the time its answer ARRIVES, never at the time the ask began. The gateway stamps `asOf` while it handles the ask, so it is always later than the clock read before the ask
+        // went out; judged against that earlier clock, every quote looked dated in the future and was refused as "expired" (the one cause of the 4,956 `money_read.failed` lines of 7 days; the preview reader reads its clock after the answer).
+        const arrived = input.now?.() ?? Date.now();
+        if (Date.parse(parsed.data.asOf) > arrived || Date.parse(parsed.data.expiresAt) <= arrived) throw new GatewayAnswerUnusableError(WORDS, { reason: "expired", status: 200 });
         return parsed.data;
       });
     } catch { quote = undefined; }
