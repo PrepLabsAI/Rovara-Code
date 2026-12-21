@@ -384,6 +384,16 @@ function cleanRoundChecks(input: { commands: readonly ProjectCommand[]; entries:
 }
 
 /**
+ * Review RE-2319: the clean round's reports (`runnerReportsByCheck`: head side, read, first run of each check) of only the checks whose first clean run PASSED (exit 0, as the test proof's own trusted read `headReportsOf` takes it). A check that
+ * failed on the clean copy (`failedOnCleanCopy`: it passed only in the agent's sandbox) is no evidence of the run the broker records as passed: its new tests' passes and its passed count would stand for code the pull request does not hold.
+ */
+function passedCleanReports(rows: readonly CommandRun[]): ReturnType<typeof runnerReportsByCheck> {
+  const first = new Map<string, CommandRun>();
+  for (const row of rows) if (row.side === "head" && row.report.state === "read" && !first.has(row.checkId)) first.set(row.checkId, row);
+  return runnerReportsByCheck([...first.values()].filter((row) => row.exitCode === 0));
+}
+
+/**
  * DEEP-CHECK-FU-1220 Issue 2a: what a CODING run keeps of its clean proof round's per-test reports, as `evidence-raw.json`. A normal task has no CHECKS stage (that stage runs only when e2e checks are required), so without this the broker's proof
  * had no per-test file names for it and a run-inclusion requirement could never read Proven. It holds ONLY the tests of the checks the clean round ran again, and the trust rules of the CHECKS stage's fallback read stay as they are:
  * Rovara's own report only (`runnerReportsByCheck`: the head side, a report that was read, the first run of each check), whole reports only (`parsedRunnerReport`: a cut report gives nothing), and never a report file the agent's workspace holds.
@@ -397,7 +407,7 @@ export async function saveCleanRoundTests(input: {
 }): Promise<boolean> {
   try {
     const digest = createCandidateManifest(input.candidateBefore).digest;
-    const reports = runnerReportsByCheck(input.reports);
+    const reports = passedCleanReports(input.reports);
     if (digest !== input.comparedDigest || reports.size === 0) return false;
     const changedTestPaths: string[] = [];
     for (const repository of placedRepositories(input.repositories, input.candidateBefore)) {

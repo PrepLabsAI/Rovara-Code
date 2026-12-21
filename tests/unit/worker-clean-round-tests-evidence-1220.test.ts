@@ -109,6 +109,16 @@ describe("a coding run keeps the clean round's per-test report as evidence (DEEP
     expect((await saved(where, { reports: [row("readiness:7", read(OLD))] })).wrote).toBe(false);
   });
 
+  // Review RE-2319: kills keeping the report of a check that FAILED on the clean copy (`failedOnCleanCopy`: it passed only in the agent's sandbox). Its new tests' passes, and its passed count, would stand for a run the broker records as passed.
+  it("only a check whose clean run passed: a clean run that exited non-zero gives nothing", async () => {
+    const where = await setup();
+    const failing = read([...OLD, ...NEW], { totals: { passed: 3, failed: 1, skipped: 0, error: 0 }, tests: [...OLD, ...NEW].map((id, index) => ({ id, status: index === 0 ? "failed" as const : "passed" as const })) });
+    expect((await saved(where, { reports: [{ ...row("readiness:0", failing), exitCode: 1 }] })).wrote).toBe(false);
+    expect((await saved(where, { reports: [{ ...row("readiness:0", read(OLD)), exitCode: null }] })).wrote).toBe(false);
+    // The first run decides: a later passing run of the same check does not stand in for the one that failed.
+    expect((await saved(where, { reports: [{ ...row("readiness:0", failing), exitCode: 1 }, row("readiness:0", read([...OLD, ...NEW]))] })).wrote).toBe(false);
+  });
+
   // Kills: a throwing sink failing the task (the evidence is informational).
   it("a sink that fails is only a missing file", async () => {
     const where = await setup();
