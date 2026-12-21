@@ -86,7 +86,7 @@ describe("run inclusion: the rule (R7)", () => {
     expect(verdict([run()])).toMatchObject({ result: "proven", reason: "run_includes_new_tests" });
     expect(verdict([run()], ["passed"], 0)).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_new_file" });
     expect(verdict([run({ report: "no_file_names", newFilePassed: 0 })])).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_file_names" });
-    expect(verdict([run({ report: "no_report", newFilePassed: 0 })])).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_file_names" });
+    expect(verdict([run({ report: "no_report", newFilePassed: 0 })])).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_report" });
     expect(verdict([run({ newFilePassed: 0 })])).toMatchObject({ result: "checked_not_proven", reason: "run_inclusion_not_in_run" });
     expect(verdict([run({ moreThanBefore: false })])).toMatchObject({ result: "checked_not_proven", reason: "run_inclusion_not_more" });
   });
@@ -125,7 +125,8 @@ describe("run inclusion in the proof table: the beta shape (5 tests become 10)",
     const entry = row(input({ suiteTestNames: new Map([["required-1", unnamed]]) }), "3");
     expect(entry.result).not.toBe("proven");
     expect(entry.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_file_names" });
-    expect(row(input({ suiteTestNames: undefined }), "3").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_file_names" });
+    // No report at all is its own words (DEEP-CHECK-FU-1220 Issue 2b), not the report-format ones.
+    expect(row(input({ suiteTestNames: undefined }), "3").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "run_inclusion_no_report" });
   });
   // Kills: the old tests alone (none from the new file) read as inclusion; a file that was there before read as new.
   it("no test from the new file, or a test file that is not new: no Proven", () => {

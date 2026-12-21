@@ -76,7 +76,7 @@ async function cleanComparison(dependencies: NewTestsComparisonDependencies, inp
     for (const note of outcome.notes) clean.onNote?.(note);
     clean.onNote?.("Rovara ran the passing test checks again on a clean copy of the code, with the project's own test reports, to compare the new tests with the original code.");
     clean.onFallback?.(undefined);
-    return { kind: "compared", proof: outcome.proof };
+    return { kind: "compared", proof: outcome.proof, cleanReports: outcome.reports };
   }
   if (outcome.kind === "not_attempted") {
     clean.onNote?.(outcome.note);

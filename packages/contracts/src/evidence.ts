@@ -552,7 +552,7 @@ export type EvidenceView = z.infer<typeof EvidenceViewSchema>;
 export const EvidenceViewReaderSchema = forwardReader(EvidenceViewSchema);
 
 /**
- * What the worker writes at the end of a CHECKS run (`evidence-raw.json`, through the evidence upload path) and the broker reads as UNTRUSTED input: the parts only a worker can know (a check's test
+ * What the worker writes at the end of a CHECKS run (`evidence-raw.json`, through the evidence upload path; a coding run writes the tests of its clean proof round's reports only) and the broker reads as UNTRUSTED input: the parts only a worker can know (a check's test
  * report, coverage, findings, migrations and output tail, the test selection, and the API and browser artifacts it uploaded). The broker takes labels, outcomes and classes from its own check report and
  * the environment from the approved setting, so none of those is here. A file larger than `EVIDENCE_RAW_MAX_BYTES` is not read.
  */
