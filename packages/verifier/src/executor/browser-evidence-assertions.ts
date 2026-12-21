@@ -19,7 +19,7 @@
 // W6 (BV2): a locator may carry a letter-case rule (`caseSensitive`, `exact`; page-checks.ts). A text locator with one is Playwright's any-case match held to that rule on each element's RENDERED text, so CSS `text-transform` counts.
 // The measured kinds of BV1 (`pageMeasures`) are not evaluated here: they run in their own visits (page-measure.ts), so their time can never cost these verdicts.
 import type { Locator, Page } from "playwright-core";
-import { PAGE_CHECK_ROLES, type PageAssertion } from "@agentx/contracts";
+import { PAGE_CHECK_ROLES, pageRoleMatchesByText, type PageAssertion } from "@agentx/contracts";
 import type { BrowserEvidenceAssertionResult } from "@agentx/contracts";
 
 /** How long a page may take to show what a positive assertion looks for after the load event (a client-rendered page), shared by every assertion of the page. Never more than a third of what the page has left. */
@@ -72,18 +72,33 @@ export const signedOutPathOf = (signIn: unknown, url: Pick<URL, "pathname">): st
 
 const escapeForPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
+/** An element with no accessible name at all (Playwright tests a name pattern against the computed name, "" included). */
+const UNNAMED = /^$/u;
+
+/** A role locator on the fixed list: by its accessible name, and (issue 7) an unnamed element of a role not named from content by its text, under the same case rule. */
+function roleLocatorOf(page: Page, by: Extract<PageAssertion["by"], { role: string }>): Locator {
+  const exact = by.exact === true;
+  const caseSensitive = exact || by.caseSensitive === true;
+  const name = exact ? by.name : caseSensitive ? new RegExp(escapeForPattern(folded(by.name)), "u") : by.name;
+  const named = page.getByRole(by.role, { name, ...(exact ? { exact: true } : {}) });
+  if (!pageRoleMatchesByText(by.role)) return named;
+  // Playwright tests a `hasText` PATTERN on the element's raw text (not whitespace-folded, unlike a string), so each space of the folded name matches any run of whitespace and `exact` allows it at both ends: markup such as
+  // `<p role="alert">\n  Name is required\n</p>` reads as the kit reads it (folded text).
+  const spaced = escapeForPattern(folded(by.name)).replace(/ /gu, "\\s+");
+  const hasText = exact ? new RegExp(`^\\s*${spaced}\\s*$`, "u") : caseSensitive ? new RegExp(spaced, "u") : by.name;
+  return named.or(page.getByRole(by.role, { name: UNNAMED }).filter({ hasText }));
+}
+
 /**
  * The Playwright locator of a rung-2 locator, and, for a text locator with a letter-case rule, the test each match's RENDERED text must also meet (the any-case match is a superset: letter case is all `text-transform` changes).
- * Undefined for a role off the fixed list (never a guess). A role's name is the accessible name: Playwright's `exact` is whole and case-sensitive; a pattern with no flags is a case-sensitive part.
+ * Undefined for a role off the fixed list (never a guess). A role's name is the accessible name: Playwright's `exact` is whole and case-sensitive; a pattern with no flags is a case-sensitive part. Issue 7: for a role that never takes
+ * its name from its content (`pageRoleMatchesByText`), an UNNAMED element of the role whose text meets the name under the same case rule matches too (Playwright's `hasText`: a string is a part in any case on the folded text, a pattern is
+ * tested on the raw text, so its spaces match any whitespace), so `<p role="alert">Name is required</p>` is found; an element its author named is matched by that name only.
  */
 export function pageLocatorOf(page: Page, by: PageAssertion["by"]): { locator: Locator; rendered?: (innerText: string) => boolean } | undefined {
   const exact = by.exact === true;
   const caseSensitive = exact || by.caseSensitive === true;
-  if ("role" in by) {
-    if (!ROLES.has(by.role)) return undefined;
-    const name = exact ? by.name : caseSensitive ? new RegExp(escapeForPattern(folded(by.name)), "u") : by.name;
-    return { locator: page.getByRole(by.role, { name, ...(exact ? { exact: true } : {}) }) };
-  }
+  if ("role" in by) return ROLES.has(by.role) ? { locator: roleLocatorOf(page, by) } : undefined;
   if (!caseSensitive) return { locator: page.getByText(by.text) };
   const wanted = folded(by.text);
   return { locator: page.getByText(by.text), rendered: (innerText) => (exact ? folded(innerText) === wanted : folded(innerText).includes(wanted)) };

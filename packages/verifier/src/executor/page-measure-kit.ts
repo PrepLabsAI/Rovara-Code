@@ -139,9 +139,20 @@ export function installMeasureKit(): void {
   const nameOf = (axe: KitAxe, element: KitElement): string => { try { return folded(axe.commons.text.accessibleText(element)); } catch { return ""; } };
   const exposed = (axe: KitAxe, element: KitElement): boolean => { try { return axe.commons.dom.isVisibleToScreenReaders(element); } catch { return false; } };
 
-  /** As Playwright's `getByRole(role, { name })`: elements the accessibility tree exposes with that role and a name that meets the case rule. */
+  /**
+   * Issue 7: the roles whose accessible name always comes from their content (the contract's `PAGE_ROLES_NAMED_FROM_CONTENT`; the kit is self-contained, so the list is repeated here and pinned equal by a test). For any other role
+   * (`alert`, `status`, `dialog`, ...) an element with NO accessible name is matched by its text content instead, as the rung-2 locator does (`pageLocatorOf`): its author gave it no name, so it is known by what it shows.
+   */
+  const NAMED_FROM_CONTENT = new Set(["button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem"]);
+  function roleNameMeets(axe: KitAxe, element: KitElement, by: Extract<KitLocator, { role: string }>): boolean {
+    const name = nameOf(axe, element);
+    if (textMeets(name, by.name, by)) return true;
+    return name === "" && !NAMED_FROM_CONTENT.has(by.role) && textMeets(folded(textOf(element)), by.name, by);
+  }
+
+  /** As Playwright's `getByRole(role, { name })`: elements the accessibility tree exposes with that role and a name that meets the case rule (or, for an unnamed element of a role not named from content, a text that does). */
   function byRole(by: Extract<KitLocator, { role: string }>): KitElement[] | undefined {
-    return withAxeTree((axe) => allElements().filter((element) => roleOf(axe, element) === by.role && exposed(axe, element) && textMeets(nameOf(axe, element), by.name, by)));
+    return withAxeTree((axe) => allElements().filter((element) => roleOf(axe, element) === by.role && exposed(axe, element) && roleNameMeets(axe, element, by)));
   }
 
   /** Playwright's visibility: a non-empty box and a visible computed visibility (a `display: contents` element is visible when a child is). */
