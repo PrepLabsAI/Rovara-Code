@@ -300,3 +300,31 @@ describe("BV9P review F2: a held row always has its task due, and the picture ch
     }
   });
 });
+
+// REVIEW-PCV-2320: PCV made the proof alone decide whether a picture check keeps the task due (`reviewsStateOf` no longer falls back to the kept note). So a proof read that FAILS must still say "owed"
+// (`reviewsOwedNow`), or a held row drops off the due list for good while the kept note still names it (the BV9W "every hold ends" invariant).
+describe("PCV review: a proof read that fails keeps a held row's task due", () => {
+  // Kills: `reviewsOwedNow` answering "not owed" when the proof cannot be read.
+  it("the merge job cannot read the proof while a row is noted and held: the task is still put on the pass, and ends once the proof reads again", async () => {
+    const w = world({ host: true });
+    const workspace = await settledWithNothingNoted(w, "none");
+    w.vision.pictures = "shown";
+    // A pass notes the held row and is cut before it asks (another asker holds the claim): the note names it, nothing is read.
+    const claim = testReviewClaimKey(workspace, FOLLOW_UP.digest, VISION_REVIEW_CHECK_ID);
+    expect(await claimReview(w.deps, claim, "other-task")).toBeDefined();
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("waiting");
+    expect(await visionReviewsState(w.deps, workspace, FOLLOW_UP.digest)).toBe("unsettled");
+    await w.store.delete({ key: claim });
+    // The proof every surface reads now fails (a seam of the description inputs throws).
+    let failing = true;
+    (w.deps as unknown as Record<string, unknown>)["secondReview"] = { prLines: () => { if (failing) throw new Error("read failed"); return []; } };
+    await expect(descriptionInputsOf(w.deps, w.task, workflowOf(), FOLLOW_UP.digest)).rejects.toThrow();
+    expect(await mergeJob(w), "a proof that cannot be read is owed: the task stays due").toBe(1);
+    // Read again: the check is asked, settles, and nothing is due.
+    failing = false;
+    expect((await surfaces(w)).owed).toEqual([LOOK]);
+    expect(await reviewOwedTestsOfTask(w.deps, w.task, {})).toBe("reviewed");
+    expect((await surfaces(w)).owed).toEqual([]);
+    expect(await mergeJob(w)).toBe(0);
+  });
+});
