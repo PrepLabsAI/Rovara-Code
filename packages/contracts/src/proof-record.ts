@@ -126,6 +126,11 @@ export type ProofSummary = {
    * it. Absent: no AI behaviour check ran or was due.
    */
   promptChecks?: ProofPromptChecksBlock | undefined;
+  /**
+   * CW 1220: set ONLY on the copy a task page is served while a fix round is building (the stage is before Verify and a candidate exists): the counts and rows are the PREVIOUS version's, which is being replaced. A reader that knows the
+   * flag says so (`earlierVersionWords`); a reader that does not shows the record as it always did. Never stored, never part of the merge or the Check.
+   */
+  earlierVersion?: true | undefined;
 };
 export type ProofRecord = ProofSummary;
 
@@ -157,6 +162,7 @@ export const ProofSummarySchema: z.ZodType<ProofSummary, unknown> = z.looseObjec
   testProof: listOf(shortText(300), 5).transform((lines) => (lines.length === 0 ? undefined : lines)),
   // Kept loose here (the view's own schema reaches the prompt-change detector, which is not browser-safe): a reader parses it with `PromptChecksViewSchema` (prompt-checks-view.ts).
   promptChecks: maybe(z.custom<ProofPromptChecksBlock>((value) => typeof value === "object" && value !== null && !Array.isArray(value))),
+  earlierVersion: maybe(z.literal(true)),
 });
 export const ProofRecordSchema = ProofSummarySchema;
 

@@ -243,6 +243,14 @@ export function checkResultsNotInYet(workflow: WorkflowSnapshot): boolean {
   return proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true;
 }
 
+/**
+ * CW 1220: the proof record of this task is of an EARLIER version: a candidate exists, but a fix round is building its replacement (the stage is before Verify) and the task has not stopped. The counts and rows are the previous version's; the
+ * task page says so (`ProofSummary.earlierVersion`) instead of showing them as where the task stands. A stopped task keeps showing what it last had.
+ */
+export function proofIsOfEarlierVersion(workflow: Pick<WorkflowSnapshot, "state" | "stage" | "candidate">): boolean {
+  return workflow.candidate !== undefined && !workflowStopped(workflow) && (workflow.stage === "UNDERSTAND" || workflow.stage === "PLAN" || workflow.stage === "PLAN_CRITIQUE" || workflow.stage === "PLAN_REVIEW" || workflow.stage === "IMPLEMENT");
+}
+
 /** The results recorded for code that is no longer the candidate (the task page shows them, labelled as earlier); none when the results are for the current code or there are none. */
 export function earlierProofCheckResults(workflow: WorkflowSnapshot): ProofCheckResult[] {
   const recorded = workflow.verification;

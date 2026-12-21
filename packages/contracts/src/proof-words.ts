@@ -296,6 +296,17 @@ export const PROVEN_BY_SHORT_WORDS: Readonly<Record<ProvenBy, string>> = Object.
  * "Still checking: results for 6 of 8 requirements · 4 proven by test · 2 not proven". No method is named beside a failed check (nothing is "proven by" anything then). Fixed words and numbers.
  */
 export function proofCountLine(proof: ProofSummary): string {
+  const line = proofCountLineOf(proof);
+  return proof.earlierVersion === true && proofShownCounts(proof).total > 0 ? earlierVersionWords(line) : line;
+}
+
+/**
+ * CW 1220: the counts of a record that belongs to the version a fix round is replacing, said as the earlier version's and not as the task's standing: "Last version: Proven 2 of 6 · 4 couldn't check · building a fix". Fixed words around the
+ * counts; the counts themselves are unchanged.
+ */
+export const earlierVersionWords = (line: string): string => `Last version: ${line} · building a fix`;
+
+function proofCountLineOf(proof: ProofSummary): string {
   const counts = proofShownCounts(proof);
   const checking = counts.checking ?? 0;
   if (counts.total === 0) return "No requirement to prove";

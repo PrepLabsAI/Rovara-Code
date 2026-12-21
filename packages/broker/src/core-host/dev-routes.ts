@@ -67,7 +67,7 @@ import { createTaskActions, type TaskActions } from "../core/task-flow/task-acti
 import { PAGE_ROUTE_TICK_FIELD, requireFindingsRules, type Answer, type ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, mergeHostHoldOf, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { acceptedFindingsOf, approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
+import { acceptedFindingsOf, approvedByOf, decidersSentence, mergeApprovalOf, mergeRowOf, needsOf, servedProofOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
@@ -808,7 +808,8 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   // The record is read whole (the merge's inputs come from it, as the merge's own read); only the count waits on the code host's list of changed files (`proofCountAwaitsFileList`), never the merge move or its inputs.
   const fullProof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
   const countHeld = fullProof !== undefined && await proofCountAwaitsFileList(flow, record, workflow);
-  const proof = countHeld ? undefined : fullProof;
+  // CW 1220: while a fix round builds, the record is the previous version's: the served copy says so (never stored, never read by the merge).
+  const proof = countHeld ? undefined : servedProofOf(fullProof, workflow);
   const offers = served.standing.actions;
   const code = served.view.wait?.code;
   const planBasis = code === "PLAN_APPROVAL" ? await planBasisOf(target, record, caller, membership) : undefined;
