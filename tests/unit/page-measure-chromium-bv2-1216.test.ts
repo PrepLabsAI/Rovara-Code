@@ -51,6 +51,8 @@ const green = { hex: GREEN } as const;
 
 // ---- rung 2 (unchanged path, typed letter case)
 
+const TRAP = { kind: "focusTrap", dialog: { role: "dialog", name: "Edit order" }, opener: { role: "button", name: "Edit" }, tabs: 3 } as const;
+
 const RUNG_TWO: RungTwoCase[] = [
   {
     name: "W6: plain lower-case text", html: page('<span class="b">shipped</span>'),
@@ -332,6 +334,44 @@ const CORPUS: MeasureCase[] = [
     html: page(`<button id="o">Edit</button><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button></div><button>Outside</button><script>
       document.getElementById("o").onclick=()=>{document.getElementById("d").hidden=false;document.getElementById("a").focus()};</script>`),
     rows: [{ expect: { kind: "focusTrap", dialog: { role: "dialog", name: "Edit order" }, opener: { role: "button", name: "Edit" }, tabs: 3 }, answer: "fail" }],
+  },
+  // FX3 item 3 (beta 12-22, BV-14 row 5): a modal that makes the page behind it inert (or aria-hidden) takes its opener out of the accessibility tree, so the opener was never found after the dialog opened and a CORRECT trap read "absent", judged Failed.
+  // The opener is now found before the steps run. A correct modal passes however it hides the page; a broken trap still fails; no opener never fails; no dialog after the steps is still the old code's honest failure.
+  {
+    name: "focus trap FX3: a modal that makes the page behind it inert passes", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<div id="app"><button id="o">Edit</button></div><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><script>
+      const app=document.getElementById("app"),d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");
+      o.onclick=()=>{app.inert=true;d.hidden=false;a.focus()};
+      d.addEventListener("keydown",(e)=>{if(e.key==="Escape"){d.hidden=true;app.inert=false;o.focus()}if(e.key==="Tab"){e.preventDefault();(document.activeElement===a?b:a).focus()}});</script>`),
+    rows: [{ expect: TRAP, answer: "pass" }],
+  },
+  {
+    name: "focus trap FX3: a modal that hides the page behind it with aria-hidden passes", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<div id="app"><button id="o">Edit</button></div><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><script>
+      const app=document.getElementById("app"),d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");
+      o.onclick=()=>{app.setAttribute("aria-hidden","true");d.hidden=false;a.focus()};
+      d.addEventListener("keydown",(e)=>{if(e.key==="Escape"){d.hidden=true;app.removeAttribute("aria-hidden");o.focus()}if(e.key==="Tab"){e.preventDefault();(document.activeElement===a?b:a).focus()}});</script>`),
+    rows: [{ expect: TRAP, answer: "pass" }],
+  },
+  {
+    name: "focus trap FX3: a native dialog opened with showModal passes", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<button id="o">Edit</button><dialog aria-label="Edit order" id="d"><button id="a">Save</button><button id="b">Cancel</button></dialog><script>
+      document.getElementById("o").onclick=()=>document.getElementById("d").showModal();</script>`),
+    rows: [{ expect: TRAP, answer: "pass" }],
+  },
+  {
+    name: "focus trap FX3: an inert page behind a dialog that lets focus out still fails", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<div id="app"><button id="o">Edit</button></div><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button></div><button>Outside</button><script>
+      document.getElementById("o").onclick=()=>{document.getElementById("app").inert=true;document.getElementById("d").hidden=false;document.getElementById("a").focus()};</script>`),
+    rows: [{ expect: TRAP, answer: "fail" }],
+  },
+  {
+    name: "focus trap FX3: no opener on the page, the dialog is there: never a failure", html: page('<div role="dialog" aria-label="Edit order"><button>Save</button></div>'),
+    rows: [{ expect: TRAP, answer: "cnc:not_run" }],
+  },
+  {
+    name: "focus trap FX3: no dialog after the steps (the old code) is still a failure", steps: [{ do: "click", target: { role: "button", name: "Edit" } }], html: page("<button>Edit</button>"),
+    rows: [{ expect: TRAP, answer: "fail" }],
   },
 ];
 
