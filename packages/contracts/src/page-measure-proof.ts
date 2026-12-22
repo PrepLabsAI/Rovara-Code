@@ -72,7 +72,7 @@ export function pageMeasureReviewInputOf(input: { claim: { claimId: string; text
 // ---- reasons and words
 
 export const PAGE_MEASURE_PROOF_REASONS = [
-  "failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "base_not_run", "needs_sign_in", "app_not_started", "no_page_to_open", "policy_mismatch", "unknown_policy_term",
+  "failed_before_passes_now", "candidate_failed", "candidate_not_run", "candidate_unreadable", "passes_without_change", "negative_only", "base_not_run", "base_unreadable", "needs_sign_in", "app_not_started", "no_page_to_open", "policy_mismatch", "unknown_policy_term",
   "canary_not_caught", "canary_not_run", "review_disagrees", "review_not_asked", "review_not_set_up", "review_gave_up",
 ] as const;
 /** Deep check 12-20, issue 1b: a measure check no run took may carry the ledger's reason (`ledger_<reason>`, `proof-ledger.ts`), as a page check's does: "the check was not run (<why>)", never "did not run on the change". */
@@ -83,9 +83,12 @@ export const PAGE_MEASURE_PROOF_WORDS: Readonly<Record<PageMeasureProofReason, s
   failed_before_passes_now: "Browser check: measured failing before, passing now",
   candidate_failed: PAGE_CHECK_PROOF_WORDS.candidate_failed,
   candidate_not_run: PAGE_CHECK_PROOF_WORDS.candidate_not_run,
+  // FX3 item 2: the check RAN on that side but could not read one clear result (several matches that differ, an unstable read, a value outside the bands...). Never worded as "did not run".
+  candidate_unreadable: "Couldn't check: the browser check ran on the change but could not read one clear result",
   passes_without_change: PAGE_CHECK_PROOF_WORDS.passes_without_change,
   negative_only: PAGE_CHECK_PROOF_WORDS.negative_only,
   base_not_run: PAGE_CHECK_PROOF_WORDS.base_not_run,
+  base_unreadable: "Couldn't check: the browser check ran on the unchanged code but could not read one clear result",
   needs_sign_in: PAGE_CHECK_PROOF_WORDS.needs_sign_in,
   app_not_started: `Couldn't check: ${BROWSER_EVIDENCE_NOT_RUN_WORDS.app_not_started}`,
   no_page_to_open: `Couldn't check: ${BROWSER_EVIDENCE_NOT_RUN_WORDS.no_page_to_open}`,
@@ -149,13 +152,20 @@ function judgeAssertion(assertion: PageMeasureAssertion, outcome: PageMeasureOut
   return { assertion, before: judgePageMeasureSide(expectation, outcome?.before ?? NOT_RUN, policy), after: judgePageMeasureSide(expectation, outcome?.after ?? NOT_RUN, policy), canary: outcome?.canary };
 }
 
+/** The side was never read (no run took it, the visit ran out of time, the app did not start, or the read is for another screen size): "did not run". Any other "couldn't check" is a check that RAN and could not read one clear result. */
+const sideNotTaken = (judgement: PageSideJudgement | Mismatch): boolean =>
+  judgement.verdict === "could_not_check" && (judgement.reason === "not_run" || judgement.reason === "out_of_time" || judgement.reason === "app_not_started" || judgement.reason === "viewport_mismatch");
+
 /** Rule 1, on the change. Undefined when every linked assertion passed. */
 function candidateVerdict(judged: readonly Judged[]): Verdict | undefined {
   const signIn = judged.find((entry) => entry.after.verdict === "could_not_check" && entry.after.reason === "needs_sign_in");
   if (signIn !== undefined) return { result: "could_not_check", reason: "needs_sign_in" };
   if (judged.some((entry) => entry.after.verdict === "fail")) return { result: "failed", reason: "candidate_failed" };
   const unchecked = judged.find((entry) => entry.after.verdict !== "pass");
-  return unchecked === undefined ? undefined : withDetail({ result: "could_not_check", reason: "candidate_not_run" }, unchecked.after);
+  // FX3 item 2: a side that was taken but gave no clear read is "ran, could not read", not "did not run on the change"; the result is the same, only the words are honest. A side never taken keeps "did not run" (it wins when both kinds are present).
+  if (unchecked === undefined) return undefined;
+  const notTaken = judged.find((entry) => entry.after.verdict !== "pass" && sideNotTaken(entry.after));
+  return notTaken !== undefined ? withDetail({ result: "could_not_check", reason: "candidate_not_run" }, notTaken.after) : withDetail({ result: "could_not_check", reason: "candidate_unreadable" }, unchecked.after);
 }
 
 /** Rules 2 and 3: the positive assertions that failed on the base, once every linked assertion of a canary kind had its canary caught. */
@@ -165,7 +175,9 @@ function witnessVerdict(judged: readonly Judged[], policy: PageMeasurePolicy): V
   const failedBefore = positives.filter((entry) => entry.before.verdict === "fail");
   if (failedBefore.length === 0) {
     const unchecked = positives.find((entry) => entry.before.verdict !== "pass");
-    return unchecked === undefined ? { result: "checked_not_proven", reason: "passes_without_change" } : withDetail({ result: "could_not_check", reason: "base_not_run" }, unchecked.before);
+    if (unchecked === undefined) return { result: "checked_not_proven", reason: "passes_without_change" };
+    const notTaken = positives.find((entry) => entry.before.verdict !== "pass" && sideNotTaken(entry.before));
+    return notTaken !== undefined ? withDetail({ result: "could_not_check", reason: "base_not_run" }, notTaken.before) : withDetail({ result: "could_not_check", reason: "base_unreadable" }, unchecked.before);
   }
   // The canary guards EVERY linked assertion of a kind the policy names, not only the witnesses (6.4: a check that cannot tell the difference makes the row "not proven"). Otherwise a style check whose canary was missed would ride
   // to Proven on another assertion's base failure, with the part of the requirement it stands for never really checked.

@@ -172,6 +172,22 @@ const CORPUS: MeasureCase[] = [
     name: "fits: the canary's wide element is not shrunk by a flex body", viewport: { preset: "phone" }, html: page("<p>Short words</p>", "body{display:flex}"),
     rows: [{ expect: { kind: "fits" }, answer: "pass", canary: "caught" }],
   },
+  // FX3 item 2: a locator that names one element per table row ("every row's Edit and Delete buttons fit") is judged on EVERY match; the one that fits least stands for all.
+  {
+    name: "fits: every row's Edit button inside a phone screen reads pass", viewport: { preset: "phone" },
+    html: page(`<table style="width:100%">${Array.from({ length: 4 }, (_, index) => `<tr><td>Order ${String(index)}</td><td><button>Edit</button> <button>Delete</button></td></tr>`).join("")}</table>`),
+    rows: [{ expect: { kind: "fits", inside: [{ role: "button", name: "Edit" }, { role: "button", name: "Delete" }] }, answer: "pass" }],
+  },
+  {
+    name: "fits: one row's Edit button off the screen reads fail, whichever row it is", viewport: { preset: "phone" },
+    html: page(`<table style="width:100%">${Array.from({ length: 4 }, (_, index) => `<tr><td>Order ${String(index)}</td><td><button style="${index === 2 ? "margin-left:400px" : ""}">Edit</button></td></tr>`).join("")}</table>`),
+    rows: [{ expect: { kind: "fits", inside: [{ role: "button", name: "Edit" }] }, answer: "fail" }],
+  },
+  {
+    name: "fits: more matches than the kit reads is never a pass", viewport: { preset: "phone" },
+    html: page(`<ul style="margin:0;padding:0">${Array.from({ length: 60 }, () => '<li style="list-style:none"><button>Edit</button></li>').join("")}</ul>`),
+    rows: [{ expect: { kind: "fits", inside: [{ role: "button", name: "Edit" }] }, answer: "cnc:matches_differ" }],
+  },
   {
     name: "fits: a page that clips its overflow cuts the last column off", viewport: { preset: "phone" }, html: page('<div style="overflow:hidden"><table style="width:600px"><tr><td>Order 7</td><td style="width:200px">Last column</td></tr></table></div>'),
     rows: [{ expect: { kind: "fits", inside: [{ text: "Last column" }] }, answer: "fail" }],

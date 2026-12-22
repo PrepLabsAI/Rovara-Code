@@ -57,9 +57,33 @@ describe("rule 1: the change", () => {
   });
   it("a missing outcome, an unstable or too-short read, or a result that disagrees with its reads is couldn't check, with the reason", () => {
     expect(proof({ run: run([]) })).toMatchObject({ result: "could_not_check", reason: "candidate_not_run", detail: "not_run" });
-    expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), { result: "pass", reads: [GREEN, NONE] }, { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ reason: "candidate_not_run", detail: "unstable_read" });
-    expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), { result: "pass", reads: [GREEN] }, { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ reason: "candidate_not_run", detail: "too_few_reads" });
-    expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), side("pass", NONE), { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ reason: "candidate_not_run", detail: "result_disagrees" });
+    expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), { result: "pass", reads: [GREEN, NONE] }, { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ reason: "candidate_unreadable", detail: "unstable_read" });
+    expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), { result: "pass", reads: [GREEN] }, { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ reason: "candidate_unreadable", detail: "too_few_reads" });
+    expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), side("pass", NONE), { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ reason: "candidate_unreadable", detail: "result_disagrees" });
+  });
+  // FX3 item 2 (beta 12-22): the LA task's phone check ran, and one part read "more than one match"; the row said "the check did not run on the change". Kills: any read that was taken but gave no clear result worded as not run.
+  it("a side that ran but could not read one clear result is never worded 'did not run'", () => {
+    const many = outcome("pm1.1", side("fail", NONE), { result: "could_not_check", reason: "matches_differ" }, { canary: "caught" });
+    expect(proof({ run: run([many]), reviews: [agrees()] })).toMatchObject({ result: "could_not_check", reason: "candidate_unreadable", detail: "matches_differ" });
+    expect(PAGE_MEASURE_PROOF_WORDS.candidate_unreadable).not.toMatch(/did not run|not run/u);
+    expect(PAGE_MEASURE_PROOF_WORDS.candidate_unreadable).toBe("Couldn't check: the browser check ran on the change but could not read one clear result");
+    for (const reason of ["unstable_read", "animation_running", "fonts_not_loaded", "page_not_painted", "unparsed_value", "step_not_actionable", "canvas_content"] as const) {
+      expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), { result: "could_not_check", reason })]), reviews: [agrees()] }), reason).toMatchObject({ result: "could_not_check", reason: "candidate_unreadable" });
+    }
+  });
+  // Kills: the split swallowing a side that was never taken (no read, out of time, app down): it keeps "did not run", and wins over an unreadable part.
+  it("a side never taken keeps 'did not run on the change', even beside an unreadable part", () => {
+    for (const reason of ["not_run", "out_of_time", "app_not_started"] as const) {
+      expect(proof({ run: run([outcome("pm1.1", side("fail", NONE), { result: "could_not_check", reason })]), reviews: [agrees()] }), reason).toMatchObject({ result: "could_not_check", reason: "candidate_not_run" });
+    }
+    const both = run([outcome("pm1.1", side("fail", NONE), { result: "could_not_check", reason: "matches_differ" }), outcome("pm1.2", side("fail", NONE), { result: "could_not_check", reason: "out_of_time" })]);
+    expect(proof({ checks: [check({ viewport: { preset: "phone" }, expect: [{ kind: "visible", by: badge }, { kind: "visible", by: badge }] })], run: both })).toMatchObject({ reason: "candidate_not_run" });
+  });
+  // Kills: the new reason lifting a result: it is couldn't check on both sides, and nothing about it can be Proven.
+  it("an unreadable side is never a pass or a failure", () => {
+    const base = outcome("pm1.1", { result: "could_not_check", reason: "matches_differ" }, side("pass", GREEN), { canary: "caught" });
+    expect(proof({ run: run([base]), reviews: [agrees()] })).toMatchObject({ result: "could_not_check", reason: "base_unreadable", detail: "matches_differ" });
+    expect(PAGE_MEASURE_PROOF_WORDS.base_unreadable).toBe("Couldn't check: the browser check ran on the unchanged code but could not read one clear result");
   });
   it("a phone requirement read at a desktop size (or any size the check did not name) is couldn't check", () => {
     const desktopRun = run([{ ...outcome("pm1.1", side("fail", NONE), side("pass", GREEN), { canary: "caught" }), viewport: DESKTOP }]);
@@ -77,12 +101,12 @@ describe("rule 2: the old code", () => {
   });
   it("a crash, an unstable read or a disagreeing result on the old code is couldn't check, never the witness", () => {
     for (const before of [{ result: "could_not_check", reason: "page_not_painted" }, { result: "fail", reads: [NONE, GREEN] }, { result: "fail", reads: twice(GREEN) }] as PageMeasureSide[]) {
-      expect(proof({ run: run([outcome("pm1.1", before, side("pass", GREEN), { canary: "caught" })]), reviews: [agrees()] }), JSON.stringify(before)).toMatchObject({ result: "could_not_check", reason: "base_not_run" });
+      expect(proof({ run: run([outcome("pm1.1", before, side("pass", GREEN), { canary: "caught" })]), reviews: [agrees()] }), JSON.stringify(before)).toMatchObject({ result: "could_not_check", reason: "base_unreadable" });
     }
   });
   it("a translucent or border colour on the old code is couldn't check", () => {
     const translucent: PageMeasuredValue = { type: "colour", colour: { r: 220, g: 38, b: 38, alpha: 0.5 } };
-    expect(proof({ run: run([outcome("pm1.1", side("fail", translucent), side("pass", GREEN), { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ result: "could_not_check", reason: "base_not_run", detail: "not_opaque" });
+    expect(proof({ run: run([outcome("pm1.1", side("fail", translucent), side("pass", GREEN), { canary: "caught" })]), reviews: [agrees()] })).toMatchObject({ result: "could_not_check", reason: "base_unreadable", detail: "not_opaque" });
   });
   it("a negative assertion alone never proves", () => {
     const hidden = check({ viewport: { preset: "phone" }, expect: [{ kind: "hidden", by: badge }] });
@@ -176,7 +200,7 @@ describe("rule 5 and the policy in use", () => {
   it("every reason has a fixed sentence; a couldn't-check reason reads Couldn't check (candidate_not_run keeps rung 2's sentence)", () => {
     expect(PAGE_MEASURE_PROOF_WORDS.candidate_not_run).toBe("Browser check: the check did not run on the change");
     for (const reason of PAGE_MEASURE_PROOF_REASONS) expect(PAGE_MEASURE_PROOF_WORDS[reason].length).toBeGreaterThan(10);
-    for (const reason of ["base_not_run", "policy_mismatch", "unknown_policy_term", "canary_not_run", "review_not_asked", "review_not_set_up", "needs_sign_in", "app_not_started", "no_page_to_open"] as const) {
+    for (const reason of ["base_not_run", "candidate_unreadable", "base_unreadable", "policy_mismatch", "unknown_policy_term", "canary_not_run", "review_not_asked", "review_not_set_up", "needs_sign_in", "app_not_started", "no_page_to_open"] as const) {
       expect(PAGE_MEASURE_PROOF_WORDS[reason].startsWith("Couldn't check")).toBe(true);
     }
   });

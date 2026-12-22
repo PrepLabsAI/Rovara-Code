@@ -172,14 +172,24 @@ async function readLayout(world: MeasureWorld, expectation: Extract<PageMeasureE
   return agreed(expectation, read.elements.map((element) => value({ type: "boxes", subject: boxOf(element.box), ...(other === undefined ? {} : { other }), viewport: { ...viewport } })), policy);
 }
 
+/** The most matches the measure kit reads for one locator (its own `MATCHES_MAX`). */
+const FITS_MATCHES_READ_MAX = 50;
+/**
+ * FX3 item 2. `fits` asks whether what a locator names is fully on screen. A locator may name many elements ("every row's Edit and Delete buttons": one per row, each at its own place), and the requirement then means EVERY one of them fits.
+ * So every shown match is read and the one that fits LEAST (the smallest margin to a side of the screen) stands for the locator: if that one is inside the screen they all are; if it is out, one is out. The contract is unchanged
+ * (`inside` has one box per locator), and the judge's bands decide as before. No match is null, as before. The old "exactly one box" rule stays for the other side of a relation (`oneElement`), where one reference box is needed.
+ */
 async function readFits(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "fits" }>): Promise<Read> {
   const widths = await world.call("widths");
   const inside: Array<ReturnType<typeof boxOf> | null> = [];
   for (const by of expectation.inside ?? []) {
-    const found = await oneElement(world, by, { uncovered: false });
-    if (found === "unresolved") return couldNot("not_run");
-    if (found === "differ") return couldNot("matches_differ");
-    inside.push(found === "none" ? null : boxOf(found.box));
+    const read = await world.call("read", { by: asKit(by), uncovered: false, opacity: true });
+    if (!read.found) return couldNot("not_run");
+    // The kit reads at most its `MATCHES_MAX` (50) shown matches. A read that reached it may have been cut, so a pass could hide a later row that overflows: never concluded.
+    if (read.elements.length >= FITS_MATCHES_READ_MAX) return couldNot("matches_differ");
+    const margin = (box: readonly [number, number, number, number]) => Math.min(box[0], widths.client - (box[0] + box[2]));
+    const worst = read.elements.reduce<(typeof read.elements)[number] | undefined>((least, element) => (least === undefined || margin(element.box) < margin(least.box) ? element : least), undefined);
+    inside.push(worst === undefined ? null : boxOf(worst.box));
   }
   return value({ type: "overflow", scrollWidth: widths.scroll, clientWidth: widths.client, inside });
 }
