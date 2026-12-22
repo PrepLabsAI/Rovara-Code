@@ -49,11 +49,12 @@ function workflowOf(suite: SuiteRun, suiteCheck: typeof SUITE = SUITE): Workflow
   });
 }
 const files = { files: [{ repository: "fx-needs-secret", path: "app/mask.py", added: 5, removed: 0 }, { repository: "fx-needs-secret", path: "tests/test_mask.py", added: 6, removed: 0 }], complete: true };
-// The evidence pack for this code: the suite's per-test report shows 41 tests passed (what "shown by the run" needs: a run whose report shows tests ran).
-const packOf = (passed: number, checkId = SUITE.id) => ({ pack: { candidateDigest: CODE.digest, checks: [{ checkId, tests: { total: passed, passed, failed: 0, skipped: 0, errored: 0 } }] } as never, mode: "link" as const });
+// The evidence pack for this code, in the hosted shape (FX3 item 1): the worker names each recorded check `readiness:N` (N is its place in the recorded results, here the unit check then the suite), never by plan id. The suite's per-test
+// report shows 41 tests passed (what "shown by the run" needs: a run whose report shows tests ran).
+const packOf = (passed: number) => ({ pack: { candidateDigest: CODE.digest, checks: [{ checkId: "readiness:0" }, { checkId: "readiness:1", tests: { total: passed, passed, failed: 0, skipped: 0, errored: 0 } }] } as never, mode: "link" as const });
 function parts(plan: PlanDocument, suite: SuiteRun, options: { evidence?: ProofContext["evidence"] | null; changed?: typeof files | null; suiteCheck?: typeof SUITE } = {}) {
   const patched = [{ path: "tests/test_mask.py", status: "added", patch: PATCH }];
-  const evidence = options.evidence === null ? undefined : options.evidence ?? packOf(41, options.suiteCheck?.id);
+  const evidence = options.evidence === null ? undefined : options.evidence ?? packOf(41);
   const context: ProofContext = { plan, planOnly: true, testProof: proofOfTests, checkBaseRuns: { unit: "failed" }, testRules: { reviews: reviewedForPlan("unit", plan, PASSED_REVIEW), testSources: testSourcesOf(patched) }, ...(evidence === undefined ? {} : { evidence }) };
   return proofParts(workflowOf(suite, options.suiteCheck), context, options.changed === null ? undefined : options.changed ?? files)!;
 }
