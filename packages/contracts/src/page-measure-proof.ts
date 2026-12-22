@@ -33,6 +33,8 @@ const ClaimRef = z.string().min(1).max(60);
 export const PageMeasureReviewVerdictSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("reviewed"), claimId: ClaimRef, reviewerId: z.string().min(1).max(120), policyId: z.string().min(1).max(64), verdict: z.enum(["agrees", "disagrees"]),
+    /** FX3 item 5: the rule (1 to 7 of the reviewer's list) a disagreeing reviewer named as failing. A small number, never the reviewer's own words; absent on an older row or when the reviewer named none that reads. */
+    rule: z.number().int().min(1).max(7).optional(),
     /** BV6: a signed-in measure check's id (`sm1`) too; a review counts only for exactly the checks of the rule that reads it, so a `pm` rule never counts an `sm` review and the other way round. */
     checkIds: z.array(z.string().regex(/^(?:pm[1-9][0-9]?|sm[1-9])$/u)).min(1).max(10),
   }).strict(),
@@ -71,9 +73,17 @@ export function pageMeasureReviewInputOf(input: { claim: { claimId: string; text
 
 // ---- reasons and words
 
+/** FX3 item 5: the reviewer's rule number (`PAGE_REVIEW_RULES` in the broker) that failed, as the reason the row is worded from. Rule 4 is the one BV-06 met: the old page did not have what the check measures. */
+export const PAGE_MEASURE_REVIEW_RULE_REASONS = [
+  "review_disagrees_element", "review_disagrees_comparator", "review_disagrees_screen_size", "review_disagrees_old_state", "review_disagrees_part_missing", "review_disagrees_letter_case", "review_disagrees_roles",
+] as const;
+/** The reason for a rule number (1 to 7); the generic "review_disagrees" for none or one that is not a rule. */
+export const pageMeasureReviewReasonOf = (rule: number | undefined): "review_disagrees" | (typeof PAGE_MEASURE_REVIEW_RULE_REASONS)[number] =>
+  rule !== undefined && Number.isInteger(rule) && rule >= 1 && rule <= PAGE_MEASURE_REVIEW_RULE_REASONS.length ? PAGE_MEASURE_REVIEW_RULE_REASONS[rule - 1]! : "review_disagrees";
+
 export const PAGE_MEASURE_PROOF_REASONS = [
   "failed_before_passes_now", "candidate_failed", "candidate_not_run", "candidate_unreadable", "passes_without_change", "negative_only", "base_not_run", "base_unreadable", "needs_sign_in", "app_not_started", "no_page_to_open", "policy_mismatch", "unknown_policy_term",
-  "canary_not_caught", "canary_not_run", "review_disagrees", "review_not_asked", "review_not_set_up", "review_gave_up",
+  "canary_not_caught", "canary_not_run", "review_disagrees", ...PAGE_MEASURE_REVIEW_RULE_REASONS, "review_not_asked", "review_not_set_up", "review_gave_up",
 ] as const;
 /** Deep check 12-20, issue 1b: a measure check no run took may carry the ledger's reason (`ledger_<reason>`, `proof-ledger.ts`), as a page check's does: "the check was not run (<why>)", never "did not run on the change". */
 export type PageMeasureProofReason = (typeof PAGE_MEASURE_PROOF_REASONS)[number] | LedgerVerdictReason;
@@ -97,6 +107,14 @@ export const PAGE_MEASURE_PROOF_WORDS: Readonly<Record<PageMeasureProofReason, s
   canary_not_caught: "Not proven: the check cannot tell the difference",
   canary_not_run: "Couldn't check: Rovara could not confirm the check can tell the difference",
   review_disagrees: "Not proven: an independent review found the check does not say what the requirement says",
+  // FX3 item 5: the reviewer's own rule says why. The result is the same as the generic words (Not proven); only the words are specific.
+  review_disagrees_element: "Not proven: an independent review found the check looks at a different element than the requirement is about",
+  review_disagrees_comparator: "Not proven: an independent review found the check does not measure what the requirement says (its property, value or relation differs)",
+  review_disagrees_screen_size: "Not proven: an independent review found the check was read at a different screen size than the requirement names",
+  review_disagrees_old_state: "Not proven: an independent review found the old page did not have what the check measures, so the old state was not measured",
+  review_disagrees_part_missing: "Not proven: an independent review found a part of the requirement has no check",
+  review_disagrees_letter_case: "Not proven: an independent review found the check does not keep letter case, which the requirement needs",
+  review_disagrees_roles: "Not proven: an independent review found the checks for the roles do not line up on the same page and steps",
   review_not_asked: "Couldn't check: the browser check was not reviewed",
   review_not_set_up: "Couldn't check: the review of browser checks is not set up",
   // BV9W: the owed review ended with no answer (its attempts or its time): final, never "being reviewed" for good.
@@ -192,7 +210,8 @@ function reviewVerdict(claimId: string, linkedIds: readonly string[], input: Pag
   const mine = (input.reviews ?? []).filter((review) => review.claimId === claimId);
   const wanted = [...linkedIds].sort().join(",");
   const qualifying = mine.flatMap((review) => (review.status === "reviewed" && review.policyId === input.policy.id && !input.notReviewers.includes(review.reviewerId) && [...new Set(review.checkIds)].sort().join(",") === wanted ? [review] : []));
-  if (qualifying.some((review) => review.verdict === "disagrees")) return { result: "checked_not_proven", reason: "review_disagrees" };
+  const disagreed = qualifying.find((review) => review.verdict === "disagrees");
+  if (disagreed !== undefined) return { result: "checked_not_proven", reason: pageMeasureReviewReasonOf(disagreed.rule) };
   if (new Set(qualifying.map((review) => review.reviewerId)).size >= input.policy.review.reviewsRequired) return undefined;
   if (mine.some((review) => review.status === "not_set_up")) return { result: "could_not_check", reason: "review_not_set_up" };
   return mine.some((review) => review.status === "gave_up") ? { result: "could_not_check", reason: "review_gave_up" } : { result: "could_not_check", reason: "review_not_asked" };

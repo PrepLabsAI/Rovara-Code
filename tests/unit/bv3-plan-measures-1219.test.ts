@@ -273,3 +273,14 @@ describe("no false Proven from the plan's measure checks", () => {
     expect(verdicts[0]!.reason).toBe("review_not_asked");
   });
 });
+
+// FX3 item 5 (BV-06, beta 12-22): the planner named `region` locators that only the change made exist (it added the names), so the old layout was never measured and the independent review (rule 4) rightly disagreed on every row.
+describe("FX3: the measure guidance asks for locators that exist on the code as it is today", () => {
+  // Kills: the sentence missing, or turned into a rule about a role or a word (no matrix shape: it says only that an existing thing is named as it is today, and what to do when the change adds the name).
+  it("says an existing thing is named as it is today, and how to measure the old layout when the name is new", () => {
+    expect(PAGE_MEASURES_GUIDANCE).toContain("ALREADY EXISTS");
+    expect(PAGE_MEASURES_GUIDANCE).toContain("as it is on the code today");
+    expect(PAGE_MEASURES_GUIDANCE).toContain("a role or name that your change adds is a locator only for a requirement that asks to add it");
+    expect(PAGE_MEASURES_GUIDANCE).toContain("say in `proofInWords` how the old layout is measured");
+  });
+});
