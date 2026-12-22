@@ -21,6 +21,26 @@ import { releaseSlot } from "../machine-queue/queue.js";
 
 /** The most parked tasks of one person that may still hold a workspace volume. Beyond it the oldest safe one is released. */
 export const PARKED_VOLUMES_MAX = 25;
+
+/** The variable a BETA install sets to test the bound on ONE named test company: `beta:<company id>:<n>`. Read only by `parkedVolumesTestBoundOf`; nothing else reads it. */
+export const PARKED_VOLUMES_TEST_BOUND_VARIABLE = "AGENTX_PARKED_VOLUMES_TEST_BOUND";
+/** A lower bound for one named company (FX3 item 7: a way to prove the release of parked volumes on beta without parking 26 tasks). It only ever lowers the bound. */
+export interface ParkedVolumesTestBound { companyId: string; bound: number }
+
+/**
+ * The test bound an install's environment names, or undefined (the default bound, for everyone). Fails closed: only the exact form `beta:<company id>:<n>` counts, with n a whole number from 1 to `PARKED_VOLUMES_MAX` - 1
+ * (it lowers the bound, never raises it, and 0 would release every parked task). A value without the literal `beta:` (production never sets one), a missing or empty company id, or any other n is ignored.
+ */
+export function parkedVolumesTestBoundOf(env: Readonly<Record<string, string | undefined>>): ParkedVolumesTestBound | undefined {
+  const parts = (env[PARKED_VOLUMES_TEST_BOUND_VARIABLE] ?? "").split(":");
+  if (parts.length !== 3 || parts[0] !== "beta" || parts[1]!.trim() === "" || !/^[1-9][0-9]?$/u.test(parts[2]!)) return undefined;
+  const bound = Number(parts[2]);
+  return bound < PARKED_VOLUMES_MAX ? { companyId: parts[1]!, bound } : undefined;
+}
+
+/** The bound that applies to this flow's company: the named test company's lower bound, else `PARKED_VOLUMES_MAX`. */
+export const parkedVolumesBoundFor = (deps: Pick<TaskFlowDeps, "companyId" | "parkedVolumesTestBound">): number =>
+  deps.parkedVolumesTestBound !== undefined && deps.parkedVolumesTestBound.companyId === String(deps.companyId) ? deps.parkedVolumesTestBound.bound : PARKED_VOLUMES_MAX;
 export const PARKED_PREFIX = "PARKED#";
 /** The most parked tasks one pass looks at while it looks for one that is safe to release (the oldest first). */
 const CANDIDATES_READ_MAX = 200;
@@ -150,7 +170,7 @@ async function logOverBound(deps: TaskFlowDeps, charge: WorkspaceCharge, held: n
     kind: "put", item: { ...key, entityType: "DEVELOPER_LIMIT_TASK", day },
     condition: typeof said === "string" ? when.eq("day", said) : when.absent(),
   }]).catch(() => undefined);
-  if (written?.applied === true) log(deps, { event: "task_flow.parked_over_bound", parked: held, bound: PARKED_VOLUMES_MAX, unsafe, reason: "no_parked_task_safe_to_release" });
+  if (written?.applied === true) log(deps, { event: "task_flow.parked_over_bound", parked: held, bound: parkedVolumesBoundFor(deps), unsafe, reason: "no_parked_task_safe_to_release" });
 }
 
 /** A stored field as text: a row field that is not a string reads as empty. */
@@ -164,7 +184,7 @@ export async function boundParkedVolumes(deps: TaskFlowDeps, charge: WorkspaceCh
   try {
     const { rows } = await chargeRowPages(deps, charge, PARKED_PREFIX);
     const holding = rows.filter((row) => typeof row["taskId"] === "string" && row["volumeReleasedAt"] === undefined).sort((a, b) => textOf(a["parkedAt"]).localeCompare(textOf(b["parkedAt"])));
-    let over = holding.length - PARKED_VOLUMES_MAX;
+    let over = holding.length - parkedVolumesBoundFor(deps);
     if (over <= 0) return 0;
     let released = 0;
     let looked = 0;

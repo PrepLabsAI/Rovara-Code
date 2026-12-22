@@ -618,6 +618,8 @@ export interface TaskFlowDeps {
    * Only `true` writes them (the core host turns it on); absent or false: every transaction is exactly what it was. A failure to make an event never fails a step.
    */
   workEvents?: boolean;
+  /** FX3 item 7: a lower bound of parked volumes for ONE named company, set on a beta install only (`parkedVolumesTestBoundOf`). Absent: every company keeps `PARKED_VOLUMES_MAX`. */
+  parkedVolumesTestBound?: { companyId: string; bound: number } | undefined;
   /**
    * The project's approved test environment, as the flow uses it: a starting task pins the newest usable revision, and a coding or verification run is told the plan of the revision it pinned (its checks, selection,
    * budget and dependencies). Absent: no task uses an environment and every payload is what it was.

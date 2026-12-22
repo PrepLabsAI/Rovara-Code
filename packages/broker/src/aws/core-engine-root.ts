@@ -11,6 +11,7 @@ import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { planDeciderOf } from "../core/task-flow/plan-decider.js";
+import { parkedVolumesTestBoundOf } from "../core/task-flow/parked-volumes.js";
 import { OrgIdSchema, agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceRead, runPriceReader } from "../core-host/run-price-http.js";
@@ -1200,7 +1201,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // The per-run stop and the usage flush on Stop and close (core-money-stop): a stopped run whose usage did not arrive is marked unflushed and books nothing; its actual figure is the gateway's record, settled on the next spend read.
       // L2b: every core step on the gateway's agent model (the token's description reads the same route).
       // Configured without the task-token signer: refused here, so no task starts. The money stop is wired in every case.
-      flowOptions: { readRepositoriesAtStart: (project, definition, environment) => warmInstallScans({ store: registry.require("storage"), companyId, codeHosts: registry, now, log }, project, definition, environment), ...(inputs.taskRules === undefined ? {} : { taskSharing: { prepare: async (caller, project, wanted) => {
+      flowOptions: { ...(parkedVolumesTestBoundOf(env) === undefined ? {} : { parkedVolumesTestBound: parkedVolumesTestBoundOf(env) }), readRepositoriesAtStart: (project, definition, environment) => warmInstallScans({ store: registry.require("storage"), companyId, codeHosts: registry, now, log }, project, definition, environment), ...(inputs.taskRules === undefined ? {} : { taskSharing: { prepare: async (caller, project, wanted) => {
         const latest = await createStoreProjectSource(registry.require("storage"), companyId).latest(project);
         if (latest === undefined) throw agentXError("CONFIG_INVALID", "this task's project is no longer registered; ask an admin");
         if (!wanted.shareToChannel && developerTaskPolicy(latest.definition).share !== "required") return undefined;
