@@ -8,6 +8,9 @@
 //   (b) A READ COULD CHANGE ITS RESULT. The picture check can only hold or lower a `proven` row (`visionLoweredResult`), so a requirement is asked only while its browser check reads Proven, or is still waiting on the independent
 //       review that could make it Proven (`review_not_asked`). A requirement whose browser check failed, could not check or ended is never asked, so once the card is final no read is made (BV-07 and BV-14 read for 2 minutes
 //       after their card was final).
+//   (c) FX3 item 4: IT HAS SOMETHING TO COMPARE. A requirement that CHANGES something is not asked when every old and new picture of the states its checks measured is the same image (the same bytes): no read of two equal pictures can say
+//       anything about the change (BV-14's "the dialog's Delete button removes the habit" ends in the same page on the old code and the new). Such a row reads no read, is never lowered by one, and is not owed one. A requirement
+//       that KEEPS what is there is still asked: identical pictures are its expected answer.
 // Its pictures are the ones of the STATE each of its checks measured (cause 1): a measure check's own pictures, taken after its steps at its screen size (`ProofContext.statePictures`); a check with no steps at the desktop size
 // may use the page's picture as loaded (that IS its state). A requirement any of whose checks has no such picture is not asked: a picture of another state is not evidence about it.
 import {
@@ -69,13 +72,20 @@ function measureCheckPicture(proof: ProofContext, check: PageMeasureCheck, diges
   return shown === undefined ? undefined : { viewport, ref: shown.after, before: shown.before, state: "loaded" };
 }
 
+/** Why a requirement is not asked though a picture could show it (a fixed word, for the log): every old and new picture of its states is the same image. */
+export type VisionSkipReason = "pictures_identical";
+
+/** Whether every state the checks measured has an old picture and a new picture that are the very same image (the same digest). A state with no old picture is not "identical": there is nothing to compare, and it is read as before. */
+const allPairsIdentical = (found: readonly Picture[]): boolean => found.length > 0 && found.every((picture) => picture.before !== undefined && picture.before !== "" && picture.before === picture.ref);
+
 /** Every picture of the requirement's live checks (old, then new, per state; each picture once), or undefined when a check is not visual or has no picture of its state. */
-function picturesOfChecks(proof: ProofContext, plan: PlanDocument, live: { page: string[]; measure: string[] }, digest: string | undefined): VisionAskPicture[] | undefined {
+function picturesOfChecks(proof: ProofContext, plan: PlanDocument, live: { page: string[]; measure: string[] }, digest: string | undefined, kind: VisionRowKind): VisionAskPicture[] | { skipped: VisionSkipReason } | undefined {
   const pageChecks = (plan.pageChecks ?? []).filter((check) => live.page.includes(check.id));
   const measureChecks = planPageMeasuresOf(plan).filter((check) => live.measure.includes(check.id));
   if (pageChecks.length + measureChecks.length === 0 || measureChecks.some((check) => !check.expect.every(visualMeasureExpectation))) return undefined;
   const found = [...pageChecks.map((check) => pageCheckPicture(proof, check, digest)), ...measureChecks.map((check) => measureCheckPicture(proof, check, digest))];
   if (found.some((picture) => picture === undefined)) return undefined;
+  if (kind === "change" && allPairsIdentical(found as Picture[])) return { skipped: "pictures_identical" };
   const out: VisionAskPicture[] = [];
   for (const picture of found as Picture[]) {
     if (out.some((held) => held.ref === picture.ref)) continue;
@@ -88,16 +98,32 @@ function picturesOfChecks(proof: ProofContext, plan: PlanDocument, live: { page:
 /** Whether the plan leaves a requirement out of the picture check whatever its checks: a look row a person judges, or an implementation detail. */
 const neverAsked = (plan: PlanDocument, claim: PlanClaim): boolean => plan.noCheck?.[claim.id]?.kind === "appearance" || isImplementationDetail(claim, false);
 
-/** The requirements the picture check asks for this code (rules (a) and (b) above), each with its pictures, in the plan's order. Empty with no plan. */
-export function visionAsksOf(proof: Pick<ProofContext, "plan" | "pictures" | "evidence" | "statePictures" | "pageAssertions" | "browserNotRun" | "pageMeasureRun" | "pageMeasureReviews" | "pageMeasureNotReviewers"> | undefined, digest: string | undefined): VisionAsk[] {
-  const plan = proof?.plan;
-  if (proof === undefined || plan === undefined) return [];
-  return flatClaims(plan.claims).flatMap((claim) => {
-    if (neverAsked(plan, claim)) return [];
+const asksAndSkips = (proof: NonNullable<Parameters<typeof visionAsksOf>[0]>, digest: string | undefined): { asks: VisionAsk[]; skipped: Array<{ claimId: string; reason: VisionSkipReason }> } => {
+  const asks: VisionAsk[] = [];
+  const skipped: Array<{ claimId: string; reason: VisionSkipReason }> = [];
+  const plan = proof.plan;
+  if (plan === undefined) return { asks, skipped };
+  for (const claim of flatClaims(plan.claims)) {
+    if (neverAsked(plan, claim)) continue;
     const live = liveChecksOf(proof, plan, claim.id);
-    const pictures = live.page.length + live.measure.length === 0 ? undefined : picturesOfChecks(proof, plan, live, digest);
-    return pictures === undefined || !pictures.some((picture) => picture.side === "new") ? [] : [{ claimId: claim.id, text: claim.text, kind: visionRowKindOf(plan, claim.id), pictures }];
-  });
+    if (live.page.length + live.measure.length === 0) continue;
+    const kind = visionRowKindOf(plan, claim.id);
+    const pictures = picturesOfChecks(proof, plan, live, digest, kind);
+    if (pictures === undefined) continue;
+    if (!Array.isArray(pictures)) { skipped.push({ claimId: claim.id, reason: pictures.skipped }); continue; }
+    if (pictures.some((picture) => picture.side === "new")) asks.push({ claimId: claim.id, text: claim.text, kind, pictures });
+  }
+  return { asks, skipped };
+};
+
+/** The requirements the picture check asks for this code (rules (a) to (c) above), each with its pictures, in the plan's order. Empty with no plan. */
+export function visionAsksOf(proof: Pick<ProofContext, "plan" | "pictures" | "evidence" | "statePictures" | "pageAssertions" | "browserNotRun" | "pageMeasureRun" | "pageMeasureReviews" | "pageMeasureNotReviewers"> | undefined, digest: string | undefined): VisionAsk[] {
+  return proof === undefined ? [] : asksAndSkips(proof, digest).asks;
+}
+
+/** FX3 item 4: the requirements a picture could show that the picture check does not ask, each with the one fixed reason (for the log). Never a requirement that is asked. */
+export function visionSkippedOf(proof: Parameters<typeof visionAsksOf>[0], digest: string | undefined): Array<{ claimId: string; reason: VisionSkipReason }> {
+  return proof === undefined ? [] : asksAndSkips(proof, digest).skipped;
 }
 
 /**

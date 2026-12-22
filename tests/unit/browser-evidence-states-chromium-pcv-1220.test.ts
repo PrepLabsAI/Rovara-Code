@@ -67,12 +67,15 @@ describe.skipIf(skipWithoutChromium)("PCV in a real Chromium: the state picture 
     expect(answer.measures?.[0]?.side.result).toBe("pass");
   }, 60_000);
 
-  it("the base code (no button) still gets its state picture, of the page as it is; none is taken when not asked", async () => {
+  // FX3 item 4: the old code has no such button, so the click cannot be taken. A picture of the page as it is would be labelled "after the check's steps", which is false: none is taken, and there is no pair for the picture check to read.
+  it("the base code (no button) gets no state picture, as its steps cannot be taken; none is taken when not asked either", async () => {
     page = PAGE(false);
     const base = await capture("before", true);
-    expect(base.states).toHaveLength(1);
-    expect(isRed(await pixelOf(base.states![0]!.bytes, 0.5, 0.7))).toBe(false);
+    expect(base.states ?? []).toHaveLength(0);
     expect((await capture("before", false)).states).toBeUndefined();
+    // The same code with the button takes its steps and is pictured.
+    page = PAGE(true);
+    expect((await capture("before", true)).states).toHaveLength(1);
   }, 60_000);
 
 });

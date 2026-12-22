@@ -636,7 +636,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
   }
 
   /**
-   * PCV: one picture per measure visit of the page (one screen size, one list of steps), AFTER the visit's steps, each in a context of its own: what the picture check must judge is the state the check measured (a dialog a click
+   * PCV: one picture per measure visit of the page (one screen size, one list of steps), AFTER the visit's steps (a visit whose steps could not all be taken gets none), each in a context of its own: what the picture check must judge is the state the check measured (a dialog a click
    * opened, a form a fill completed), not the page as first loaded. Each visit gets an equal share of the time left before `deadline`; one whose share is too short, or whose page cannot be shown or masked, gets none (never a
    * half-taken or unmasked picture). At most `BROWSER_EVIDENCE_STATE_PICTURES_MAX`.
    */
@@ -652,7 +652,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
     return shots;
   }
 
-  /** PCV: one visit's state picture: a fresh context at its screen size with the measuring environment, the same origin rule and session, the page loaded, its steps taken (whatever they come to), then the masked picture. */
+  /** PCV: one visit's state picture: a fresh context at its screen size with the measuring environment, the same origin rule and session, the page loaded, its steps taken (all of them, or no picture), then the masked picture. */
   async function stateShotOf(route: string, visit: MeasureVisitPlan, maskSelectors: readonly string[], timeoutMs: number): Promise<Uint8Array | undefined> {
     const url = new URL(route, origin);
     if (!isBrowserEvidenceRoute(route) || url.origin !== origin || visit.viewport === undefined || (input.signIn !== undefined && session === undefined)) return undefined;
@@ -667,8 +667,10 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return undefined;
       const world = openMeasureWorld(page, await axeCoreSource());
       await bounded(world.call("settle", Math.max(250, Math.min(2_000, Math.floor(left() / 3)))), left());
-      // The steps as the measure visit takes them; a step that cannot be taken (the base code has no such button) leaves the page as it is, which is what that side shows.
-      await bounded(runSteps(page, world, visit.assertions[0]?.steps ?? [], deadline), left());
+      // The steps as the measure visit takes them. FX3 item 4: a side whose steps could not all be taken (the base code has no such button) is not pictured: the picture would be the page as it is, never "after the check's steps", and the
+      // picture check must not be told it is. With no picture on one side there is no pair, so the requirement is not asked about this state.
+      const stepsTaken = await bounded(runSteps(page, world, visit.assertions[0]?.steps ?? [], deadline), left());
+      if (stepsTaken !== "done") return undefined;
       await bounded(world.call("settle", 250), left());
       const shot = await frozenShot({ context, page, everyFrame: frameScrubber(page, maskSelectors, { raw: false }, left), maskSelectors, left });
       return shot.ok ? shot.bytes : undefined;
