@@ -158,13 +158,16 @@ function withResultsAreIn(core: TaskViewCore, proof: TaskView["proof"]): TaskVie
   return { ...core, headline: `${RESULTS_ARE_IN_LABEL} · ${CI_SETTLING_WORDS}.` };
 }
 
+/** The proof record the view serves: the caller's, else the checks-only summary of the workflow. */
+const proofOfExtras = (extras: TaskViewExtras, record: TaskRecord): ProofSummary => extras.proof ?? proofSummaryOf(record.workflow);
+
 export function assembleTaskView(record: TaskRecord, original: TaskViewCore, extras: TaskViewExtras = {}): TaskView {
   // A pull request that waits to be merged says what the one merge ask table says for how much of it is proven (never "Ready to merge" for work that is not): the same words on the page, the lists, Slack and Linear. With no proof record read
   // (`extras.proof` absent) it asks for a review, never for a merge.
-  const core = withResultsAreIn(withMergeAsk(original, extras.mergeAsk ?? mergeAskOf(extras.proof)), extras.proof ?? proofSummaryOf(record.workflow));
+  const core = withResultsAreIn(withMergeAsk(original, extras.mergeAsk ?? mergeAskOf(extras.proof)), proofOfExtras(extras, record));
   const cost = costOf(extras.money, record.runEstimate === undefined ? undefined : { lowUsd: record.runEstimate.lowUsd, highUsd: record.runEstimate.highUsd });
   const questions = core.wait?.code === "QUESTION" ? questionsOf(record.workflow) : undefined;
-  const proof = actionableProof(extras.proof ?? proofSummaryOf(record.workflow));
+  const proof = actionableProof(proofOfExtras(extras, record));
   return {
     id: record.taskId, version: record.workflow?.revision ?? 0,
     project: { id: record.project, name: record.project },
