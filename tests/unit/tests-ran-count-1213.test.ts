@@ -162,7 +162,7 @@ function proofOf(testsRan: number | undefined, evidence?: ProofContext["evidence
   const row = built.table.rows.find((candidate) => candidate.claimId === "1")!;
   return { result: row.result, reason: row.ruleVerdict?.reason };
 }
-const packOf = (passed: number) => ({ pack: { candidateDigest: CODE.digest, checks: [{ checkId: SUITE.id, tests: { total: passed, passed, failed: 0, skipped: 0, errored: 0 } }] } as never, mode: "link" as const });
+const packOf = (passed: number) => ({ pack: { candidateDigest: CODE.digest, checks: [{ checkId: "readiness:0", tests: { total: passed, passed, failed: 0, skipped: 0, errored: 0 } }] } as never, mode: "link" as const });
 
 describe("the suite-run requirement reads the runner's count as the second source", () => {
   // Kills: a project with no per-test report still reading couldn't-check although the runner said 12 tests passed.

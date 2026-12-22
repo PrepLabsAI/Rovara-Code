@@ -15,7 +15,7 @@ import type { VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import type { KeptTestServices } from "./kept-test-services.js";
-import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf, placedFieldsOf } from "./proof-table.js";
+import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, checkIdOfProofItem, readinessIdsMatch, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf, placedFieldsOf } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -320,14 +320,29 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
 }
 
 /**
+ * FX3 item 1: the pack's checks keyed by the plan's check id. The worker's `readiness:<index>` ids are mapped through the recorded results (`checkIdOfProofItem`); none is returned unless the pack names exactly the recorded checks. A check whose id
+ * maps to no recorded check, or that is named twice (two reports for one check: which is the run?), is dropped, never guessed: the table then reads "no report", never Proven.
+ */
+function packChecksByRecordedId<T extends { checkId: string }>(checks: readonly T[], recordedCheckIds: readonly string[]): [string, T][] {
+  if (!readinessIdsMatch(checks.map((check) => check.checkId), recordedCheckIds)) return [];
+  const mapped = checks.flatMap((check) => { const id = checkIdOfProofItem(check.checkId, recordedCheckIds); return id === undefined ? [] : [[id, check] as [string, T]]; });
+  const counts = new Map<string, number>();
+  for (const [id] of mapped) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return mapped.filter(([id]) => counts.get(id) === 1);
+}
+
+/**
  * FALSE PROVEN 1213: what the run-record rule needs to show a process or suite-pass requirement by the project's whole-suite run: the change's complete file list (a change to how the suite runs is never shown by it), the tests each check's
  * per-test report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it), and the test files the change deletes or skips (Fable 1213B P1-1: a weakened suite is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
  */
 function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "suiteTestNames" | "changeFileStates"> {
   const pack = boundEvidence(proof?.evidence, workflow.candidate?.digest);
-  const passed = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, check.tests.passed] as const])));
+  // FX3 item 1: the worker writes the pack's checks as `readiness:<index>`, while the table looks a run up by the plan's check id (`required-1`, `proposed-3`). The pack's checks are read through the recorded results (`checkIdOfProofItem`),
+  // the same mapping the test proof uses, and only when the pack names exactly the recorded checks (`readinessIdsMatch`): a pack for other results, or an id that maps to no recorded check, is left out and the rule reads "no report".
+  const byPlanId = packChecksByRecordedId(pack?.checks ?? [], recordedCheckIdsOf(workflow));
+  const passed = new Map(byPlanId.flatMap(([id, check]) => (check.tests === undefined ? [] : [[id, check.tests.passed] as const])));
   // DEEP-CHECK-1220 Issue 2: each check's per-test report for this very code (a name the pack marks `unlisted` is no test id and is left out), for a run-inclusion requirement.
-  const names = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, (check.tests.names ?? []).filter((name) => name.unlisted !== true).map((name) => ({ name: name.name, status: name.status }))] as const])));
+  const names = new Map(byPlanId.flatMap(([id, check]) => (check.tests === undefined ? [] : [[id, (check.tests.names ?? []).filter((name) => name.unlisted !== true).map((name) => ({ name: name.name, status: name.status }))] as const])));
   // Fable 1213B P1-1: the test files the change deletes or skips, read even from an incomplete list (a weakening it shows is a weakening).
   const weakened = testsWeakenedOf(changedFiles?.files);
   return { ...(weakened.length === 0 ? {} : { weakenedTestFiles: weakened }), ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }), ...(names.size === 0 ? {} : { suiteTestNames: names }), ...changeFileStatesOf(changedFiles) };
