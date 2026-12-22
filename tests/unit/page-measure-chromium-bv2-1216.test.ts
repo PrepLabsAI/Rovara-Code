@@ -6,6 +6,7 @@
 //   2. A hostile page that overrides getComputedStyle, getBoundingClientRect, elementFromPoint, elementsFromPoint and plants a fake window.axe: the isolated world reads the truth.
 //   3. W6 end to end, old and new code in the same run: rung 2's letter-case checks through `runBrowserEvidence`, and the measure checks through the real driver on both sides, judged by BV1's proof rule.
 //   4. The driver: measure visits never record or photograph and keep the picture's context as it was; a measure visit that runs out of time leaves rung 2's verdicts alone; a canary whose restore does not check out says so.
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContextOptions } from "playwright-core";
@@ -689,3 +690,15 @@ describe.skipIf(skipWithoutChromium)("a new world (after a navigation) or a relo
   }, 60_000);
 });
 
+// Review FX3 (2322): `fits` refuses to conclude from a read that reached the kit's match cap (a later row past the cap could overflow). The executor's copy of that cap must equal the kit's own: a kit cap lowered below the
+// executor's would let a cut read through as a pass. The kit is self-contained (it runs in the page), so the two numbers are pinned equal here.
+describe("fits: the executor's match cap is the kit's", () => {
+  // Kills: MATCHES_MAX in the kit changed (lowered) without FITS_MATCHES_READ_MAX, so a read cut at the kit's cap is no longer caught.
+  it("FITS_MATCHES_READ_MAX equals the kit's MATCHES_MAX", () => {
+    const source = (name: string) => readFileSync(new URL(`../../packages/verifier/src/executor/${name}`, import.meta.url), "utf8");
+    const kit = /const MATCHES_MAX = (\d+);/u.exec(source("page-measure-kit.ts"))?.[1];
+    const executor = /const FITS_MATCHES_READ_MAX = (\d+);/u.exec(source("page-measure.ts"))?.[1];
+    expect(kit).toBeDefined();
+    expect(executor).toBe(kit);
+  });
+});
