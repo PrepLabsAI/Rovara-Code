@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PAGE_MEASURE_POLICY, PAGE_MEASURE_PROOF_WORDS, PageMeasureCheckSchema, PageMeasureReviewVerdictSchema, pageMeasureProofOf, pageMeasureReviewReasonOf,
-  type PageMeasureCheck, type PageMeasureOutcome, type PageMeasureReviewVerdict, type PageMeasureRun, type PageMeasureSide, type PageMeasuredValue,
+  type PageMeasureOutcome, type PageMeasureReviewVerdict, type PageMeasureRun, type PageMeasureSide, type PageMeasuredValue,
 } from "../../packages/contracts/src/index.js";
 import { PAGE_REVIEW_RULES, pageCheckReviewPrompt, pageMeasureReviewInputsOf, pageReviewReadsOf, pageReviewerIdOf, reviewPageChecks, type PageCheckReviewInput } from "../../packages/broker/src/core/build-step/page-check-review.js";
 import { buildProofTable, pageMeasureInputOf, type PageMeasureTableInput } from "../../packages/broker/src/core/proof/proof-table.js";
@@ -79,7 +79,7 @@ describe("the row says why the reviewer disagreed; the result stays Not proven",
   it("a BV-06-shaped row in the table reads the old-state words", () => {
     const input: PageMeasureTableInput = { run: run(), reviews: [disagrees(4)], notReviewers: [], policy };
     const plan = { claims: [{ id: "1", text: claims[0]!.text }], pageMeasures: [check] };
-    const measures = pageMeasureInputOf(plan as never, input);
+    const measures = pageMeasureInputOf(plan, input);
     expect(measures.pageMeasures?.[0]).toMatchObject({ result: "checked_not_proven", reason: "review_disagrees_old_state" });
     const table = buildProofTable({ plan: plan as never, checkResults: [], scenarioRows: [], candidateDigest: "d", ...measures } as never);
     const text = JSON.stringify(table.rows.find((row) => row.claimId === "1"));
