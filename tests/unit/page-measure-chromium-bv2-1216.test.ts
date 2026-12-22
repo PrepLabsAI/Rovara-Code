@@ -365,6 +365,13 @@ const CORPUS: MeasureCase[] = [
       document.getElementById("o").onclick=()=>{document.getElementById("app").inert=true;document.getElementById("d").hidden=false;document.getElementById("a").focus()};</script>`),
     rows: [{ expect: TRAP, answer: "fail" }],
   },
+  // Review FX3 (2322): the browser-interface allowance is for a MODAL native dialog only. A native dialog opened with show() (not modal) leaves the page reachable: Tab past its last control lands on the page, which still fails.
+  {
+    name: "focus trap FX3: a native dialog opened with show(), not modal, that lets focus out still fails", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<button id="o">Edit</button><dialog aria-label="Edit order" id="d"><button id="a">Save</button></dialog><button>Outside</button><script>
+      document.getElementById("o").onclick=()=>{document.getElementById("d").show();document.getElementById("a").focus()};</script>`),
+    rows: [{ expect: TRAP, answer: "fail" }],
+  },
   {
     name: "focus trap FX3: no opener on the page, the dialog is there: never a failure", html: page('<div role="dialog" aria-label="Edit order"><button>Save</button></div>'),
     rows: [{ expect: TRAP, answer: "cnc:not_run" }],
@@ -681,3 +688,4 @@ describe.skipIf(skipWithoutChromium)("a new world (after a navigation) or a relo
     }
   }, 60_000);
 });
+
