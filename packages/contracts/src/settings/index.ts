@@ -5,7 +5,7 @@ export { CARRIED_BY, OMITTED_PARAMETER_BY_ENGINE, type CarriedBy } from "./carri
 export { SETTING_TOMBSTONES } from "./tombstones.js";
 export { effective } from "./constants.js";
 export { assertNoKeyInBoth, keysInBoth, settingKeys } from "./keys.js";
-export { TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE } from "./variables.js";
+export { TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE, VISION_CAL_SECRET_NAME, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE } from "./variables.js";
 export {
   brokerSettingsFromRows, configDocsTable, configKeySpecsFromRows, namedEnvironmentOnlyFromRows, operatorParametersFromRows, settingTypeOfTemplateParameter,
   type BrokerSettingFor, type BrokerSettingsOf, type ConfigKeySpec, type ResolvedConfigTarget,

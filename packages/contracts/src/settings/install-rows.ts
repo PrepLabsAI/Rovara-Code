@@ -19,7 +19,7 @@ import { CORE_AGENT_MODEL_VARIABLE, CORE_ANSWERS_MODEL_VARIABLE, CORE_DESIGN_REV
 import { CANARY_SESSION_PLACEMENT_ROWS } from "../canary-session-placement.js";
 import { PUBLIC_API_URL_MAX_LENGTH, PUBLIC_API_URL_PATTERN, PUBLIC_API_URL_VARIABLE } from "../public-api-url.js";
 import { configRow, installRow } from "./define.js";
-import { TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE } from "./variables.js";
+import { TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE } from "./variables.js";
 
 /**
  * CANARY-SESSION (arch ruling 2026-11-25): the pattern and the words of a placement parameter are written once, in packages/contracts/src/canary-session-placement.ts (with the facts only that file
@@ -466,6 +466,17 @@ export const INSTALL_ROWS = [
     words: "The design review stage exists on this install, for the broker (a constant the template writes, not a parameter); each company and project still choose whether it runs.",
     class: "internal", declaredIn: "neither",
     packed: { key: "coreDesignReview", code: "dr", variable: CORE_DESIGN_REVIEW_VARIABLE, order: 35 },
+    carriedBy: ["none"],
+  }),
+  // BV9 calibration (owner choice (c), 2026-12-22): the ARN of the one secret the BETA broker writes its calibration gateway token into. Not a parameter and not an operator choice: infra/lib/vision-cal-secret.ts packs the
+  // ARN of the secret it creates when the release is beta, and an EMPTY value in every other release, so the broker's route (packages/broker/src/aws/vision-cal-token-route.ts) is served only where it is set (and only in the
+  // beta stage and where the gateway origin is set). The ARN is no secret: it names a secret, it is not one.
+  installRow({
+    key: "core.visionCalTokenSecret", part: "control-plane",
+    type: { kind: "text", max: 127, pattern: "^(arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_.-]+)?$" }, default: "",
+    words: "The ARN of the one secret the beta broker writes its calibration gateway token into (beta only, set by the template; empty everywhere else, where the calibration token route is not served).",
+    class: "internal", declaredIn: "neither",
+    packed: { key: "visionCalTokenSecret", code: "vc", variable: VISION_CAL_TOKEN_SECRET_ARN_VARIABLE, order: 36 },
     carriedBy: ["none"],
   }),
   installRow({

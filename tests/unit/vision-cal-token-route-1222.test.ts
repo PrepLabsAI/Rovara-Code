@@ -3,9 +3,10 @@
 // broker's own `mintTaskToken` (so `srcs` and `runPrice` are signed as for a real task), writes it only to the one secret, answers `{ written, expiresAt }` and never lets the token into a response, a log or an error.
 import { createHash, generateKeyPairSync, sign as rsaSign, type KeyObject } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { TASK_KEY_PURPOSE, TASK_TOKEN_SECONDS, VISION_REVIEW_MODEL_DEFAULT, type RunPrice } from "@agentx/contracts";
+import { TASK_KEY_PURPOSE, TASK_TOKEN_SECONDS, VISION_CAL_SECRET_NAME, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE, VISION_REVIEW_MODEL_DEFAULT, type RunPrice } from "@agentx/contracts";
 import { createTaskTokenVerifier, StaticInstallRegistry } from "../../packages/model-gateway/src/index.js";
 import type { AuthenticatedIdentity } from "../../packages/broker/src/auth.js";
+import { hydrateBrokerSettings } from "../../packages/broker/src/aws/broker-environment.js";
 import { dispatchAdminHttpRoute } from "../../packages/broker/src/aws/broker-router.js";
 import type { AwsBrokerDependencies } from "../../packages/broker/src/aws/broker-types.js";
 import type { AdaptedHttpRequest } from "../../packages/broker/src/aws/lambda.js";
@@ -14,7 +15,7 @@ import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { runPriceMiss } from "../../packages/broker/src/core/model-gateway/cx-a/run-price.js";
 import {
-  BETA_TEST_COMPANY_ID, CAL_TASK_LIMIT_MICROS, VISION_CAL_SECRET_ARN_VARIABLE, VISION_CAL_SECRET_NAME, VISION_CAL_TOKEN_PATH, calibrationDescription, routeVisionCalToken, visionCalEnabled,
+  BETA_TEST_COMPANY_ID, CAL_TASK_LIMIT_MICROS, VISION_CAL_TOKEN_PATH, calibrationDescription, routeVisionCalToken, visionCalEnabled,
   visionCalTokenFromEnvironment, type VisionCalTokenWiring,
 } from "../../packages/broker/src/aws/vision-cal-token-route.js";
 
@@ -24,7 +25,7 @@ const ISSUER = "https://issuer.beta.example";
 const GATEWAY = "https://gateway.beta.example";
 const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:rovara/vision-cal/gateway-token-AbCdEf";
 const NOW = 1_800_000_000_000;
-const BETA_ENV = { ROVARA_RELEASE_ENVIRONMENT: "beta", [VISION_CAL_SECRET_ARN_VARIABLE]: SECRET_ARN, ROVARA_CORE_MODEL_GATEWAY_URL: GATEWAY } as NodeJS.ProcessEnv;
+const BETA_ENV = { ROVARA_RELEASE_ENVIRONMENT: "beta", [VISION_CAL_TOKEN_SECRET_ARN_VARIABLE]: SECRET_ARN, ROVARA_CORE_MODEL_GATEWAY_URL: GATEWAY } as NodeJS.ProcessEnv;
 const ADMIN: AuthenticatedIdentity = { issuer: "https://admin.example", subject: "owner-1", ownerKey: "owner-key-1", isAdministrator: true, claims: {} };
 
 /** A real RSA key behind the broker's own task-key wrapper, so the token is signed as the install signs it and the gateway's own verifier can check it. */
@@ -69,14 +70,31 @@ const ask = (w: ReturnType<typeof world>, over: { identity?: AuthenticatedIdenti
 const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
 const untouched = (w: ReturnType<typeof world>) => { expect(w.key.sign).not.toHaveBeenCalled(); expect(w.put).not.toHaveBeenCalled(); expect(w.runPrice).not.toHaveBeenCalled(); };
 
+describe("the calibration token route reads its secret through the declared setting", () => {
+  it("is served when the packed `vc` and the packed gateway reach the broker's environment as the row says, and not when `vc` is absent (a template that is not the beta release's)", () => {
+    const packed = (list: string): Record<string, string | undefined> => {
+      const env: Record<string, string | undefined> = { ROVARA_RELEASE_ENVIRONMENT: "beta", AGENTX_SETTINGS: list };
+      hydrateBrokerSettings(env);
+      return env;
+    };
+    const beta = packed(`gw=gateway.beta.example,vc=${SECRET_ARN}`);
+    expect(beta[VISION_CAL_TOKEN_SECRET_ARN_VARIABLE]).toBe(SECRET_ARN);
+    expect(SECRET_ARN.length).toBeLessThanOrEqual(127);
+    expect(visionCalEnabled(beta as NodeJS.ProcessEnv)).toBe(true);
+    const unset = packed("gw=gateway.beta.example,ml=3");
+    expect(unset[VISION_CAL_TOKEN_SECRET_ARN_VARIABLE]).toBeUndefined();
+    expect(visionCalEnabled(unset as NodeJS.ProcessEnv)).toBe(false);
+  });
+});
+
 describe("the calibration token route refuses where it must", () => {
   it("is not served outside the beta release with its secret and the gateway's origin (a production template carries none of them)", async () => {
     const cases: Array<[string, NodeJS.ProcessEnv]> = [
       ["production", { ...BETA_ENV, ROVARA_RELEASE_ENVIRONMENT: "production" }],
       ["no release environment (a self-hosted install)", { ...BETA_ENV, ROVARA_RELEASE_ENVIRONMENT: undefined }],
       ["an unknown release environment", { ...BETA_ENV, ROVARA_RELEASE_ENVIRONMENT: "Beta" }],
-      ["no secret", { ...BETA_ENV, [VISION_CAL_SECRET_ARN_VARIABLE]: undefined }],
-      ["an empty secret", { ...BETA_ENV, [VISION_CAL_SECRET_ARN_VARIABLE]: "  " }],
+      ["no secret", { ...BETA_ENV, [VISION_CAL_TOKEN_SECRET_ARN_VARIABLE]: undefined }],
+      ["an empty secret", { ...BETA_ENV, [VISION_CAL_TOKEN_SECRET_ARN_VARIABLE]: "  " }],
       ["no gateway origin", { ...BETA_ENV, ROVARA_CORE_MODEL_GATEWAY_URL: undefined }],
       ["a gateway address that is not an https origin", { ...BETA_ENV, ROVARA_CORE_MODEL_GATEWAY_URL: "http://gateway.beta.example" }],
     ];

@@ -12,7 +12,7 @@
 // `ws` and `op` are fresh ids that only label the call's records.
 //
 // WHO MAY ASK (checked in this order, each refusal in fixed words, before any key, price or secret is touched):
-//   1. the stage: only the BETA release (ROVARA_RELEASE_ENVIRONMENT = beta) with the secret's ARN given by infra (VISION_CAL_TOKEN_SECRET_ARN) and the gateway's origin set; anywhere else the route is "not served";
+//   1. the stage: only the BETA release (ROVARA_RELEASE_ENVIRONMENT = beta) with the secret's ARN given by infra as the declared setting `visionCalTokenSecret` (VISION_CAL_TOKEN_SECRET_ARN) and the gateway's origin set; anywhere else the route is "not served";
 //   2. the administrator claim (the owner's admin sign-in, as every /v1/admin route);
 //   3. the body names the company, and it is exactly the beta test company (never the pilot, never another);
 //   4. the caller's LIVE membership of that company is owner or admin (the same capability row as choosing the company's model), read by the caller's own key: a person who is an administrator of the install but not of
@@ -27,7 +27,7 @@
 // (`{{resolve:secretsmanager:rovara/vision-cal/gateway-token:SecretString}}`), so the value never enters a transcript.
 import { randomUUID } from "node:crypto";
 import { PutSecretValueCommand } from "@aws-sdk/client-secrets-manager";
-import { agentXError, hostedReleaseEnvironment, routeNotServed, VISION_REVIEW_MODEL_DEFAULT, type RunPrice } from "@agentx/contracts";
+import { agentXError, hostedReleaseEnvironment, routeNotServed, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE, VISION_REVIEW_MODEL_DEFAULT, type RunPrice } from "@agentx/contracts";
 import { z } from "zod";
 import type { AuthenticatedIdentity } from "../auth.js";
 import { priceMissOf, type RunPriceMiss } from "../core/model-gateway/cx-a/run-price.js";
@@ -41,10 +41,8 @@ import type { CompanyMembershipReader } from "./company-check.js";
 /** The only company a calibration token is made for: the beta test company (never a pilot or a customer). */
 export const BETA_TEST_COMPANY_ID = "org_88isms2r7kmihd3t3beq";
 export const VISION_CAL_TOKEN_PATH = "/v1/admin/vision-cal/token";
-/** The one secret the token is written to: created empty by the beta stack (infra/lib/vision-cal-secret.ts), which also gives this broker `PutSecretValue` on it alone. */
-export const VISION_CAL_SECRET_NAME = "rovara/vision-cal/gateway-token";
-/** The variable infra sets in the beta stack only: the secret's ARN. Absent anywhere else, so the route is not served there. */
-export const VISION_CAL_SECRET_ARN_VARIABLE = "VISION_CAL_TOKEN_SECRET_ARN";
+// The one secret the token is written to: created empty by the beta stack (infra/lib/vision-cal-secret.ts), which also gives this broker `PutSecretValue` on it alone. Its ARN is the declared setting
+// `visionCalTokenSecret` (row core.visionCalTokenSecret, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE in contracts): packed by infra in the beta stack only, hydrated into the broker's environment at start-up, unset anywhere else.
 /** The task's own limit: $5 in whole micro-dollars. */
 export const CAL_TASK_LIMIT_MICROS = 5_000_000;
 export const CAL_PROJECT = "vision-cal";
@@ -89,7 +87,7 @@ export function calibrationDescription(nowMs: number): TaskTokenDescription {
 
 /** Whether this function serves the route at all: the beta release, the secret named by infra, and the gateway's origin. */
 export function visionCalEnabled(env: NodeJS.ProcessEnv): boolean {
-  return hostedReleaseEnvironment(env) === "beta" && (env[VISION_CAL_SECRET_ARN_VARIABLE] ?? "").trim() !== "" && typeof readGatewayUrl(env) === "string";
+  return hostedReleaseEnvironment(env) === "beta" && (env[VISION_CAL_TOKEN_SECRET_ARN_VARIABLE] ?? "").trim() !== "" && typeof readGatewayUrl(env) === "string";
 }
 
 const refuse = (code: "FORBIDDEN" | "CONFIG_INVALID" | "RUNTIME_UNAVAILABLE", words: string) => agentXError(code, words);
@@ -160,7 +158,7 @@ export async function routeVisionCalToken(wiring: VisionCalTokenWiring | undefin
     wiring.log({ event: "vision_cal.token_refused", company: BETA_TEST_COMPANY_ID, actor, reason: "not_admin_of_company" });
     throw error;
   }
-  const secretId = (wiring.env[VISION_CAL_SECRET_ARN_VARIABLE] ?? "").trim();
+  const secretId = (wiring.env[VISION_CAL_TOKEN_SECRET_ARN_VARIABLE] ?? "").trim();
   const expiresAt = await mintAndStore(wiring, secretId);
   // Who and when, never the token.
   wiring.log({ event: "vision_cal.token_minted", company: BETA_TEST_COMPANY_ID, actor, taskId: calibrationDescription((wiring.now ?? Date.now)()).taskId, at: new Date((wiring.now ?? Date.now)()).toISOString(), expiresAt: new Date(expiresAt).toISOString() });

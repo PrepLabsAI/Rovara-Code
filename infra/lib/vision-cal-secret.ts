@@ -5,18 +5,19 @@
 //  - the broker's role may `PutSecretValue` on it and on nothing else of the new grant: the statement is the SECRET'S OWN resource policy naming the broker's role (the broker's role policy has no room left, as for the
 //    GitHub webhook slot, github-webhook.ts), and in a secret's own policy "*" is this secret. No IAM, KMS or role-trust statement changes, and nobody is given the GET of it here (the calibration reads it with the controller's own
 //    beta credentials, through asm-exec, never as the broker);
-//  - the broker is told the secret's ARN in one plain variable, which is also the switch that turns the route on.
+//  - the broker is told the secret's ARN as its packed setting `visionCalTokenSecret` (`vc`, the row core.visionCalTokenSecret in packages/contracts/src/settings/install-rows.ts, read back as VISION_CAL_TOKEN_SECRET_ARN by
+//    hydrateBrokerEnvironment), which is also the switch that turns the route on. It is packed in the beta stack only: every other release's AGENTX_SETTINGS has no `vc`, so the broker's variable stays unset there.
 import { aws_iam as iam, aws_secretsmanager as secretsmanager } from "aws-cdk-lib";
 import type { aws_lambda as lambda } from "aws-cdk-lib";
 import type { Construct } from "constructs";
+import { VISION_CAL_SECRET_NAME } from "@agentx/contracts";
+import { addBrokerSetting } from "./broker-names.js";
+import type { AgentXNaming } from "./naming.js";
 import type { ReleaseEnvironmentName } from "./release-environment.js";
 
-/** The secret's name (the broker's route names the same one; tests/contract keeps the two in step). */
-export const VISION_CAL_SECRET_NAME = "rovara/vision-cal/gateway-token";
-/** The broker's variable: the secret's ARN. Present only in the beta stack. */
-export const VISION_CAL_SECRET_ARN_VARIABLE = "VISION_CAL_TOKEN_SECRET_ARN";
+export { VISION_CAL_SECRET_NAME };
 
-export function addVisionCalSecret(scope: Construct, props: { releaseEnvironment: ReleaseEnvironmentName | undefined; broker: lambda.Function }): void {
+export function addVisionCalSecret(scope: Construct, props: { releaseEnvironment: ReleaseEnvironmentName | undefined; broker: lambda.Function; naming: AgentXNaming }): void {
   if (props.releaseEnvironment !== "beta") return;
   const secret = new secretsmanager.CfnSecret(scope, "VisionCalGatewayTokenSecret", {
     name: VISION_CAL_SECRET_NAME,
@@ -32,5 +33,5 @@ export function addVisionCalSecret(scope: Construct, props: { releaseEnvironment
       resources: ["*"],
     })] }),
   });
-  props.broker.addEnvironment(VISION_CAL_SECRET_ARN_VARIABLE, secret.ref);
+  addBrokerSetting(props.broker, props.naming, "visionCalTokenSecret", secret.ref);
 }

@@ -1394,7 +1394,7 @@ export class ControlPlaneStack extends Stack {
     addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     // BV9 calibration: the beta broker's one empty secret and its PutSecretValue on it (vision-cal-secret.ts); production and a self-hosted deploy get none of it.
-    addVisionCalSecret(this, { releaseEnvironment: props?.releaseEnvironment, broker });
+    addVisionCalSecret(this, { releaseEnvironment: props?.releaseEnvironment, broker, naming });
     broker.addEnvironment("EC2_WORKER_SUBNETS", foundationParameter("Ec2WorkerSubnets"));
     broker.addEnvironment("EC2_WORKER_LAUNCH_TEMPLATE_ID", foundationParameter("Ec2WorkerLaunchTemplateId"));
     // A6: where the State table expires index items itself, the reconciler's legacy sweep is off.

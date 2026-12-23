@@ -51,6 +51,8 @@ const SETTINGS = {
   webAppOrigin: "app.example.dev",
   // DESIGN-REVIEW-ON: the design review stage's constant (packed `dr`), "1" on every install.
   coreDesignReview: "1",
+  // BV9 calibration: the beta stack's secret ARN (packed `vc`, beta release only), read as VISION_CAL_TOKEN_SECRET_ARN.
+  visionCalTokenSecret: "arn:aws:secretsmanager:us-east-1:123456789012:secret:rovara/vision-cal/gateway-token-AbCdEf",
   // #1149: a named broker's settings: the legacy layout marker (installLayout) is the legacy install's alone.
 } as const satisfies Record<Exclude<BrokerSettingKey, "installLayout">, string>;
 

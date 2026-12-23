@@ -6,8 +6,9 @@ import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { RELEASE_ENVIRONMENT_VARIABLE } from "../../infra/lib/release-environment.js";
-import { VISION_CAL_SECRET_ARN_VARIABLE as INFRA_ARN_VARIABLE, VISION_CAL_SECRET_NAME as INFRA_SECRET_NAME } from "../../infra/lib/vision-cal-secret.js";
-import { VISION_CAL_SECRET_ARN_VARIABLE as BROKER_ARN_VARIABLE, VISION_CAL_SECRET_NAME as BROKER_SECRET_NAME } from "../../packages/broker/src/aws/vision-cal-token-route.js";
+import { BROKER_SETTINGS, CODE_SETTING_ROWS, VISION_CAL_SECRET_NAME as INFRA_SECRET_NAME, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE } from "@agentx/contracts";
+import { VISION_CAL_SECRET_NAME as ROUTE_SECRET_NAME } from "../../infra/lib/vision-cal-secret.js";
+import { packedPiecesOf, removePackedPieces } from "../support/broker-environment-template.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
 skipLambdaBundling();
@@ -22,6 +23,8 @@ const controlPlane = (context: Record<string, unknown>, stackName = "AgentXContr
 const ofType = (template: TemplateJson, type: string) => Object.entries(template.Resources).filter(([, resource]) => resource.Type === type);
 const brokerOf = (template: TemplateJson) => ofType(template, "AWS::Lambda::Function").filter(([id]) => /^Broker[0-9A-F]{8}$/u.test(id));
 const mentionsVisionCal = (template: TemplateJson): boolean => /vision-cal|VisionCal|VISION_CAL/u.test(JSON.stringify(template));
+/** The broker's packed settings (AGENTX_SETTINGS) by code. */
+const settingsOf = (fn: Resource): Map<string, unknown> => packedPiecesOf(fn.Properties?.Environment?.Variables?.["AGENTX_SETTINGS"]);
 
 describe("the beta stack's calibration secret", () => {
   const layouts: Array<[string, Record<string, unknown>, string]> = [
@@ -38,11 +41,16 @@ describe("the beta stack's calibration secret", () => {
     }));
   }, 300_000);
 
-  it("keeps the broker's route and the stack naming the same secret and the same variable", () => {
+  it("declares the broker's setting as a row (the declared-settings registry), packed as `vc` and read as VISION_CAL_TOKEN_SECRET_ARN", () => {
     expect(INFRA_SECRET_NAME).toBe("rovara/vision-cal/gateway-token");
-    expect(INFRA_SECRET_NAME).toBe(BROKER_SECRET_NAME);
-    expect(INFRA_ARN_VARIABLE).toBe("VISION_CAL_TOKEN_SECRET_ARN");
-    expect(INFRA_ARN_VARIABLE).toBe(BROKER_ARN_VARIABLE);
+    expect(ROUTE_SECRET_NAME).toBe(INFRA_SECRET_NAME);
+    expect(VISION_CAL_TOKEN_SECRET_ARN_VARIABLE).toBe("VISION_CAL_TOKEN_SECRET_ARN");
+    const row = CODE_SETTING_ROWS.find((each) => each.key === "core.visionCalTokenSecret")!;
+    expect(row).toBeDefined();
+    expect(row).toMatchObject({ reader: "broker", store: "stack-parameter", default: "", who: "install-operator", install: { part: "control-plane", class: "internal", declaredIn: "neither", carriedBy: ["none"] } });
+    expect(row.install?.parameter).toBeUndefined();
+    expect(row.install?.packed).toMatchObject({ key: "visionCalTokenSecret", code: "vc", variable: VISION_CAL_TOKEN_SECRET_ARN_VARIABLE });
+    expect(BROKER_SETTINGS.visionCalTokenSecret).toMatchObject({ code: "vc", variable: VISION_CAL_TOKEN_SECRET_ARN_VARIABLE });
   });
 
   it("makes ONE empty secret in the beta stack (no value, no generated value), and tells the broker its ARN", () => {
@@ -57,10 +65,12 @@ describe("the beta stack's calibration secret", () => {
       expect(String(secret.Properties!["Description"]), name).not.toMatch(/—/u);
       const brokers = brokerOf(beta);
       expect(brokers, name).toHaveLength(1);
-      expect(brokers[0]![1].Properties!.Environment!.Variables![INFRA_ARN_VARIABLE], name).toStrictEqual({ Ref: id });
-      // Only the broker carries the variable.
-      const holders = ofType(beta, "AWS::Lambda::Function").filter(([, fn]) => fn.Properties?.Environment?.Variables?.[INFRA_ARN_VARIABLE] !== undefined);
+      // The broker is told the ARN as its packed setting `vc` (the secret's Ref is its ARN), and no function holds it as a plain variable.
+      expect(settingsOf(brokers[0]![1]).get("vc"), name).toStrictEqual({ Ref: id });
+      // Only the broker carries it.
+      const holders = ofType(beta, "AWS::Lambda::Function").filter(([, fn]) => settingsOf(fn).has("vc"));
       expect(holders.map(([holder]) => holder), name).toEqual([brokers[0]![0]]);
+      for (const [, fn] of ofType(beta, "AWS::Lambda::Function")) expect(fn.Properties?.Environment?.Variables ?? {}, name).not.toHaveProperty(VISION_CAL_TOKEN_SECRET_ARN_VARIABLE);
     }
   });
 
@@ -82,7 +92,7 @@ describe("the beta stack's calibration secret", () => {
     for (const { name, beta, production } of templates) {
       const rest = JSON.parse(JSON.stringify(beta)) as TemplateJson;
       for (const [id] of [...ofType(rest, "AWS::SecretsManager::Secret"), ...ofType(rest, "AWS::SecretsManager::ResourcePolicy")].filter(([, resource]) => JSON.stringify(resource).includes("VisionCal") || JSON.stringify(resource).includes(INFRA_SECRET_NAME))) delete rest.Resources[id];
-      for (const [, fn] of brokerOf(rest)) delete fn.Properties!.Environment!.Variables![INFRA_ARN_VARIABLE];
+      for (const [, fn] of brokerOf(rest)) removePackedPieces(fn.Properties!.Environment!.Variables!, "AGENTX_SETTINGS", ["vc"]);
       // The release context's own variable differs by design (beta, production): normalise it.
       const normalise = (template: TemplateJson) => JSON.parse(JSON.stringify(template).replace(new RegExp(`"${RELEASE_ENVIRONMENT_VARIABLE}":"(?:beta|production)"`, "gu"), `"${RELEASE_ENVIRONMENT_VARIABLE}":"x"`)) as unknown;
       expect(normalise(rest), name).toEqual(normalise(production));
@@ -98,7 +108,10 @@ describe("the beta stack's calibration secret", () => {
       for (const [which, template] of [["production", production], ["no release context", none]] as const) {
         expect(mentionsVisionCal(template), `${name}, ${which}`).toBe(false);
         expect(ofType(template, "AWS::SecretsManager::Secret").filter(([, secret]) => secret.Properties?.["Name"] === INFRA_SECRET_NAME), `${name}, ${which}`).toEqual([]);
-        for (const [, fn] of ofType(template, "AWS::Lambda::Function")) expect(fn.Properties?.Environment?.Variables ?? {}, `${name}, ${which}`).not.toHaveProperty(INFRA_ARN_VARIABLE);
+        for (const [, fn] of ofType(template, "AWS::Lambda::Function")) {
+          expect(fn.Properties?.Environment?.Variables ?? {}, `${name}, ${which}`).not.toHaveProperty(VISION_CAL_TOKEN_SECRET_ARN_VARIABLE);
+          expect(settingsOf(fn).has("vc"), `${name}, ${which}`).toBe(false);
+        }
       }
     }
   });
