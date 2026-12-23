@@ -59,6 +59,8 @@ export type BrowserEvidenceRunInput = Readonly<{
   measurePolicy?: PageMeasurePolicy;
   /** PCV: each page with measure checks also takes one picture per measure visit after its steps (`states`, paired across the sides). Absent: none, and the result has no `states`. */
   statePictures?: boolean;
+  /** FX4 item 1: keep a visit only the change's side could take, with the new picture alone. Only when the broker said it accepts them (the dispatch's `browserEvidenceNewOnlyStates`); absent: such a visit is dropped before any upload. */
+  newOnlyStates?: boolean;
   driver: BrowserEvidenceDriver;
   /** The run's credential scan (the executor's `CredentialRedactor`) over the JPEG bytes (and a video's): defence in depth only (see the file header). */
   redactor?: Readonly<{ contains(bytes: Uint8Array): boolean }>;
@@ -192,7 +194,7 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
   // Rung 2: the assertions are the plan's (checked again by the schema before they get here); each one is on a page of the run, once. A verdict nobody gave reads `not_run`.
   const ledger = createAssertionLedger(input.assertions, routes, INVALID);
   const measureBook = createMeasureBook(input.measures, routes, INVALID);
-  const stateBook = createStateBook({ asked: input.statePictures, asks: (route) => measureBook.asks(route), redactor: input.redactor });
+  const stateBook = createStateBook({ asked: input.statePictures, newOnly: input.newOnlyStates, asks: (route) => measureBook.asks(route), redactor: input.redactor });
   const now = input.now ?? Date.now;
   const started = now();
   const deadline = started + lower(input.limits?.runMs, BROWSER_EVIDENCE_RUN_MS);

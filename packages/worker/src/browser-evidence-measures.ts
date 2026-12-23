@@ -66,6 +66,10 @@ type StateLine = Extract<BrowserEvidenceExecutorLine, { t: "state" }>;
 /** Whether the run asks for state pictures: only beside measure checks, and only when the dispatch said so. */
 export const statesAsked = (asked: boolean | undefined, measures: readonly PageMeasureAssertion[] | undefined): boolean => asked === true && (measures?.length ?? 0) > 0;
 
+/** The run's state-picture members: `statePictures` when asked (beside measure checks), and `newOnlyStates` only with it, when the broker said it accepts a state with the new picture alone (FX4 item 1). Nothing otherwise. */
+export const statesRunField = (asked: boolean | undefined, measures: readonly PageMeasureAssertion[] | undefined, newOnly: boolean | undefined): { statePictures?: true; newOnlyStates?: true } =>
+  (statesAsked(asked, measures) ? { statePictures: true, ...(newOnly === true ? { newOnlyStates: true as const } : {}) } : {});
+
 /** The executor plan's member for the state pictures, or nothing. */
 export const statesPlanField = (asked: boolean | undefined, measures: readonly PageMeasureAssertion[] | undefined): { statePictures?: true } => (statesAsked(asked, measures) ? { statePictures: true } : {});
 

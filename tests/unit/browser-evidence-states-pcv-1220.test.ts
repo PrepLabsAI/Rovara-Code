@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_STATE_PICTURES_MAX, BROWSER_EVIDENCE_STATES_FEATURE, BrowserEvidenceExecutorPlanSchema, PAGE_MEASURES_FEATURE, WorkerInvocationSchema,
+  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_STATE_PICTURES_MAX, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE, BrowserEvidenceExecutorPlanSchema, PAGE_MEASURES_FEATURE, WorkerInvocationSchema,
   addBrowserEvidenceToPack, browserEvidenceCheck, browserEvidenceOutcomeOfPack, browserEvidenceStatePairsOfPack, decodeBrowserEvidenceUpload, encodeBrowserEvidenceUpload, pageMeasureAssertionsOf,
   type BrowserEvidenceCaptured, type BrowserEvidenceRecipe, type PageMeasureCheck,
 } from "../../packages/contracts/src/index.js";
@@ -51,7 +51,7 @@ describe("PCV runner: state pictures are kept per side and paired by visit", () 
       { checks: ["pm1"], viewport: PHONE, bytes: jpegOf(`${side}-open`) },
       ...(side === "after" ? [{ checks: ["pm2"], viewport: DESKTOP, bytes: jpegOf("after-only") }] : []),
     ];
-    const got = await runBrowserEvidence({ ...base, routes: ["/", "/other"], driver: driverWith(states, asked), measures: MEASURES, statePictures: true });
+    const got = await runBrowserEvidence({ ...base, routes: ["/", "/other"], driver: driverWith(states, asked), measures: MEASURES, statePictures: true, newOnlyStates: true });
     expect(asked).toEqual([{ side: "before", statePictures: true }, { side: "before", statePictures: undefined }, { side: "after", statePictures: true }, { side: "after", statePictures: undefined }]);
     expect(got.states).toEqual([
       { route: "/", checks: ["pm1"], viewport: PHONE, before: { bytes: jpegOf("before-open"), sha256: sha(jpegOf("before-open")) }, after: { bytes: jpegOf("after-open"), sha256: sha(jpegOf("after-open")) } },
@@ -60,6 +60,9 @@ describe("PCV runner: state pictures are kept per side and paired by visit", () 
     ]);
     // The page's own picture is the one the page answered, unchanged.
     expect(got.routes[0]).toMatchObject({ route: "/", status: "shown", after: { sha256: sha(jpegOf("after/")) } });
+    // FX4 item 1: the broker did not say it accepts new-only pictures (an older broker): the visit only the new side took is dropped here, the paired one stays.
+    const old = await runBrowserEvidence({ ...base, routes: ["/", "/other"], driver: driverWith(states, []), measures: MEASURES, statePictures: true });
+    expect(old.states).toEqual([got.states![0]]);
     // Not told to: none asked, none kept.
     const off: typeof asked = [];
     const none = await runBrowserEvidence({ ...base, routes: ["/"], driver: driverWith(states, off), measures: MEASURES });
@@ -231,22 +234,26 @@ describe("PCV dispatch, the executor image gate and the proof context", () => {
   it("the measure checks go with the state pictures; a worker without the feature, or without the measure checks, is sent none; the contract takes them only beside measure checks", () => {
     const member = pageMeasuresMember(recipe, plan);
     expect(member.browserEvidenceStatePictures).toBe(true);
+    expect(member.browserEvidenceNewOnlyStates).toBe(true);
     const full: Record<string, unknown> = { workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: recipe, ...member };
     const withFeature = structuredClone(full);
-    withoutUnsupportedPageMeasures(withFeature, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE], () => undefined);
+    withoutUnsupportedPageMeasures(withFeature, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE], () => undefined);
     expect(withFeature).toEqual(full);
     const log: Array<{ event: string }> = [];
     const noStates = structuredClone(full);
     withoutUnsupportedPageMeasures(noStates, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE], (entry) => log.push(entry));
     expect(noStates["browserEvidenceStatePictures"]).toBeUndefined();
     expect(noStates["browserEvidencePageMeasures"]).toEqual(CHECKS);
-    expect(log).toEqual([{ event: "browser_evidence_state_pictures_dropped_unsupported_worker" }]);
+    expect(noStates["browserEvidenceNewOnlyStates"]).toBeUndefined();
+    expect(log).toEqual([{ event: "browser_evidence_new_only_states_dropped_unsupported_worker" }, { event: "browser_evidence_state_pictures_dropped_unsupported_worker" }]);
     const noMeasures = structuredClone(full);
     withoutUnsupportedPageMeasures(noMeasures, [BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE], () => undefined);
     expect(noMeasures["browserEvidenceStatePictures"]).toBeUndefined();
+    expect(noMeasures["browserEvidenceNewOnlyStates"]).toBeUndefined();
     const coding = structuredClone(full);
     withoutUnsupportedBrowserEvidence(true, coding, () => undefined);
     expect(coding["browserEvidenceStatePictures"]).toBeUndefined();
+    expect(coding["browserEvidenceNewOnlyStates"]).toBeUndefined();
     const invocationBase = { protocolVersion: 1, kind: "task", operationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", fence: 1, projectRevision: 1, callbackCapability: "c".repeat(32) };
     const invocation = (payload: Record<string, unknown>) => WorkerInvocationSchema.safeParse({ ...invocationBase, payload: { conversationId: "33333333-3333-4333-8333-333333333333", prompt: "Check it.", ...payload } });
     expect(invocation(full).success).toBe(true);

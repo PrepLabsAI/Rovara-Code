@@ -5,7 +5,7 @@
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was. The approved plan's page checks ride with that recipe too (`pageChecksMember`), so a task with no CHECKS rerun still gets a verdict
 //     for each of them from the capture it already takes; a worker that cannot take them is sent the run without them (`withoutUnsupportedPageChecks`).
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SIGNED_IN_MEASURES_FEATURE, SignedInDispatchSchema, SignedInMeasureChecksSchema, type PageCheck, type SignedInDispatch, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, PageMeasureChecksSchema, type PageMeasureCheck } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SIGNED_IN_MEASURES_FEATURE, SignedInDispatchSchema, SignedInMeasureChecksSchema, type PageCheck, type SignedInDispatch, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE, PageMeasureChecksSchema, type PageMeasureCheck } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
@@ -13,7 +13,7 @@ import { flatClaims } from "../proof/proof-table.js";
 
 export interface BrowserEvidencePart {
   /** Spread into the step's payload. */
-  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe; browserEvidencePageChecks?: PageCheck[]; browserEvidencePageMeasures?: PageMeasureCheck[]; browserEvidenceStatePictures?: true; browserEvidenceSignedIn?: SignedInDispatch };
+  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe; browserEvidencePageChecks?: PageCheck[]; browserEvidencePageMeasures?: PageMeasureCheck[]; browserEvidenceStatePictures?: true; browserEvidenceNewOnlyStates?: true; browserEvidenceSignedIn?: SignedInDispatch };
   /** The worker features the step requires (none for a coding run). */
   requires: string[];
   /** The callback actions the step's capability names for the recipe. */
@@ -66,11 +66,12 @@ function pageChecksMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanD
  * that takes the pictures (a verification run, or a coding run, which judges them only in a clean proof round). Read through their schema: a value that does not read is not sent (it could prove nothing). The worker reads them only
  * when it lists `task.browserEvidenceMeasures.v1` (`withoutUnsupportedPageMeasures` drops them for any other), and the run is never refused for them.
  */
-export function pageMeasuresMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageMeasures?: PageMeasureCheck[]; browserEvidenceStatePictures?: true } {
+export function pageMeasuresMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageMeasures?: PageMeasureCheck[]; browserEvidenceStatePictures?: true; browserEvidenceNewOnlyStates?: true } {
   if (recipe === undefined || recipe.signIn !== undefined || plan?.pageMeasures === undefined || plan.pageMeasures.length === 0) return {};
   const parsed = PageMeasureChecksSchema.safeParse(plan.pageMeasures);
   // PCV: with the measure checks, one picture per measure visit after its steps, for the picture check (`withoutUnsupportedPageMeasures` drops it for a worker that cannot take it).
-  return parsed.success ? { browserEvidencePageMeasures: parsed.data, browserEvidenceStatePictures: true } : {};
+  // FX4 item 1: this broker reads a state picture with the new picture alone, and says so (`browserEvidenceNewOnlyStates`). A broker built before never sends it, so a new worker drops such pictures before its upload instead of losing the run's evidence to a refusal.
+  return parsed.success ? { browserEvidencePageMeasures: parsed.data, browserEvidenceStatePictures: true, browserEvidenceNewOnlyStates: true } : {};
 }
 
 /**
@@ -148,6 +149,7 @@ export function withoutUnsupportedPageMeasures(payload: Record<string, unknown>,
   if (payload["browserEvidencePageMeasures"] === undefined || features.includes(PAGE_MEASURES_FEATURE)) return;
   delete payload["browserEvidencePageMeasures"];
   delete payload["browserEvidenceStatePictures"];
+  delete payload["browserEvidenceNewOnlyStates"];
   log({ event: "browser_evidence_page_measures_dropped_unsupported_worker" });
 }
 
@@ -156,7 +158,13 @@ export function withoutUnsupportedPageMeasures(payload: Record<string, unknown>,
  * measure checks. Any other worker is sent the run without them: the measure checks and the pictures run as before, and the picture check has no picture for a check with steps (it does not ask that row). The drop is logged.
  */
 function withoutUnsupportedStatePictures(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
-  if (payload["browserEvidenceStatePictures"] === undefined || (features.includes(BROWSER_EVIDENCE_STATES_FEATURE) && payload["browserEvidencePageMeasures"] !== undefined)) return;
+  // FX4 item 1: the "new-only states accepted" field goes only to a worker that lists its feature (an older worker's strict parse would refuse the field and the whole step) and only with the state pictures it is about.
+  const statesKept = payload["browserEvidenceStatePictures"] !== undefined && features.includes(BROWSER_EVIDENCE_STATES_FEATURE) && payload["browserEvidencePageMeasures"] !== undefined;
+  if (payload["browserEvidenceNewOnlyStates"] !== undefined && (!statesKept || !features.includes(BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE))) {
+    delete payload["browserEvidenceNewOnlyStates"];
+    log({ event: "browser_evidence_new_only_states_dropped_unsupported_worker" });
+  }
+  if (payload["browserEvidenceStatePictures"] === undefined || statesKept) return;
   delete payload["browserEvidenceStatePictures"];
   log({ event: "browser_evidence_state_pictures_dropped_unsupported_worker" });
 }
@@ -199,5 +207,6 @@ export function withoutUnsupportedBrowserEvidence(unsupported: boolean, payload:
   delete payload["browserEvidencePageChecks"];
   delete payload["browserEvidencePageMeasures"];
   delete payload["browserEvidenceStatePictures"];
+  delete payload["browserEvidenceNewOnlyStates"];
   log({ event: "browser_evidence_dropped_unsupported_worker" });
 }

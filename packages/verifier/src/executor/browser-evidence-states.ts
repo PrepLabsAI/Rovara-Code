@@ -1,7 +1,7 @@
 // PCV: the runner's book of state pictures (one per measure visit of a page, taken after the visit's steps at its screen size: `BrowserEvidenceStatePair`). Each side's are held to what a picture of the run is held to (a JPEG within
 // the screenshot cap that the run's credential scan does not match); a visit is paired when BOTH sides took its picture (the same page, checks and screen size), and the pairs are kept within the state budget. A picture that is
 // not kept leaves its visit with no picture: the picture check then has none for it, never one of another state. FX4 item 1: a visit only the CHANGE's side could take (the old code has no such button, so its steps did not all run) is
-// kept with the new picture alone (no `before`): the picture check reads it alone, and it can only lower a row. A visit only the old side took is never kept. Nothing here judges anything.
+// kept with the new picture alone (no `before`) only when the run is told the broker accepts that (`newOnly`; an older broker refuses the whole upload for one, so otherwise it is dropped here, before any upload): the picture check reads it alone, and it can only lower a row. A visit only the old side took is never kept. Nothing here judges anything.
 import { createHash } from "node:crypto";
 import { BROWSER_EVIDENCE_STATE_PICTURES_MAX, BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES, PageViewportSizeSchema, browserEvidenceStateKeyOf, type BrowserEvidenceShot, type BrowserEvidenceStatePair } from "@agentx/contracts";
 import { CAPTURE_SCREENSHOT_MAX_BYTES } from "./capture.js";
@@ -23,7 +23,7 @@ function heldStateOf(route: string, row: unknown, redactor: { contains(bytes: Ui
 }
 
 /** The book of a run's state pictures: kept per side as the pages answer, paired at the end. */
-export function createStateBook(input: { asked: boolean | undefined; asks: (route: string) => boolean; redactor?: { contains(bytes: Uint8Array): boolean } | undefined }) {
+export function createStateBook(input: { asked: boolean | undefined; /** Keep a visit only the change's side took (the new picture alone). Off unless the broker said it accepts them: an older broker refuses the whole upload for one. */ newOnly?: boolean | undefined; asks: (route: string) => boolean; redactor?: { contains(bytes: Uint8Array): boolean } | undefined }) {
   const { redactor } = input;
   const kept: Record<Side, Map<string, Held>> = { before: new Map(), after: new Map() };
   /** Only a page with measure checks, of a run told to take them, is asked for state pictures, and only such a page's are kept. */
@@ -46,6 +46,7 @@ export function createStateBook(input: { asked: boolean | undefined; asks: (rout
       let used = 0;
       for (const [key, after] of kept.after) {
         const before = kept.before.get(key);
+        if (before === undefined && input.newOnly !== true) continue;
         if (states.length >= BROWSER_EVIDENCE_STATE_PICTURES_MAX) continue;
         const size = (before?.shot.bytes.byteLength ?? 0) + after.shot.bytes.byteLength;
         if (used + size > Math.min(budget, BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES)) continue;

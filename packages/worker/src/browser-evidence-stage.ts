@@ -21,6 +21,8 @@ export type StageBrowserEvidenceInput = Readonly<{
   pageMeasures?: readonly PageMeasureCheck[] | undefined;
   /** PCV: also take one picture per measure visit after its steps (a run's `browserEvidenceStatePictures`). Absent: none. */
   statePictures?: true | undefined;
+  /** FX4 item 1: the broker accepts state pictures with the new picture alone (a run's `browserEvidenceNewOnlyStates`). Absent: they are dropped before the upload. */
+  newOnlyStates?: true | undefined;
   /** Rung 3: the approved plan's signed-in checks (a verification run's `browserEvidenceSignedIn`). Absent: none. */
   signedIn?: SignedInDispatch | undefined;
   repositories: BrowserEvidenceWorkInput["repositories"];
@@ -57,9 +59,9 @@ export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Prom
 }
 
 /** BV: the run input's measure checks, flat (one assertion per expectation, `pm1.1`), for a recipe with no sign-in only (signed-out pages, as the contract holds the dispatch to); nothing otherwise. */
-function measuresOfStage(input: Pick<StageBrowserEvidenceInput, "recipe" | "pageMeasures" | "statePictures">): { pageMeasures?: ReturnType<typeof pageMeasureAssertionsOf>; statePictures?: true } {
+function measuresOfStage(input: Pick<StageBrowserEvidenceInput, "recipe" | "pageMeasures" | "statePictures" | "newOnlyStates">): { pageMeasures?: ReturnType<typeof pageMeasureAssertionsOf>; statePictures?: true; newOnlyStates?: true } {
   if (input.pageMeasures === undefined || input.pageMeasures.length === 0 || input.recipe.signIn !== undefined) return {};
-  return { pageMeasures: pageMeasureAssertionsOf(input.pageMeasures), ...(input.statePictures === true ? { statePictures: true as const } : {}) };
+  return { pageMeasures: pageMeasureAssertionsOf(input.pageMeasures), ...(input.statePictures === true ? { statePictures: true as const } : {}), ...(input.statePictures === true && input.newOnlyStates === true ? { newOnlyStates: true as const } : {}) };
 }
 
 /** A coding run's stage without the checks that can read "Proven" (page checks and measure checks): what it runs where no clean round can judge them. */

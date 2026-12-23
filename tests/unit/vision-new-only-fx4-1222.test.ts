@@ -184,11 +184,23 @@ describe("the verifier's book: a visit only the change's side could take is kept
 
   // Kills: the book dropping a new-side picture whose old side took none (FX3 dropped it, which is what made "add a new X" rows unreadable), or inventing a before.
   it("keeps the new picture of a visit the old side did not take, with no before; pairs a visit both took", () => {
-    const book = createStateBook({ asked: true, asks: () => true });
+    const book = createStateBook({ asked: true, newOnly: true, asks: () => true });
     book.keep("before", "/", states([{ checks: ["pm2"], seed: 1 }]));
     book.keep("after", "/", states([{ checks: ["pm1"], seed: 2 }, { checks: ["pm2"], seed: 3 }]));
     const kept = book.pairs().states ?? [];
     expect(kept.map((pair) => [pair.checks, pair.before === undefined ? "no old" : "old", pair.after.bytes[3]])).toEqual([[["pm1"], "no old", 2], [["pm2"], "old", 3]]);
+  });
+
+  // Kills: a new-only picture kept when the broker did not say it accepts them (an older broker refuses the whole upload for one, and the run loses all its browser evidence).
+  it("drops a new-only visit unless told the broker accepts it, and still pairs the visits both sides took", () => {
+    const book = createStateBook({ asked: true, asks: () => true });
+    book.keep("before", "/", states([{ checks: ["pm2"], seed: 1 }]));
+    book.keep("after", "/", states([{ checks: ["pm1"], seed: 2 }, { checks: ["pm2"], seed: 3 }]));
+    const kept = book.pairs().states ?? [];
+    expect(kept.map((pair) => [pair.checks, pair.before === undefined ? "no old" : "old", pair.after.bytes[3]])).toEqual([[["pm2"], "old", 3]]);
+    const only = createStateBook({ asked: true, newOnly: false, asks: () => true });
+    only.keep("after", "/", states([{ checks: ["pm1"], seed: 2 }]));
+    expect(only.pairs()).toEqual({});
   });
 
   // Kills: a picture only the OLD side took being kept (it would be read as the new code's).
@@ -200,7 +212,7 @@ describe("the verifier's book: a visit only the change's side could take is kept
 
   // Kills: the byte budget counting only the pairs (a new-only picture must be held to the same budget).
   it("holds a new-only picture to the same byte budget", () => {
-    const book = createStateBook({ asked: true, asks: () => true });
+    const book = createStateBook({ asked: true, newOnly: true, asks: () => true });
     book.keep("after", "/", states([{ checks: ["pm1"], seed: 2 }]));
     expect(book.pairs(5)).toEqual({});
     expect(book.pairs(6).states).toHaveLength(1);

@@ -17,7 +17,7 @@ import {
 } from "@agentx/contracts";
 import { executorContainerArgs, runBrowserEvidence, runSignedInMeasureUnits, runSignedInUnits, verifyExecutorSeccompProfile, type SignedInUnitRunner, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
 import { assertionIdsOf, assertionsField, pageChecksRun, takeAssertionLine, verdictsOnPage } from "./browser-evidence-page-checks.js";
-import { firstMeasureReads, measuresOnPage, measuresPlanField, measuresRun, measuresRunField, statesAsked, statesOnPage, statesPlanField, takeMeasureLine, takeStateLine } from "./browser-evidence-measures.js";
+import { firstMeasureReads, measuresOnPage, measuresPlanField, measuresRun, measuresRunField, statesAsked, statesOnPage, statesPlanField, statesRunField, takeMeasureLine, takeStateLine } from "./browser-evidence-measures.js";
 import { seedPreludeOfManifest } from "@agentx/environment";
 import { isWorkspaceUnsafe, type OriginalCode, type OriginalCodeRepository } from "./verification/original-code.js";
 import { candidateChanges } from "./verification/diff.js";
@@ -101,6 +101,8 @@ export type BrowserEvidenceWorkInput = Readonly<{
   pageMeasures?: readonly PageMeasureAssertion[] | undefined;
   /** PCV: also take one picture per measure visit after its steps (the dispatch's `browserEvidenceStatePictures`, sent only to a worker whose image takes them). Only with `pageMeasures`. */
   statePictures?: boolean | undefined;
+  /** FX4 item 1: keep a state picture with the new picture alone (the dispatch's `browserEvidenceNewOnlyStates`: the broker said it accepts them). Absent: they are dropped before the upload, so a broker built before them takes the rest. */
+  newOnlyStates?: boolean | undefined;
   /** Rung 3: the approved plan's signed-in checks with the verified app and its sign-in facts (a verification run's `browserEvidenceSignedIn`). Each requirement gets one row in the upload: the runner's verdicts, or the fixed reason it could not run. Absent: none. */
   signedIn?: SignedInDispatch | undefined;
   /** Rung 3: the host's signed-in runner (`signedInUnitRunnerOf`). Absent on a worker that has none: every signed-in requirement then keeps the row "worker cannot run" (never a silent skip). */
@@ -255,7 +257,7 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
       async stopApp() { /* each side stops its own app before it answers */ },
     };
     const captured = await runBrowserEvidence({
-      isolation: "sandbox", routes: picked.routes, notShown: picked.notShown, moreNotShown: picked.moreNotShown, maskSelectors: recipeMaskSelectors(input.recipe), driver, ...(video ? { video: true } : {}), ...assertionsField(assertions), ...measuresRunField(measures), ...(statesAsked(input.statePictures, measures) ? { statePictures: true } : {}),
+      isolation: "sandbox", routes: picked.routes, notShown: picked.notShown, moreNotShown: picked.moreNotShown, maskSelectors: recipeMaskSelectors(input.recipe), driver, ...(video ? { video: true } : {}), ...assertionsField(assertions), ...measuresRunField(measures), ...statesRunField(input.statePictures, measures, input.newOnlyStates),
       // Defence in depth: a picture whose bytes carry either saved value is dropped (a JPEG is compressed pixels, so this rarely sees one; the page's own masks are the defence).
       ...(signIn === undefined ? {} : { redactor: { contains: (bytes: Uint8Array) => [signIn.username, signIn.password].some((value) => Buffer.from(bytes).includes(Buffer.from(value, "utf8"))) } }),
       limits: { runMs }, now,

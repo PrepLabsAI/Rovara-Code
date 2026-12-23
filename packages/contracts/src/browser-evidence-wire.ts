@@ -66,6 +66,14 @@ export const BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE = "v1" as const;
 /** PCV: the invocation payload's field: take the state pictures. Only beside `browserEvidencePageMeasures`. */
 export const BrowserEvidenceStatePicturesPayloadSchema = z.literal(true);
 /**
+ * FX4 item 1 (capability handshake): a state picture may carry the new picture alone (no `before`). A broker built before that refuses such an upload whole at finalize (its strict header parse), and the run loses all its browser
+ * evidence, and its one upload row stays open, so the worker cannot retry with other bytes. So the broker tells the worker it accepts them: `browserEvidenceNewOnlyStates: true` in the dispatch, sent only to a worker that lists
+ * this feature (an older worker's strict parse would refuse the field) and only beside `browserEvidenceStatePictures`. A worker keeps a new-only state ONLY when it got the field; without it (a broker built before, or a rolled-back
+ * one) it drops them before the first upload, and every other picture and row of the run is kept.
+ */
+export const BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE = "task.browserEvidenceNewOnlyStates.v1" as const;
+export const BrowserEvidenceNewOnlyStatesPayloadSchema = z.literal(true);
+/**
  * The approved plan's `pageMeasures` (typed browser assertions), as the dispatch carries them: the plan's own words, frozen with its digest (`pageMeasuresDigestOfDispatch`). The same rule as the page checks: only beside a recipe
  * with no sign-in (signed-out pages), in a verification run or a coding run that takes the pictures (judged there only in a clean proof round). Sent only to a worker that lists `PAGE_MEASURES_FEATURE`.
  */
