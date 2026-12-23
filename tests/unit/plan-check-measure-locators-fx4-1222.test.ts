@@ -1,0 +1,74 @@
+// FX4 item 5 (BETA-FX3-CHECK-1222, item 4: BV-06). The planner's first measures named headings that exist on today's code; the plan check asked for "the sections themselves", which have no name on today's code, and the planner then
+// switched to names only the change adds (the trap FX3 item 5 closed in the planner's own guidance). The plan check's rules now say: a measure on things as they exist today is acceptable; never ask for a locator only the change makes
+// unless the plan says how the old layout is measured; and a measure that does not test the requirement is still blocking. The plan check is a model, so these tests pin the words it is given and the words the planner gets back.
+import { describe, expect, it } from "vitest";
+import { MEASURE_LOCATOR_RULE, PLAN_REVISION_REQUEST, planCriticBlock, planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
+import { PAGE_MEASURES_GUIDANCE } from "../../packages/broker/src/developer/plan-instructions.js";
+
+const PLAN = "Plan: measure the Ingredients and Method headings on /recipes/7 at 375 px.";
+const prompt = () => planCritiquePrompt({ plan: PLAN, request: "Put Ingredients above Method on a phone" });
+
+describe("the plan check's rule for measure checks (guidance)", () => {
+  // Kills: the rule missing from the prompt the plan check is given.
+  it("is part of the prompt the plan check reads", () => {
+    expect(prompt()).toContain(MEASURE_LOCATOR_RULE);
+  });
+
+  // Kills: a rule that only forbids (the heading-anchored measure of beta v1 was fair, and must not be blocking on its own).
+  it("a measure that names things as they exist today is acceptable, even if it is smaller than the whole section", () => {
+    expect(MEASURE_LOCATOR_RULE).toContain("names things as they exist today");
+    expect(MEASURE_LOCATOR_RULE).toContain("never report it as blocking only because it measures a heading");
+    expect(MEASURE_LOCATOR_RULE).toContain("smaller element than the whole section or panel");
+  });
+
+  // Kills: the ask of beta v2 (a role or name that only the change adds) made without a way to measure the old layout.
+  it("never asks for a locator that only exists after the change unless the plan says how the old layout is measured", () => {
+    expect(MEASURE_LOCATOR_RULE).toContain("Do not ask the plan to measure a section, panel, region or any other element by a role or accessible name that only the change adds");
+    expect(MEASURE_LOCATOR_RULE).toContain("unless the plan also says in proofInWords how the old layout is measured");
+  });
+
+  // Kills: the wish for a closer measure raised as a blocking point that sends the planner to names the old code lacks.
+  it("when the old section has no name, the closer-measure wish is a note that asks how the old layout is measured, not a blocking point", () => {
+    expect(MEASURE_LOCATOR_RULE).toContain("the old section has no name");
+    expect(MEASURE_LOCATOR_RULE).toContain("severity \"note\"");
+    expect(MEASURE_LOCATOR_RULE).toContain("asks the plan to say how the old layout is measured, not in a blocking point");
+  });
+});
+
+describe("no loosening: a measure that does not test the requirement is still blocking", () => {
+  // Kills: the new allowance read as "any measure is fine": each way a measure fails to test the requirement is still named as blocking.
+  it("names what stays blocking", () => {
+    expect(MEASURE_LOCATOR_RULE).toContain("Still report as blocking, about that check, a measure that does not test what the requirement asks");
+    for (const word of ["a different property or a looser test", "the wrong screen size for a phone or tablet requirement", "an element the requirement is not about", "would already pass on today's code"]) expect(MEASURE_LOCATOR_RULE).toContain(word);
+  });
+  it("the plan check's older rules for checks that do not test their claim are unchanged", () => {
+    expect(prompt()).toContain("when it does not test the claim it is listed under");
+    expect(prompt()).toContain("A proposed check whose command is wrong, cannot run, or does not test what its label says leaves its claim untested: report it as blocking.");
+  });
+});
+
+describe("a plan check ask that would bring in names only the change adds is reworded on the way back", () => {
+  // The beta's p3, as the plan check wrote it: measure the sections themselves.
+  const ask = [{ id: "p3", severity: "blocking" as const, text: "Add measurements on the #method and #ingredients sections themselves, not only on their headings.", claimId: "2" }];
+
+  // Kills: the point reaching the planner with nothing that says the old layout must stay measurable.
+  it("the planner who gets that point is told to keep the measure on the thing as it exists today and say how the old layout is measured", () => {
+    const given = `${PLAN_REVISION_REQUEST}\n\n${planCriticBlock(ask)}`;
+    expect(given).toContain("sections themselves");
+    expect(given).toContain("keep the measure on the thing as it exists today and say in `proofInWords` how the old layout is measured");
+    expect(given.indexOf("keep the measure on the thing")).toBeLessThan(given.indexOf("sections themselves"));
+  });
+
+  // Kills: the planner's own guidance and the plan check's rule drifting apart (the planner may use a name the change adds only for a requirement that asks to add it).
+  it("says the same thing as the planner's measure guidance", () => {
+    expect(PAGE_MEASURES_GUIDANCE).toContain("a role or name that your change adds is a locator only for a requirement that asks to add it");
+    expect(PAGE_MEASURES_GUIDANCE).toContain("say in `proofInWords` how the old layout is measured");
+    expect(MEASURE_LOCATOR_RULE).toContain("how the old layout is measured");
+  });
+
+  // Kills: a revision request rewritten into a loosening: the check rules still lead it, and the blocking point is still given to the planner whole.
+  it("still gives the planner the blocking point and the rule to rewrite the check", () => {
+    expect(PLAN_REVISION_REQUEST).toContain("rewrite that check as a runnable command");
+    expect(planCriticBlock(ask)).toContain("[blocking]");
+  });
+});
