@@ -161,6 +161,8 @@ describe("one loader for both paths", () => {
   const source = (path: string): string => readFileSync(new URL(`../../packages/broker/src/core/build-step/${path}`, import.meta.url), "utf8");
   it("the shared reads (task page, description, verdict) and the first publish all load the pack through run-pack.ts", () => {
     expect(source("test-review-run.ts")).toMatch(/runPackOfTask/u);
+    // Review FX4: a failed load is no pack only; it never sends the shared read to its catch, which drops the kept reviews and the picture check's holds and lowerings.
+    expect(source("test-review-run.ts")).toMatch(/runPackOfTask\(deps, task, digest\)\.catch\(\(\) => undefined\)/u);
     expect(source("publish.ts")).toMatch(/runPackOfTask/u);
     expect(source("publish.ts")).toMatch(/withRunPack/u);
   });

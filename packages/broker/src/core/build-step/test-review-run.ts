@@ -210,7 +210,9 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
   if (given === undefined || digest === undefined) return given;
   try {
     // FX4 item 4: the evidence pack kept for this code rides on the context, so the run-inclusion rule and the record's per-test comparison read the worker's per-test report on hosted tasks too (one loader, `runPackOfTask`).
-    const proof = withRunPack(given, await runPackOfTask(deps, task, digest)) ?? given;
+    // Review FX4: a load that fails is no pack, and ONLY no pack: it must not drop the kept reviews, measures and picture reads below (the catch at the end returns the context without them, so a page check's Proven row
+    // would lose the picture check's hold or lowering). The task view's all-or-nothing read still sees the failure (`watchedReads` reports it before this catch).
+    const proof = withRunPack(given, await runPackOfTask(deps, task, digest).catch(() => undefined)) ?? given;
     const location = await workspaceKeys(deps, task.workspaceId);
     // Beta 1211: the worker's measurement of the change's new tests on the original code (`test-proof.json`), read back for this code; without it no test could prove a requirement and no review of Rovara's tests was asked.
     const measured = await withKeptTestProof(deps, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
