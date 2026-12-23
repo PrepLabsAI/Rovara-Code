@@ -16,6 +16,14 @@
       "reason": "The /rovara slash command is installed on production's Slack app (checked 2026-12-09) and not on beta's; Cloud's CLOUD_SLACK_LINK_COMMAND follows it (production only). It is set in the Slack app, which a release cannot write, so this row records the gap.",
       "owner": "owner",
       "until": "the beta Slack app gets /rovara and Cloud turns the link command on for beta"
+    },
+    {
+      "key": "controlPlane.context.agentxParkedVolumesTestBound",
+      "beta": "beta:org_88isms2r7kmihd3t3beq:2",
+      "production": "(not set)",
+      "reason": "A beta-only test setting (owner 2026-12-22): it lowers the bound of parked workspace volumes to 2 for the beta test company only, so the release of parked volumes can be proven on beta without parking 26 tasks. It changes nothing for any other company, and the synth refuses it in any release that is not beta (infra/lib/parked-volumes-test-bound.ts). Production never carries it.",
+      "owner": "owner",
+      "until": "the release of parked volumes is proven on beta; then remove the setting and this row"
     }
   ]
 }

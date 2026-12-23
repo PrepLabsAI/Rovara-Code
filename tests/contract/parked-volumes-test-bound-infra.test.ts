@@ -1,5 +1,5 @@
 // FX4 item 3: the beta-only parked volumes test bound reaches the BROKER function through the release's context, and production (and a self-hosted deploy) can never carry it. Synth only: no deploy, no AWS call.
-// The company id below is a made-up one that only has the right shape; the real beta test company is named by the owner when the release passes it (see the PR).
+// COMPANY below is a made-up id with the right shape for the synth cases; the release data names the real beta test company (RovaraBeta, owner 2026-12-22).
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import { IMPLICIT_COMPANY_ID } from "../../packages/contracts/src/ports/company-
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY, PARKED_VOLUMES_TEST_BOUND_VARIABLE, parkedVolumesTestBoundFromContext } from "../../infra/lib/parked-volumes-test-bound.js";
 import { RELEASE_ENVIRONMENT_CONTEXT_KEY } from "../../infra/lib/release-environment.js";
-import { CONTROL_PLANE_RELEASE_CONTEXT, RELEASE_ENVIRONMENTS } from "../../scripts/release-data/control-plane.js";
+import { CONTROL_PLANE_RELEASE_CONTEXT } from "../../scripts/release-data/control-plane.js";
 import { PARKED_VOLUMES_MAX, PARKED_VOLUMES_TEST_BOUND_VARIABLE as BROKER_VARIABLE, parkedVolumesTestBoundOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
@@ -52,9 +52,14 @@ describe("the parked volumes test bound through infra", () => {
     expect(carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.production }))).toEqual([]);
   });
 
-  it("no release data passes it today: neither environment's context has the key, so production and beta stay equal", () => {
-    for (const env of RELEASE_ENVIRONMENTS) expect(Object.keys(CONTROL_PLANE_RELEASE_CONTEXT[env])).not.toContain(PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY);
-    expect(carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.beta }))).toEqual([]);
+  it("beta's release data passes it for the beta test company with bound 2, and production's never does", () => {
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta[PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY]).toBe("beta:org_88isms2r7kmihd3t3beq:2");
+    expect(parkedVolumesTestBoundFromContext(CONTROL_PLANE_RELEASE_CONTEXT.beta[PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY], "beta")).toBe("beta:org_88isms2r7kmihd3t3beq:2");
+    expect(Object.keys(CONTROL_PLANE_RELEASE_CONTEXT.production)).not.toContain(PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY);
+    const found = carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.beta }));
+    expect(found.map(([id]) => id.replace(/[^A-Za-z].*$/u, "").slice(0, 6))).toEqual(["Broker"]);
+    expect(found[0]![1]).toBe("beta:org_88isms2r7kmihd3t3beq:2");
+    expect(carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.production }))).toEqual([]);
   });
 
   it("a beta release that names it puts it on the broker alone, and nothing else in the template changes", () => {
