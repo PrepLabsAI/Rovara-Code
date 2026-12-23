@@ -1368,7 +1368,6 @@
                 "id",
                 "checks",
                 "viewport",
-                "before",
                 "after"
               ],
               "additionalProperties": false
