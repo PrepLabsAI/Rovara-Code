@@ -45,6 +45,7 @@ import { BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY, BrokerModelAccess, CoreEngine
 import { CompanySecrets } from "./company-secrets.js";
 import { SlackCompanyTokenReader } from "./slack-company-token-reader.js";
 import { addGithubWebhookSecret, GITHUB_WEBHOOK_ROUTE, guardGithubWebhookRoute } from "./github-webhook.js";
+import { addVisionCalSecret } from "./vision-cal-secret.js";
 import { guardLinearWebhookRoute, LINEAR_WEBHOOK_ROUTE } from "./linear-webhook.js";
 import { addSourcesPollSchedule, guardJiraBellRoute, JIRA_BELL_ROUTE } from "./sources-poll.js";
 import { SavedEnvImages } from "./saved-env-images.js";
@@ -1392,6 +1393,8 @@ export class ControlPlaneStack extends Stack {
     addVerificationResults(props?.verificationResults, broker, dispatcher);
     addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
+    // BV9 calibration: the beta broker's one empty secret and its PutSecretValue on it (vision-cal-secret.ts); production and a self-hosted deploy get none of it.
+    addVisionCalSecret(this, { releaseEnvironment: props?.releaseEnvironment, broker });
     broker.addEnvironment("EC2_WORKER_SUBNETS", foundationParameter("Ec2WorkerSubnets"));
     broker.addEnvironment("EC2_WORKER_LAUNCH_TEMPLATE_ID", foundationParameter("Ec2WorkerLaunchTemplateId"));
     // A6: where the State table expires index items itself, the reconciler's legacy sweep is off.

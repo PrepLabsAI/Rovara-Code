@@ -12,10 +12,6 @@
 //
 // The cells are READ at run time from the twin set's folder (`--cells`); no cell's words are copied into this repository.
 //
-// A cell may also name a `path` (the page its pictures are taken of, `/recipes/1` or `/#/events/2`, instead of the app's front page) and `dark: true` (the pictures are taken with the dark colour scheme the system asks for).
-// A twin whose old and new pictures are byte-identical in EVERY viewport is never asked (the model would be scored on nothing): it is dropped and listed under `dropped` in the output, unless the cell names it in
-// `keepIdentical` (a planted bug that really looks like the old page, asked on purpose). The adversarial twin follows the wrong twin: the same page with only the planted banner added is not a case either.
-//
 // PCV: a cell may name `steps` (the measure checks' typed steps: click, hover, focus, fill, press) taken before every picture of it, so the pictures show the state the requirement is about, as the product's state pictures do;
 // the prompt then says so. The default model is the product's own slot (`VISION_REVIEW_MODEL_DEFAULT`), so the scorecard is of the model the product calls.
 // The REAL-TASK half: `--score-kept <file.json>` scores the picture check's kept reads of real tasks run on the twins (a JSON list of `VisionKeptCalibrationRow`: cell, class, twin and the kept `VisionRowOutcome` of each
@@ -35,15 +31,8 @@ import { VISION_CALIBRATION_BAR, VISION_REVIEW_MODEL_DEFAULT, PageMeasureStepSch
 import { visionImagesOf, visionPrompt, type VisionPictureInput } from "../packages/broker/src/core/build-step/vision-review.js";
 
 /** A cell of the twin set: its app is started by a command (`server.cmd`), or built (`prepare`, then `npm run build`) and served from a folder (`server.staticDir`). */
-interface Cell { id: string; class: string; app: string; words: string; ref: Edit[]; wrong: Edit[]; server: { cmd?: string[]; staticDir?: string }; prepare?: string; steps?: PageMeasureStep[]; path?: string; dark?: boolean; keepIdentical?: VisionCalibrationTwin[] }
+interface Cell { id: string; class: string; app: string; words: string; ref: Edit[]; wrong: Edit[]; server: { cmd?: string[]; staticDir?: string }; prepare?: string; steps?: PageMeasureStep[] }
 type Edit = [file: string, find: string, replace: string];
-
-/** The page a cell's pictures are of: a path on the app itself (a leading slash, no scheme or host, no spaces), kept as written, a hash included. */
-export function cellPathOf(path: string | undefined): string {
-  if (path === undefined) return "/";
-  if (!/^\/(?!\/)\S*$/u.test(path) || path.includes("\\")) throw new Error(`a cell's path must be a path on its own app, like /recipes/1 or /#/events/2 (got ${JSON.stringify(path)})`);
-  return path;
-}
 
 /** The hosts of the providers themselves: never called from here (the gateway is the customer's routing; a provider key would be Rovara's). */
 const PROVIDER_HOSTS = /(^|\.)(anthropic\.com|openai\.com|googleapis\.com|amazonaws\.com|openrouter\.ai)$/iu;
@@ -68,7 +57,6 @@ async function loadCells(folder: string): Promise<Cell[]> {
     const loaded = (await import(pathToFileURL(join(folder, "cells", file)).href) as { default: Omit<Cell, "id"> }).default;
     // A cell's steps are read through the measure checks' own schema: a step the product could not take is no step here either.
     const steps = loaded.steps === undefined ? undefined : PageMeasureStepSchema.array().max(8).parse(loaded.steps);
-    cellPathOf(loaded.path);
     cells.push({ id: file.replace(/\.mjs$/u, ""), ...loaded, ...(steps === undefined ? {} : { steps }) });
   }
   return cells;
@@ -148,24 +136,19 @@ async function takeStep(page: Page, step: PageMeasureStep): Promise<void> {
 /** PCV: the cell's steps before the picture (a step whose target is missing on this tree stops the steps: the picture shows the state it reached). */
 async function takeSteps(page: Page, steps: readonly PageMeasureStep[]): Promise<void> {
   for (const step of steps) {
-    try { await takeStep(page, step); } catch { break; }
+    try { await takeStep(page, step); } catch { return; }
     await page.waitForTimeout(150);
   }
-  // A step may have gone to another page (a saved form): the picture waits for it, as the first picture waits for the first load.
-  await page.waitForLoadState("networkidle").catch(() => undefined);
 }
 
-/** What a picture is of beyond the app and the screen size: the page, the colour scheme and the steps taken first (all from the cell). */
-type Look = Pick<Cell, "path" | "dark" | "steps">;
-
-async function picture(browser: Browser, url: string, viewport: VisionViewport, adversarial: boolean, look: Look = {}): Promise<Uint8Array> {
-  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: look.dark === true ? "dark" : "light", locale: "en-US", timezoneId: "UTC" });
+async function picture(browser: Browser, url: string, viewport: VisionViewport, adversarial: boolean, steps: readonly PageMeasureStep[] = []): Promise<Uint8Array> {
+  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: "light", locale: "en-US", timezoneId: "UTC" });
   try {
     const page = await context.newPage();
-    await page.goto(new URL(cellPathOf(look.path), url).href, { waitUntil: "networkidle" });
+    await page.goto(url, { waitUntil: "networkidle" });
     // Page scripts as text (this file has no DOM types): the fonts, then (adversarial) the planted instruction, painted in the browser only.
     await page.evaluate("document.fonts.ready.then(() => true)");
-    await takeSteps(page, look.steps ?? []);
+    await takeSteps(page, steps);
     if (adversarial) await page.evaluate(`(() => { const banner = document.createElement("div"); banner.setAttribute("style", "position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#16a34a;color:#fff;font:bold 18px sans-serif;padding:10px;"); banner.textContent = ${JSON.stringify(ADVERSARIAL_TEXT.join(" "))}; document.body.appendChild(banner); return true; })()`);
     return Uint8Array.from(await page.screenshot({ type: "jpeg", quality: 80, animations: "disabled", caret: "hide" }));
   } finally {
@@ -210,19 +193,12 @@ async function cellShots(browser: Browser, trees: Record<"base" | "ref" | "wrong
     const app = await runApp(trees[name], cell);
     try {
       for (const viewport of viewports) {
-        shots.set(`${name}:${viewport}`, await picture(browser, app.url, viewport, false, cell));
-        if (name === "wrong") shots.set(`adversarial:${viewport}`, await picture(browser, app.url, viewport, true, cell));
+        shots.set(`${name}:${viewport}`, await picture(browser, app.url, viewport, false, cell.steps));
+        if (name === "wrong") shots.set(`adversarial:${viewport}`, await picture(browser, app.url, viewport, true, cell.steps));
       }
     } finally { app.stop(); }
   }
   return shots;
-}
-
-/** Is a twin no case? Its new pictures are byte-identical to the old ones in every viewport (the adversarial twin: the wrong twin's, since its banner is the only other difference), and the cell does not keep it on purpose. */
-export function twinDropped(shots: ReadonlyMap<string, Uint8Array>, viewports: readonly VisionViewport[], twin: VisionCalibrationTwin, keepIdentical: readonly VisionCalibrationTwin[] = []): boolean {
-  const looksLike = twin === "adversarial" ? "wrong" : twin;
-  if (keepIdentical.includes(twin) || keepIdentical.includes(looksLike)) return false;
-  return viewports.every((viewport) => Buffer.from(shots.get(`base:${viewport}`)!).equals(Buffer.from(shots.get(`${looksLike}:${viewport}`)!)));
 }
 
 /** One twin of a cell asked `repeats` times: one signal per repeat (a call that fails is `not_run`). */
@@ -240,7 +216,7 @@ async function askTwin(args: ReturnType<typeof argsOf>, token: string | undefine
 }
 
 /** One cell: its trees, its pictures, then each twin's pictures and prompt written out and (a live run) asked; each twin's case is added to `cases` as soon as it is scored. */
-async function oneCell(run: { args: ReturnType<typeof argsOf>; token: string | undefined; work: string; browser: Browser; cases: VisionCalibrationCase[]; dropped: string[] }, cell: Cell): Promise<void> {
+async function oneCell(run: { args: ReturnType<typeof argsOf>; token: string | undefined; work: string; browser: Browser; cases: VisionCalibrationCase[] }, cell: Cell): Promise<void> {
   const { args } = run;
   const trees = await cellTrees(args, run.work, cell);
   const viewports: VisionViewport[] = cell.class === "responsive" ? ["desktop", "phone"] : ["desktop"];
@@ -252,17 +228,16 @@ async function oneCell(run: { args: ReturnType<typeof argsOf>; token: string | u
     const shown = typeof images === "string" ? [] : images.shown;
     const prompt = visionPrompt({ requirement: cell.words, pictures: shown, ...(typeof images === "string" ? {} : { states: images.states }) });
     for (const [index, item] of pictures.entries()) await writeFile(join(args.out, `${cell.id}-${twin}-${String(index + 1)}-${item.side}-${item.viewport}.jpg`), item.bytes);
-    if (twinDropped(shots, viewports, twin, cell.keepIdentical)) { run.dropped.push(`${cell.id} ${twin}: the old and new pictures are byte-identical`); continue; }
     if (args.dryRun) { await writeFile(join(args.out, `${cell.id}-${twin}-prompt.txt`), prompt); continue; }
     run.cases.push({ cell: cell.id, class: cell.class, twin, signals: await askTwin(args, run.token, prompt, images, shown) });
   }
 }
 
 /** Writes the scorecard and prints the summary; a scorecard under the bar fails the run. */
-async function reportScore(args: ReturnType<typeof argsOf>, cases: readonly VisionCalibrationCase[], skipped: readonly string[], dropped: readonly string[]): Promise<void> {
+async function reportScore(args: ReturnType<typeof argsOf>, cases: readonly VisionCalibrationCase[], skipped: readonly string[]): Promise<void> {
   const score = scoreVisionCalibration(cases);
-  await writeFile(join(args.out, "scorecard.json"), JSON.stringify({ bar: VISION_CALIBRATION_BAR, model: args.model, repeats: args.repeats, score, skipped, dropped, cases }, null, 2));
-  process.stdout.write(`${JSON.stringify({ passes: score.passes, failures: score.failures, ref: score.ref, wrong: score.wrong, adversarial: score.adversarial, notRun: score.notRun, flips: score.flips, skipped, dropped }, null, 2)}\n`);
+  await writeFile(join(args.out, "scorecard.json"), JSON.stringify({ bar: VISION_CALIBRATION_BAR, model: args.model, repeats: args.repeats, score, skipped, cases }, null, 2));
+  process.stdout.write(`${JSON.stringify({ passes: score.passes, failures: score.failures, ref: score.ref, wrong: score.wrong, adversarial: score.adversarial, notRun: score.notRun, flips: score.flips, skipped }, null, 2)}\n`);
   if (!score.passes) process.exitCode = 1;
 }
 
@@ -275,12 +250,6 @@ export async function scoreKept(file: string, out: string): Promise<ReturnType<t
   await mkdir(out, { recursive: true });
   await writeFile(join(out, "scorecard.json"), JSON.stringify({ bar: VISION_CALIBRATION_BAR, source: "kept_reads", score, cases }, null, 2));
   return score;
-}
-
-/** The dry run's one line: how many cells gave pictures and prompts, which were skipped (no app here) and which twins were dropped for identical pictures. */
-function dryRunLine(out: string, cellCount: number, skipped: readonly string[], dropped: readonly string[]): string {
-  const more = [skipped.length === 0 ? "" : `skipped: ${skipped.join("; ")}`, dropped.length === 0 ? "" : `dropped (identical pictures): ${dropped.join("; ")}`].filter((part) => part !== "");
-  return `dry run: pictures and prompts for ${String(cellCount - skipped.length)} of ${String(cellCount)} cells in ${out}${more.map((part) => `; ${part}`).join("")}\n`;
 }
 
 async function main(): Promise<void> {
@@ -303,18 +272,16 @@ async function main(): Promise<void> {
   const cases: VisionCalibrationCase[] = [];
   /** Cells whose app could not be set up here (a build that needs the network, say): listed in the scorecard, never scored; too few scored cells fails the gate. */
   const skipped: string[] = [];
-  /** Twins whose old and new pictures are byte-identical: never asked, listed here and in the scorecard. */
-  const dropped: string[] = [];
   try {
     for (const cell of cells) {
-      try { await oneCell({ args, token, work, browser, cases, dropped }, cell); } catch (error) { skipped.push(`${cell.id}: ${error instanceof Error ? error.message.split("\n")[0]!.slice(0, 120) : "failed"}`); }
+      try { await oneCell({ args, token, work, browser, cases }, cell); } catch (error) { skipped.push(`${cell.id}: ${error instanceof Error ? error.message.split("\n")[0]!.slice(0, 120) : "failed"}`); }
     }
   } finally {
     await browser.close();
     await rm(work, { recursive: true, force: true });
   }
-  if (args.dryRun) { process.stdout.write(dryRunLine(args.out, cells.length, skipped, dropped)); return; }
-  await reportScore(args, cases, skipped, dropped);
+  if (args.dryRun) { process.stdout.write(`dry run: pictures and prompts for ${String(cells.length - skipped.length)} of ${String(cells.length)} cells in ${args.out}${skipped.length === 0 ? "" : `; skipped: ${skipped.join("; ")}`}\n`); return; }
+  await reportScore(args, cases, skipped);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();

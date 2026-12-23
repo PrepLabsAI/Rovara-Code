@@ -74,6 +74,7 @@ import { brokerCoreWorkerMachines } from "./worker-machines/broker-core.js";
 import { adminOfferedModelsFromEnvironment } from "../core-host/offered-models-http.js";
 import { companyModelGatewaysFromEnvironment } from "../core-host/test-model-http.js";
 import { lateSourcePin, withSourcePin } from "../core-host/gateway-source-pin.js";
+import { visionCalTokenFromEnvironment } from "./vision-cal-token-route.js";
 import { companyRenameThroughLambda } from "./company-details-routes.js"; import { companyPreapprovalListThroughLambda } from "./company-preapproval-list.js"; import { installEngineModel } from "../core-host/company-engine-model.js"; import { installLearningModel } from "../core-host/company-learning-model.js";
 import { createHostedLessonsPeople } from "./hosted-lessons-people.js"; import { hostedLessonsSlack } from "./hosted-slack-thread.js";
 import { hostedLessonsLearning } from "../core-host/hosted-learning.js";
@@ -7314,6 +7315,8 @@ const linking = linkingOnly ? signIn : undefined;
 // DEC 254g: the gateway's offered models for an administrator's config set; set only where the gateway's origin is.
 const offeredModelsKms = new KMSClient(awsClientConfiguration);
 const coreOfferedModels = adminOfferedModelsFromEnvironment(process.env, withSourcePin(() => taskTokensFromEnvironment(process.env, offeredModelsKms), lateSourcePin(() => builtCoreRoot)));
+// BV9 calibration (vision-cal-token-route.ts): the beta release's token step, only where infra gives the beta stack its secret; absent elsewhere, and its route is not served.
+const visionCalToken = visionCalTokenFromEnvironment(process.env, { taskTokens: pinnedTaskTokens, secrets: secretsManager, log: brokerLogLine });
 
 // Sign in with ChatGPT (#338): set only where the control plane has the connection key.
 const chatGptKeyArn = process.env.CHATGPT_CONNECTION_KEY_ARN;
@@ -7351,6 +7354,7 @@ function companyJoinWiring(invoke: (payload: Uint8Array) => Promise<ChannelMembe
 function brokerSlackAndCoreHeaderWiring() {
   return {
     ...(coreOfferedModels === undefined ? {} : { coreOfferedModels }),
+    ...(visionCalToken === undefined ? {} : { visionCalToken }),
     ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, ...(slackCompany.companies === undefined ? {} : { slackCompanies: slackCompany.companies }) }),
     ...(process.env.SLACK_TEAM_ID === undefined ? {} : { slackInstallTeamId: process.env.SLACK_TEAM_ID }),
     ...(slackCompany?.companies === undefined ? {} : { slackPerson: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }),

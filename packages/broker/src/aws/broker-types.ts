@@ -2,6 +2,7 @@
 import { noCompanyRefusal } from "./company-layout.js";
 import { e2ePrivateTransferMaxBytes } from "@agentx/verifier";
 import { type AdminChangeOutcome, type ClientRepositoriesResponse, type CodeBuildCheckResult, type DeveloperRequester, type E2ESourceSnapshot, type Ec2RuntimeBinding, IMPLICIT_COMPANY_ID, type ModelIdentifier, type OfferedAgentModels, OrgIdSchema, type ProjectDefinition } from "@agentx/contracts";
+import type { VisionCalTokenWiring } from "./vision-cal-token-route.js";
 import type { SlackRequester } from "./slack-broker-events.js";
 import type { RuntimeBinding } from "./lambda.js";
 import type { BrokerCoreRoot } from "./core-engine-root.js";
@@ -237,6 +238,8 @@ export interface AwsBrokerDependencies {
    * `agentx config set coreEngine.agentModel`; absent without the gateway's origin.
    */
   coreOfferedModels?: (companyId: string) => Promise<OfferedAgentModels>;
+  /** BV9 calibration (vision-cal-token-route.ts): the beta release's token step; absent everywhere else, and `POST /v1/admin/vision-cal/token` is not served. */
+  visionCalToken?: VisionCalTokenWiring;
   githubMcp?: GitHubMcpDependencies;
   catalogs: CatalogCache<ScopeDiscovery>;
   credentialRegistry?: CredentialRegistry;

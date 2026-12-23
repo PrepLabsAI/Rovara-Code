@@ -68,6 +68,20 @@ describe("the verification results switch through infra", () => {
   });
 });
 
+/**
+ * BV9 calibration (infra/lib/vision-cal-secret.ts): the BETA release (alone) also gets one empty secret, its resource policy and the broker's variable naming it; tests/contract/vision-cal-token-infrastructure.test.ts holds the whole
+ * of that (and that production gets none). Taken out here so this test keeps proving that the release environment's name is the only other thing the context changes.
+ */
+function withoutVisionCal(template: { Resources: Resources }): { Resources: Resources } {
+  const copy = JSON.parse(JSON.stringify(template)) as { Resources: Resources };
+  for (const [id, resource] of Object.entries(copy.Resources)) {
+    if (resource.Type === "AWS::SecretsManager::Secret" && JSON.stringify(resource).includes("rovara/vision-cal/")) delete copy.Resources[id];
+    else if (resource.Type === "AWS::SecretsManager::ResourcePolicy" && JSON.stringify(resource).includes("VisionCal")) delete copy.Resources[id];
+    else if (resource.Properties?.Environment?.Variables !== undefined) delete resource.Properties.Environment.Variables["VISION_CAL_TOKEN_SECRET_ARN"];
+  }
+  return copy;
+}
+
 describe("the release environment through infra", () => {
   const withEnvironment = (template: { Resources: Resources }): Array<[string, unknown]> =>
     Object.entries(template.Resources).flatMap(([id, r]) => (r.Type === "AWS::Lambda::Function" && r.Properties?.Environment?.Variables?.[RELEASE_ENVIRONMENT_VARIABLE] !== undefined ? [[id.replace(/[0-9A-F]{8}$/u, ""), r.Properties.Environment.Variables[RELEASE_ENVIRONMENT_VARIABLE]] as [string, unknown]] : []));
@@ -90,7 +104,7 @@ describe("the release environment through infra", () => {
     expect(found.every(([, value]) => value === name)).toBe(true);
     expect(found.some(([id]) => /^Broker/u.test(id))).toBe(true);
     expect(found.some(([id]) => /Dispatcher/u.test(id))).toBe(true);
-    const stripped = JSON.parse(JSON.stringify(on).replace(new RegExp(`"${RELEASE_ENVIRONMENT_VARIABLE}":"${name}",?`, "gu"), "").replace(/,\}/gu, "}")) as unknown;
+    const stripped = JSON.parse(JSON.stringify(withoutVisionCal(on)).replace(new RegExp(`"${RELEASE_ENVIRONMENT_VARIABLE}":"${name}",?`, "gu"), "").replace(/,\}/gu, "}")) as unknown;
     expect(stripped).toEqual(off);
   });
 });
