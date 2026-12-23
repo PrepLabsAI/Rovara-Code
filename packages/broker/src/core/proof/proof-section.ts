@@ -11,9 +11,9 @@ import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, ty
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import { withVisionReads } from "./vision-lower.js";
 import type { ProofStatePicture } from "./proof-pictures.js";
-import type { VisionReads } from "@agentx/contracts";
+import type { EvidencePack, VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
-import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
+import { evidenceLines, runPackOf, type ProofEvidenceContext } from "./evidence-lines.js";
 import type { KeptTestServices } from "./kept-test-services.js";
 import { allAlreadyFailing, signedInInputOf, signedInMeasureInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, checkIdOfProofItem, readinessIdsMatch, pageCheckInputOf, pageMeasureInputOf, promptCheckInputOf, placedFieldsOf } from "./proof-table.js";
 
@@ -78,6 +78,8 @@ export interface ProofContext {
   realModelRun?: ProofTableInput["realModelRun"];
   /** Proof and evidence P8: the evidence pack for this code and how much of it the pull request shows (see evidence-lines.ts). Used only when the pack is bound to the workflow's candidate digest. */
   evidence?: ProofEvidenceContext | undefined;
+  /** FX4 item 4: the evidence pack kept for this code, for the readers of the worker's per-test report (the run-inclusion rule, the record's per-test comparison) on a hosted task. Never read by the description's evidence lines (`evidence` is). Use `runPackOf`. */
+  runPack?: EvidencePack | undefined;
   /** EMULATOR 1213: the test services of the run that checked this code, read back from the broker's own dispatch record and the worker's usage record when no evidence pack names them (see kept-test-services.ts). The pack's own rows win. */
   testServices?: KeptTestServices | undefined;
   /** The description already had a Proof section but the inputs above could not be read in time (see proof-keep.ts): the section shows `PROOF_STALE_LINE` instead of the old table. Used instead of `plan`. */
@@ -336,7 +338,7 @@ function packChecksByRecordedId<T extends { checkId: string }>(checks: readonly 
  * per-test report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it), and the test files the change deletes or skips (Fable 1213B P1-1: a weakened suite is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
  */
 function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "suiteTestNames" | "changeFileStates"> {
-  const pack = boundEvidence(proof?.evidence, workflow.candidate?.digest);
+  const pack = runPackOf(proof, workflow.candidate?.digest);
   // FX3 item 1: the worker writes the pack's checks as `readiness:<index>`, while the table looks a run up by the plan's check id (`required-1`, `proposed-3`). The pack's checks are read through the recorded results (`checkIdOfProofItem`),
   // the same mapping the test proof uses, and only when the pack names exactly the recorded checks (`readinessIdsMatch`): a pack for other results, or an id that maps to no recorded check, is left out and the rule reads "no report".
   const byPlanId = packChecksByRecordedId(pack?.checks ?? [], recordedCheckIdsOf(workflow));

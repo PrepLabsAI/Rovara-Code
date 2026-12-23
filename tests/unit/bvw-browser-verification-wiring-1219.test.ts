@@ -161,7 +161,7 @@ async function reviewedRow(run: ReturnType<typeof keptRun>, reply: Reply, option
     await store.put({ item: { ...pageMeasureReviewsKey(workspace, CODE.digest), entityType: "PAGE_MEASURE_REVIEWS", candidateDigest: CODE.digest, measuresDigest: options.plantAt?.measuresDigest ?? pageMeasureReviewDigestOf(PLAN), policyId: options.plantAt?.policyId ?? DEFAULT_PAGE_MEASURE_POLICY.id, attempts: 1, verdicts: [{ status: "reviewed", claimId: "1", reviewerId: options.plant, policyId: DEFAULT_PAGE_MEASURE_POLICY.id, verdict: "agrees", checkIds: ["pm1"] }] } as never });
   }
   const outcome = await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof });
-  const read = await proofWithKeptTestRules(deps, task, task.workflow, proof);
+  const read = await proofWithKeptTestRules(deps, task as never, task.workflow, proof);
   const row = proofParts(task.workflow, read)!.table.rows.find((entry) => entry.claimId === "1")!;
   return { outcome, row, prompts, again: await runPageMeasureReviews(deps, task as never, { workflow: task.workflow, proof }) };
 }

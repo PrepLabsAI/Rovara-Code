@@ -1,6 +1,6 @@
 // G1204-100, G1204-109: the requirement counts of a task's current code, from the SAME table the pull request description's "Proven" line is written from (`proofParts` over the same plan, proof context and host file list), so
 // the task page's "criteria proven" and the description can never count with two rules. Read-only: it writes nothing, and a read that fails leaves it out (the evidence index then sends no counts and a client says nothing more).
-import { NOT_PROVEN_WHY_WORDS, type EvidencePackRead, provenRequirementCount, redactText, repositoriesNeedingPullRequest, type NotCheckedItem, type ProofSummary, type VerdictRequirement, type WorkflowSnapshot } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, type EvidencePack, provenRequirementCount, redactText, repositoriesNeedingPullRequest, type NotCheckedItem, type ProofSummary, type VerdictRequirement, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
@@ -15,6 +15,7 @@ import { verifiedChangedFiles } from "./changed-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
+import { runPackOf } from "../proof/evidence-lines.js";
 import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 import { watchedReads } from "./watched-reads.js";
@@ -81,11 +82,11 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
  * worker's `readiness:<index>`, mapped through the recorded results (`planIdsOfEvidence`); a pack that does not name exactly the recorded checks gives nothing. The ids are given only for a check the pack shows failing on the original
  * code too (`class: already_failing`, `before: failed`): the record then excuses it only when this task's own old-code run and the stored baseline both say so, never from the baseline alone.
  */
-export function failingTestsOf(read: EvidencePackRead | undefined, workflow: WorkflowSnapshot): Map<string, string[]> | undefined {
-  if (read?.status !== "v1") return undefined;
-  const planIds = planIdsOfEvidence(workflow, read.pack.checks);
+export function failingTestsOf(pack: EvidencePack | undefined, workflow: WorkflowSnapshot): Map<string, string[]> | undefined {
+  if (pack === undefined) return undefined;
+  const planIds = planIdsOfEvidence(workflow, pack.checks);
   if (planIds === undefined) return undefined;
-  const entries = read.pack.checks.flatMap((check): Array<[string, string[]]> => {
+  const entries = pack.checks.flatMap((check): Array<[string, string[]]> => {
     const planId = planIds.get(check.checkId);
     const names = check.after === "failed" && check.before === "failed" && check.class === "already_failing" ? readableFailingTests(check) : undefined;
     return planId === undefined || names === undefined ? [] : [[planId, names]];
@@ -106,7 +107,7 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     // DEEP-CHECK 1220 Issue 3: the one "not in yet" rule `requirementProofOf` reads too, so a requirement whose checks are still running reads Checking here, never Couldn't check.
     ...(checkResultsNotInYet(workflow) ? { checksPending: true } : {}), ...(workflowStopped(workflow) ? { stopped: true } : {}),
-    baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read, workflow), proofLink: extra.proofLink, notChecked: extra.notChecked,
+    baseline: extra.baseline, failingTests: failingTestsOf(runPackOf(proof, workflow.candidate?.digest), workflow), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {
         // Only the repositories the change touched (the ones that get a pull request): a one-repository change in a project of three says "1 repository", not 3 (beta 12-13).

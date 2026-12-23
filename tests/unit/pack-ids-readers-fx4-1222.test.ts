@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import {
   EvidencePackSchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, wholeTaskSpendUsd,
-  type AutoFixBudget, type EvidencePack, type EvidencePackRead, type WorkflowSnapshot,
+  type AutoFixBudget, type EvidencePack, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { planIdsOfEvidence, planIdsOfPackChecks } from "../../packages/broker/src/core/proof/readiness-ids.js";
 import { classifyTestingResult, type KnownFailingEntry, type ResultOutcome } from "../../packages/broker/src/core/proof/verification-result.js";
@@ -153,7 +153,7 @@ describe("the Testing view on hosted-shaped data: the row finds its pack check",
 });
 
 describe("the proof record on hosted-shaped data: the per-test comparison runs, and excuses only what the pack shows failing before", () => {
-  const read = (evidence: EvidencePack | undefined): EvidencePackRead | undefined => (evidence === undefined ? undefined : { status: "v1", pack: evidence });
+  const read = (evidence: EvidencePack | undefined): EvidencePack | undefined => evidence;
   const check = { checkId: "required-1", label: "Unit tests", status: "FAILED" as const };
   const baseline = { knownFailingCheckIds: new Set<string>(), failingTestsByCheck: new Map([["required-1", new Set(["t::a"])]]) };
   const record = (failing: Map<string, string[]> | undefined) => buildProofSummary({ table: { rows: [], notTested: [] }, checkResults: [check], baseline, ...(failing === undefined ? {} : { failingTests: failing }) }).checks[0]!.result;
