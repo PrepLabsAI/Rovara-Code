@@ -31,7 +31,7 @@ import {
   decodeBrowserEvidenceExecutorPlan, type BrowserEvidenceRecipe, type PageMeasureCheck,
 } from "../../packages/contracts/src/index.js";
 import { errorBody } from "../../packages/code-api/src/errors.js";
-import { pageMeasuresMember, withoutUnsupportedPageMeasures } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
+import { pageMeasuresMember, withNewOnlyStatesAccepted, withoutUnsupportedPageMeasures } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
 import { handleBrowserEvidenceUpload, readBrowserEvidenceUpload, type BrowserEvidenceOperation } from "../../packages/broker/src/core/proof/browser-evidence-upload.js";
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -60,11 +60,12 @@ const OLD_WORKER = BASE_FEATURES;
 
 /** What a broker sends a worker with these features: this broker's member, stripped for the worker; or an OLD broker's (it never had the field, nor the feature to check). */
 function dispatchOf(broker: "new" | "old", features: readonly string[]): { payload: Record<string, unknown>; log: string[] } {
+  // The step is stored by the building broker WITHOUT the handshake field; the dispatching broker adds it (an old one never does).
   const member = pageMeasuresMember(RECIPE, { pageMeasures: CHECKS } as never) as Record<string, unknown>;
-  if (broker === "old") delete member["browserEvidenceNewOnlyStates"];
   const payload: Record<string, unknown> = { workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: RECIPE, ...member };
   const log: string[] = [];
   withoutUnsupportedPageMeasures(payload, features, (entry) => log.push(entry.event));
+  if (broker === "new") withNewOnlyStatesAccepted(payload, features);
   return { payload, log };
 }
 const invocationOf = (payload: Record<string, unknown>) => WorkerInvocationSchema.safeParse({
@@ -153,13 +154,32 @@ describe("the dispatch: the broker says it accepts new-only states, and only to 
     expect(invocationOf(payload).success).toBe(true);
   });
 
+  it("the stored step never carries the field: only the dispatching broker adds it, for a worker that lists the feature, and drops whatever a stored payload had", () => {
+    const stored = { workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: RECIPE, ...pageMeasuresMember(RECIPE, { pageMeasures: CHECKS } as never) } as Record<string, unknown>;
+    expect(stored).not.toHaveProperty("browserEvidenceNewOnlyStates");
+    expect(stored["browserEvidenceStatePictures"]).toBe(true);
+    const dispatch = (payload: Record<string, unknown>, features: readonly string[]) => { const sent = structuredClone(payload); withoutUnsupportedPageMeasures(sent, features, () => undefined); withNewOnlyStatesAccepted(sent, features); return sent; };
+    // A new dispatching broker, a worker that lists the feature: added, and the stored payload is untouched.
+    expect(dispatch(stored, NEW_WORKER)["browserEvidenceNewOnlyStates"]).toBe(true);
+    expect(stored).not.toHaveProperty("browserEvidenceNewOnlyStates");
+    // A worker that does not list it: not added. A stale field in a stored payload (any older build) is dropped, never sent on.
+    expect(dispatch(stored, OLD_WORKER)).not.toHaveProperty("browserEvidenceNewOnlyStates");
+    expect(dispatch({ ...stored, browserEvidenceNewOnlyStates: true }, OLD_WORKER)).not.toHaveProperty("browserEvidenceNewOnlyStates");
+    // Not without the state pictures it is about, even for a worker that lists it.
+    const { browserEvidenceStatePictures: _pictures, ...noPictures } = stored;
+    void _pictures;
+    expect(dispatch({ ...noPictures, browserEvidenceNewOnlyStates: true }, NEW_WORKER)).not.toHaveProperty("browserEvidenceNewOnlyStates");
+    // An older dispatching broker has no such step: whatever it stores, it adds nothing (the pairing tests below send its payload as it is).
+    expect(invocationOf(dispatch(stored, NEW_WORKER)).success).toBe(true);
+  });
+
   it("old worker + new broker: the field is not sent (the strict parse of a worker that has no such field would refuse the whole step), the rest is exactly what it was, and the drop is logged", () => {
     const { payload, log } = dispatchOf("new", OLD_WORKER);
     const before = dispatchOf("old", OLD_WORKER).payload;
     expect(payload).not.toHaveProperty("browserEvidenceNewOnlyStates");
     // Byte for byte what a broker before the handshake sent that worker.
     expect(payload).toEqual(before);
-    expect(log).toEqual(["browser_evidence_new_only_states_dropped_unsupported_worker"]);
+    expect(log).toEqual([]);
     expect(invocationOf(payload).success).toBe(true);
     // The strict parse is what makes the drop necessary: a payload with a field a worker does not know is refused whole (here: this worker's own parse, given a field it has no member for).
     expect(invocationOf({ ...payload, browserEvidenceNewOnlyStatesTypo: true }).success).toBe(false);

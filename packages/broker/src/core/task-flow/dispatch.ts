@@ -66,7 +66,7 @@ import { isTerminalStatus, readOperation, recordOperationResult } from "./result
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
 import { needsEvalGateway, withoutUnsupportedPromptChecks } from "../build-step/prompt-checks-part.js";
-import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedPageMeasures, withoutUnsupportedSignedInChecks } from "../build-step/browser-evidence-part.js";
+import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedPageMeasures, withoutUnsupportedSignedInChecks, withNewOnlyStatesAccepted } from "../build-step/browser-evidence-part.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -725,6 +725,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedPageChecks(payload, features, (entry) => log(deps, entry));
   // BV: the measure checks likewise, only to a worker whose executor image reads them.
   withoutUnsupportedPageMeasures(payload, features, (entry) => log(deps, entry));
+  // FX4 item 1: the broker's "I accept new-only state pictures" is the dispatcher's own, added now and never stored (as `evalGatewayUrl`).
+  withNewOnlyStatesAccepted(payload, features);
   // AI behaviour checks go only to a worker that lists them; an older worker runs the task without them (the proof then says "Couldn't check").
   withoutUnsupportedPromptChecks(payload, features, (entry) => log(deps, entry));
   withoutUnsupportedSignedInChecks(payload, features, (entry) => log(deps, entry));

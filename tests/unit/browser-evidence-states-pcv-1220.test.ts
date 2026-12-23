@@ -13,7 +13,7 @@ import { runBrowserEvidence, type BrowserEvidenceDriver, type BrowserEvidenceSid
 import { runCapture } from "../../packages/verifier/src/executor/browser-evidence-entry.js";
 import { parseCaptureOutput } from "../../packages/worker/src/browser-evidence-run.js";
 import { executorImageTakesStatePictures } from "../../packages/worker/src/browser-evidence-assertions-feature.js";
-import { pageMeasuresMember, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageMeasures } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
+import { pageMeasuresMember, withNewOnlyStatesAccepted, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageMeasures } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
 import { storeBrowserEvidence } from "../../packages/broker/src/core/proof/browser-evidence-store.js";
 import { browserStatePicturesOf, packWithStatePairs } from "../../packages/broker/src/core/proof/browser-evidence-view.js";
 import { proofContextWithBaseRuns, statePicturesOfTask } from "../../packages/broker/src/core/build-step/plan-input.js";
@@ -234,21 +234,25 @@ describe("PCV dispatch, the executor image gate and the proof context", () => {
   it("the measure checks go with the state pictures; a worker without the feature, or without the measure checks, is sent none; the contract takes them only beside measure checks", () => {
     const member = pageMeasuresMember(recipe, plan);
     expect(member.browserEvidenceStatePictures).toBe(true);
-    expect(member.browserEvidenceNewOnlyStates).toBe(true);
+    // FX4 item 1: the step is stored without the handshake field; the dispatcher alone adds it.
+    expect(member).not.toHaveProperty("browserEvidenceNewOnlyStates");
     const full: Record<string, unknown> = { workflowMode: "CHECKS", evidenceCapture: true, browserEvidence: recipe, ...member };
     const withFeature = structuredClone(full);
     withoutUnsupportedPageMeasures(withFeature, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE], () => undefined);
-    expect(withFeature).toEqual(full);
+    withNewOnlyStatesAccepted(withFeature, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE]);
+    expect(withFeature).toEqual({ ...full, browserEvidenceNewOnlyStates: true });
     const log: Array<{ event: string }> = [];
     const noStates = structuredClone(full);
     withoutUnsupportedPageMeasures(noStates, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE], (entry) => log.push(entry));
     expect(noStates["browserEvidenceStatePictures"]).toBeUndefined();
     expect(noStates["browserEvidencePageMeasures"]).toEqual(CHECKS);
+    withNewOnlyStatesAccepted(noStates, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE]);
     expect(noStates["browserEvidenceNewOnlyStates"]).toBeUndefined();
-    expect(log).toEqual([{ event: "browser_evidence_new_only_states_dropped_unsupported_worker" }, { event: "browser_evidence_state_pictures_dropped_unsupported_worker" }]);
+    expect(log).toEqual([{ event: "browser_evidence_state_pictures_dropped_unsupported_worker" }]);
     const noMeasures = structuredClone(full);
     withoutUnsupportedPageMeasures(noMeasures, [BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE], () => undefined);
     expect(noMeasures["browserEvidenceStatePictures"]).toBeUndefined();
+    withNewOnlyStatesAccepted(noMeasures, [BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE]);
     expect(noMeasures["browserEvidenceNewOnlyStates"]).toBeUndefined();
     const coding = structuredClone(full);
     withoutUnsupportedBrowserEvidence(true, coding, () => undefined);

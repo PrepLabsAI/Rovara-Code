@@ -66,12 +66,12 @@ function pageChecksMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanD
  * that takes the pictures (a verification run, or a coding run, which judges them only in a clean proof round). Read through their schema: a value that does not read is not sent (it could prove nothing). The worker reads them only
  * when it lists `task.browserEvidenceMeasures.v1` (`withoutUnsupportedPageMeasures` drops them for any other), and the run is never refused for them.
  */
-export function pageMeasuresMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageMeasures?: PageMeasureCheck[]; browserEvidenceStatePictures?: true; browserEvidenceNewOnlyStates?: true } {
+export function pageMeasuresMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageMeasures?: PageMeasureCheck[]; browserEvidenceStatePictures?: true } {
   if (recipe === undefined || recipe.signIn !== undefined || plan?.pageMeasures === undefined || plan.pageMeasures.length === 0) return {};
   const parsed = PageMeasureChecksSchema.safeParse(plan.pageMeasures);
   // PCV: with the measure checks, one picture per measure visit after its steps, for the picture check (`withoutUnsupportedPageMeasures` drops it for a worker that cannot take it).
-  // FX4 item 1: this broker reads a state picture with the new picture alone, and says so (`browserEvidenceNewOnlyStates`). A broker built before never sends it, so a new worker drops such pictures before its upload instead of losing the run's evidence to a refusal.
-  return parsed.success ? { browserEvidencePageMeasures: parsed.data, browserEvidenceStatePictures: true, browserEvidenceNewOnlyStates: true } : {};
+  // FX4 item 1: whether this broker reads a state picture with the new picture alone is said at dispatch (`withNewOnlyStatesAccepted`), never stored here: a step stored by this broker and sent by an older one must not carry it.
+  return parsed.success ? { browserEvidencePageMeasures: parsed.data, browserEvidenceStatePictures: true } : {};
 }
 
 /**
@@ -158,15 +158,21 @@ export function withoutUnsupportedPageMeasures(payload: Record<string, unknown>,
  * measure checks. Any other worker is sent the run without them: the measure checks and the pictures run as before, and the picture check has no picture for a check with steps (it does not ask that row). The drop is logged.
  */
 function withoutUnsupportedStatePictures(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
-  // FX4 item 1: the "new-only states accepted" field goes only to a worker that lists its feature (an older worker's strict parse would refuse the field and the whole step) and only with the state pictures it is about.
   const statesKept = payload["browserEvidenceStatePictures"] !== undefined && features.includes(BROWSER_EVIDENCE_STATES_FEATURE) && payload["browserEvidencePageMeasures"] !== undefined;
-  if (payload["browserEvidenceNewOnlyStates"] !== undefined && (!statesKept || !features.includes(BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE))) {
-    delete payload["browserEvidenceNewOnlyStates"];
-    log({ event: "browser_evidence_new_only_states_dropped_unsupported_worker" });
-  }
   if (payload["browserEvidenceStatePictures"] === undefined || statesKept) return;
   delete payload["browserEvidenceStatePictures"];
   log({ event: "browser_evidence_state_pictures_dropped_unsupported_worker" });
+}
+
+/**
+ * FX4 item 1 (capability handshake): the dispatching broker tells the worker it accepts state pictures with the new picture alone (`browserEvidenceNewOnlyStates`), the way `evalGatewayUrl` is added: at DISPATCH, never stored in the
+ * step. Whatever a stored payload carried is dropped first, so a step built by this broker and sent by an older one (after a rollback) cannot carry it, and a newer broker alone says it. It is added only beside the state pictures
+ * (and the measure checks they go with) and only to a worker that lists the feature (an older worker's strict parse would refuse it). A worker that is not told keeps no new-only state. Run after `withoutUnsupportedPageMeasures`.
+ */
+export function withNewOnlyStatesAccepted(payload: Record<string, unknown>, features: readonly string[]): void {
+  delete payload["browserEvidenceNewOnlyStates"];
+  if (payload["browserEvidenceStatePictures"] === undefined || payload["browserEvidencePageMeasures"] === undefined || !features.includes(BROWSER_EVIDENCE_STATES_FEATURE) || !features.includes(BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE)) return;
+  payload["browserEvidenceNewOnlyStates"] = true;
 }
 
 /** Rung 3: a verification run's signed-in checks go only to a worker that lists the feature; an older worker is sent the run without the field (its strict parse would refuse it) and the signed-in checks read "Couldn't check". The drop is logged. */

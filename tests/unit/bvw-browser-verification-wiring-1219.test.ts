@@ -18,7 +18,7 @@ import { createChromiumEvidenceDriver, startProjectApp, type ProjectApp } from "
 import { saveStageBrowserEvidence } from "../../packages/worker/src/browser-evidence-stage.js";
 import type { BrowserEvidenceWorkInput } from "../../packages/worker/src/browser-evidence-run.js";
 import { browserCheckIdsOf } from "../../packages/worker/src/proof-pack.js";
-import { browserEvidencePart, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageMeasures } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
+import { browserEvidencePart, withNewOnlyStatesAccepted, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageMeasures } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
 import { pageMeasuresDigestOf, pageMeasuresDigestOfDispatch, withPageMeasuresDigest } from "../../packages/broker/src/core/proof/page-checks-digest.js";
 import { pageMeasureRunOfPack } from "../../packages/broker/src/core/proof/browser-evidence-view.js";
 import { proofContextWithBaseRuns } from "../../packages/broker/src/core/build-step/plan-input.js";
@@ -187,6 +187,8 @@ describe("BVW: the dispatch member and the per-worker strip", () => {
   it("sends the approved plan's measure checks with the recipe, in a payload the contract takes; a worker without the feature is sent none and nothing else changes", async () => {
     const stored = await dispatched();
     expect(stored["browserEvidencePageMeasures"]).toEqual(CHECKS);
+    // FX4 item 1: the stored step never carries the handshake field (the dispatcher adds it).
+    expect(stored).not.toHaveProperty("browserEvidenceNewOnlyStates");
     const base = { protocolVersion: 1, kind: "task", operationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", fence: 1, projectRevision: 1, callbackCapability: "c".repeat(32) };
     const invocation = (payload: Record<string, unknown>) => WorkerInvocationSchema.safeParse({ ...base, payload: { conversationId: "33333333-3333-4333-8333-333333333333", prompt: "Check it.", ...payload } });
     expect(invocation(stored).success).toBe(true);
@@ -197,13 +199,14 @@ describe("BVW: the dispatch member and the per-worker strip", () => {
     const old = structuredClone(stored);
     withoutUnsupportedPageMeasures(old, [BROWSER_EVIDENCE_FEATURE], (entry) => log.push(entry));
     // PCV: the state pictures go with the measure checks, so a worker that takes no measure checks is sent neither.
-    const { browserEvidencePageMeasures: _gone, browserEvidenceStatePictures: _states, browserEvidenceNewOnlyStates: _newOnly, ...rest } = stored;
-    void _gone; void _states; void _newOnly;
+    const { browserEvidencePageMeasures: _gone, browserEvidenceStatePictures: _states, ...rest } = stored;
+    void _gone; void _states;
     expect(old).toEqual(rest);
-    expect(log).toEqual([{ event: "browser_evidence_new_only_states_dropped_unsupported_worker" }, { event: "browser_evidence_state_pictures_dropped_unsupported_worker" }, { event: "browser_evidence_page_measures_dropped_unsupported_worker" }]);
+    expect(log).toEqual([{ event: "browser_evidence_state_pictures_dropped_unsupported_worker" }, { event: "browser_evidence_page_measures_dropped_unsupported_worker" }]);
     const current = structuredClone(stored);
     withoutUnsupportedPageMeasures(current, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE], (entry) => log.push(entry));
-    expect(current).toEqual(stored);
+    withNewOnlyStatesAccepted(current, [BROWSER_EVIDENCE_FEATURE, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE]);
+    expect(current).toEqual({ ...stored, browserEvidenceNewOnlyStates: true });
     // The checks never outlive the recipe: a coding run sent without it is sent without them.
     const coding = { ...structuredClone(stored), workflowMode: "IMPLEMENT", evidenceCapture: true };
     withoutUnsupportedBrowserEvidence(true, coding, () => undefined);

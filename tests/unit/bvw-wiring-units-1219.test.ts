@@ -74,7 +74,7 @@ describe("BV3-1: a measure check counts as coverage only where the planner was a
 describe("the dispatch member and the ledger", () => {
   const recipe = { startCommand: "npm run start", port: 4321, routes: [], mask: [] } as never;
   it("sends the plan's measure checks only beside a recipe with no sign-in, and only checks that read", () => {
-    expect(pageMeasuresMember(recipe, invoicePlan({ pageMeasures: [measure()] }))).toEqual({ browserEvidencePageMeasures: [measure()], browserEvidenceStatePictures: true, browserEvidenceNewOnlyStates: true });
+    expect(pageMeasuresMember(recipe, invoicePlan({ pageMeasures: [measure()] }))).toEqual({ browserEvidencePageMeasures: [measure()], browserEvidenceStatePictures: true });
     expect(pageMeasuresMember(undefined, invoicePlan({ pageMeasures: [measure()] }))).toEqual({});
     expect(pageMeasuresMember({ ...(recipe as object), signIn: {} } as never, invoicePlan({ pageMeasures: [measure()] }))).toEqual({});
     expect(pageMeasuresMember(recipe, invoicePlan())).toEqual({});
