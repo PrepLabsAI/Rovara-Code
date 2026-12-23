@@ -44,12 +44,21 @@ export function browserEvidenceStoredRefs(outcome: BrowserEvidenceOutcome): Arti
 async function storeStates(store: EvidenceArtifactStore, owner: EvidenceOwner, captured: BrowserEvidenceCaptured, halves: ArtifactRef[]): Promise<Pick<BrowserEvidenceOutcome, "states">> {
   const states: NonNullable<BrowserEvidenceOutcome["states"]> = [];
   for (const pair of captured.states ?? []) {
-    const before = pair.before === undefined ? undefined : await storeShot(store, owner, pair.before);
-    const after = await storeShot(store, owner, pair.after);
-    if (after === undefined || (pair.before !== undefined && before === undefined)) { for (const ref of [before, after]) if (ref !== undefined) halves.push(ref); continue; }
-    states.push({ route: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, ...(before === undefined ? {} : { before }), after });
+    const stored = await storeStatePair(store, owner, pair, halves);
+    if (stored !== undefined) states.push(stored);
   }
   return states.length === 0 ? {} : { states };
+}
+
+/** One state: both pictures stored (or the new one alone, when the runner kept no old one), or nothing and the side that was stored goes to `halves`. */
+async function storeStatePair(store: EvidenceArtifactStore, owner: EvidenceOwner, pair: NonNullable<BrowserEvidenceCaptured["states"]>[number], halves: ArtifactRef[]): Promise<NonNullable<BrowserEvidenceOutcome["states"]>[number] | undefined> {
+  const before = pair.before === undefined ? undefined : await storeShot(store, owner, pair.before);
+  const after = await storeShot(store, owner, pair.after);
+  if (after === undefined || (pair.before !== undefined && before === undefined)) {
+    for (const ref of [before, after]) if (ref !== undefined) halves.push(ref);
+    return undefined;
+  }
+  return { route: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, ...(before === undefined ? {} : { before }), after };
 }
 
 /** One route's result: its pictures (and video) stored, or its fixed reason. A side stored while the other was not goes to `halves`, to be deleted again. */
