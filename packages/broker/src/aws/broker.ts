@@ -7315,8 +7315,6 @@ const linking = linkingOnly ? signIn : undefined;
 // DEC 254g: the gateway's offered models for an administrator's config set; set only where the gateway's origin is.
 const offeredModelsKms = new KMSClient(awsClientConfiguration);
 const coreOfferedModels = adminOfferedModelsFromEnvironment(process.env, withSourcePin(() => taskTokensFromEnvironment(process.env, offeredModelsKms), lateSourcePin(() => builtCoreRoot)));
-// BV9 calibration (vision-cal-token-route.ts): the beta release's token step, only where infra gives the beta stack its secret; absent elsewhere, and its route is not served.
-const visionCalToken = visionCalTokenFromEnvironment(process.env, { taskTokens: pinnedTaskTokens, secrets: secretsManager, log: brokerLogLine });
 
 // Sign in with ChatGPT (#338): set only where the control plane has the connection key.
 const chatGptKeyArn = process.env.CHATGPT_CONNECTION_KEY_ARN;
@@ -7352,13 +7350,16 @@ function companyJoinWiring(invoke: (payload: Uint8Array) => Promise<ChannelMembe
 }
 
 function brokerSlackAndCoreHeaderWiring() {
+  const slackModelAccess = { env: process.env, taskTokens: pinnedTaskTokens };
+  // BV9 calibration (vision-cal-token-route.ts): the beta release's token step, only where infra gives the beta stack its secret; absent elsewhere, and its route is not served.
+  const visionCalToken = visionCalTokenFromEnvironment(slackModelAccess.env, { taskTokens: pinnedTaskTokens, secrets: secretsManager, log: brokerLogLine });
   return {
     ...(coreOfferedModels === undefined ? {} : { coreOfferedModels }),
     ...(visionCalToken === undefined ? {} : { visionCalToken }),
     ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, ...(slackCompany.companies === undefined ? {} : { slackCompanies: slackCompany.companies }) }),
     ...(process.env.SLACK_TEAM_ID === undefined ? {} : { slackInstallTeamId: process.env.SLACK_TEAM_ID }),
     ...(slackCompany?.companies === undefined ? {} : { slackPerson: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }),
-    slackModelAccess: { env: process.env, taskTokens: pinnedTaskTokens },
+    slackModelAccess,
     ...(slackInstallWiring === undefined ? {} : { slackInstall: slackInstallWiring }),
     ...(slackChannelWiring === undefined ? {} : { slackChannels: slackChannelWiring }),
     ...(process.env.ROVARA_SIGNIN_URL === undefined ? {} : { slackSignInUrl: process.env.ROVARA_SIGNIN_URL }),
