@@ -1,5 +1,6 @@
 import { grantProviderKeySecrets } from "./model-keys.js";
 import { addReleaseEnvironment, type ReleaseEnvironmentName } from "./release-environment.js";
+import { addParkedVolumesTestBound } from "./parked-volumes-test-bound.js";
 import { addVerificationResults } from "./verification-results.js";
 import { CODEBUILD_START_OVERRIDE_KEYS } from "./codebuild-start-overrides.js";
 import { resolve } from "node:path";
@@ -96,6 +97,8 @@ export interface ControlPlaneStackProps extends StackProps {
   machineInstallVcpu?: number;
   /** Which Rovara environment this release is (release-environment.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
   releaseEnvironment?: ReleaseEnvironmentName;
+  /** FX4 item 3: the beta-only lowered bound of parked volumes for one named test company, `beta:<company id>:<n>` (parked-volumes-test-bound.ts): set by app.ts from the beta release's context. Absent: no variable, the template as it was. */
+  parkedVolumesTestBound?: string;
   /** API calls in 5 minutes above which ApiVolumeHigh alarms (api-throttle.ts). Absent: DEFAULT_API_VOLUME_ALARM_THRESHOLD, 1500, in every environment. */
   apiVolumeAlarmThreshold?: number;
 }
@@ -1392,6 +1395,7 @@ export class ControlPlaneStack extends Stack {
     addVerificationResults(props?.verificationResults, broker, dispatcher);
     addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
+    addParkedVolumesTestBound(props?.parkedVolumesTestBound, broker);
     broker.addEnvironment("EC2_WORKER_SUBNETS", foundationParameter("Ec2WorkerSubnets"));
     broker.addEnvironment("EC2_WORKER_LAUNCH_TEMPLATE_ID", foundationParameter("Ec2WorkerLaunchTemplateId"));
     // A6: where the State table expires index items itself, the reconciler's legacy sweep is off.

@@ -220,7 +220,7 @@ async function reviewedRow(rows: SignedInMeasureUnitRow[] | undefined, reply: Re
   const { artifacts, workflow } = approved(PLAN);
   const proof = await proofContextWithBaseRuns(artifacts, workflow as never, undefined, { structured: PLAN }, undefined, undefined, undefined, undefined, pictures, undefined, undefined, rows) as ProofContext;
   const outcome = await runSignedInMeasureReviews(deps, task as never, { workflow: task.workflow, proof });
-  const read = await proofWithKeptTestRules(deps, task, task.workflow, proof);
+  const read = await proofWithKeptTestRules(deps, task as never, task.workflow, proof);
   const table = proofParts(task.workflow, read)!.table;
   const row = table.rows.find((entry) => entry.claimId === "1")!;
   const summary = buildProofSummary({ table, checkResults: [] });

@@ -22,14 +22,14 @@ export function browserStatePicturesOf(read: EvidencePackRead | undefined, candi
   if (read?.status !== "v2") return [];
   return browserEvidenceStatePairsOfPack(read.pack, candidateDigest).flatMap((pair) => {
     const viewport = visionViewportOfSize(pair.viewport);
-    return viewport === undefined ? [] : [{ page: pair.route, checks: [...pair.checks], viewport, before: `evidence:${pair.before.sha256}`, after: `evidence:${pair.after.sha256}` }];
+    return viewport === undefined ? [] : [{ page: pair.route, checks: [...pair.checks], viewport, ...(pair.before === undefined ? {} : { before: `evidence:${pair.before.sha256}` }), after: `evidence:${pair.after.sha256}` }];
   });
 }
 
 /** PCV: the pack with its state pictures added as `browser` rows, for the picture check's OWN read of one picture's bytes (`pictureBytesOf`): the evidence file route then serves them to that read. Never shown on the task page. */
 export function packWithStatePairs(viewed: { pack: EvidencePack } | undefined, read: EvidencePackRead | undefined, candidateDigest: string | undefined): EvidencePack | undefined {
   if (viewed === undefined || read?.status !== "v2") return viewed?.pack;
-  const rows = browserEvidenceStatePairsOfPack(read.pack, candidateDigest).map((pair, index) => ({ scenarioId: `state-${String(index + 1)}`, strip: { before: [pair.before], after: [pair.after] } }));
+  const rows = browserEvidenceStatePairsOfPack(read.pack, candidateDigest).map((pair, index) => ({ scenarioId: `state-${String(index + 1)}`, strip: { before: pair.before === undefined ? [] : [pair.before], after: [pair.after] } }));
   return rows.length === 0 ? viewed.pack : { ...viewed.pack, browser: [...viewed.pack.browser, ...rows] };
 }
 

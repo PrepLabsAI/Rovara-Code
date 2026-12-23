@@ -441,9 +441,10 @@ export type BrowserEvidenceRouteResult<Shot, Video = Shot> =
   | ({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & VideoOf<Video>);
 /**
  * PCV: one measure visit's pictures, before and after, taken after the visit's steps at its own screen size: the page, the plan's measure check ids the visit read (`pm1`), the screen size, and the two pictures. For the picture
- * check only: never a page's pictures, never proof.
+ * check only: never a page's pictures, never proof. FX4 item 1: `before` is absent when the old code could not take the visit's steps (the button the steps click does not exist yet): the new side's picture is kept alone, and the
+ * picture check reads it alone (it can only lower a row).
  */
-export type BrowserEvidenceStatePair<Shot> = { route: string; checks: string[]; viewport: { width: number; height: number }; before: Shot; after: Shot };
+export type BrowserEvidenceStatePair<Shot> = { route: string; checks: string[]; viewport: { width: number; height: number }; before?: Shot; after: Shot };
 /** Rung 2: what the executor says of one page assertion on one side (`browser-evidence-assertion-results.ts`). */
 export { BROWSER_EVIDENCE_ASSERTION_RESULTS, type BrowserEvidenceAssertionResult };
 /** One assertion of the plan's page checks, with its verdict on the base code and on the change, from the same run. The assertion's own words are the plan's, never repeated here. */
@@ -524,7 +525,7 @@ const OutcomeBaseSchema = z.object({
   signedInMeasuresFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   measureRun: MeasureRunWireSchema.optional(),
   measureRunFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
-  states: z.array(z.object({ ...stateFields, before: JpegRefSchema, after: JpegRefSchema }).strict()).max(BROWSER_EVIDENCE_STATE_PICTURES_MAX).optional(),
+  states: z.array(z.object({ ...stateFields, before: JpegRefSchema.optional(), after: JpegRefSchema }).strict()).max(BROWSER_EVIDENCE_STATE_PICTURES_MAX).optional(),
 }).strict();
 const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (new Set(outcome.routes.map((row) => row.route)).size !== outcome.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
@@ -541,8 +542,8 @@ const measureRunCheckField = (outcome: Pick<BrowserEvidenceOutcome, "measureRun"
   outcome.measureRun === undefined ? {} : { measureRun: { ...outcome.measureRun }, ...(outcome.measureRunFor === undefined ? {} : { measureRunFor: outcome.measureRunFor }) };
 
 /** PCV: the check's member for the state pairs (a copy, each pair by its page as `id`), or nothing when the run kept none. */
-const stateRowsField = (outcome: Pick<BrowserEvidenceOutcome, "states">): { states?: Array<{ id: string; checks: string[]; viewport: { width: number; height: number }; before: ArtifactRef; after: ArtifactRef }> } =>
-  outcome.states === undefined || outcome.states.length === 0 ? {} : { states: outcome.states.map((pair) => ({ id: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, before: pair.before, after: pair.after })) };
+const stateRowsField = (outcome: Pick<BrowserEvidenceOutcome, "states">): { states?: Array<{ id: string; checks: string[]; viewport: { width: number; height: number }; before?: ArtifactRef; after: ArtifactRef }> } =>
+  outcome.states === undefined || outcome.states.length === 0 ? {} : { states: outcome.states.map((pair) => ({ id: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, ...(pair.before === undefined ? {} : { before: pair.before }), after: pair.after })) };
 
 /** The check's members for the signed-in rows (a copy), or nothing when the run kept none or none are tied to checks. */
 const signedInRowsField = (outcome: Pick<BrowserEvidenceOutcome, "signedIn" | "signedInFor">): { signedIn?: BrowserEvidenceSignedInRow[]; signedInFor?: string } =>
@@ -557,7 +558,7 @@ const INVALID = "browser evidence outcome is not valid";
 const ShotSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/u), bytes: z.instanceof(Uint8Array).refine((bytes) => bytes.byteLength > 0 && bytes.byteLength <= BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES) }).strict();
 const VideoShotSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/u), bytes: z.instanceof(Uint8Array).refine((bytes) => bytes.byteLength > 0 && bytes.byteLength <= BROWSER_EVIDENCE_VIDEO_MAX_BYTES && isWebm(bytes)) }).strict();
 const CapturedSchema = OutcomeBaseSchema.extend({
-  states: z.array(z.object({ ...stateFields, before: ShotSchema, after: ShotSchema }).strict()).max(BROWSER_EVIDENCE_STATE_PICTURES_MAX).optional(),
+  states: z.array(z.object({ ...stateFields, before: ShotSchema.optional(), after: ShotSchema }).strict()).max(BROWSER_EVIDENCE_STATE_PICTURES_MAX).optional(),
   routes: z.array(z.discriminatedUnion("status", [
     z.object({ route: RouteSchema, status: z.literal("shown"), before: ShotSchema, after: ShotSchema, consoleErrors: z.object({ before: CountSchema, after: CountSchema }).strict(), trace: BrowserTracePairSchema.optional(), video: VideoShotSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
     z.object({ route: RouteSchema, status: z.literal("not_run"), reason: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS), video: VideoShotSchema.optional(), videoNotKept: NotKeptSchema.optional() }).strict(),
@@ -573,7 +574,7 @@ const CapturedSchema = OutcomeBaseSchema.extend({
   if (videos.length > BROWSER_EVIDENCE_VIDEOS_MAX) context.addIssue({ code: "custom", message: "a run keeps at most the run's number of videos" });
   if (videos.reduce((sum, size) => sum + size, 0) > BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's video byte budget" });
   if (!statesUnique(captured.states)) context.addIssue({ code: "custom", message: "one state pair per visit" });
-  if ((captured.states ?? []).reduce((sum, pair) => sum + pair.before.bytes.byteLength + pair.after.bytes.byteLength, 0) > BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's state picture budget" });
+  if ((captured.states ?? []).reduce((sum, pair) => sum + (pair.before?.bytes.byteLength ?? 0) + pair.after.bytes.byteLength, 0) > BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's state picture budget" });
   // A video is kept only for a page that failed or showed errors (never a healthy page, never one withheld for what it showed): the producer's own rule, held again here.
   if (captured.routes.some((row) => (row.video !== undefined || row.videoNotKept !== undefined) && !browserEvidenceVideoEligible(row))) context.addIssue({ code: "custom", message: "a video is kept only for a page that failed" });
 });

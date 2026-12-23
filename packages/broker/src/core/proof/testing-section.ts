@@ -10,6 +10,7 @@
 // commands are cut to 40. NEVER dropped at any level: the result line, and every blocked, failed, not-run, pending and already-failing row with its fixed reason.
 import { E2E_PROJECT_CHECK_ID, TESTING_WHAT_MAX, builtinFileCheckOf, shellCommandCodeSpanText, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary, workflowCheckResultBroken, workflowSelectedChecks, type AutoFixBudget, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingReason, type TestingRow, type TestingView, type WorkflowSnapshot, docsFakeOf, docsFakeLabel, docsFakeSupportWords, madeFieldsOf } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, inertEvidenceText } from "@agentx/contracts";
+import { planIdsOfEvidence } from "./readiness-ids.js";
 import { classifyTestingResult, hasUnconfirmedFailingTest, type FullSuiteState, type KnownFailingEntry, type ResultWaiting } from "./verification-result.js";
 import { atWordBoundary, inertCodeLine, inertLine } from "./inert-text.js";
 
@@ -65,10 +66,16 @@ function couldNotRunRow(result: { neverStarted?: boolean | undefined; reason?: s
 /** CLEAN-PROOF-2: the check result's proof note as a row member (only a result that ran carries one). */
 const noteOf = (result: { proofNote?: string | undefined }): { proofNote?: string } => (result.proofNote === undefined ? {} : { proofNote: result.proofNote });
 
+/** The pack's check for a plan check id, through the mapping (`planIdsOfEvidence`); none when the pack does not map or names no such check. */
+const packCheckOf = (evidence: EvidencePack | undefined, planIds: ReadonlyMap<string, string> | undefined, planId: string): EvidencePack["checks"][number] | undefined =>
+  evidence?.checks.find((entry) => planIds?.get(entry.checkId) === planId);
+
 function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"]; reasons: readonly TestingReason[] }, evidence: EvidencePack | undefined): TestingRow[] {
   const { workflow } = input;
   const digest = workflow.candidate?.digest;
   const verification = digest !== undefined && workflow.verification?.candidateDigest === digest ? workflow.verification : undefined;
+  // FX4 item 2: the pack's checks are the worker's `readiness:<index>`; a row's check is the plan's check id. A pack that does not name exactly the recorded checks stands for none of them (no report), never for a guess.
+  const planIds = planIdsOfEvidence(workflow, evidence?.checks);
   const firstBlocked = outcome.reasons.find((reason): reason is TestingBlockedReason => TESTING_REASON_CLASS.blocked.has(reason));
   const rows: TestingRow[] = [];
   for (const check of workflowSelectedChecks(workflow.checkPolicy)) {
@@ -76,7 +83,7 @@ function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"
     const label = plainText(check.label, TESTING_LABEL_MAX) || check.id;
     const cmd = commandFieldsOf(check.command);
     const result = verification?.results.find((entry) => entry.checkId === check.id);
-    const proof = evidence?.checks.find((entry) => entry.checkId === check.id);
+    const proof = packCheckOf(evidence, planIds, check.id);
     if (result === undefined) {
       rows.push(outcome.result === "blocked_by_environment" && firstBlocked !== undefined ? { label, ...cmd, status: "blocked", reason: firstBlocked } : { label, ...cmd, status: "not_run", reason: "check_not_run" });
     } else if (result.status === "PASS") {

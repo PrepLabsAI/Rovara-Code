@@ -16,6 +16,7 @@ import type { TestEnvDeps } from "../test-env/deps.js";
 import { readKnownFailingMarks, knownFailingTaskBranches, verificationResultsEnabled } from "../test-env/known-failing.js";
 import { usableBaselineForResults } from "../test-env/nightly-usable.js";
 import { isFixedEnvironmentNote } from "./test-result-items.js";
+import { planIdsOfEvidence } from "./readiness-ids.js";
 import { ranNoChecks } from "./agent-rerun.js";
 import { readUnavailable } from "../read-unavailable.js";
 import {
@@ -125,9 +126,14 @@ export function workflowCheckKind(workflow: WorkflowSnapshot, checkId: string): 
   return [...(policy?.required ?? []), ...(policy?.optional ?? []), ...(policy?.proposed ?? [])].find((entry) => entry.id === checkId)?.kind;
 }
 
-/** A check that failed on the original code (by the original-code facts) that the evidence pack does not name at all (or there is no pack for this code) AND that is a test check by the task's check list: no per-test data, so nothing about its failures is confirmed (M2). A check of another or an unknown kind keeps the old rule. */
-export function testCheckFailedBeforeWithoutData(workflow: WorkflowSnapshot, failedOnOriginal: readonly { checkId: string }[], pack: EvidencePack | undefined): boolean {
-  return failedOnOriginal.some((result) => !(pack?.checks ?? []).some((check) => check.checkId === result.checkId) && workflowCheckKind(workflow, result.checkId) === "test");
+/**
+ * A check that failed on the original code (by the original-code facts, keyed by the plan's check id) that the evidence pack does not name at all (or there is no pack for this code) AND that is a test check by the task's check list: no
+ * per-test data, so nothing about its failures is confirmed (M2). A check of another or an unknown kind keeps the old rule. FX4 item 2: the pack's checks are the worker's `readiness:<index>`; `planIds` maps them to the plan's check ids
+ * (`planIdsOfEvidence`), so a check the pack names is found under its plan id. With no mapping (a pack that does not name exactly the recorded checks) the pack names none of them, and every such test check counts as unconfirmed.
+ */
+export function testCheckFailedBeforeWithoutData(workflow: WorkflowSnapshot, failedOnOriginal: readonly { checkId: string }[], planIds: ReadonlyMap<string, string> | undefined): boolean {
+  const named = new Set(planIds?.values() ?? []);
+  return failedOnOriginal.some((result) => !named.has(result.checkId) && workflowCheckKind(workflow, result.checkId) === "test");
 }
 
 /** A check with no per-test data to read at all: no test counts, or a count of zero failures while the check failed. */
@@ -232,14 +238,19 @@ export function classifyTestingResult(input: ResultInput): ResultOutcome {
   if (evidenceChecks.some((check) => check.after === "timed_out")) unclearWaiting = "cause_unknown";
   // A regression is already "Code failed"; what is left failing must all be an excused original-code failure.
   // Every check the policy saw fail on the original code must be one of the excused checks of the pack: a failing check the pack does not cover is never hidden behind a known failing one.
+  // FX4 item 2: the pack's checks are the worker's `readiness:<index>`, the recorded results and the original-code facts are the plan's check ids. `planIds` maps the one to the other, or is undefined (whole) when the pack does not name
+  // exactly the recorded checks: then no pack check stands for any recorded check, and nothing below can excuse a failure.
+  const planIds = planIdsOfEvidence(workflow, evidenceChecks);
+  const planIdOf = (check: EvidencePack["checks"][number]): string | undefined => planIds?.get(check.checkId);
   const failedOnOriginal = (verification?.results ?? []).filter((result) => result.checkId !== E2E_PROJECT_CHECK_ID && result.status === "FAILED" && (facts.checkOriginal?.[result.checkId] === "failed" || facts.checkOriginal?.[result.checkId] === "cannot-run"));
   const excused = () => knownFailingExcusedAll(failingChecks.filter((check) => check.class !== "regression"), originalFailingChecks, input.alreadyFailing)
-    && failedOnOriginal.every((result) => originalFailingChecks.some((check) => check.checkId === result.checkId));
+    && originalFailingChecks.every((check) => planIdOf(check) !== undefined)
+    && failedOnOriginal.every((result) => originalFailingChecks.some((check) => planIdOf(check) === result.checkId));
   if (originalFailingChecks.length > 0) originalFails = true;
   // A check that failed before AND has a failing test that was not failing before is the code's fault (M2): the old failure does not hide the new one.
   if (originalFailingChecks.some((check) => hasUnconfirmedFailingTest(check, input.alreadyFailing))) codeReasons.push("new_failing_test");
   // A TEST check the policy saw fail on the original code that the pack does not name at all (or there is no pack for this code) has no per-test data at all: nothing about its failures is confirmed, so it is the same (M2). Another or an unknown kind keeps the old rule.
-  if (testCheckFailedBeforeWithoutData(workflow, failedOnOriginal, evidence)) codeReasons.push("new_failing_test");
+  if (testCheckFailedBeforeWithoutData(workflow, failedOnOriginal, planIds)) codeReasons.push("new_failing_test");
 
   // ---- 1. Code failed wins; environment faults are still listed
   if (codeReasons.length > 0) return { decided: true, result: "code_failed", reasons: unique([...codeReasons, ...blockedReasons, ...(originalFails && !excused() ? ["fails_on_original_code" as const] : [])]) };
@@ -263,7 +274,8 @@ export function classifyTestingResult(input: ResultInput): ResultOutcome {
   // ---- 5. nothing failed or was blocked: was everything required checked on this exact code?
   if (verification === undefined) return { decided: false, waiting: "not_checked_yet" };
   // A check that failed on the original code too and is excused (known failing) is the one non-pass that does not stop the answer.
-  const excusedIds = new Set(knownFailingOnly ? originalFailingChecks.map((check) => check.checkId) : []);
+  // FX4 item 2: the recorded results are the plan's check ids; an excused check is named by its plan id (a check whose pack id maps to no recorded check is never excused: `excused()` already refused it).
+  const excusedIds = new Set(knownFailingOnly ? originalFailingChecks.flatMap((check) => planIdOf(check) ?? []) : []);
   if (verification.results.some((result) => result.checkId !== E2E_PROJECT_CHECK_ID && result.status !== "PASS" && !excusedIds.has(result.checkId))) return { decided: false, waiting: workflow.state === "BLOCKED" ? "needs_a_person" : "not_checked_yet" };
   if (workflow.e2e?.required === true && workflow.e2e.qualifiedRound?.candidateDigest !== current) return { decided: false, waiting: workflow.state === "BLOCKED" ? "needs_a_person" : "not_checked_yet" };
 

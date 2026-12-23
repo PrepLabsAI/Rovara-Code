@@ -17,13 +17,12 @@
 ### Check these before you approve
 
 1. **6 checks failed.** The code is at fault, not the environment.
-   - Type check
-   - Package check 6
-   - Package check 13
-   - Package check 20
-   - Package check 27
-   - Package check 34
-   - a check fails on this change and passed before it
+   - Type check: a check fails on this change and passed before it
+   - Package check 6: a check fails on this change and passed before it
+   - Package check 13: a check fails on this change and passed before it
+   - Package check 20: a check fails on this change and passed before it
+   - Package check 27: a check fails on this change and passed before it
+   - Package check 34: a check fails on this change and passed before it
 2. **Failed: a requirement is not met.**
    - 4: The tax line follows the customer's region.
 3. **Not proven: 36 requirements are not tested.**
@@ -212,12 +211,12 @@ Result: Code failed.
 
 | Check | What it does | Result |
 | --- | --- | --- |
-| Type check | `npm run typecheck` | ❌ failed |
-| Package check 6 | `npm run check:6` | ❌ failed |
-| Package check 13 | `npm run check:13` | ❌ failed |
-| Package check 20 | `npm run check:20` | ❌ failed |
-| Package check 27 | `npm run check:27` | ❌ failed |
-| Package check 34 | `npm run check:34` | ❌ failed |
+| Type check | `npm run typecheck` | ❌ failed: a check fails on this change and passed before it |
+| Package check 6 | `npm run check:6` | ❌ failed: a check fails on this change and passed before it |
+| Package check 13 | `npm run check:13` | ❌ failed: a check fails on this change and passed before it |
+| Package check 20 | `npm run check:20` | ❌ failed: a check fails on this change and passed before it |
+| Package check 27 | `npm run check:27` | ❌ failed: a check fails on this change and passed before it |
+| Package check 34 | `npm run check:34` | ❌ failed: a check fails on this change and passed before it |
 | Unit tests | `npm test` | ✅ passed |
 | Integration tests | `npm run test:integration` | ✅ passed |
 | Lint | `npm run lint` | ✅ passed |

@@ -25,14 +25,14 @@ What wasn't tested:
 </details>
 
 <details>
-<summary>Checks: 4 of 4 passed</summary>
+<summary>Checks: 4 of 4 passed (214 tests)</summary>
 
 Result: Verified.
 
 | Check | What it does | Result |
 | --- | --- | --- |
-| Unit tests | `npm test` | ✅ passed |
-| Integration tests | `npm run test:integration` | ✅ passed |
+| Unit tests | `npm test` | ✅ 176 passed |
+| Integration tests | `npm run test:integration` | ✅ 38 passed |
 | Lint | `npm run lint` | ✅ passed |
 | Type check | `npm run typecheck` | ✅ passed |
 
