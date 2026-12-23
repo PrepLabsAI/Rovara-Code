@@ -8,8 +8,8 @@
 // claims `ws` and `op` are only carried into the call's records (`run.operationId`); the gateway never reads Code's operation rows. So the minted claims use fresh ids and no operation record is opened.
 //
 // THE $5 LIMIT: the `tlim` claim (5 000 000 micro-dollars). The gateway holds the task row to the LOWER of the company's per-task cap and `tlim`, so the limit is the gateway's own. A gateway that does not report `taskLimit: true` on
-// `/healthz` would refuse the claim, or ignore it: the mint reads `/healthz` first and refuses unless it says so (a cap that is not enforced is not a cap). Each mint is a new task id, so each mint has its own $5 row; the company's own
-// caps still bound the total.
+// `/healthz` would refuse the claim, or ignore it: the mint reads `/healthz` first and refuses unless it says so (a cap that is not enforced is not a cap). The company's own caps still bound the total.
+// ONE $5 PER DAY (review 2324): the task id is `vision-cal-<UTC date>`, so every mint of a day shares ONE task row and its $5 (a run split into chunks re-mints; a fresh id per mint would give each chunk its own $5).
 //
 // REFUSALS (checked in this order, before any key is used): any company other than the beta test company; any AWS account other than the beta one (the prod account is named and refused); a task key in another account or region; a
 // gateway address that is not an https origin; a gateway that does not enforce a task limit. The secret's name is fixed here, never an argument.
@@ -81,9 +81,9 @@ async function checkWhere(deps: MintDeps, company: string): Promise<string> {
   return origin;
 }
 
-/** The claims' description: the beta test company, the company pays, the product's picture-check model only, the $5 limit; every id is fresh and no operation is opened. */
-export function calibrationDescription(company: string): TaskTokenDescription {
-  return { companyId: company, project: CAL_PROJECT, payer: { kind: "project", project: CAL_PROJECT }, taskId: `vision-cal-${randomUUID()}`, step: CAL_STEP, models: [VISION_REVIEW_MODEL_DEFAULT], taskLimitMicros: CAL_TASK_LIMIT_MICROS };
+/** The claims' description: the beta test company, the company pays, the product's picture-check model only, the $5 limit; the task id is the UTC day's (one $5 row per day), the operation ids are fresh and no operation is opened. */
+export function calibrationDescription(company: string, nowMs: number = Date.now()): TaskTokenDescription {
+  return { companyId: company, project: CAL_PROJECT, payer: { kind: "project", project: CAL_PROJECT }, taskId: `vision-cal-${new Date(nowMs).toISOString().slice(0, 10)}`, step: CAL_STEP, models: [VISION_REVIEW_MODEL_DEFAULT], taskLimitMicros: CAL_TASK_LIMIT_MICROS };
 }
 
 /** Mints and stores one token. Resolves to the expiry (ms) only; the token goes to `putSecret` and nowhere else. */
@@ -93,7 +93,7 @@ export async function mintCalibrationToken(deps: MintDeps, company: string): Pro
   if ((health as { taskLimit?: unknown } | null)?.taskLimit !== true) throw new MintRefused("the gateway does not report that it enforces a task limit");
   const tokenDeps: TaskTokenDeps = { signer: deps.signer, issuer: deps.issuer, describer: { describe: async () => undefined }, ...(deps.now === undefined ? {} : { now: deps.now }) };
   const operation = { workspaceId: randomUUID(), operationId: randomUUID(), fence: 0 };
-  const signed = await signTaskToken(tokenDeps, operation, calibrationDescription(company), undefined).catch(() => { throw new MintRefused("the token could not be signed"); });
+  const signed = await signTaskToken(tokenDeps, operation, calibrationDescription(company, deps.now?.() ?? Date.now()), undefined).catch(() => { throw new MintRefused("the token could not be signed"); });
   if (signed.expiresAt - (deps.now?.() ?? Date.now()) > (TASK_TOKEN_SECONDS + 30) * 1000) throw new MintRefused("the token's life is longer than the contract's");
   // The write error is dropped (an SDK error could carry request text): the caller gets fixed words.
   await deps.putSecret(GATEWAY_TOKEN_SECRET_ID, signed.token).catch(() => { throw new MintRefused("the secret could not be written (does it exist in the beta account?)"); });
@@ -102,7 +102,8 @@ export async function mintCalibrationToken(deps: MintDeps, company: string): Pro
 
 /** The deployed wiring: the beta profile's clients (region fixed), the broker's KMS signer. */
 function awsDeps(env: NodeJS.ProcessEnv): MintDeps {
-  const keyArn = env["VISION_CAL_TASK_KEY_ARN"] ?? env["DEVELOPER_TOKEN_KEY_ARN"] ?? "";
+  // The broker's own name for the task key (TASK_TOKEN_KEY_ARN, `taskTokensFromEnvironment`); never DEVELOPER_TOKEN_KEY_ARN, the sign-in key, which `taskKeySigner` would stamp `task` all the same.
+  const keyArn = env["TASK_TOKEN_KEY_ARN"] ?? "";
   const sts = new STSClient({ region: CAL_REGION });
   const secrets = new SecretsManagerClient({ region: CAL_REGION });
   return {

@@ -7,7 +7,7 @@ import { createTaskTokenVerifier, StaticInstallRegistry } from "../../packages/m
 import { taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import {
-  ACCOUNT_PINS, BETA_TEST_COMPANY_ID, CAL_TASK_LIMIT_MICROS, GATEWAY_TOKEN_SECRET_ID, MintRefused, accountHash, main, mintCalibrationToken, type MintDeps,
+  ACCOUNT_PINS, BETA_TEST_COMPANY_ID, CAL_TASK_LIMIT_MICROS, GATEWAY_TOKEN_SECRET_ID, MintRefused, accountHash, calibrationDescription, main, mintCalibrationToken, type MintDeps,
 } from "../../packages/broker/src/aws/vision-cal-mint.js";
 import { cellPathOf, twinDropped } from "../../scripts/vision-calibration.js";
 
@@ -133,12 +133,15 @@ describe("the calibration token", () => {
     expect(TASK_KEY_PURPOSE).toBe("task");
   });
 
-  it("is a new task id every time (each mint has its own $5 row)", async () => {
+  it("shares ONE task id per UTC day (every mint of a day draws on the same $5 row), with a fresh operation id each time", async () => {
     const one = deps(), two = deps();
     await mintCalibrationToken(one, BETA_TEST_COMPANY_ID);
     await mintCalibrationToken(two, BETA_TEST_COMPANY_ID);
-    expect(claimsOf(one.written[0]!.value)["tid"]).not.toBe(claimsOf(two.written[0]!.value)["tid"]);
+    expect(claimsOf(one.written[0]!.value)["tid"]).toBe(claimsOf(two.written[0]!.value)["tid"]);
+    expect(claimsOf(one.written[0]!.value)["tid"]).toMatch(/^vision-cal-\d{4}-\d{2}-\d{2}$/u);
     expect(claimsOf(one.written[0]!.value)["op"]).not.toBe(claimsOf(two.written[0]!.value)["op"]);
+    expect(calibrationDescription(BETA_TEST_COMPANY_ID, Date.UTC(2026, 11, 22, 23, 59)).taskId).toBe("vision-cal-2026-12-22");
+    expect(calibrationDescription(BETA_TEST_COMPANY_ID, Date.UTC(2026, 11, 23, 0, 1)).taskId).toBe("vision-cal-2026-12-23");
   });
 
   it("is accepted by the gateway's own verifier (the open question: no live operation is needed, only the signature, issuer and window)", async () => {
