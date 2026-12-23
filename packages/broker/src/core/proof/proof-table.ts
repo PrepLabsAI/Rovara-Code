@@ -7,6 +7,7 @@
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
+import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
 import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
 import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
@@ -478,28 +479,7 @@ function signedInMeasureEvidenceFor(verdicts: readonly SignedInMeasureRequiremen
   }));
 }
 
-const READINESS_ID = /^readiness:(0|[1-9]\d{0,5})$/u;
-
-/**
- * The check a test-proof item is about. The worker numbers the project checks it runs `readiness:<index>`, in the order of the task's selected checks at the time (required, proposed, selected optional), and
- * the broker records the check results in that same order. The index is read through those recorded results, not through the policy as it is now: a verification retry can change the selection and keep the results. An id
- * that is not exactly `readiness:` and a canonical index, or whose index is past the recorded checks, is about no check: undefined, never matched to one by accident.
- */
-export function checkIdOfProofItem(itemCheckId: string, recordedCheckIds: readonly string[] | undefined): string | undefined {
-  const index = READINESS_ID.exec(itemCheckId)?.[1];
-  return index === undefined ? undefined : recordedCheckIds?.[Number(index)];
-}
-
-/** Whether the checks a worker wrote (a proof's items, a kept pack's checks) are the recorded results' checks: for n recorded results it names `readiness:0` to `readiness:<n-1>`, no more and no fewer. */
-export function readinessIdsMatch(ids: readonly string[], recordedCheckIds: readonly string[] | undefined): boolean {
-  if (recordedCheckIds === undefined || recordedCheckIds.length === 0) return false;
-  const indexes = new Set<number>();
-  for (const id of ids) {
-    const index = READINESS_ID.exec(id)?.[1];
-    if (index !== undefined) indexes.add(Number(index));
-  }
-  return indexes.size === recordedCheckIds.length && [...indexes].every((index) => index < recordedCheckIds.length);
-}
+export { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 
 const proofMatchesRecorded = (proof: TestProof, recordedCheckIds: readonly string[] | undefined): boolean => readinessIdsMatch(proof.items.map((item) => item.checkId), recordedCheckIds);
 

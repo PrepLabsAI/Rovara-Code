@@ -7,6 +7,7 @@ import { requirementsOf } from "../proof/pull-request-layout.js";
 import { checkResultsNotInYet, proofCheckResults, proofParts, workflowStopped, type ProofContext } from "../proof/proof-section.js";
 import { testProofLinesOf } from "../proof/proof-table.js";
 import { alreadyFailingForResults, readableFailingTests } from "../proof/verification-result.js";
+import { planIdsOfEvidence } from "../proof/readiness-ids.js";
 import { baselineIdsFor } from "./failing-before.js";
 import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
@@ -75,12 +76,19 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
   }
 }
 
-/** The failing test ids of each failed check in the task's evidence pack (only where the pack names them whole): what the record compares with the stored baseline's ids. */
-function failingTestsOf(read: EvidencePackRead | undefined): Map<string, string[]> | undefined {
+/**
+ * The failing test ids of each failed check in the task's evidence pack (only where the pack names them whole), keyed by the plan's check id: what the record compares with the stored baseline's ids. FX4 item 2: the pack's checks are the
+ * worker's `readiness:<index>`, mapped through the recorded results (`planIdsOfEvidence`); a pack that does not name exactly the recorded checks gives nothing. The ids are given only for a check the pack shows failing on the original
+ * code too (`class: already_failing`, `before: failed`): the record then excuses it only when this task's own old-code run and the stored baseline both say so, never from the baseline alone.
+ */
+export function failingTestsOf(read: EvidencePackRead | undefined, workflow: WorkflowSnapshot): Map<string, string[]> | undefined {
   if (read?.status !== "v1") return undefined;
+  const planIds = planIdsOfEvidence(workflow, read.pack.checks);
+  if (planIds === undefined) return undefined;
   const entries = read.pack.checks.flatMap((check): Array<[string, string[]]> => {
-    const names = check.after === "failed" ? readableFailingTests(check) : undefined;
-    return names === undefined ? [] : [[check.checkId, names]];
+    const planId = planIds.get(check.checkId);
+    const names = check.after === "failed" && check.before === "failed" && check.class === "already_failing" ? readableFailingTests(check) : undefined;
+    return planId === undefined || names === undefined ? [] : [[planId, names]];
   });
   return entries.length === 0 ? undefined : new Map(entries);
 }
@@ -98,7 +106,7 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     // DEEP-CHECK 1220 Issue 3: the one "not in yet" rule `requirementProofOf` reads too, so a requirement whose checks are still running reads Checking here, never Couldn't check.
     ...(checkResultsNotInYet(workflow) ? { checksPending: true } : {}), ...(workflowStopped(workflow) ? { stopped: true } : {}),
-    baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
+    baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read, workflow), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {
         // Only the repositories the change touched (the ones that get a pull request): a one-repository change in a project of three says "1 repository", not 3 (beta 12-13).

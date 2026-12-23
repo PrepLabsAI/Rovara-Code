@@ -11,7 +11,7 @@ const company = "org_corehost00000000000a" as OrgId, other = "org_corehost000000
 const now = Date.parse("2026-11-19T12:00:00Z");
 const candidate = createCandidateManifest([{ repositoryId: "app", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
 const digest = candidate.digest;
-const evidence = (name = "old test") => EvidencePackSchema.parse({ schemaVersion: 1, candidateDigest: digest, environment: { tier: "sandbox", envRevision: 1, services: [], data: "synthetic", accounts: [] }, checks: [{ checkId: "unit", kind: "test", label: "Unit", before: "failed", after: "failed", class: "already_failing", durationMs: 1, tests: { total: 1, passed: 0, failed: 1, errored: 0, skipped: 0, newTests: [], names: [{ name, status: "failed" }] } }], selection: { method: "full", selected: 1, total: 1 }, api: [], browser: [], notTested: [] });
+const evidence = (name = "old test") => EvidencePackSchema.parse({ schemaVersion: 1, candidateDigest: digest, environment: { tier: "sandbox", envRevision: 1, services: [], data: "synthetic", accounts: [] }, checks: [{ checkId: "readiness:0", kind: "test", label: "Unit", before: "failed", after: "failed", class: "already_failing", durationMs: 1, tests: { total: 1, passed: 0, failed: 1, errored: 0, skipped: 0, newTests: [], names: [{ name, status: "failed" }] } }], selection: { method: "full", selected: 1, total: 1 }, api: [], browser: [], notTested: [] });
 const person = (id = "maintainer", c: string = company): Principal => ({ companyId: c, personId: id, displayName: id, provider: "hosted", roles: ["member"] });
 const taskId = "00000000-0000-4000-8000-000000000001";
 const workflow = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now: new Date(now).toISOString() }), stage: "REVIEW", state: "READY", candidate, verification: { candidateDigest: digest, producer: "worker", environmentId: "env", recordedAt: new Date(now).toISOString(), results: [{ checkId: "unit", status: "FAILED" }] } });
@@ -41,7 +41,8 @@ async function setup() {
 describe("hosted known-failing lifecycle", () => {
   it("produces broker evidence, one maintainer approves atomically, results consume it, undo is exact", async () => {
     const s = await setup(), item = (await s.produce())!;
-    expect(item.eligibleTests).toEqual([{ name: "old test", checkId: "unit" }]);
+    // The worker writes the pack's checks as `readiness:<index>`, so a mark is made under that id (FX4 item 2: the stable identity of a mark is written down in the PR, not changed here).
+    expect(item.eligibleTests).toEqual([{ name: "old test", checkId: "readiness:0" }]);
     expect((await s.decide(item)).status).toBe("decided");
     const marks = await s.service.marks(company, "sample");
     expect(marks.marks).toHaveLength(1);
