@@ -41,6 +41,15 @@ describe("no loosening: a measure that does not test the requirement is still bl
     expect(MEASURE_LOCATOR_RULE).toContain("Still report as blocking, about that check, a measure that does not test what the requirement asks");
     for (const word of ["a different property or a looser test", "the wrong screen size for a phone or tablet requirement", "an element the requirement is not about", "would already pass on today's code"]) expect(MEASURE_LOCATOR_RULE).toContain(word);
   });
+  // Review FX4. Kills: the smaller-element allowance read as covering a heading that fits while its panel overflows (a measure that passes while the requirement fails: a false Proven).
+  it("a smaller element is acceptable only when it shows what the requirement asks; one that could pass while the section fails is a looser test, and blocking", () => {
+    expect(MEASURE_LOCATOR_RULE).toContain("as long as that element shows what the requirement asks");
+    expect(MEASURE_LOCATOR_RULE).toContain("It is a looser test, and blocking, when the smaller element could pass while the section or panel itself fails the requirement");
+  });
+  // Review FX4. Kills: the revision request read as "keep any measure on today's thing", past a blocking point that says the measure does not test the requirement.
+  it("the revision request keeps a does-not-test-the-requirement point blocking", () => {
+    expect(PLAN_REVISION_REQUEST).toContain("A point that says a measure does not test what its requirement asks is still blocking: change that measure so it does.");
+  });
   it("the plan check's older rules for checks that do not test their claim are unchanged", () => {
     expect(prompt()).toContain("when it does not test the claim it is listed under");
     expect(prompt()).toContain("A proposed check whose command is wrong, cannot run, or does not test what its label says leaves its claim untested: report it as blocking.");
