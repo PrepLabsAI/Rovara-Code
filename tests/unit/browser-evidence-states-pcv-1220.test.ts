@@ -45,7 +45,7 @@ function driverWith(states: (side: BrowserEvidenceSide) => unknown, asked: Array
 }
 
 describe("PCV runner: state pictures are kept per side and paired by visit", () => {
-  it("asks for them only when told to and only for a page with measure checks; pairs a visit only when both sides took it; keeps them out of the page's own pictures", async () => {
+  it("asks for them only when told to and only for a page with measure checks; pairs a visit both sides took (FX4: a visit only the change's side took is kept with the new picture alone); keeps them out of the page's own pictures", async () => {
     const asked: Array<{ side: BrowserEvidenceSide; statePictures: unknown }> = [];
     const states = (side: BrowserEvidenceSide) => [
       { checks: ["pm1"], viewport: PHONE, bytes: jpegOf(`${side}-open`) },
@@ -53,7 +53,11 @@ describe("PCV runner: state pictures are kept per side and paired by visit", () 
     ];
     const got = await runBrowserEvidence({ ...base, routes: ["/", "/other"], driver: driverWith(states, asked), measures: MEASURES, statePictures: true });
     expect(asked).toEqual([{ side: "before", statePictures: true }, { side: "before", statePictures: undefined }, { side: "after", statePictures: true }, { side: "after", statePictures: undefined }]);
-    expect(got.states).toEqual([{ route: "/", checks: ["pm1"], viewport: PHONE, before: { bytes: jpegOf("before-open"), sha256: sha(jpegOf("before-open")) }, after: { bytes: jpegOf("after-open"), sha256: sha(jpegOf("after-open")) } }]);
+    expect(got.states).toEqual([
+      { route: "/", checks: ["pm1"], viewport: PHONE, before: { bytes: jpegOf("before-open"), sha256: sha(jpegOf("before-open")) }, after: { bytes: jpegOf("after-open"), sha256: sha(jpegOf("after-open")) } },
+      // FX4 item 1: the old side took no picture of this visit (its steps could not be taken): the new picture is kept alone, never paired with another state.
+      { route: "/", checks: ["pm2"], viewport: DESKTOP, after: { bytes: jpegOf("after-only"), sha256: sha(jpegOf("after-only")) } },
+    ]);
     // The page's own picture is the one the page answered, unchanged.
     expect(got.routes[0]).toMatchObject({ route: "/", status: "shown", after: { sha256: sha(jpegOf("after/")) } });
     // Not told to: none asked, none kept.
@@ -156,6 +160,67 @@ describe("PCV upload, pack and store", () => {
     expect(outcome.states).toBeUndefined();
     expect(outcome.routes[0]?.status).toBe("shown");
     expect(await blobs.get(evidenceArtifactKey(owner.ownerKey, owner.workspaceId, owner.taskId, shot("c").sha256), 1_000)).toBeUndefined();
+  });
+});
+
+describe("FX4 item 1: a state picture only the change's side took (no before) holds on every hop", () => {
+  const newOnly = (): BrowserEvidenceCaptured => ({
+    isolation: "sandbox", notShown: [], moreNotShown: 0, durationMs: 1_000, routes: [{ route: "/", status: "shown", before: shot("a"), after: shot("b"), consoleErrors: { before: 0, after: 0 } }],
+    states: [{ route: "/", checks: ["pm1"], viewport: PHONE, before: shot("c"), after: shot("d") }, { route: "/", checks: ["pm2"], viewport: DESKTOP, after: shot("e") }],
+  });
+  const owner = { ownerKey: "owner-1", workspaceId: "ws-1", taskId: "task-1" };
+
+  // Kills: an upload that refuses, drops or invents the missing before (the header names only the pictures that exist, and not one byte more).
+  it("the upload round-trips it with no before, and still refuses one byte more", () => {
+    const bytes = encodeBrowserEvidenceUpload(newOnly());
+    expect(decodeBrowserEvidenceUpload(bytes)).toEqual(newOnly());
+    const longer = new Uint8Array(bytes.byteLength + 1);
+    longer.set(bytes);
+    expect(() => decodeBrowserEvidenceUpload(longer)).toThrow();
+  });
+
+  // Kills: the byte budget forgetting the new-only picture (its bytes count like any state picture's).
+  it("a run's state pictures, a new-only one included, are held to the state byte budget", () => {
+    const big = (seed: string) => shot(seed, 1_000_000);
+    const over: BrowserEvidenceCaptured = { ...newOnly(), states: [1, 2, 3, 4].map((n) => ({ route: "/", checks: [`pm${String(n)}`], viewport: DESKTOP, after: big(`x${String(n)}`) })) };
+    expect(() => encodeBrowserEvidenceUpload(over)).toThrow();
+  });
+
+  // Kills: the store, the pack, the read-back or the picture check's read losing a new-only state, or giving it a before.
+  it("the store keeps it, the pack's check carries it, and the picture check's read names the new picture alone", async () => {
+    const blobs = createDocumentEvidenceBlobStore(new MemoryDocumentStore(), { companyId: "org_00000000000000000000" });
+    const outcome = await storeBrowserEvidence({ blobs }, owner, newOnly());
+    expect(outcome.states).toHaveLength(2);
+    expect(outcome.states![1]).toEqual({ route: "/", checks: ["pm2"], viewport: DESKTOP, after: expect.objectContaining({ kind: "jpeg", sha256: shot("e").sha256 }) as unknown });
+    const { check } = browserEvidenceCheck(outcome);
+    expect((check as { states: Array<Record<string, unknown>> }).states[1]).not.toHaveProperty("before");
+    const pack = { candidate: { digest: "d".repeat(64) }, producer: { isolation: "sandbox" }, checks: [check], notTested: [] };
+    expect(browserEvidenceOutcomeOfPack(pack as never, "d".repeat(64))?.states).toEqual(outcome.states);
+    expect(browserStatePicturesOf({ status: "v2", pack } as never, "d".repeat(64))[1]).toEqual({ page: "/", checks: ["pm2"], viewport: "desktop", after: `evidence:${shot("e").sha256}` });
+    const viewed = packWithStatePairs({ pack: { browser: [] } as never }, { status: "v2", pack } as never, "d".repeat(64));
+    expect(viewed?.browser[1]).toEqual({ scenarioId: "state-2", strip: { before: [], after: [outcome.states![1]!.after] } });
+  });
+
+  // Kills: a stored picture of a new-only state whose store write failed still named by the outcome (it would be a state with a picture nobody can fetch).
+  it("a new-only picture the store does not keep leaves no state, and a pair whose old half failed is dropped whole", async () => {
+    const blobs = createDocumentEvidenceBlobStore(new MemoryDocumentStore(), { companyId: "org_00000000000000000000" });
+    const failing = (bad: string): EvidenceBlobStore => ({ ...blobs, async put(key, bytes, meta, options) { if (meta.metadata["sha256"] === shot(bad).sha256) throw new Error("disk full"); return blobs.put(key, bytes, meta, options); } });
+    expect((await storeBrowserEvidence({ blobs: failing("e") }, owner, newOnly())).states).toHaveLength(1);
+    const oldHalf = await storeBrowserEvidence({ blobs: failing("c") }, owner, newOnly());
+    expect(oldHalf.states?.map((pair) => pair.checks)).toEqual([["pm2"]]);
+    expect(await blobs.get(evidenceArtifactKey(owner.ownerKey, owner.workspaceId, owner.taskId, shot("d").sha256), 1_000)).toBeUndefined();
+  });
+
+  // Kills: a pack member that names a before that is not a JPEG ref being read (it is dropped with the other states, never a reason to drop the pictures).
+  it("a pack state whose before is present but not a picture drops only the states", async () => {
+    const blobs = createDocumentEvidenceBlobStore(new MemoryDocumentStore(), { companyId: "org_00000000000000000000" });
+    const outcome = await storeBrowserEvidence({ blobs }, owner, newOnly());
+    const { check } = browserEvidenceCheck(outcome);
+    const states = (check as { states: object[] }).states;
+    const broken = { candidate: { digest: "d".repeat(64) }, producer: { isolation: "sandbox" }, checks: [{ ...check, states: [states[0], { ...states[1], before: { kind: "webm" } }] }], notTested: [] };
+    const read = browserEvidenceOutcomeOfPack(broken as never, "d".repeat(64));
+    expect(read?.states).toBeUndefined();
+    expect(read?.routes).toHaveLength(1);
   });
 });
 

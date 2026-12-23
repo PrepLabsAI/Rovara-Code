@@ -23,7 +23,7 @@ import {
   type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { visionAsksOf, visionSkippedOf, type VisionAsk, type VisionPictureState } from "../proof/vision-asks.js";
+import { visionAsksOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -370,9 +370,11 @@ const tooLateToStart = (deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefi
 async function visionReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: VisionRunInput): Promise<VisionRunOutcome> {
   const digest = input.workflow.candidate?.digest;
   const rows = visionRowsOf(input.proof, digest);
-  // FX3 item 4: a requirement whose old and new pictures are the same image is not asked; the reason is logged (a fixed word), and the row is neither owed a read nor counted as one that did not run.
-  const skipped = visionSkippedOf(input.proof, digest);
-  if (skipped.length > 0) log(deps, { event: "vision_review.skipped", taskId: task.taskId, rows: skipped.length, reason: "pictures_identical" });
+  // FX3 item 4, FX4 item 1: a requirement with nothing to compare (its old and new pictures are the same image, or the old code took none) is asked with its new pictures alone; the reason is logged (a fixed word).
+  for (const reason of ["pictures_identical", "no_old_picture"] as const satisfies readonly VisionNewOnlyReason[]) {
+    const count = rows.filter((row) => row.newOnly === reason).length;
+    if (count > 0) log(deps, { event: "vision_review.new_only", taskId: task.taskId, rows: count, reason });
+  }
   if (digest === undefined || rows.length === 0) return "not_applicable";
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
@@ -457,6 +459,6 @@ async function oneRow(deps: TaskFlowDeps, task: TaskRecord, input: { checking: C
       return reserved === "budget" ? "budget" : reserved === "task" ? "task_call_limit" : "call_limit";
     },
   });
-  if (outcome !== undefined) log(deps, { event: "vision_review.read", taskId: task.taskId, kind: row.kind, ran: outcome.ran, ...(outcome.ran ? { verdicts: outcome.reads.map((read) => `${read.side}:${read.viewport}:${read.verdict}`) } : { failure: outcome.failure }) });
+  if (outcome !== undefined) log(deps, { event: "vision_review.read", taskId: task.taskId, kind: row.kind, ...(row.newOnly === undefined ? {} : { newOnly: row.newOnly }), ran: outcome.ran, ...(outcome.ran ? { verdicts: outcome.reads.map((read) => `${read.side}:${read.viewport}:${read.verdict}`) } : { failure: outcome.failure }) });
   return outcome;
 }

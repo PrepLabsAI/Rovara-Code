@@ -13,9 +13,9 @@ const NOT_MEASURED = { before: 0, after: 0 } as const;
 
 /**
  * PCV: one measure visit's pictures (a page, one screen size, one list of steps), taken after the steps on each side. `checks` are the plan's measure check ids the visit read (`pm1`, `pm3`), `before` and `after` the pictures
- * (`evidence:<sha256>`). Only the picture check reads these: they show the state a check measured, which the page's own pictures (as first loaded) may not.
+ * (`evidence:<sha256>`; FX4: `before` is absent when the old code could not take the visit's steps). Only the picture check reads these: they show the state a check measured, which the page's own pictures (as first loaded) may not.
  */
-export interface ProofStatePicture { page: string; checks: readonly string[]; viewport: VisionViewport; before: string; after: string }
+export interface ProofStatePicture { page: string; checks: readonly string[]; viewport: VisionViewport; before?: string | undefined; after: string }
 
 export function browserPicturesOf(read: EvidencePackRead | undefined, candidateDigest: string | undefined): ProofPictureInput[] {
   if (read?.status !== "v2") return [];

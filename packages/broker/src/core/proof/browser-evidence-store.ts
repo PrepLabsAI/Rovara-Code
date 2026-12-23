@@ -28,23 +28,26 @@ async function storeVideo(store: EvidenceArtifactStore, owner: EvidenceOwner, vi
 /** The digests a captured run asks the store to hold: every picture and every video. What `evidence-keep` looks at before storing, to know what its own clean-up may delete. */
 export function browserEvidenceCapturedDigests(captured: BrowserEvidenceCaptured): string[] {
   return [...captured.routes.flatMap((row) => [...(row.status === "shown" ? [row.before.sha256, row.after.sha256] : []), ...(row.video === undefined ? [] : [row.video.sha256])]),
-    ...(captured.states ?? []).flatMap((pair) => [pair.before.sha256, pair.after.sha256])];
+    ...(captured.states ?? []).flatMap((pair) => [...(pair.before === undefined ? [] : [pair.before.sha256]), pair.after.sha256])];
 }
 
 /** Every ref an outcome names (pictures and videos): what a keep that does not write the pack must delete again. */
 export function browserEvidenceStoredRefs(outcome: BrowserEvidenceOutcome): ArtifactRef[] {
   return [...outcome.routes.flatMap((row): ArtifactRef[] => [...(row.status === "shown" ? [row.before, row.after] : []), ...(row.video === undefined ? [] : [row.video])]),
-    ...(outcome.states ?? []).flatMap((pair) => [pair.before, pair.after])];
+    ...(outcome.states ?? []).flatMap((pair) => [...(pair.before === undefined ? [] : [pair.before]), pair.after])];
 }
 
-/** PCV: the state pairs stored (both pictures, or the pair is left out: the picture check then has no picture for that visit, never half of one). A side stored while the other was not goes to `halves`. */
+/**
+ * PCV: the state pairs stored (both pictures, or the pair is left out: the picture check then has no picture for that visit, never half of one). A side stored while the other was not goes to `halves`.
+ * FX4 item 1: a state the runner kept with only the new picture (the old code could not take the visit's steps) is stored as it is: the new picture alone, which the picture check reads alone.
+ */
 async function storeStates(store: EvidenceArtifactStore, owner: EvidenceOwner, captured: BrowserEvidenceCaptured, halves: ArtifactRef[]): Promise<Pick<BrowserEvidenceOutcome, "states">> {
   const states: NonNullable<BrowserEvidenceOutcome["states"]> = [];
   for (const pair of captured.states ?? []) {
-    const before = await storeShot(store, owner, pair.before);
+    const before = pair.before === undefined ? undefined : await storeShot(store, owner, pair.before);
     const after = await storeShot(store, owner, pair.after);
-    if (before === undefined || after === undefined) { for (const ref of [before, after]) if (ref !== undefined) halves.push(ref); continue; }
-    states.push({ route: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, before, after });
+    if (after === undefined || (pair.before !== undefined && before === undefined)) { for (const ref of [before, after]) if (ref !== undefined) halves.push(ref); continue; }
+    states.push({ route: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, ...(before === undefined ? {} : { before }), after });
   }
   return states.length === 0 ? {} : { states };
 }
@@ -85,7 +88,7 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
   for (const row of captured.routes) routes.push(await storeRoute(store, owner, row, halves));
   const states = await storeStates(store, owner, captured, halves);
   // Content addressed under the task: a digest a kept route or state pair names (the same picture twice) stays.
-  const named = new Set([...routes.flatMap((row) => (row.status === "shown" ? [row.before.sha256, row.after.sha256] : [])), ...(states.states ?? []).flatMap((pair) => [pair.before.sha256, pair.after.sha256])]);
+  const named = new Set([...routes.flatMap((row) => (row.status === "shown" ? [row.before.sha256, row.after.sha256] : [])), ...(states.states ?? []).flatMap((pair) => [...(pair.before === undefined ? [] : [pair.before.sha256]), pair.after.sha256])]);
   const orphans = halves.filter((ref) => !named.has(ref.sha256));
   if (orphans.length > 0) await deleteEvidenceArtifacts(store, owner, orphans, onDeleteFailed);
   const outcome: BrowserEvidenceOutcome = {

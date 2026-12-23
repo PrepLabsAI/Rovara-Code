@@ -100,7 +100,7 @@ const INVALID_UPLOAD = "browser evidence upload is not valid";
 type HeaderShot = { sha256: string; bytes: number };
 /** The header: the captured run with each picture's (and video's) bytes replaced by its size (the bytes follow the header, in the order of the routes: before, after, then the page's video). */
 type HeaderVideo = { video?: HeaderShot; videoNotKept?: BrowserEvidenceVideoNotKeptReason };
-type HeaderState = { route: string; checks: string[]; viewport: { width: number; height: number }; before: HeaderShot; after: HeaderShot };
+type HeaderState = { route: string; checks: string[]; viewport: { width: number; height: number }; before?: HeaderShot; after: HeaderShot };
 type UploadHeader = Omit<BrowserEvidenceCaptured, "routes" | "states"> & { states?: HeaderState[] } & { routes: Array<({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & HeaderVideo) | ({ route: string; status: "shown"; before: HeaderShot; after: HeaderShot; consoleErrors: { before: number; after: number }; trace?: BrowserTracePair } & HeaderVideo)> };
 
 /** The run as one byte string: `RBE1`, the header's length (4 bytes, big endian), the header (JSON), then the pictures. Throws on a run `checkedBrowserEvidenceCaptured` refuses. */
@@ -118,10 +118,10 @@ export function encodeBrowserEvidenceUpload(captured: BrowserEvidenceCaptured): 
       return { ...rest, before: { sha256: row.before.sha256, bytes: row.before.bytes.byteLength }, after: { sha256: row.after.sha256, bytes: row.after.bytes.byteLength }, ...tail } as UploadHeader["routes"][number];
     }),
   };
-  // PCV: the state pictures' bytes follow every route's, pair by pair (before, then after), in the header's order.
+  // PCV: the state pictures' bytes follow every route's, pair by pair (before when the pair has one, then after), in the header's order.
   if (statePairs !== undefined) {
-    header.states = statePairs.map((pair) => ({ route: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, before: { sha256: pair.before.sha256, bytes: pair.before.bytes.byteLength }, after: { sha256: pair.after.sha256, bytes: pair.after.bytes.byteLength } }));
-    for (const pair of statePairs) pictures.push(pair.before.bytes, pair.after.bytes);
+    header.states = statePairs.map((pair) => ({ route: pair.route, checks: [...pair.checks], viewport: { ...pair.viewport }, ...(pair.before === undefined ? {} : { before: { sha256: pair.before.sha256, bytes: pair.before.bytes.byteLength } }), after: { sha256: pair.after.sha256, bytes: pair.after.bytes.byteLength } }));
+    for (const pair of statePairs) pictures.push(...(pair.before === undefined ? [] : [pair.before.bytes]), pair.after.bytes);
   }
   const text = new TextEncoder().encode(JSON.stringify(header));
   const total = UPLOAD_MAGIC.byteLength + 4 + text.byteLength + pictures.reduce((sum, picture) => sum + picture.byteLength, 0);
@@ -190,9 +190,11 @@ function statesOfHeader(states: unknown, take: (size: number) => Uint8Array): un
   return states.map((pair: unknown) => {
     if (typeof pair !== "object" || pair === null) throw new Error(INVALID_UPLOAD);
     const entry = pair as { before?: unknown; after?: unknown };
-    const before = HeaderShotSchema.parse(entry.before);
+    const before = entry.before === undefined ? undefined : HeaderShotSchema.parse(entry.before);
     const after = HeaderShotSchema.parse(entry.after);
-    return { ...pair, before: { sha256: before.sha256, bytes: take(before.bytes) }, after: { sha256: after.sha256, bytes: take(after.bytes) } };
+    const rest: Record<string, unknown> = { ...pair };
+    delete rest["before"];
+    return { ...rest, ...(before === undefined ? {} : { before: { sha256: before.sha256, bytes: take(before.bytes) } }), after: { sha256: after.sha256, bytes: take(after.bytes) } };
   });
 }
 
@@ -360,7 +362,7 @@ function measureRunOfCheck(check: unknown): Pick<BrowserEvidenceOutcome, "measur
 /** PCV: one state pair of a pack's check as an outcome's, or undefined when it does not read exactly (a page, measure check ids, a screen size, two JPEG refs). */
 const StateRefPairSchema = z.object({
   id: z.string().refine(isBrowserEvidenceRoute), checks: z.array(z.string().regex(/^pm[1-9][0-9]?$/u)).min(1).max(10), viewport: PageViewportSizeSchema,
-  before: z.custom<ArtifactRef>((ref) => isJpegRef(ref)), after: z.custom<ArtifactRef>((ref) => isJpegRef(ref)),
+  before: z.custom<ArtifactRef>((ref) => isJpegRef(ref)).optional(), after: z.custom<ArtifactRef>((ref) => isJpegRef(ref)),
 }).strict();
 const isJpegRef = (ref: unknown): boolean => typeof ref === "object" && ref !== null && (ref as { kind?: unknown }).kind === "jpeg" && typeof (ref as { sha256?: unknown }).sha256 === "string" && SHA.test((ref as { sha256: string }).sha256);
 /** PCV: the check's state pairs, read strictly, or nothing: a member that does not read whole (a pair that is not one, a visit twice, too many) is left out, never a reason to drop the pictures or the outcome. */
@@ -371,7 +373,7 @@ function statesOfCheck(check: unknown): Pick<BrowserEvidenceOutcome, "states"> {
   for (const entry of raw.states as unknown[]) {
     const parsed = StateRefPairSchema.safeParse(entry);
     if (!parsed.success) return {};
-    states.push({ route: parsed.data.id, checks: parsed.data.checks, viewport: parsed.data.viewport, before: parsed.data.before, after: parsed.data.after });
+    states.push({ route: parsed.data.id, checks: parsed.data.checks, viewport: parsed.data.viewport, ...(parsed.data.before === undefined ? {} : { before: parsed.data.before }), after: parsed.data.after });
   }
   return new Set(states.map(browserEvidenceStateKeyOf)).size === states.length ? { states } : {};
 }
