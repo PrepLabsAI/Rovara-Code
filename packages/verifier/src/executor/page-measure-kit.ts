@@ -42,6 +42,9 @@ export interface MeasureKit {
   removeWide(): { ok: boolean };
   /** Checks, some time after a restore, that the page is still exactly as it was before the plant (a page script that reacted to the plant or the restore is caught here). */
   checkRestored(): { ok: boolean };
+  /** FX3 item 3: finds the opener BEFORE the steps open the dialog, while the page is still reachable; a modal that makes the page behind it `inert` (or `aria-hidden`) takes the opener out of the accessibility tree, so it cannot be found by role and name afterwards. */
+  trapPin(opener: KitLocator): { found: boolean; openers: number };
+  /** `openers`: the pinned opener when it is still in the page (the count it had when pinned), else the openers found now. */
   trapBegin(dialog: KitLocator, opener: KitLocator): { found: boolean; dialogs: number; openers: number; inside: boolean };
   /** `lost`: this world never began the trap (a navigation made a new world): the step says nothing. */
   trapStep(): { inside: boolean; revisit: boolean; lost: boolean };
@@ -314,9 +317,19 @@ export function installMeasureKit(): void {
   // ---- the focus trap (WAI-ARIA dialog pattern)
 
   let trap: { dialog: KitElement; opener: KitElement; seen: KitElement[] } | undefined;
+  let pinned: { by: string; openers: KitElement[] } | undefined;
+  function trapPin(opener: KitLocator): { found: boolean; openers: number } {
+    pinned = undefined;
+    const openers = shown(opener, false);
+    if (openers === undefined) return { found: false, openers: 0 };
+    pinned = { by: JSON.stringify(opener), openers };
+    return { found: true, openers: openers.length };
+  }
   function trapBegin(dialog: KitLocator, opener: KitLocator): { found: boolean; dialogs: number; openers: number; inside: boolean } {
     const dialogs = shown(dialog, false);
-    const openers = shown(opener, false);
+    // The opener pinned before the steps is the one when it is still in the page; otherwise it is looked up now, as before.
+    const kept = pinned !== undefined && pinned.by === JSON.stringify(opener) && pinned.openers.length > 0 && pinned.openers.every((element) => element.isConnected) ? pinned.openers : undefined;
+    const openers = kept ?? shown(opener, false);
     if (dialogs === undefined || openers === undefined) return { found: false, dialogs: 0, openers: 0, inside: false };
     const [first] = dialogs;
     const [button] = openers;
@@ -332,7 +345,9 @@ export function installMeasureKit(): void {
     if (active === null) return { inside: false, revisit: false, lost: false };
     const revisit = trap.seen.includes(active);
     trap.seen.push(active);
-    return { inside: within(trap.dialog, active), revisit, lost: false };
+    // A native modal (`<dialog>.showModal()`) keeps the page behind it inert: when Tab runs past its last control focus goes to the browser's own interface (the page's body is the active element) and comes back to the first control. That is not a leak into the page.
+    const toBrowser = active.tagName === "BODY" && trap.dialog.matches(":modal");
+    return { inside: within(trap.dialog, active) || toBrowser, revisit, lost: false };
   }
   function trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean; lost: boolean } {
     if (trap === undefined) return { dialogShown: false, onOpener: false, lost: true };
@@ -391,7 +406,7 @@ export function installMeasureKit(): void {
       const point = centreOf(rect);
       return { found: true, shown: 1, x: point.x, y: point.y, covered: coveredAt(element, rect) !== false };
     },
-    plant, restore, plantWide, removeWide, checkRestored, trapBegin, trapStep, trapEnd,
+    plant, restore, plantWide, removeWide, checkRestored, trapPin, trapBegin, trapStep, trapEnd,
   };
   view.__rovaraMeasureKit = kit;
 }

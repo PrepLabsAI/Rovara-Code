@@ -11,7 +11,7 @@ import { iso } from "../../packages/broker/src/core/task-flow/support.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { OPERATION_SK_PREFIX, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { PARKED_VOLUMES_MAX, boundParkedVolumes, parkedRowKey, releaseParkedVolume, releaseReasonOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
+import { PARKED_VOLUMES_MAX, PARKED_VOLUMES_TEST_BOUND_VARIABLE, boundParkedVolumes, parkedRowKey, parkedVolumesBoundFor, parkedVolumesTestBoundOf, releaseParkedVolume, releaseReasonOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
 import { syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
 import { fromDocument, type OperationRecord, type WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { BASE, finish, nextJob, taskOf, world, type World } from "../support/design-review-flow-world.js";
@@ -455,5 +455,57 @@ describe("what a released workspace leaves behind", () => {
     const held = await parked(h, "holds a volume", published);
     const heldTask = (await readTask(h.deps, held.taskId))!;
     expect((await h.store.get(parkedRowKey(heldTask.charge, held.taskId)))?.["volumeReleasedAt"]).toBeUndefined();
+  });
+});
+
+// FX3 item 7: a lower bound for ONE named test company, set on beta only, so the release of parked volumes can be proven there without parking 26 tasks. Production sets nothing and keeps 25.
+describe("the beta-only test bound for one company", () => {
+  const VAR = PARKED_VOLUMES_TEST_BOUND_VARIABLE;
+  // Kills: a bound that applies when the variable is unset, or a default other than 25.
+  it("is not set by default: the bound stays 25 for every company", async () => {
+    expect(PARKED_VOLUMES_MAX).toBe(25);
+    expect(parkedVolumesTestBoundOf({})).toBeUndefined();
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    expect(h.deps.parkedVolumesTestBound).toBeUndefined();
+    expect(parkedVolumesBoundFor(h.deps)).toBe(25);
+  });
+  // Kills: a loose parse that lets a malformed, raising, zero or non-beta value change the bound (fails closed on each).
+  it("reads only the exact beta form and only a bound that lowers", () => {
+    expect(parkedVolumesTestBoundOf({ [VAR]: "beta:org_test:2" })).toEqual({ companyId: "org_test", bound: 2 });
+    expect(parkedVolumesTestBoundOf({ [VAR]: "beta:org_test:24" })).toEqual({ companyId: "org_test", bound: 24 });
+    for (const bad of ["org_test:2", "production:org_test:2", "Beta:org_test:2", "beta::2", "beta: :2", "beta:org_test", "beta:org_test:0", "beta:org_test:25", "beta:org_test:26", "beta:org_test:100", "beta:org_test:-1", "beta:org_test:2.5", "beta:org_test:02", "beta:org_test:two", "beta:org_test:2:3", "", "2"]) {
+      expect(parkedVolumesTestBoundOf({ [VAR]: bad }), bad).toBeUndefined();
+    }
+  });
+  // Kills: the lower bound applying to a company that was not named, or not lowering the bound for the named one.
+  it("lowers the bound for the named company only", () => {
+    const named = { companyId: "org_test", parkedVolumesTestBound: { companyId: "org_test", bound: 2 } } as never;
+    const other = { companyId: "org_other", parkedVolumesTestBound: { companyId: "org_test", bound: 2 } } as never;
+    expect(parkedVolumesBoundFor(named)).toBe(2);
+    expect(parkedVolumesBoundFor(other)).toBe(25);
+  });
+  // Kills: the sweep still reading the constant: with bound 2, the third parked published task releases the oldest.
+  it("with a bound of 2 on the flow's own company, the third parked task releases the oldest published one; the default does not", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    h.deps.parkedVolumesTestBound = { companyId: String(h.deps.companyId), bound: 2 };
+    const tasks: Array<{ taskId: string; machineId: string }> = [];
+    for (let n = 0; n < 2; n += 1) tasks.push(await parked(h, `published ${String(n)}`, published));
+    expect(h.machines.released, "at the bound nothing is released").toEqual([]);
+    tasks.push(await parked(h, "the third", published));
+    expect(h.machines.released).toEqual([tasks[0]!.machineId]);
+    // A bound named for another company changes nothing for this one.
+    const g = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await g.registerProject();
+    g.deps.parkedVolumesTestBound = { companyId: "someone-else", bound: 2 };
+    for (let n = 0; n < 3; n += 1) await parked(g, `published ${String(n)}`, published);
+    expect(g.machines.released).toEqual([]);
+  });
+  // Kills: the host never passing the bound to the flow (the parser would work and nothing would use it).
+  it("the broker's core root hands the parsed bound from its own environment to every company's flow", async () => {
+    const { readFileSync } = await import("node:fs");
+    const root = readFileSync(new URL("../../packages/broker/src/aws/core-engine-root.ts", import.meta.url), "utf8");
+    expect(root).toContain("parkedVolumesTestBound: parkedVolumesTestBoundOf(env)");
+    expect(root.match(/parkedVolumesTestBoundOf\(/gu)).toHaveLength(2);
   });
 });

@@ -172,14 +172,24 @@ async function readLayout(world: MeasureWorld, expectation: Extract<PageMeasureE
   return agreed(expectation, read.elements.map((element) => value({ type: "boxes", subject: boxOf(element.box), ...(other === undefined ? {} : { other }), viewport: { ...viewport } })), policy);
 }
 
+/** The most matches the measure kit reads for one locator (its own `MATCHES_MAX`). */
+const FITS_MATCHES_READ_MAX = 50;
+/**
+ * FX3 item 2. `fits` asks whether what a locator names is fully on screen. A locator may name many elements ("every row's Edit and Delete buttons": one per row, each at its own place), and the requirement then means EVERY one of them fits.
+ * So every shown match is read and the one that fits LEAST (the smallest margin to a side of the screen) stands for the locator: if that one is inside the screen they all are; if it is out, one is out. The contract is unchanged
+ * (`inside` has one box per locator), and the judge's bands decide as before. No match is null, as before. The old "exactly one box" rule stays for the other side of a relation (`oneElement`), where one reference box is needed.
+ */
 async function readFits(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "fits" }>): Promise<Read> {
   const widths = await world.call("widths");
   const inside: Array<ReturnType<typeof boxOf> | null> = [];
   for (const by of expectation.inside ?? []) {
-    const found = await oneElement(world, by, { uncovered: false });
-    if (found === "unresolved") return couldNot("not_run");
-    if (found === "differ") return couldNot("matches_differ");
-    inside.push(found === "none" ? null : boxOf(found.box));
+    const read = await world.call("read", { by: asKit(by), uncovered: false, opacity: true });
+    if (!read.found) return couldNot("not_run");
+    // The kit reads at most its `MATCHES_MAX` (50) shown matches. A read that reached it may have been cut, so a pass could hide a later row that overflows: never concluded.
+    if (read.elements.length >= FITS_MATCHES_READ_MAX) return couldNot("matches_differ");
+    const margin = (box: readonly [number, number, number, number]) => Math.min(box[0], widths.client - (box[0] + box[2]));
+    const worst = read.elements.reduce<(typeof read.elements)[number] | undefined>((least, element) => (least === undefined || margin(element.box) < margin(least.box) ? element : least), undefined);
+    inside.push(worst === undefined ? null : boxOf(worst.box));
   }
   return value({ type: "overflow", scrollWidth: widths.scroll, clientWidth: widths.client, inside });
 }
@@ -349,7 +359,9 @@ export async function runSteps(page: Page, world: MeasureWorld, steps: readonly 
 async function readFocusTrapOnce(page: Page, world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "focusTrap" }>): Promise<Read> {
   const begun = await world.call("trapBegin", asKit(expectation.dialog), asKit(expectation.opener));
   if (!begun.found) return couldNot("not_run");
-  if (begun.dialogs === 0 || begun.openers === 0) return ABSENT_ELEMENT;
+  // `absent` is only "no dialog after the steps" (what the old code honestly shows). An opener that cannot be found while the dialog is there (it was never on the page, or it was replaced) says nothing about the change: never a failure.
+  if (begun.dialogs === 0) return ABSENT_ELEMENT;
+  if (begun.openers === 0) return couldNot("not_run");
   if (begun.dialogs > 1 || begun.openers > 1) return couldNot("matches_differ");
   let stayedInside = true;
   let wrapped = false;
@@ -458,9 +470,10 @@ const setAll = (input: MeasureVisitInput, side: PageMeasureSide) => { for (const
 const stepSide = (outcome: StepOutcome): PageMeasureSide | Read => (outcome === "absent" ? value({ type: "absent", what: "step_target" }) : { result: "could_not_check", reason: "step_not_actionable" });
 
 /** Fonts and animations, then the steps. Undefined when the page is ready to read; otherwise what every assertion of the visit reads. */
-async function prepare(input: MeasureVisitInput): Promise<PageMeasureSide | Read | undefined> {
+async function prepare(input: MeasureVisitInput, beforeSteps?: () => Promise<void>): Promise<PageMeasureSide | Read | undefined> {
   const settled = await input.world.call("settle", Math.max(250, Math.min(2_000, input.deadline - Date.now())));
   if (!settled.fonts) return { result: "could_not_check", reason: "fonts_not_loaded" };
+  await beforeSteps?.();
   const steps = input.assertions[0]?.steps ?? [];
   const outcome = steps.length === 0 ? "done" : await runSteps(input.page, input.world, steps, input.deadline);
   if (outcome !== "done") return stepSide(outcome);
@@ -514,7 +527,8 @@ async function readFocusTrapStable(input: MeasureVisitInput, expectation: Extrac
   const reads: Read[] = [];
   for (let index = 0; index < input.policy.stableReads; index += 1) {
     if ((await input.reload()) === false) { reads.push(couldNot("page_not_painted")); break; }
-    const ready = await prepare(input);
+    // FX3 item 3: the opener is found before the steps run (the dialog the steps open makes the page behind it inert, which takes the opener out of the accessibility tree).
+    const ready = await prepare(input, async () => { await input.world.call("trapPin", asKit(expectation.opener)); });
     const read = ready === undefined ? await readFocusTrapOnce(input.page, input.world, expectation) : "result" in ready ? couldNot(ready.result === "could_not_check" ? ready.reason : "not_run") : ready;
     reads.push(read);
     if ("couldNot" in read) break;

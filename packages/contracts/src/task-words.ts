@@ -609,9 +609,15 @@ export const PULL_REQUEST_OPEN_LABEL: Readonly<Record<NonNullable<TaskView["pull
 export const CI_SETTLING_WORDS = "checking whether this repository has CI to wait for";
 /** The same, once the first minutes are over and the pull request still waits for its checks or review. */
 export const PULL_REQUEST_CHECKING_WORDS = "checking whether it is ready to merge";
-/** The present-tense name of the step a task is at, for the view as given: the stage's own word (`STAGE_ACTION_LABEL`), except at the pull request step once the pull request exists. */
-export function stageActionOf(view: Pick<TaskView, "stage"> & Partial<Pick<TaskView, "pullRequestOpen">>): string {
-  return view.stage === "pull_request" && view.pullRequestOpen !== undefined ? PULL_REQUEST_OPEN_LABEL[view.pullRequestOpen] : STAGE_ACTION_LABEL[view.stage];
+/** FX3 item 6: the step's words while the pull request is a draft whose wait for CI is still on, but every result of the proof is in (no requirement still reads Checking): "Results are in · checking whether this repository has CI to wait for". */
+export const RESULTS_ARE_IN_LABEL = "Results are in";
+/** Whether every requirement result of this proof record is in: it lists requirements, none still reads Checking, and it is not an earlier version's record (a fix round is building its replacement). */
+export const proofResultsAreIn = (proof: Pick<TaskView["proof"], "requirements" | "earlierVersion">): boolean =>
+  proof.earlierVersion !== true && proof.requirements.length > 0 && proof.requirements.every((requirement) => requirement.state !== "checking");
+/** The present-tense name of the step a task is at, for the view as given: the stage's own word (`STAGE_ACTION_LABEL`), except at the pull request step once the pull request exists, and, for a draft whose proof is final, "Results are in". */
+export function stageActionOf(view: Pick<TaskView, "stage"> & Partial<Pick<TaskView, "pullRequestOpen">> & { proof?: Pick<TaskView["proof"], "requirements" | "earlierVersion"> | undefined }): string {
+  if (view.stage !== "pull_request" || view.pullRequestOpen === undefined) return STAGE_ACTION_LABEL[view.stage];
+  return view.pullRequestOpen === "draft" && view.proof !== undefined && proofResultsAreIn(view.proof) ? RESULTS_ARE_IN_LABEL : PULL_REQUEST_OPEN_LABEL[view.pullRequestOpen];
 }
 
 /** The four steps a task moves through before it is done, in order, and the one name of each. */

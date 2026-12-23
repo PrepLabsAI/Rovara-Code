@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, TASK_VIEW_TITLE_MAX, actionableProof, mergeAskOf, withMergeAsk, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewGrowthFindings, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { CI_SETTLING_WORDS, EMPTY_PROOF, PULL_REQUEST_OPEN_LABEL, RESULTS_ARE_IN_LABEL, TASK_VIEW_TITLE_MAX, proofResultsAreIn, actionableProof, mergeAskOf, withMergeAsk, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewGrowthFindings, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { sourceOfRecord } from "../sources/registry.js";
 import { clip, stageOf } from "./view.js";
@@ -148,13 +148,26 @@ export function answerOfWorkflow(workflow: TaskRecord["workflow"]): TaskViewAnsw
 /** The members of a record that have a value; an undefined one is left out of the view, so a reader never sees a key it cannot use. */
 const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> => Object.fromEntries(Object.entries(members).filter(([, value]) => value !== undefined)) as Partial<T>;
 
+/**
+ * FX3 item 6 (CW, beta 12-22): while the draft pull request waits to learn whether the repository has CI, the card said "Draft pull request open · checking whether this repository has CI to wait for" under final-looking counts. When every
+ * requirement result is in, the line says so first: "Results are in · checking whether this repository has CI to wait for." Only that state's words change; with a result still coming in the line is as it was, and the counts are not touched.
+ */
+function withResultsAreIn(core: TaskViewCore, proof: TaskView["proof"]): TaskViewCore {
+  const draftLine = `${PULL_REQUEST_OPEN_LABEL.draft} · ${CI_SETTLING_WORDS}.`;
+  if (core.pullRequestOpen !== "draft" || core.headline !== draftLine || !proofResultsAreIn(proof)) return core;
+  return { ...core, headline: `${RESULTS_ARE_IN_LABEL} · ${CI_SETTLING_WORDS}.` };
+}
+
+/** The proof record the view serves: the caller's, else the checks-only summary of the workflow. */
+const proofOfExtras = (extras: TaskViewExtras, record: TaskRecord): ProofSummary => extras.proof ?? proofSummaryOf(record.workflow);
+
 export function assembleTaskView(record: TaskRecord, original: TaskViewCore, extras: TaskViewExtras = {}): TaskView {
   // A pull request that waits to be merged says what the one merge ask table says for how much of it is proven (never "Ready to merge" for work that is not): the same words on the page, the lists, Slack and Linear. With no proof record read
   // (`extras.proof` absent) it asks for a review, never for a merge.
-  const core = withMergeAsk(original, extras.mergeAsk ?? mergeAskOf(extras.proof));
+  const core = withResultsAreIn(withMergeAsk(original, extras.mergeAsk ?? mergeAskOf(extras.proof)), proofOfExtras(extras, record));
   const cost = costOf(extras.money, record.runEstimate === undefined ? undefined : { lowUsd: record.runEstimate.lowUsd, highUsd: record.runEstimate.highUsd });
   const questions = core.wait?.code === "QUESTION" ? questionsOf(record.workflow) : undefined;
-  const proof = actionableProof(extras.proof ?? proofSummaryOf(record.workflow));
+  const proof = actionableProof(proofOfExtras(extras, record));
   return {
     id: record.taskId, version: record.workflow?.revision ?? 0,
     project: { id: record.project, name: record.project },

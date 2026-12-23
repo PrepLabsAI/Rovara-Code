@@ -6,6 +6,7 @@
 //   2. A hostile page that overrides getComputedStyle, getBoundingClientRect, elementFromPoint, elementsFromPoint and plants a fake window.axe: the isolated world reads the truth.
 //   3. W6 end to end, old and new code in the same run: rung 2's letter-case checks through `runBrowserEvidence`, and the measure checks through the real driver on both sides, judged by BV1's proof rule.
 //   4. The driver: measure visits never record or photograph and keep the picture's context as it was; a measure visit that runs out of time leaves rung 2's verdicts alone; a canary whose restore does not check out says so.
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContextOptions } from "playwright-core";
@@ -50,6 +51,8 @@ const GREEN = "#16a34a";
 const green = { hex: GREEN } as const;
 
 // ---- rung 2 (unchanged path, typed letter case)
+
+const TRAP = { kind: "focusTrap", dialog: { role: "dialog", name: "Edit order" }, opener: { role: "button", name: "Edit" }, tabs: 3 } as const;
 
 const RUNG_TWO: RungTwoCase[] = [
   {
@@ -171,6 +174,22 @@ const CORPUS: MeasureCase[] = [
   {
     name: "fits: the canary's wide element is not shrunk by a flex body", viewport: { preset: "phone" }, html: page("<p>Short words</p>", "body{display:flex}"),
     rows: [{ expect: { kind: "fits" }, answer: "pass", canary: "caught" }],
+  },
+  // FX3 item 2: a locator that names one element per table row ("every row's Edit and Delete buttons fit") is judged on EVERY match; the one that fits least stands for all.
+  {
+    name: "fits: every row's Edit button inside a phone screen reads pass", viewport: { preset: "phone" },
+    html: page(`<table style="width:100%">${Array.from({ length: 4 }, (_, index) => `<tr><td>Order ${String(index)}</td><td><button>Edit</button> <button>Delete</button></td></tr>`).join("")}</table>`),
+    rows: [{ expect: { kind: "fits", inside: [{ role: "button", name: "Edit" }, { role: "button", name: "Delete" }] }, answer: "pass" }],
+  },
+  {
+    name: "fits: one row's Edit button off the screen reads fail, whichever row it is", viewport: { preset: "phone" },
+    html: page(`<table style="width:100%">${Array.from({ length: 4 }, (_, index) => `<tr><td>Order ${String(index)}</td><td><button style="${index === 2 ? "margin-left:400px" : ""}">Edit</button></td></tr>`).join("")}</table>`),
+    rows: [{ expect: { kind: "fits", inside: [{ role: "button", name: "Edit" }] }, answer: "fail" }],
+  },
+  {
+    name: "fits: more matches than the kit reads is never a pass", viewport: { preset: "phone" },
+    html: page(`<ul style="margin:0;padding:0">${Array.from({ length: 60 }, () => '<li style="list-style:none"><button>Edit</button></li>').join("")}</ul>`),
+    rows: [{ expect: { kind: "fits", inside: [{ role: "button", name: "Edit" }] }, answer: "cnc:matches_differ" }],
   },
   {
     name: "fits: a page that clips its overflow cuts the last column off", viewport: { preset: "phone" }, html: page('<div style="overflow:hidden"><table style="width:600px"><tr><td>Order 7</td><td style="width:200px">Last column</td></tr></table></div>'),
@@ -316,6 +335,51 @@ const CORPUS: MeasureCase[] = [
     html: page(`<button id="o">Edit</button><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button></div><button>Outside</button><script>
       document.getElementById("o").onclick=()=>{document.getElementById("d").hidden=false;document.getElementById("a").focus()};</script>`),
     rows: [{ expect: { kind: "focusTrap", dialog: { role: "dialog", name: "Edit order" }, opener: { role: "button", name: "Edit" }, tabs: 3 }, answer: "fail" }],
+  },
+  // FX3 item 3 (beta 12-22, BV-14 row 5): a modal that makes the page behind it inert (or aria-hidden) takes its opener out of the accessibility tree, so the opener was never found after the dialog opened and a CORRECT trap read "absent", judged Failed.
+  // The opener is now found before the steps run. A correct modal passes however it hides the page; a broken trap still fails; no opener never fails; no dialog after the steps is still the old code's honest failure.
+  {
+    name: "focus trap FX3: a modal that makes the page behind it inert passes", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<div id="app"><button id="o">Edit</button></div><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><script>
+      const app=document.getElementById("app"),d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");
+      o.onclick=()=>{app.inert=true;d.hidden=false;a.focus()};
+      d.addEventListener("keydown",(e)=>{if(e.key==="Escape"){d.hidden=true;app.inert=false;o.focus()}if(e.key==="Tab"){e.preventDefault();(document.activeElement===a?b:a).focus()}});</script>`),
+    rows: [{ expect: TRAP, answer: "pass" }],
+  },
+  {
+    name: "focus trap FX3: a modal that hides the page behind it with aria-hidden passes", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<div id="app"><button id="o">Edit</button></div><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button><button id="b">Cancel</button></div><script>
+      const app=document.getElementById("app"),d=document.getElementById("d"),o=document.getElementById("o"),a=document.getElementById("a"),b=document.getElementById("b");
+      o.onclick=()=>{app.setAttribute("aria-hidden","true");d.hidden=false;a.focus()};
+      d.addEventListener("keydown",(e)=>{if(e.key==="Escape"){d.hidden=true;app.removeAttribute("aria-hidden");o.focus()}if(e.key==="Tab"){e.preventDefault();(document.activeElement===a?b:a).focus()}});</script>`),
+    rows: [{ expect: TRAP, answer: "pass" }],
+  },
+  {
+    name: "focus trap FX3: a native dialog opened with showModal passes", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<button id="o">Edit</button><dialog aria-label="Edit order" id="d"><button id="a">Save</button><button id="b">Cancel</button></dialog><script>
+      document.getElementById("o").onclick=()=>document.getElementById("d").showModal();</script>`),
+    rows: [{ expect: TRAP, answer: "pass" }],
+  },
+  {
+    name: "focus trap FX3: an inert page behind a dialog that lets focus out still fails", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<div id="app"><button id="o">Edit</button></div><div role="dialog" aria-label="Edit order" id="d" hidden><button id="a">Save</button></div><button>Outside</button><script>
+      document.getElementById("o").onclick=()=>{document.getElementById("app").inert=true;document.getElementById("d").hidden=false;document.getElementById("a").focus()};</script>`),
+    rows: [{ expect: TRAP, answer: "fail" }],
+  },
+  // Review FX3 (2322): the browser-interface allowance is for a MODAL native dialog only. A native dialog opened with show() (not modal) leaves the page reachable: Tab past its last control lands on the page, which still fails.
+  {
+    name: "focus trap FX3: a native dialog opened with show(), not modal, that lets focus out still fails", steps: [{ do: "click", target: { role: "button", name: "Edit" } }],
+    html: page(`<button id="o">Edit</button><dialog aria-label="Edit order" id="d"><button id="a">Save</button></dialog><button>Outside</button><script>
+      document.getElementById("o").onclick=()=>{document.getElementById("d").show();document.getElementById("a").focus()};</script>`),
+    rows: [{ expect: TRAP, answer: "fail" }],
+  },
+  {
+    name: "focus trap FX3: no opener on the page, the dialog is there: never a failure", html: page('<div role="dialog" aria-label="Edit order"><button>Save</button></div>'),
+    rows: [{ expect: TRAP, answer: "cnc:not_run" }],
+  },
+  {
+    name: "focus trap FX3: no dialog after the steps (the old code) is still a failure", steps: [{ do: "click", target: { role: "button", name: "Edit" } }], html: page("<button>Edit</button>"),
+    rows: [{ expect: TRAP, answer: "fail" }],
   },
 ];
 
@@ -624,4 +688,17 @@ describe.skipIf(skipWithoutChromium)("a new world (after a navigation) or a relo
       } finally { await context.close(); }
     }
   }, 60_000);
+});
+
+// Review FX3 (2322): `fits` refuses to conclude from a read that reached the kit's match cap (a later row past the cap could overflow). The executor's copy of that cap must equal the kit's own: a kit cap lowered below the
+// executor's would let a cut read through as a pass. The kit is self-contained (it runs in the page), so the two numbers are pinned equal here.
+describe("fits: the executor's match cap is the kit's", () => {
+  // Kills: MATCHES_MAX in the kit changed (lowered) without FITS_MATCHES_READ_MAX, so a read cut at the kit's cap is no longer caught.
+  it("FITS_MATCHES_READ_MAX equals the kit's MATCHES_MAX", () => {
+    const source = (name: string) => readFileSync(new URL(`../../packages/verifier/src/executor/${name}`, import.meta.url), "utf8");
+    const kit = /const MATCHES_MAX = (\d+);/u.exec(source("page-measure-kit.ts"))?.[1];
+    const executor = /const FITS_MATCHES_READ_MAX = (\d+);/u.exec(source("page-measure.ts"))?.[1];
+    expect(kit).toBeDefined();
+    expect(executor).toBe(kit);
+  });
 });

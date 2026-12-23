@@ -23,7 +23,7 @@ import {
   type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { visionAsksOf, type VisionAsk, type VisionPictureState } from "../proof/vision-asks.js";
+import { visionAsksOf, visionSkippedOf, type VisionAsk, type VisionPictureState } from "../proof/vision-asks.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -370,6 +370,9 @@ const tooLateToStart = (deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefi
 async function visionReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: VisionRunInput): Promise<VisionRunOutcome> {
   const digest = input.workflow.candidate?.digest;
   const rows = visionRowsOf(input.proof, digest);
+  // FX3 item 4: a requirement whose old and new pictures are the same image is not asked; the reason is logged (a fixed word), and the row is neither owed a read nor counted as one that did not run.
+  const skipped = visionSkippedOf(input.proof, digest);
+  if (skipped.length > 0) log(deps, { event: "vision_review.skipped", taskId: task.taskId, rows: skipped.length, reason: "pictures_identical" });
   if (digest === undefined || rows.length === 0) return "not_applicable";
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
