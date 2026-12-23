@@ -23,7 +23,7 @@ import {
   type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { visionAsksOf, visionSkippedOf, type VisionAsk, type VisionPictureState } from "../proof/vision-asks.js";
+import { visionAsksOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -367,12 +367,18 @@ const nowOf = (deps: Pick<TaskFlowDeps, "now">): number => (deps.now?.() ?? new 
 /** A pass that ends at `endsAt` has too little time left to start a picture check (`TEST_REVIEW_START_MIN_MS`); a pass with no end known never has. */
 const tooLateToStart = (deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined): boolean => endsAt !== undefined && endsAt - nowOf(deps) < TEST_REVIEW_START_MIN_MS;
 
+/** FX3 item 4, FX4 item 1: a requirement with nothing to compare (its old and new pictures are the same image, or the old code took none) is asked with its new pictures alone; the reason is logged (a fixed word). */
+function logNewOnly(deps: TaskFlowDeps, task: TaskRecord, rows: readonly RowAsk[]): void {
+  for (const reason of ["pictures_identical", "no_old_picture"] as const satisfies readonly VisionNewOnlyReason[]) {
+    const count = rows.filter((row) => row.newOnly === reason).length;
+    if (count > 0) log(deps, { event: "vision_review.new_only", taskId: task.taskId, rows: count, reason });
+  }
+}
+
 async function visionReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: VisionRunInput): Promise<VisionRunOutcome> {
   const digest = input.workflow.candidate?.digest;
   const rows = visionRowsOf(input.proof, digest);
-  // FX3 item 4: a requirement whose old and new pictures are the same image is not asked; the reason is logged (a fixed word), and the row is neither owed a read nor counted as one that did not run.
-  const skipped = visionSkippedOf(input.proof, digest);
-  if (skipped.length > 0) log(deps, { event: "vision_review.skipped", taskId: task.taskId, rows: skipped.length, reason: "pictures_identical" });
+  logNewOnly(deps, task, rows);
   if (digest === undefined || rows.length === 0) return "not_applicable";
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
@@ -424,6 +430,11 @@ function callTimeOf(deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined)
   return left < TEST_REVIEW_START_MIN_MS || ms < TEST_REVIEW_CALL_MIN_MS ? undefined : { timeoutMs: ms, cut: ms < VISION_REVIEW_TIMEOUT_MS };
 }
 
+/** The log line of one row's read: its kind, why it was asked alone (when it was), and the verdicts or the failure (fixed words). */
+function logRead(deps: TaskFlowDeps, task: TaskRecord, row: RowAsk, outcome: VisionRowOutcome): void {
+  log(deps, { event: "vision_review.read", taskId: task.taskId, kind: row.kind, ...(row.newOnly === undefined ? {} : { newOnly: row.newOnly }), ran: outcome.ran, ...(outcome.ran ? { verdicts: outcome.reads.map((read) => `${read.side}:${read.viewport}:${read.verdict}`) } : { failure: outcome.failure }) });
+}
+
 /** One row's check, or undefined when the pass's time cannot cover it (nothing metered, sent or kept: the next pass asks). */
 async function oneRow(deps: TaskFlowDeps, task: TaskRecord, input: { checking: CheckingModel | undefined; row: RowAsk; digest: string; endsAt: number | undefined }): Promise<VisionRowOutcome | undefined> {
   const { checking, row, digest } = input;
@@ -457,6 +468,6 @@ async function oneRow(deps: TaskFlowDeps, task: TaskRecord, input: { checking: C
       return reserved === "budget" ? "budget" : reserved === "task" ? "task_call_limit" : "call_limit";
     },
   });
-  if (outcome !== undefined) log(deps, { event: "vision_review.read", taskId: task.taskId, kind: row.kind, ran: outcome.ran, ...(outcome.ran ? { verdicts: outcome.reads.map((read) => `${read.side}:${read.viewport}:${read.verdict}`) } : { failure: outcome.failure }) });
+  if (outcome !== undefined) logRead(deps, task, row, outcome);
   return outcome;
 }

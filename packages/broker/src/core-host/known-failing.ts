@@ -1,8 +1,9 @@
-import { wholeTaskSpendUsd, type ObjectStorage } from "@agentx/contracts";
+import { wholeTaskSpendUsd, type EvidencePack, type ObjectStorage, type WorkflowSnapshot } from "@agentx/contracts";
 import { createKnownFailing, verificationResultsEnabled } from "../core/test-env/known-failing.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { alreadyFailingForResults } from "../core/proof/verification-result.js";
 import { testingViewOf } from "../core/proof/testing-section.js";
+import { planIdsOfEvidence } from "../core/proof/readiness-ids.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { setupOutcomeFacts } from "../core/prepare/outcome.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -32,13 +33,23 @@ export function hostedKnownFailing(input: { flow: TaskFlowDeps; blobs: ObjectSto
   });
 }
 
+/**
+ * FX4 item 2: the classifier's original-code facts, keyed by the plan's check id. The pack's checks are the worker's `readiness:<index>`, mapped through the recorded results (`planIdsOfEvidence`); a pack that does not name exactly the
+ * recorded checks gives no fact at all, so no check is read as failing on the original code from it.
+ */
+export function checkOriginalOf(workflow: WorkflowSnapshot, evidence: EvidencePack | undefined): Record<string, "failed"> {
+  if (evidence === undefined || evidence.candidateDigest !== workflow.candidate?.digest) return {};
+  const planIds = planIdsOfEvidence(workflow, evidence.checks);
+  return Object.fromEntries((evidence?.checks ?? []).filter((check) => check.class === "already_failing").flatMap((check) => { const planId = planIds?.get(check.checkId); return planId === undefined ? [] : [[planId, "failed" as const]]; }));
+}
+
 /** The task GET's production caller of the storage-backed already-failing reader and classifier. */
 export async function hostedTestingView(flow: TaskFlowDeps, blobs: ObjectStorage, task: TaskRecord, env: NodeJS.ProcessEnv = process.env) {
   if (!verificationResultsEnabled(env) || task.companyId !== flow.companyId || task.workflow === undefined) return undefined;
   const workflow = task.workflow;
   const evidence = await loadEvidencePack(blobs, task, workflow.candidate?.digest);
   const alreadyFailing = await alreadyFailingForResults({ store: flow.store, now: () => (flow.now?.() ?? new Date()).getTime(), env }, { companyId: flow.companyId, project: task.project, taskId: task.taskId });
-  const facts = { checkOriginal: Object.fromEntries((evidence?.checks ?? []).filter((check) => check.class === "already_failing").map((check) => [check.checkId, "failed" as const])), ...setupOutcomeFacts(task) };
+  const facts = { checkOriginal: checkOriginalOf(workflow, evidence), ...setupOutcomeFacts(task) };
   const result = testingViewOf({ workflow, evidence, alreadyFailing, facts, budget: { enabled: false, dayBudgetHasRoom: true, baselineRequests: 0, spend: { spentUsd: wholeTaskSpendUsd(0), roundEstimateUsd: 0, capUsd: 0 } } });
   return result.view;
 }

@@ -17,6 +17,7 @@
 //            before the rules) keeps the old reading.
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_PAGE_MEASURE_POLICY, change, isTestPath, untrustedDoubtsOf, keepShownByControl, ruleReadsAsKeep, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { runPackOfTask, withRunPack } from "./run-pack.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -204,10 +205,14 @@ export function withTestRules(proof: ProofContext | undefined, rules: KeptRules 
 }
 
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
-export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { artifacts?: TaskFlowDeps["artifacts"] }, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<Pick<WorkflowSnapshot, "verification">>, proof: ProofContext | undefined): Promise<ProofContext | undefined> {
+export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { artifacts?: TaskFlowDeps["artifacts"]; evidencePackOf?: TaskFlowDeps["evidencePackOf"] }, task: Pick<TaskRecord, "workspaceId" | "ownerKey" | "taskId">, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<Pick<WorkflowSnapshot, "verification">>, given: ProofContext | undefined): Promise<ProofContext | undefined> {
   const digest = workflow.candidate?.digest;
-  if (proof === undefined || digest === undefined) return proof;
+  if (given === undefined || digest === undefined) return given;
   try {
+    // FX4 item 4: the evidence pack kept for this code rides on the context, so the run-inclusion rule and the record's per-test comparison read the worker's per-test report on hosted tasks too (one loader, `runPackOfTask`).
+    // Review FX4: a load that fails is no pack, and ONLY no pack: it must not drop the kept reviews, measures and picture reads below (the catch at the end returns the context without them, so a page check's Proven row
+    // would lose the picture check's hold or lowering). The task view's all-or-nothing read still sees the failure (`watchedReads` reports it before this catch).
+    const proof = withRunPack(given, await runPackOfTask(deps, task, digest).catch(() => undefined)) ?? given;
     const location = await workspaceKeys(deps, task.workspaceId);
     // Beta 1211: the worker's measurement of the change's new tests on the original code (`test-proof.json`), read back for this code; without it no test could prove a requirement and no review of Rovara's tests was asked.
     const measured = await withKeptTestProof(deps, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
@@ -220,7 +225,7 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
     // BV9: the picture check of this code rides on the same context (its kept reads, and the rows whose read is still owed), so every read of the proof sees it; it can only flag, hold or lower a row.
     return await proofWithVisionAt(deps.store, location.workspaceKey, digest, withMeasures);
   } catch {
-    return proof;
+    return given;
   }
 }
 

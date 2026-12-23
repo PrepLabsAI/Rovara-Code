@@ -18,8 +18,7 @@
 ### Check these before you approve
 
 1. **A check failed.** The code is at fault, not the environment.
-   - Unit tests
-   - a check fails on this change and passed before it
+   - Unit tests: a check fails on this change and passed before it
 2. **Failed: a requirement is not met.**
    - 1: The invoice page shows subtotal, tax and total.
 3. **Not proven: a requirement was checked but is not proven.** A check that passed is not proof: it does not show the new tests fail on the original code.
@@ -62,14 +61,14 @@ What wasn't tested:
 </details>
 
 <details>
-<summary>Checks: 3 of 4 passed, 1 failed</summary>
+<summary>Checks: 3 of 4 passed (181 tests), 1 failed</summary>
 
 Result: Code failed.
 
 | Check | What it does | Result |
 | --- | --- | --- |
-| Unit tests | `npm test` | ❌ failed |
-| Integration tests | `npm run test:integration` | ✅ passed |
+| Unit tests | `npm test` | ❌ failed: a check fails on this change and passed before it |
+| Integration tests | `npm run test:integration` | ✅ 181 passed |
 | Lint | `npm run lint` | ✅ passed |
 | Type check | `npm run typecheck` | ✅ passed |
 

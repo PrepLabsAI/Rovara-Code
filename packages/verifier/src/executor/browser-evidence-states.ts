@@ -1,6 +1,7 @@
 // PCV: the runner's book of state pictures (one per measure visit of a page, taken after the visit's steps at its screen size: `BrowserEvidenceStatePair`). Each side's are held to what a picture of the run is held to (a JPEG within
-// the screenshot cap that the run's credential scan does not match); a visit is paired only when BOTH sides took its picture (the same page, checks and screen size), and the pairs are kept within the state budget. A picture that is
-// not kept leaves its visit with no pair: the picture check then has no picture for it, never one of another state. Nothing here judges anything.
+// the screenshot cap that the run's credential scan does not match); a visit is paired when BOTH sides took its picture (the same page, checks and screen size), and the pairs are kept within the state budget. A picture that is
+// not kept leaves its visit with no picture: the picture check then has none for it, never one of another state. FX4 item 1: a visit only the CHANGE's side could take (the old code has no such button, so its steps did not all run) is
+// kept with the new picture alone (no `before`): the picture check reads it alone, and it can only lower a row. A visit only the old side took is never kept. Nothing here judges anything.
 import { createHash } from "node:crypto";
 import { BROWSER_EVIDENCE_STATE_PICTURES_MAX, BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES, PageViewportSizeSchema, browserEvidenceStateKeyOf, type BrowserEvidenceShot, type BrowserEvidenceStatePair } from "@agentx/contracts";
 import { CAPTURE_SCREENSHOT_MAX_BYTES } from "./capture.js";
@@ -39,17 +40,17 @@ export function createStateBook(input: { asked: boolean | undefined; asks: (rout
         if (held !== undefined && key !== undefined && !kept[side].has(key) && kept[side].size < BROWSER_EVIDENCE_STATE_PICTURES_MAX) kept[side].set(key, held);
       }
     },
-    /** The pairs, in the order the change's side took them, within the count and the byte budget; none: nothing. */
+    /** The pairs (a visit the old side could not take: the new picture alone), in the order the change's side took them, within the count and the byte budget; none: nothing. */
     pairs(budget: number = BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES): { states?: Array<BrowserEvidenceStatePair<BrowserEvidenceShot>> } {
       const states: Array<BrowserEvidenceStatePair<BrowserEvidenceShot>> = [];
       let used = 0;
       for (const [key, after] of kept.after) {
         const before = kept.before.get(key);
-        if (before === undefined || states.length >= BROWSER_EVIDENCE_STATE_PICTURES_MAX) continue;
-        const size = before.shot.bytes.byteLength + after.shot.bytes.byteLength;
+        if (states.length >= BROWSER_EVIDENCE_STATE_PICTURES_MAX) continue;
+        const size = (before?.shot.bytes.byteLength ?? 0) + after.shot.bytes.byteLength;
         if (used + size > Math.min(budget, BROWSER_EVIDENCE_STATE_TOTAL_MAX_BYTES)) continue;
         used += size;
-        states.push({ route: after.route, checks: after.checks, viewport: after.viewport, before: before.shot, after: after.shot });
+        states.push({ route: after.route, checks: after.checks, viewport: after.viewport, ...(before === undefined ? {} : { before: before.shot }), after: after.shot });
       }
       return states.length === 0 ? {} : { states };
     },

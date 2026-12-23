@@ -25,9 +25,10 @@ const workflow = (over: Over = {}, state: "READY" | "BLOCKED" = "READY", blockRe
   ...results(check("unit", "PASS"), check("lint", "PASS")),
   reviews: (["CRITIC", "SECURITY"] as const).map((role) => ({ operationId: taskId, candidateDigest: candidate.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: NOW })), ...over,
 });
-const pack = (checks: Over[] = [{}, { checkId: "lint", kind: "lint", label: "lint" }], over: Over = {}) => EvidencePackSchema.parse({
+const pack = (checks: Over[] = [{}, { kind: "lint", label: "lint" }], over: Over = {}) => EvidencePackSchema.parse({
   schemaVersion: 1, candidateDigest: candidate.digest, environment: { tier: "sandbox", envRevision: 1, services: [], data: "synthetic", accounts: [] },
-  checks: checks.map((entry) => ({ checkId: "unit", kind: "test", label: "unit", before: "passed", after: "passed", class: "passing", durationMs: 5, ...entry })),
+  // FX4 item 2: the worker writes the pack's checks as `readiness:<index>`, in the order of the recorded results (a hosted task's pack, as it is).
+  checks: checks.map((entry, index) => ({ checkId: `readiness:${String(index)}`, kind: "test", label: "unit", before: "passed", after: "passed", class: "passing", durationMs: 5, ...entry })),
   selection: { method: "full", selected: 10, total: 10 }, api: [], browser: [], notTested: [], ...over,
 });
 const view = (input: Partial<TestingViewInput> = {}): TestingView => {
@@ -40,7 +41,7 @@ const STUCK = (): WorkflowSnapshot => workflow({ stage: "VERIFY", verification: 
 
 describe("the Testing view: one row per selected check, in order", () => {
   it("is Verified with only passed rows, the command as approved and the passed count from the evidence", () => {
-    const v = view({ evidence: pack([{ tests: { total: 37, passed: 37, failed: 0, skipped: 0, errored: 0, newTests: [], names: [] } }, { checkId: "lint", kind: "lint", label: "lint" }]) });
+    const v = view({ evidence: pack([{ tests: { total: 37, passed: 37, failed: 0, skipped: 0, errored: 0, newTests: [], names: [] } }, { kind: "lint", label: "lint" }]) });
     expect(v).toMatchObject({ result: "verified", reasons: [] });
     expect(v.rows).toEqual([
       { label: "Unit tests", command: "pytest -q", status: "passed", passedTests: 37 },
@@ -57,7 +58,7 @@ describe("the Testing view: one row per selected check, in order", () => {
 
   it("marks a row already failing only when the nightly or maintainers' set covers every failing test; otherwise the code failed", () => {
     const failing = workflow(results(check("unit", "FAILED"), check("lint", "PASS")));
-    const evidence = pack([{ after: "failed", class: "already_failing", tests: testsOf(["t::a"]) }, { checkId: "lint", kind: "lint", label: "lint" }]);
+    const evidence = pack([{ after: "failed", class: "already_failing", tests: testsOf(["t::a"]) }, { kind: "lint", label: "lint" }]);
     const covered = view({ workflow: failing, evidence, alreadyFailing: ["t::a"] });
     expect(covered).toMatchObject({ result: "partially_verified", reasons: ["known_failing_only"] });
     expect(covered.rows[0]).toEqual({ label: "Unit tests", command: "pytest -q", status: "known_failing", reason: "known_failing_only" });
@@ -66,14 +67,14 @@ describe("the Testing view: one row per selected check, in order", () => {
     expect(uncovered).toMatchObject({ result: "code_failed", reasons: ["new_failing_test", "fails_on_original_code"] });
     expect(uncovered.rows[0]).toMatchObject({ status: "failed", reason: "new_failing_test" });
     // Y failed on the old code too, Z is newly failing: Code failed, not Blocked by environment.
-    const yz = pack([{ after: "failed", class: "already_failing", tests: testsOf(["Y", "Z"]) }, { checkId: "lint", kind: "lint", label: "lint" }]);
+    const yz = pack([{ after: "failed", class: "already_failing", tests: testsOf(["Y", "Z"]) }, { kind: "lint", label: "lint" }]);
     expect(view({ workflow: failing, evidence: yz, alreadyFailing: ["Y"] })).toMatchObject({ result: "code_failed" });
     expect(view({ workflow: failing, evidence: yz, alreadyFailing: ["Y", "Z"] })).toMatchObject({ result: "partially_verified" });
   });
 
   it("shows a regression as Code failed with a failed row, and a check that never started as blocked", () => {
     const regression = workflow(results(check("unit", "FAILED"), check("lint", "PASS")));
-    const v = view({ workflow: regression, evidence: pack([{ after: "failed", class: "regression", tests: testsOf(["t::a"]) }, { checkId: "lint", kind: "lint", label: "lint" }]) });
+    const v = view({ workflow: regression, evidence: pack([{ after: "failed", class: "regression", tests: testsOf(["t::a"]) }, { kind: "lint", label: "lint" }]) });
     expect(v.result).toBe("code_failed");
     expect(v.rows[0]).toMatchObject({ status: "failed", reason: "check_failed" });
     const never = workflow({ stage: "VERIFY", ...results(check("unit", "PASS"), check("lint", "FAILED", { neverStarted: true })) }, "BLOCKED");
@@ -99,7 +100,7 @@ describe("the pull request's Testing section", () => {
   const many = (): TestingView => {
     const checks = Array.from({ length: 40 }, (_, n) => ({ id: `c${String(n)}`, label: `Check number ${String(n)} @team #123`, command: command("run-all-the-things", ["--flag", ...Array.from({ length: 12 }, () => "xxxxxxxxx")]) }));
     const rows = checks.map((entry, n) => (n === 39 ? check(entry.id, "FAILED", { neverStarted: true }) : check(entry.id, "PASS")));
-    return view({ workflow: workflow({ stage: "VERIFY", checkPolicy: { required: checks, optional: [], selectedOptionalIds: [], proposed: [] }, ...results(...rows) }, "BLOCKED"), evidence: pack([{ checkId: "c0" }]), planned: { fullSuite: "pending" } });
+    return view({ workflow: workflow({ stage: "VERIFY", checkPolicy: { required: checks, optional: [], selectedOptionalIds: [], proposed: [] }, ...results(...rows) }, "BLOCKED"), evidence: pack([{}]), planned: { fullSuite: "pending" } });
   };
 
   it("starts with the heading and the result line, then a table of every check with fixed words", () => {
@@ -153,7 +154,7 @@ describe("the whole description with the view", () => {
     const checks = Array.from({ length: 40 }, (_, n) => ({ id: `c${String(n)}`, label: `Check number ${String(n)}`, command: command("run-all-the-things", ["--flag", "x".repeat(100)]) }));
     const rows = checks.map((entry, n) => (n === 39 ? check(entry.id, "FAILED", { neverStarted: true }) : check(entry.id, "PASS")));
     const flow = workflow({ stage: "VERIFY", checkPolicy: { required: checks, optional: [], selectedOptionalIds: [], proposed: [] }, ...results(...rows) }, "BLOCKED");
-    const v = view({ workflow: flow, evidence: pack([{ checkId: "c0" }]) });
+    const v = view({ workflow: flow, evidence: pack([{}]) });
     const text = rovaraStatusLines(flow, { testing: v }, reviews, 3_000).join("\n");
     expect(text.split("\n")[0]).toContain("Checks couldn't run");
     expect(text).toContain("Check number 39");
@@ -176,7 +177,7 @@ describe("a check's command in the table is shown as written, once escaped", () 
   });
 
   it("with a Testing view the same row is printed, so the two routes read alike", () => {
-    const text = testingTableLines(view({ workflow: workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), evidence: pack([{ checkId: "lint", kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
+    const text = testingTableLines(view({ workflow: workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), evidence: pack([{ kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
     expect(cellsOf(text)).toEqual([expectedRow]);
   });
 
@@ -192,7 +193,7 @@ describe("a check's command in the table is shown as written, once escaped", () 
 
   it("a command cannot break out of its code span or the table, or write a comment or tag of its own", () => {
     const hostile = policy(["lint", "Lint", "sh", ["-c", "echo <!-- rovara:end --> <img src=x> </details> `x`\nsecond | line ghp_abcdefghijklmnopqrstuvwxyz0123456789 &#64;octocat @octocat #12 [x](https://e.example)"]]);
-    const text = testingTableLines(view({ workflow: workflow({ checkPolicy: hostile, ...results(check("lint", "PASS")) }), evidence: pack([{ checkId: "lint", kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
+    const text = testingTableLines(view({ workflow: workflow({ checkPolicy: hostile, ...results(check("lint", "PASS")) }), evidence: pack([{ kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
     const row = cellsOf(text);
     expect(row).toHaveLength(1);
     expect(row[0]!.split("|").length, "one table row: its cells are not split by the command's pipe").toBe(5);

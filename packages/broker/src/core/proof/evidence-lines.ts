@@ -57,6 +57,15 @@ export function boundEvidence(context: ProofEvidenceContext | undefined, candida
   return context?.pack !== undefined && candidateDigest !== undefined && evidenceIsFor(context.pack, candidateDigest) ? context.pack : undefined;
 }
 
+/**
+ * FX4 item 4: the pack the proof's readers of the worker's per-test report use (the run-inclusion rule, the record's per-test comparison), only when it is for exactly this code: the one loaded for the hosted proof (`runPack`,
+ * build-step/run-pack.ts), else the one the description's evidence lines carry. Neither: undefined, and the readers say "no report".
+ */
+export function runPackOf(proof: { runPack?: EvidencePack | undefined; evidence?: ProofEvidenceContext | undefined } | undefined, candidateDigest: string | undefined): EvidencePack | undefined {
+  if (candidateDigest === undefined) return undefined;
+  return proof?.runPack !== undefined && evidenceIsFor(proof.runPack, candidateDigest) ? proof.runPack : boundEvidence(proof?.evidence, candidateDigest);
+}
+
 /** The counts-per-kind line (dropped from shrink level 2): one entry per check, in the pack's order, joined with a middle dot. */
 export function testsLine(pack: EvidencePack, proven?: ProvenTestNames, proofQualifier: ReturnType<typeof testProofQualifier> = ""): string | undefined {
   const parts: string[] = [];

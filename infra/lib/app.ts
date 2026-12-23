@@ -21,7 +21,8 @@ import { BetaDomainStack } from "./beta-domain.js";
 import { BetaReleaseAccessStack } from "./beta-release-access.js";
 import { machineImageStack } from "./machine-image.js";
 import { SIGNIN_ENV_LABEL_CONTEXT_KEY, signInEnvLabelProps } from "./signin-env-label.js";
-import { RELEASE_ENVIRONMENT_CONTEXT_KEY, releaseEnvironmentProps } from "./release-environment.js";
+import { RELEASE_ENVIRONMENT_CONTEXT_KEY, releaseEnvironmentFromContext, releaseEnvironmentProps } from "./release-environment.js";
+import { PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY, parkedVolumesTestBoundProps } from "./parked-volumes-test-bound.js";
 import { VERIFICATION_RESULTS_CONTEXT_KEY, verificationResultsProps } from "./verification-results.js";
 import { MACHINE_INSTALL_VCPU_CONTEXT_KEY, machineInstallVcpuProps } from "./machine-capacity.js";
 import { OPEN_PHASE_CONTEXT_KEY, controlPlaneOpenPhaseProps, foundationOpenPhaseProps, openPhaseFromContext } from "./open-phase-resolver.js";
@@ -145,6 +146,8 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
     ...machineInstallVcpuProps(mergedContext[MACHINE_INSTALL_VCPU_CONTEXT_KEY]),
     // Which Rovara environment this release is (release-environment.ts): the model register acts only there.
     ...releaseEnvironmentProps(mergedContext[RELEASE_ENVIRONMENT_CONTEXT_KEY]),
+    // FX4 item 3: the beta-only parked volumes test bound (parked-volumes-test-bound.ts); refused at synth unless the release names itself beta. Production's release data passes none.
+    ...parkedVolumesTestBoundProps(mergedContext[PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY], releaseEnvironmentFromContext(mergedContext[RELEASE_ENVIRONMENT_CONTEXT_KEY])),
     ...(naming.env === undefined ? {} : { stackName: naming.stackName("control-plane") }),
   });
   const foundationStack = new ProductionFoundationStack(app, "AgentXProductionFoundation", {

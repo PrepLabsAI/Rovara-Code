@@ -668,7 +668,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       const world = openMeasureWorld(page, await axeCoreSource());
       await bounded(world.call("settle", Math.max(250, Math.min(2_000, Math.floor(left() / 3)))), left());
       // The steps as the measure visit takes them. FX3 item 4: a side whose steps could not all be taken (the base code has no such button) is not pictured: the picture would be the page as it is, never "after the check's steps", and the
-      // picture check must not be told it is. With no picture on one side there is no pair, so the requirement is not asked about this state.
+      // picture check must not be told it is. With no picture on the old side the new picture is kept alone (FX4 item 1: the picture check reads it alone and can only lower a row); with none on the new side there is no picture of this state.
       const stepsTaken = await bounded(runSteps(page, world, visit.assertions[0]?.steps ?? [], deadline), left());
       if (stepsTaken !== "done") return undefined;
       await bounded(world.call("settle", 250), left());

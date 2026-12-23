@@ -45,7 +45,8 @@ function pack(checks: Over[] = [], over: Over = {}) {
   return EvidencePackSchema.parse({
     schemaVersion: 1, candidateDigest: candidate.digest,
     environment: { tier: "sandbox", envRevision: 1, services: [], data: "synthetic", accounts: [] },
-    checks: checks.map((entry) => ({ checkId: "unit", kind: "test", label: "unit", before: "passed", after: "passed", class: "passing", durationMs: 5, ...entry })),
+    // FX4 item 2: the worker writes the pack's checks as `readiness:<index>`, in the order of the recorded results (a hosted task's pack, as it is).
+    checks: checks.map((entry, index) => ({ checkId: `readiness:${String(index)}`, kind: "test", label: "unit", before: "passed", after: "passed", class: "passing", durationMs: 5, ...entry })),
     selection: { method: "full", selected: 10, total: 10 }, api: [], browser: [], notTested: [], ...over,
   });
 }
@@ -144,7 +145,7 @@ describe("a test that fails on the original code too (4.2 fails-on-original-code
   const facts: AutoFixFacts = { checkOriginal: { unit: "failed" } };
   /** The task's own check list names `unit` with this kind (the broker takes a check's kind from it when the pack does not name the check). */
   const withKind = (kind: string | undefined, id = "unit") => blocked("VERIFY", undefined, { ...results([check(id, "FAILED")]), checkPolicy: { required: [{ id, label: id, command: { cwd: "repo/app", executable: "pytest", args: ["-q"], timeoutSeconds: 600 }, ...(kind === undefined ? {} : { kind }) }], optional: [], selectedOptionalIds: [], proposed: [] } });
-  const evidence = (names: string[], extra: Over = {}) => pack([{ checkId: "unit", before: "failed", after: "failed", class: "already_failing", tests: tests(names), ...extra }]);
+  const evidence = (names: string[], extra: Over = {}) => pack([{ before: "failed", after: "failed", class: "already_failing", tests: tests(names), ...extra }]);
 
   it("never excuses a test the change itself added, even when its name is in the already-failing set", () => {
     const added = evidence(["t1", "t2"], { tests: tests(["t1", "t2"], { newTests: ["t2"] }) });
@@ -156,7 +157,7 @@ describe("a test that fails on the original code too (4.2 fails-on-original-code
   // M2 (second Opus re-check): a test check with no usable per-test data cannot confirm anything, so it is the code's fault, not "Blocked by environment" (a compile error or an import that breaks collection runs no test at all).
   it("is Code failed when a failed test check has no usable per-test data (no counts, a zero count, a compile or import break), or there is no pack for this code", () => {
     const sameReasons = decided("code_failed", ["new_failing_test", "fails_on_original_code"]);
-    expect(run(failing(), { facts, evidence: pack([{ checkId: "unit", before: "failed", after: "failed", class: "already_failing" }]), alreadyFailing: ["t1"] })).toEqual(sameReasons);
+    expect(run(failing(), { facts, evidence: pack([{ before: "failed", after: "failed", class: "already_failing" }]), alreadyFailing: ["t1"] })).toEqual(sameReasons);
     expect(run(failing(), { facts, evidence: evidence([], { tests: { total: 0, passed: 0, failed: 0, skipped: 0, errored: 0, newTests: [], names: [] } }), alreadyFailing: ["t1"] })).toEqual(sameReasons);
     expect(run(withKind("test"), { facts, evidence: undefined, alreadyFailing: ["t1"] })).toEqual(sameReasons);
     // A pack for other code is no pack for this one.
@@ -184,7 +185,7 @@ describe("a test that fails on the original code too (4.2 fails-on-original-code
     const twice = evidence(["t1", "t1"]);
     expect(run(failing(), { facts, evidence: twice, alreadyFailing: ["t1"] })).toEqual(decided("code_failed", ["new_failing_test", "fails_on_original_code"]));
     expect(hasUnconfirmedFailingTest(twice.checks[0]!, ["t1"])).toBe(true);
-    expect(newFailingCheckIds(twice, ["t1"])).toEqual(["unit"]);
+    expect(newFailingCheckIds(twice, ["t1"])).toEqual(["readiness:0"]);
     expect(readableFailingTests(twice.checks[0]!)).toBeUndefined();
     expect(readableFailingTests(evidence(["a", "b"]).checks[0]!)).toEqual(["a", "b"]);
   });
@@ -240,24 +241,26 @@ describe("Opus review fixes 3 and 4", () => {
 
   it("fix 4: a check that failed on the original code and is not in the pack's excused checks is never hidden behind a known one (Replaces: 'keeps the result Blocked' for a check the pack does not name at all: it is now Code failed, M2)", () => {
     const two = blocked("VERIFY", undefined, results([check("unit", "FAILED"), check("api", "FAILED")]));
-    const evidence = pack([{ checkId: "unit", before: "failed", after: "failed", class: "already_failing", tests: tests(["t1"]) }]);
+    const evidence = pack([{ before: "failed", after: "failed", class: "already_failing", tests: tests(["t1"]) }]);
     const facts = { checkOriginal: { unit: "failed", api: "failed" } } as const;
     const cmd = { cwd: "repo/app", executable: "pytest", args: ["-q"], timeoutSeconds: 600 };
     const listed = (apiKind: string) => blocked("VERIFY", undefined, { ...results([check("unit", "FAILED"), check("api", "FAILED")]), checkPolicy: { required: [{ id: "unit", label: "unit", command: cmd, kind: "test" }, { id: "api", label: "api", command: cmd, kind: apiKind }], optional: [], selectedOptionalIds: [], proposed: [] } });
     expect(run(listed("test"), { facts, evidence, alreadyFailing: ["t1"] })).toEqual(decided("code_failed", ["new_failing_test", "fails_on_original_code"]));
-    // The check the pack does not name is not a test check (or the list does not say): the old rule.
-    expect(run(listed("lint"), { facts, evidence, alreadyFailing: ["t1"] })).toEqual(decided("blocked_by_environment", ["fails_on_original_code"]));
+    // FX4 item 2: the pack's checks are `readiness:<index>` of the recorded results. This pack names one check of two, so it names exactly none of them (it is not the pack of these results): the `unit` test check has no per-test data
+    // here either, and the code's fault stands whatever kind `api` is. (Before FX4 the pack's `unit` was matched by the plan's id; on hosted data it never was.)
+    expect(run(listed("lint"), { facts, evidence, alreadyFailing: ["t1"] })).toEqual(decided("code_failed", ["new_failing_test", "fails_on_original_code"]));
+    // The list names neither check's kind: an unknown kind keeps the old rule.
     expect(run(two, { facts, evidence, alreadyFailing: ["t1"] })).toEqual(decided("blocked_by_environment", ["fails_on_original_code"]));
     // A check the pack names with another class keeps the existing rule (Blocked: the data says it did not fail before).
     const named = pack([
-      { checkId: "unit", before: "failed", after: "failed", class: "already_failing", tests: tests(["t1"]) },
-      { checkId: "api", kind: "lint", before: "failed", after: "failed", class: "already_failing" },
+      { before: "failed", after: "failed", class: "already_failing", tests: tests(["t1"]) },
+      { kind: "lint", before: "failed", after: "failed", class: "already_failing" },
     ]);
     expect(run(two, { facts, evidence: named, alreadyFailing: ["t1"] })).toEqual(decided("blocked_by_environment", ["fails_on_original_code"]));
     // Both covered and known: still Partially verified.
     const both = pack([
-      { checkId: "unit", before: "failed", after: "failed", class: "already_failing", tests: tests(["t1"]) },
-      { checkId: "api", before: "failed", after: "failed", class: "already_failing", tests: tests(["t2"]) },
+      { before: "failed", after: "failed", class: "already_failing", tests: tests(["t1"]) },
+      { before: "failed", after: "failed", class: "already_failing", tests: tests(["t2"]) },
     ]);
     expect(run(two, { facts, evidence: both, alreadyFailing: ["t1", "t2"] })).toEqual(decided("partially_verified", ["known_failing_only"]));
     // One of the two has a failing test nobody knows: the code's fault, whatever the other one is.

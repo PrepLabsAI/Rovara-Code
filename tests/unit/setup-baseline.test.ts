@@ -69,7 +69,7 @@ async function approveEnvironment(store: MemoryDocumentStore, revision: number):
 const candidate = createCandidateManifest([{ repositoryId: "app", commitSha: "1".repeat(40), treeSha: "2".repeat(40), baseCommitSha: "3".repeat(40) }]);
 const evidence = (names: string[], cls: "already_failing" | "regression" = "already_failing") => EvidencePackSchema.parse({
   schemaVersion: 1, candidateDigest: candidate.digest, environment: { tier: "sandbox", envRevision: 1, services: [], data: "synthetic", accounts: [] },
-  checks: [{ checkId: "unit", kind: "test", label: "Unit", before: cls === "already_failing" ? "failed" : "passed", after: "failed", class: cls, durationMs: 1, tests: { total: names.length, passed: 0, failed: names.length, errored: 0, skipped: 0, newTests: [], names: names.map((name) => ({ name, status: "failed" as const })) } }],
+  checks: [{ checkId: "readiness:0", kind: "test", label: "Unit", before: cls === "already_failing" ? "failed" : "passed", after: "failed", class: cls, durationMs: 1, tests: { total: names.length, passed: 0, failed: names.length, errored: 0, skipped: 0, newTests: [], names: names.map((name) => ({ name, status: "failed" as const })) } }],
   selection: { method: "full", selected: 1, total: 1 }, api: [], browser: [], notTested: [],
 });
 const workflow = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId: RUN, ownerId: "a".repeat(64), now: new Date(NOW).toISOString() }), stage: "REVIEW", state: "READY", candidate, verification: { candidateDigest: candidate.digest, producer: "worker", environmentId: "env", recordedAt: new Date(NOW).toISOString(), results: [{ checkId: "unit", status: "FAILED" }] } });

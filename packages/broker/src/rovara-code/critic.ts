@@ -63,6 +63,13 @@ export const CHECK_READING_RULES = [
 export const BROWSER_PROOF_RULE = "Rovara opens a project's pages itself: what a page shows is proved by the plan's page checks (Rovara's own browser), and how it looks (colour, spacing, a phone-width fit) is a requirement a person judges from Rovara's before and after pictures (noCheck kind \"appearance\"). Rovara's sandbox cannot launch a browser that the project installs (Playwright, Puppeteer, Cypress) and cannot download one, so never ask the plan for its own browser test, a viewport measurement or a new browser dependency, and report as blocking a plan whose check needs one. A request that itself asks for a browser test (to write or fix one) is not this: the plan may change that test, and only a check that needs a browser to run is blocking.";
 
 /**
+ * FX4 item 5 (BV-06, beta 12-22): the plan's first measure checks named the Ingredients and Method headings, which exist on today's code, and the plan check asked for the sections themselves, which have no name on today's code. The planner then
+ * switched to `region` names that only the change adds, so the old layout could not be measured and the proof read "the old page did not have what the check measures" (the trap FX3 item 5 fixed on the planner's side). The plan check now
+ * asks nothing that sends a measure to a name only the change makes, unless the plan says how the old layout is measured. It still blocks a measure that does not test what the requirement asks. Exported so the wording stays pinned by a test.
+ */
+export const MEASURE_LOCATOR_RULE = "A plan's measure checks (pageMeasures) are shown to fail on the code as it is today and pass after the change, so each one must be measurable on today's code. A measure that names things as they exist today (an existing heading by its own text, an existing button or region by the role and accessible name it has now) is acceptable: never report it as blocking only because it measures a heading, a label or a smaller element than the whole section or panel, as long as that element shows what the requirement asks (its order or position, say). It is a looser test, and blocking, when the smaller element could pass while the section or panel itself fails the requirement (a heading that fits the screen while its panel overflows it, for a requirement about the panel's width or fit). Do not ask the plan to measure a section, panel, region or any other element by a role or accessible name that only the change adds (the plan's own build would have to create the name first), unless the plan also says in proofInWords how the old layout is measured. When a measure on an existing element would be closer to the requirement if it measured the whole section, and the old section has no name, say so in a point of severity \"note\" that asks the plan to say how the old layout is measured, not in a blocking point. Still report as blocking, about that check, a measure that does not test what the requirement asks: a different property or a looser test than the requirement says, the wrong screen size for a phone or tablet requirement, an element the requirement is not about, or a measure that would already pass on today's code.";
+
+/**
  * Requirement kinds (Batch B2): the planner tags each claim's kind (`kind`, with `kindReason`); the proof table reads the tag to pick the row's rule. The critic reads the tag against what the claim says and what the repository does today, which no
  * rule over the plan's own links can see (a "keep" claim whose behaviour does not exist yet). Exported so the wording stays pinned by a test.
  */
@@ -92,6 +99,7 @@ export function planCritiquePrompt(input: { plan: string; request?: string | und
     "A proposed check whose command is wrong, cannot run, or does not test what its label says leaves its claim untested: report it as blocking.",
     CHECK_READING_RULES,
     BROWSER_PROOF_RULE,
+    MEASURE_LOCATOR_RULE,
     KIND_RULE,
     DOUBT_TYPE_RULE,
     ...(input.localAws === undefined || input.localAws.length === 0 ? [] : [localAwsCheckNote(input.localAws)]),
@@ -112,6 +120,6 @@ export function planCriticBlock(points: PlanCritique["points"]): string {
 }
 
 /** What a planner is told when the critic found blocking points: revise the plan, answering them or saying why not (Rovara's words), then the labelled block. */
-export const PLAN_REVISION_REQUEST = `A second model checked this plan and found problems that would stop it working as written. Revise the plan to deal with each blocking point, or say in the plan why you are leaving one as it is. A point that names a check (check <id>) is about one proposed check: rewrite that check as a runnable command (a program and its arguments, a whole script as ONE argument) that tests the claim it is listed under, following the checks guidance above. ${REQUESTED_TEST_FILE_RULE}`;
+export const PLAN_REVISION_REQUEST = `A second model checked this plan and found problems that would stop it working as written. Revise the plan to deal with each blocking point, or say in the plan why you are leaving one as it is. A point that names a check (check <id>) is about one proposed check: rewrite that check as a runnable command (a program and its arguments, a whole script as ONE argument) that tests the claim it is listed under, following the checks guidance above. A point that asks for a measure on a role or name that only your change adds does not change the rule for measure checks: keep the measure on the thing as it exists today and say in \`proofInWords\` how the old layout is measured. A point that says a measure does not test what its requirement asks is still blocking: change that measure so it does. ${REQUESTED_TEST_FILE_RULE}`;
 
 export { CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, critiqueLines, notRevisedLine, sameModelNote } from "./critique-lines.js";
