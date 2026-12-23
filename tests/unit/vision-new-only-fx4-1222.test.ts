@@ -203,6 +203,15 @@ describe("the verifier's book: a visit only the change's side could take is kept
     expect(only.pairs()).toEqual({});
   });
 
+  // Kills: a dropped new-only visit still counting against the state budget (or a slot), so a later true pair is lost with it (review WR-2326 item 3).
+  it("a new-only visit dropped for an older broker takes no part of the budget: the pair after it is kept within exactly one pair's bytes", () => {
+    const book = createStateBook({ asked: true, asks: () => true });
+    book.keep("before", "/", states([{ checks: ["pm2"], seed: 1 }]));
+    book.keep("after", "/", states([{ checks: ["pm1"], seed: 2 }, { checks: ["pm2"], seed: 3 }]));
+    const kept = book.pairs(2 * bytes(1).byteLength).states ?? [];
+    expect(kept.map((pair) => [pair.checks, pair.before === undefined ? "no old" : "old"])).toEqual([[["pm2"], "old"]]);
+  });
+
   // Kills: a picture only the OLD side took being kept (it would be read as the new code's).
   it("never keeps a visit only the old side took", () => {
     const book = createStateBook({ asked: true, asks: () => true });
