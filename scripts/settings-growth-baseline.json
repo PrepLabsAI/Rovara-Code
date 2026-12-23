@@ -154,6 +154,7 @@
     "taskPeopleChanges",
     "testServiceImages",
     "testServices",
+    "visionCalTokenSecret",
     "webAppOrigin",
     "workflowDependencies"
   ],

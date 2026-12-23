@@ -9,6 +9,7 @@ import { isCoreJobEvent } from "../core-host/jobs.js";
 import { routeAdminChange, type AdminChangeDependencies } from "./admin-changes.js";
 import { OFFERED_MODELS_COMPANY_PARAMETER, offeredModelsCompany } from "./admin-offered-models.js";
 import { routeAdminRead, type AdminReadDependencies } from "./admin-reads.js";
+import { VISION_CAL_TOKEN_PATH, routeVisionCalToken } from "./vision-cal-token-route.js";
 import { getItem } from "./cancellation.js";
 import {
   deleteChannelAdapter,
@@ -619,6 +620,8 @@ async function dispatchAdminWorkspaceAndTaskOps(
   body: unknown,
   hooks: AdminHttpHooks,
 ): Promise<BrokerHttpResponse | undefined> {
+  // BV9 calibration (vision-cal-token-route.ts): beta only; anywhere else the wiring is absent and the route is not served.
+  if (url.pathname === VISION_CAL_TOKEN_PATH) return json(await routeVisionCalToken(dependencies.visionCalToken, identity, (dependencies.developer ?? dependencies.linking)?.companies, request.method, body), request.requestId);
   if (request.method === "POST" && url.pathname === "/v1/admin/workspaces/prepare") return json(await hooks.prepareWorkspace(dependencies, identity, body), request.requestId, 202);
   const cancelTask = /^\/v1\/admin\/workspaces\/([0-9a-f-]+)\/cancel$/.exec(url.pathname);
   if (request.method === "POST" && cancelTask?.[1]) return json(await hooks.cancelWorkspaceTask(dependencies, identity, cancelTask[1]), request.requestId, 202);

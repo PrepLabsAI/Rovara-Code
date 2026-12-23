@@ -74,6 +74,7 @@ import { brokerCoreWorkerMachines } from "./worker-machines/broker-core.js";
 import { adminOfferedModelsFromEnvironment } from "../core-host/offered-models-http.js";
 import { companyModelGatewaysFromEnvironment } from "../core-host/test-model-http.js";
 import { lateSourcePin, withSourcePin } from "../core-host/gateway-source-pin.js";
+import { visionCalTokenFromEnvironment } from "./vision-cal-token-route.js";
 import { companyRenameThroughLambda } from "./company-details-routes.js"; import { companyPreapprovalListThroughLambda } from "./company-preapproval-list.js"; import { installEngineModel } from "../core-host/company-engine-model.js"; import { installLearningModel } from "../core-host/company-learning-model.js";
 import { createHostedLessonsPeople } from "./hosted-lessons-people.js"; import { hostedLessonsSlack } from "./hosted-slack-thread.js";
 import { hostedLessonsLearning } from "../core-host/hosted-learning.js";
@@ -7560,6 +7561,9 @@ function buildBrokerHandler(callbackSigningKey: string) {
       await ec2Sessions.deleteSession(workspaceId);
     },
     ...brokerSlackWiring(),
+    // BV9 calibration (vision-cal-token-route.ts): the beta release's token step. Its one setting is the declared row core.visionCalTokenSecret (packed `vc`, set by infra in the beta stack only), read from the environment read once above;
+    // unset anywhere else, and then the route is not served.
+    ...((wiring) => (wiring === undefined ? {} : { visionCalToken: wiring }))(visionCalTokenFromEnvironment(environment, { taskTokens: pinnedTaskTokens, secrets: secretsManager, log: brokerLogLine })),
   });
 }
 

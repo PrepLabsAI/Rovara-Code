@@ -31,7 +31,7 @@ import { brokerSettingsFromRows } from "./settings/derive.js";
 import { INSTALL_ROWS } from "./settings/install-rows.js";
 
 // The two variables below moved to settings/variables.ts (the install rows name them, and this file imports the rows); they are exported from here as before.
-export { TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE } from "./settings/variables.js";
+export { TEST_SERVICES_SETTING_VARIABLE, TEST_SERVICE_IMAGES_SETTING_VARIABLE, VISION_CAL_SECRET_NAME, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE } from "./settings/variables.js";
 
 /** The variable the broker reads the dedicated GitHub webhook secret's name from (derived, DERIVED_BROKER_VARIABLES). */
 export const GITHUB_WEBHOOK_SECRET_VARIABLE = "GITHUB_WEBHOOK_SECRET_ID";
