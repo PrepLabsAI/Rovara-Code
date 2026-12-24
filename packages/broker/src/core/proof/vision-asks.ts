@@ -29,6 +29,15 @@ export type VisionPictureState = "loaded" | "after_steps";
 export interface VisionAskPicture { side: VisionSide; viewport: VisionViewport; ref: string; state: VisionPictureState }
 /** Why a requirement is asked with its new pictures alone (fixed words, for the log): every old and new picture of its states is the same image, or its old code took no picture of any state (its steps could not be taken). */
 export type VisionNewOnlyReason = "pictures_identical" | "no_old_picture";
+/**
+ * OBS 12-23: why a requirement was NOT asked, as fixed words for the log (never free text). `never_asked`: a look row a person judges or an implementation detail (rule a). `no_browser_check`: no page check or measure check names it
+ * (rule a). `browser_check_not_live`: a browser check names it, but it is not Proven and not waiting on its review, so no read could change its result (rule b). `not_visual`: a measure check of it is about focus, state or a role
+ * (rule a). `no_picture`: a check of it has no picture of its state (or the row has no new picture to read). `no_plan`: the proof has no plan.
+ */
+export type VisionSkipReason = "never_asked" | "no_browser_check" | "browser_check_not_live" | "not_visual" | "no_picture" | "no_plan";
+/** The count of requirements left out of the picture check, by reason (a reason with none is absent). */
+export type VisionSkips = Partial<Record<VisionSkipReason, number>>;
+
 /** One requirement the picture check asks: its words from the plan, its kind and its pictures (old and new of each state its checks measured). `newOnly`: asked with the new pictures alone, and why (never a pair). */
 export interface VisionAsk { claimId: string; text: string; kind: VisionRowKind; pictures: VisionAskPicture[]; newOnly?: VisionNewOnlyReason }
 
@@ -48,11 +57,12 @@ export function visualMeasureExpectation(expectation: PageMeasureExpectation): b
 }
 
 /** The browser checks that carry a requirement's verdict while a read could still change it: Proven (its witnesses) or still waiting on its review (every linked check). Empty: no read can change it. */
-function liveChecksOf(proof: ProofContext, plan: PlanDocument, claimId: string): { page: string[]; measure: string[] } {
+function liveChecksOf(proof: ProofContext, plan: PlanDocument, claimId: string): { page: string[]; measure: string[]; named: boolean } {
   const page = pageCheckInputOf(plan, proof.pageAssertions, proof.browserNotRun).pageChecks?.find((verdict) => verdict.claimId === claimId);
   const measure = pageMeasureInputOf(plan, { run: proof.pageMeasureRun, reviews: proof.pageMeasureReviews, notReviewers: proof.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof.browserNotRun })
     .pageMeasures?.find((verdict) => verdict.claimId === claimId);
   return {
+    named: page !== undefined || measure !== undefined,
     page: page?.result === "proven" ? page.checkIds : [],
     measure: measure !== undefined && (measure.result === "proven" || measure.reason === "review_not_asked") ? measure.checkIds : [],
   };
@@ -86,12 +96,12 @@ const noOldPicture = (found: readonly Picture[]): boolean => found.length > 0 &&
  * Every picture of the requirement's live checks (old, then new, per state; each picture once), or undefined when a check is not visual or has no picture of its state. FX4 item 1: with nothing to compare (a change row whose every
  * pair is the same image, or a row none of whose states has an old picture) the NEW pictures alone, and the fixed reason.
  */
-function picturesOfChecks(proof: ProofContext, plan: PlanDocument, live: { page: string[]; measure: string[] }, digest: string | undefined, kind: VisionRowKind): { pictures: VisionAskPicture[]; newOnly?: VisionNewOnlyReason } | undefined {
+function picturesOfChecks(proof: ProofContext, plan: PlanDocument, live: { page: string[]; measure: string[] }, digest: string | undefined, kind: VisionRowKind, skip?: (reason: VisionSkipReason) => void): { pictures: VisionAskPicture[]; newOnly?: VisionNewOnlyReason } | undefined {
   const pageChecks = (plan.pageChecks ?? []).filter((check) => live.page.includes(check.id));
   const measureChecks = planPageMeasuresOf(plan).filter((check) => live.measure.includes(check.id));
-  if (pageChecks.length + measureChecks.length === 0 || measureChecks.some((check) => !check.expect.every(visualMeasureExpectation))) return undefined;
+  if (pageChecks.length + measureChecks.length === 0 || measureChecks.some((check) => !check.expect.every(visualMeasureExpectation))) { skip?.("not_visual"); return undefined; }
   const found = [...pageChecks.map((check) => pageCheckPicture(proof, check, digest)), ...measureChecks.map((check) => measureCheckPicture(proof, check, digest))];
-  if (found.some((picture) => picture === undefined)) return undefined;
+  if (found.some((picture) => picture === undefined)) { skip?.("no_picture"); return undefined; }
   const newOnly: VisionNewOnlyReason | undefined = noOldPicture(found as Picture[]) ? "no_old_picture" : kind === "change" && allPairsIdentical(found as Picture[]) ? "pictures_identical" : undefined;
   const out: VisionAskPicture[] = [];
   for (const picture of found as Picture[]) {
@@ -105,20 +115,30 @@ function picturesOfChecks(proof: ProofContext, plan: PlanDocument, live: { page:
 /** Whether the plan leaves a requirement out of the picture check whatever its checks: a look row a person judges, or an implementation detail. */
 const neverAsked = (plan: PlanDocument, claim: PlanClaim): boolean => plan.noCheck?.[claim.id]?.kind === "appearance" || isImplementationDetail(claim, false);
 
-function asksOf(proof: NonNullable<Parameters<typeof visionAsksOf>[0]>, digest: string | undefined): VisionAsk[] {
-  const asks: VisionAsk[] = [];
+/** The ask of one requirement, or undefined with the reason it is left out (`left`). */
+function askOf(proof: NonNullable<Parameters<typeof visionAsksOf>[0]>, plan: PlanDocument, claim: PlanClaim, digest: string | undefined, left: (reason: VisionSkipReason) => void): VisionAsk | undefined {
+  if (neverAsked(plan, claim)) { left("never_asked"); return undefined; }
+  const live = liveChecksOf(proof, plan, claim.id);
+  if (live.page.length + live.measure.length === 0) { left(live.named ? "browser_check_not_live" : "no_browser_check"); return undefined; }
+  const kind = visionRowKindOf(plan, claim.id);
+  const found = picturesOfChecks(proof, plan, live, digest, kind, left);
+  if (found === undefined) return undefined;
+  if (!found.pictures.some((picture) => picture.side === "new")) { left("no_picture"); return undefined; }
+  return { claimId: claim.id, text: claim.text, kind, pictures: found.pictures, ...(found.newOnly === undefined ? {} : { newOnly: found.newOnly }) };
+}
+
+function asksOf(proof: NonNullable<Parameters<typeof visionAsksOf>[0]>, digest: string | undefined, skips?: VisionSkips): VisionAsk[] {
+  const left = (reason: VisionSkipReason): void => { if (skips !== undefined) skips[reason] = (skips[reason] ?? 0) + 1; };
   const plan = proof.plan;
-  if (plan === undefined) return asks;
-  for (const claim of flatClaims(plan.claims)) {
-    if (neverAsked(plan, claim)) continue;
-    const live = liveChecksOf(proof, plan, claim.id);
-    if (live.page.length + live.measure.length === 0) continue;
-    const kind = visionRowKindOf(plan, claim.id);
-    const found = picturesOfChecks(proof, plan, live, digest, kind);
-    if (found === undefined) continue;
-    if (found.pictures.some((picture) => picture.side === "new")) asks.push({ claimId: claim.id, text: claim.text, kind, pictures: found.pictures, ...(found.newOnly === undefined ? {} : { newOnly: found.newOnly }) });
-  }
-  return asks;
+  if (plan === undefined) { left("no_plan"); return []; }
+  return flatClaims(plan.claims).flatMap((claim) => askOf(proof, plan, claim, digest, left) ?? []);
+}
+
+/** OBS 12-23: the requirements left out of the picture check for this code, counted by reason (the log line of a run with nothing to ask). Pure; asks nothing and changes nothing. */
+export function visionSkipsOf(proof: Parameters<typeof visionAsksOf>[0], digest: string | undefined): VisionSkips {
+  const skips: VisionSkips = {};
+  if (proof !== undefined) asksOf(proof, digest, skips);
+  return skips;
 }
 
 /** The requirements the picture check asks for this code (rules (a) to (c) above), each with its pictures, in the plan's order. Empty with no plan. */

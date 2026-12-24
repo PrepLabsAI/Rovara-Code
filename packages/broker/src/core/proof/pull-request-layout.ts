@@ -7,10 +7,10 @@
 // Shrink (design 2.7), level by level: 0 full; 1 and 2 the tables fold their passed rows (as before); 3 "What Rovara used" becomes a count and a link, and the requirement table folds its proven rows; 4 every drawer body becomes
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
-import { EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, isTestPath, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
+import { EVAL_NOT_RUN_SENTENCES, type EvidencePack, TESTING_REASON_TEXT, isTestPath, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
 import { isStaticReaderCommand } from "../../developer/plan-quality.js";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
-import { boundEvidence } from "./evidence-lines.js";
+import { boundEvidence, runPackOf } from "./evidence-lines.js";
 import { evidencePublicAiLines, evidenceV2Lines } from "./evidence-v2-lines.js";
 import { inertLine } from "./inert-text.js";
 import { reviewGateEntries } from "./review-model-lines.js";
@@ -19,6 +19,7 @@ import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
 import { buildProofSummary } from "./proof-summary.js";
 import { allAlreadyFailing, type ProofRow } from "./proof-table.js";
+import { planIdsOfEvidence } from "./readiness-ids.js";
 import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
@@ -68,10 +69,17 @@ function checksRanCodeOf(workflow: WorkflowSnapshot): boolean {
 }
 
 /** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and one line, NOT made inert here (the table and the verdict do that once, where they print). */
-export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
+export function checkRowsOf(workflow: WorkflowSnapshot, pack?: EvidencePack): TestingRow[] {
   // No check was selected: the rows are the tests Rovara reran for the builder (none when it reran none).
   if (workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)) return rerunCheckRows(workflow, (command) => plainText(command, TESTING_LABEL_MAX) || "A test command");
   const results = new Map(proofCheckResults(workflow).map((result) => [result.checkId, result]));
+  // PRC (12-23): the per-test counts of a hosted description, which has no Testing view. The pack's checks are the worker's `readiness:<index>`; through the one mapping (`planIdsOfEvidence`) they stand for the plan's checks, WHOLE or not at all
+  // (a pack that does not name exactly the recorded checks gives no count for any row). Only a passed row takes a count, the same `tests.passed` the Testing view prints; statuses and reasons are never read from the pack.
+  const planIds = planIdsOfEvidence(workflow, pack?.checks);
+  const passedOf = (checkId: string): { passedTests: number } | Record<string, never> => {
+    const passed = pack?.checks.find((entry) => planIds?.get(entry.checkId) === checkId)?.tests?.passed;
+    return passed === undefined ? {} : { passedTests: passed };
+  };
   return workflowSelectedChecks(workflow.checkPolicy).map((check): TestingRow => {
     const label = plainText(check.label, TESTING_LABEL_MAX) || check.id;
     const cmd = commandFieldsOf(check.command);
@@ -79,7 +87,7 @@ export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
     if (result === undefined || result.status === "UNKNOWN") return { label, ...cmd, status: "not_run", reason: "check_not_run" };
     // CLEAN-PROOF-2: a result that ran carries its proof note into the row (the table says it beside the result).
     const note = result.proofNote === undefined ? {} : { proofNote: result.proofNote };
-    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...madeFieldsOf(result), ...note };
+    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...passedOf(check.id), ...madeFieldsOf(result), ...note };
     if (result.couldNotRun === true) return { label, ...cmd, status: "blocked", reason: "check_command_broken", ...(result.reason === undefined ? {} : { detail: plainText(result.reason, 160) }) };
     return result.alreadyFailing === true ? { label, ...cmd, status: "known_failing", reason: "known_failing_only", ...note } : { label, ...cmd, status: "failed", reason: "check_failed", ...note };
   });
@@ -208,7 +216,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
   const pack = boundEvidence(context.proof?.evidence, digest);
   // Review only AND nothing reran: the one case that is "Not verified". A rerun of the builder's own tests is judged as the checks it is (rows below).
   const reviewOnly = nothingRanOf(workflow);
-  const rows = context.testing?.rows ?? checkRowsOf(workflow);
+  const rows = context.testing?.rows ?? checkRowsOf(workflow, runPackOf(context.proof, digest));
   const parts = input.parts;
   const requirements = requirementsOf(parts);
   // Flags and weakened tests: the same facts the Evidence block and the old flags block used (the host's files and the pack's test parts), as words the contracts own.
@@ -307,7 +315,7 @@ export function layoutBlockLines(input: LayoutInput, level: number): { verdict: 
   const hasRequirements = parts !== undefined && (parts.stale || parts.table.rows.length > 0);
   const requirementsBody = render === undefined ? [] : [...render.requirements, ...(render.notTested.length > 0 && hasRequirements ? ["", "What wasn't tested:", ...render.notTested] : [])];
   // Checks
-  const rows = context.testing?.rows ?? checkRowsOf(input.workflow);
+  const rows = context.testing?.rows ?? checkRowsOf(input.workflow, runPackOf(context.proof, input.workflow.candidate?.digest));
   const view: TestingView | undefined = context.testing;
   const resultLine = view === undefined ? [] : [`Result: ${TESTING_RESULT_LABELS[view.result]}.`, ""];
   const evidenceOpen = ((): string[] => {
