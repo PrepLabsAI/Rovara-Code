@@ -357,9 +357,12 @@ export const MODEL_PROXY_FOUNDATION_PARAMETERS = ["VpcId", "Ec2WorkerSecurityGro
  */
 export const CLOUD_PROJECT_FOUNDATION_PARAMETERS = ["Ec2WorkerSubnets"] as const;
 
-/** The deleter execution for a workspace; a workspace is deleted once. */
-export function sessionDeletionName(workspaceId: string): string {
-  return `ws-${workspaceId}-delete`;
+/**
+ * The deleter execution for one generation of a workspace's session. A workspace whose volume was released while its task waited is prepared again on a new generation, and that generation is released or closed in its turn, so
+ * a workspace can be deleted more than once: each generation's deletion runs under its own name (an execution name is unique for 90 days), and a retried start of the same generation's deletion is the first one's duplicate.
+ */
+export function sessionDeletionName(workspaceId: string, generation: number): string {
+  return `ws-${workspaceId}-gen-${generation}-delete`;
 }
 
 /**

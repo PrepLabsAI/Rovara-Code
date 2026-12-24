@@ -574,7 +574,7 @@ export class SessionManager {
       instanceId: session.instanceId ?? null,
       volumeId: session.volumeId ?? null,
     };
-    const executionArn = await this.start("deleter", sessionDeletionName(session.workspaceId), input);
+    const executionArn = await this.start("deleter", sessionDeletionName(session.workspaceId, session.generation), input);
     await this.conditional(this.update(session.workspaceId, {
       set: { executionArn },
       when: { state: "DELETING", generation: session.generation },

@@ -18,7 +18,7 @@ import { DELETER_ARN, PROVISIONER_ARN, TABLE, createSessionMachinesWorld, type S
 
 const DIGEST = "d".repeat(64);
 const BASE = "b".repeat(40);
-const pullRequest = { repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: "a".repeat(40), candidateDigest: DIGEST, required: true, state: "OPEN" };
+const pullRequest = { repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: "a".repeat(40), headTreeSha: "7".repeat(40), candidateDigest: DIGEST, required: true, state: "OPEN" };
 /** A pull request open and holding exactly the reviewed code: everything the task made is published. */
 const published = { stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }] }, pullRequests: [pullRequest] };
 

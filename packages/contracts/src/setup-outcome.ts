@@ -10,6 +10,23 @@ export const PREPARE_BEST_EFFORT_FEATURE = "prepare.bestEffort.v1" as const;
 /** A worker that lists this takes `pins` together with `setupMode: "best_effort"` on a prepare invocation (a task's workspace made again at the commits it started from, with its setup in best effort). A worker that lists only the two older features refuses the pair, so the broker never sends it (`re-prepare.ts`). */
 export const PREPARE_PINNED_BEST_EFFORT_FEATURE = "prepare.pinnedBestEffort.v1" as const;
 
+/**
+ * PV2: a worker that lists this takes `resumeAt` on a prepare invocation: a task's workspace made again after its volume was released is put back on the task's recorded pull request head (fetched by its sha, checked out
+ * detached) and its tree is checked against the recorded head tree before the preparation completes. A worker that does not list it is never sent the preparation (the broker requires the feature, so an older worker is
+ * refused with the plain "too old" words and nothing runs at the base in its place).
+ */
+export const PREPARE_RESUME_AT_FEATURE = "prepare.resumeAt.v1" as const;
+
+/** One repository's recorded pull request head a re-prepared workspace is put back on: the pull request, its head commit, and the tree that commit must hold (the reviewed code the pull request was opened or last updated with). */
+export const PrepareResumeAtSchema = z.object({
+  /** The repository's name in the project; it must also be pinned (`pins`), so the base the task started from is what the manifest records. */
+  repository: z.string().min(1).max(200),
+  pullRequest: z.number().int().min(1),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  headTreeSha: z.string().regex(/^[a-f0-9]{40}$/),
+}).strict();
+export type PrepareResumeAt = z.infer<typeof PrepareResumeAtSchema>;
+
 /** A worker that lists this takes `phase: "clone" | "install"` on a best-effort prepare invocation (START): the clone phase leaves the workspace readable with its install pending, the install phase finishes it. An older worker is sent no field and prepares in one pass. */
 export const PREPARE_PHASES_FEATURE = "prepare.phases.v1" as const;
 /**

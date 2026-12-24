@@ -1,7 +1,7 @@
 // A task that waits on a person always gives its open-task place back (`parked-places.ts`); there is no cap on how many may. What is bounded is what idle parked tasks keep: their workspace volumes. When a person has more than
 // `PARKED_VOLUMES_MAX` parked tasks that still hold a volume, the OLDEST parked task whose work is all published (its one pull request is open with everything pushed) has its machine and volume released, the
 // same way a close releases them (`WorkerMachines.releaseVolume`: destroy the machine and its volume; the allowance held for the machine and its machine slot go back). The task stays open, parked and waiting; its workspace record says
-// the volume was released (`volumeReleasedAt`), and the next step that runs on it prepares it again first, at the commit the task started from (`re-prepare.ts`). A task that is only planning is never released: nothing of it is
+// the volume was released (`volumeReleasedAt`), and the next step that runs on it prepares it again first: pinned to the commit the task started from and put back on its pull request's recorded head (`re-prepare.ts`). A task that is only planning is never released: nothing of it is
 // published, and a plan is made against the base it started on, which a preparation made later could not give back.
 //
 // Never lose work: a task with anything unpublished (code not yet on a pull request, a step that stopped part way, a pull request being changed) is never released. When no parked task is safe to release the task is parked anyway and the person's
@@ -12,7 +12,7 @@ import type { TaskFlowDeps } from "./deps.js";
 import { chargeRowKey, chargeRowPages } from "./charge-rows.js";
 import { taskKey, type WorkspaceCharge } from "./keys.js";
 import { workflowEnded } from "./finished-slots.js";
-import { firstPreparationOf } from "./re-prepare.js";
+import { firstPreparationOf, resumeAtOf } from "./re-prepare.js";
 import { fromDocument, type TaskRecord, type WorkspaceRecord } from "./records.js";
 import { iso, log } from "./support.js";
 import { personWaitOf } from "./waits-on-person.js";
@@ -62,9 +62,8 @@ export function releaseReasonOf(workflow: Workflow): ReleaseReason | undefined {
 }
 
 /**
- * Waiting for the merge with nothing being changed, and ONE open pull request holding exactly the reviewed code of a ONE-repository workspace. A re-prepared workspace is a fresh clone of the default branch, and the worker puts a fix back
- * on the pull request's head only for one pull request in a one-repository workspace (`fixStartHead`, build-step/start.ts; `restoreFixStart`, worker run-task.ts). With more, a CI or feedback fix would be coded on the base and appended
- * onto the pull request's head, dropping the work already published.
+ * Waiting for the merge with nothing being changed, and ONE open pull request holding exactly the reviewed code of a ONE-repository workspace. A re-prepared workspace is a fresh clone put back on the ONE recorded pull request head, with
+ * its tree checked (`resumeAtOf` in re-prepare.ts; the worker's `resumeAt`), so a feedback review reads that head and a fix starts from it. With more pull requests or repositories there is no one head to put it back on.
  */
 function onePullRequestHoldsAll(workflow: Workflow): boolean {
   if (workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "WAITING" || workflow.fixSource !== undefined || workflow.branchSync !== undefined) return false;
@@ -111,8 +110,9 @@ async function releasableOf(deps: TaskFlowDeps, task: TaskRecord): Promise<{ wor
   const workflow = task.workflow;
   if (workflow === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined || task.queued !== undefined || task.placeParkedAt === undefined || personWaitOf(workflow) === undefined) return undefined;
   const reason = releaseReasonOf(workflow);
-  // The preparation made again is pinned to the commit the task started from (`re-prepare.ts`): a task with no recorded base, or with more than one repository (a fix is put back on the pull request's head only for one), is not released.
-  if (reason === undefined || task.preparedBase?.length !== 1) return undefined;
+  // The preparation made again is pinned to the commit the task started from and put back on its one pull request's head (`re-prepare.ts`): a task with no recorded base, or with more than one repository, is not released.
+  // And a task whose one pull request head or tree is not known is never released: nothing could put the workspace back on it.
+  if (reason === undefined || task.preparedBase?.length !== 1 || resumeAtOf(workflow) === undefined) return undefined;
   const workspace = fromDocument<WorkspaceRecord>((await locateWorkspace(deps, task.workspaceId))?.workspace);
   if (workspace === undefined || workspace.companyId !== deps.companyId || workspace.status !== "READY" || workspace.activeOperationId !== null) return undefined;
   // Released already: nothing is left to destroy.

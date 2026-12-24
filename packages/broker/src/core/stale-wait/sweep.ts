@@ -19,7 +19,7 @@ import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { waitsOnPerson } from "../task-flow/waits-on-person.js";
-import { publishedWorkCheck } from "./published-work.js";
+import { confirmedOpenOnly, publishedWorkCheck } from "./published-work.js";
 import { tellStaleWait } from "./tell.js";
 import { STALE_WAIT_TIMINGS, staleWaitDue, type StaleWaitStep, type StaleWaitTimings } from "./timings.js";
 
@@ -247,6 +247,8 @@ async function closeStaleTask(ports: StaleWaitPorts, task: TaskRecord, revision:
   // The task is read again right before the close: a person who answered or decided meanwhile moved its workflow, and theirs is the newer word.
   const fresh = await readTask(flow, task.taskId);
   if (fresh === undefined || !isOpen(fresh, flow.companyId) || fresh.workflow?.revision !== revision || !waitsOnPerson(fresh.workflow)) return "stale";
+  // PV2 (owner 2026-12-23): the confirm fact moves no revision, so the revision guard cannot see one that landed after the check above. A task OPEN only by it is never closed, and its pull request is left open.
+  if (confirmedOpenOnly(fresh)) return finalInstead(ports, task, revision, nowMs, "unchecked");
   // Before the close: the close closes the pull requests, and the line below must still say whether there was a branch.
   const branch = await hasBranch(flow, fresh);
   if (!(await closedAtRevision(flow, fresh, revision))) return "stale";

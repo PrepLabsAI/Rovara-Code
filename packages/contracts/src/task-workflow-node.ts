@@ -1212,6 +1212,22 @@ export function recordWorkflowPullRequestHeadTrees(currentInput: unknown, trees:
   return WorkflowSnapshotSchema.parse({ ...current, pullRequests, updatedAt: now });
 }
 
+/**
+ * PV2: the code host says a pull request Rovara opened (recorded `UNKNOWN`: opened, never observed) is open at exactly the head Rovara recorded. It is a fact about code already recorded, so nothing else moves: the revision, the
+ * stage, the state and every other pull request stay as they are (an owner's decision on this revision is still current, and a fix being coded or pushed is never sent back to waiting by a read). Only that one pull request
+ * becomes `OPEN`, with when it was seen. Refused for any other: a pull request already observed (OPEN, CLOSED or MERGED), a head that is not the recorded one, or none recorded.
+ */
+export function confirmWorkflowPullRequestOpen(currentInput: unknown, input: { repositoryId: string; number: number; headSha: string; observedAt: string }, now: string): WorkflowSnapshot {
+  const current = validSnapshot(currentInput);
+  const parsed = z.object({ repositoryId: z.string().trim().min(1).max(200), number: z.number().int().positive(), headSha: z.string().regex(/^[a-f0-9]{40}$/), observedAt: z.string().datetime() }).strict().safeParse(input);
+  const existing = parsed.success ? current.pullRequests?.find((pullRequest) => pullRequest.repositoryId === parsed.data.repositoryId && pullRequest.number === parsed.data.number) : undefined;
+  if (!parsed.success || existing === undefined || existing.state !== "UNKNOWN" || existing.headSha === undefined || existing.headSha !== parsed.data.headSha) {
+    throw new WorkflowTransitionError("the code host's open pull request is not one recorded unobserved at that head");
+  }
+  const pullRequests = current.pullRequests!.map((pullRequest) => (pullRequest === existing ? { ...pullRequest, state: "OPEN" as const, observedAt: parsed.data.observedAt } : pullRequest));
+  return WorkflowSnapshotSchema.parse({ ...current, pullRequests, updatedAt: now });
+}
+
 /** Whether the task follows its pull requests only for their merge: an approved fix is being made or pushed, its push failed, or a person is to retry its CI fix. */
 export function workflowFollowsOnlyMerge(workflow: Pick<WorkflowSnapshot, "stage" | "state" | "blockReason"> & { branchSync?: WorkflowBranchSync | undefined }): boolean {
   return (workflow.stage !== "WAIT_FOR_MERGE" && workflow.stage !== "MERGED")

@@ -450,7 +450,7 @@ async function reconcileDeleting(
     const status = await dependencies.executionStatus(session.executionArn);
     if (status === "RUNNING" || status === "PENDING_REDRIVE") return;
   }
-  // The deleter cannot run again under its name (unique for 90 days), so finish here.
+  // This generation's deleter cannot run again under its name (unique for 90 days), so finish here.
   const instance = session.instanceId === undefined ? undefined : instances.get(session.instanceId);
   if (instance !== undefined && !GONE.has(instance.state)) {
     await dependencies.terminate(instance.instanceId);
