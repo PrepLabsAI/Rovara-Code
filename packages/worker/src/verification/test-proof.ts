@@ -29,10 +29,11 @@ import { isTestPath } from "./test-paths.js";
 import { inlineChangeOf } from "./rust-inline-tests.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
 import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise, type ParsedTestReport, type ReportedTest } from "./test-report.js";
-import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
+import { absentOnBase, addedCodeIn, messageNamesOnlyNewCode, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
 import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRecords, recordsOfReport, type ProofReportSource, type TestRecord } from "./test-proof-reports.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 import { STACK_ROWS, type RunnerId, type RunnerRow, type SideFiles } from "@agentx/stacks";
+import { failureTextsOf } from "./runner-reports.js";
 import { exceptionFromChangedCode } from "./changed-code-exception.js";
 import { changesOldTests, controlCommandOf, controlRunOf } from "./old-code-control.js";
 import { controlBuiltNothingMatched, decideCheck, decideTest, headBuildAsBase, headBuildReplacesBase, isBuildFile, isTestSupportPath, needsControl, needsHeadBuild, needsHeadControl, perTestMode, type CheckFacts, type SideRun, type SideTests } from "./fails-without-change.js";
@@ -282,7 +283,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     const entry = ran.entries[position];
     const base = { checkId: `readiness:${index}`, label: labelOf(entryOf(index), commands[index]!) };
     if (entry === undefined) { settledItems.set(base.checkId, { ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" }); continue; }
-    const view = await viewOf(views, index, ran, entry);
+    const view = await withNewCodeMissing(await viewOf(views, index, ran, entry), newCodeFor);
     const text = classifyEntry(entry, options.signal.aborted, added, queried[position], changedSources);
     pending.push({ index, base, baseOutput: entry.output, facts: { base: baseSideOf(views, index, entry, text, view, ran.structured.get(index)), newTests: view?.newTests, buildChanged, sourceChanged, ...structuredFactsOf(views, index, testFilesOnlyAdded) } });
   }
@@ -485,7 +486,31 @@ interface ViewContext {
   changed: { paths: readonly string[]; sources: ReadonlyMap<string, string> };
   headReports: ReadonlyMap<string, Extract<CommandRunReport, { state: "read" }>>;
 }
-interface TestsView { newTests: string[]; tests: SideTests }
+/** `failures`: the failing tests' own messages in this side, by id, one per failing case; undefined where the whole message is not known. */
+interface TestsView { newTests: string[]; tests: SideTests; failures?: ReadonlyMap<string, ReadonlyArray<string | undefined>> }
+type NewCodeFor = (outputs: readonly string[], queried?: readonly string[]) => Promise<AddedCode | undefined>;
+
+/** Whether every failing case of one test has its whole own message, and each names only code the change added. */
+async function saysOnlyNewCode(messages: ReadonlyArray<string | undefined>, newCodeFor: NewCodeFor): Promise<boolean> {
+  const whole = messages.filter((message): message is string => message !== undefined && message.trim() !== "");
+  if (whole.length === 0 || whole.length !== messages.length) return false;
+  const added = await newCodeFor(whole);
+  return added !== undefined && whole.every((message) => messageNamesOnlyNewCode(message, added, ASSERTION_FAILURE));
+}
+
+/**
+ * F1: the side's view with the change's tests that failed only for want of code the change added (`SideTests.newCodeMissing`): every failing case of the test has its whole own message, and each names only new code. Each test is asked
+ * about its own message alone (`newCodeFor` drops the names the original code already had), so another test's failure, or the check's output, never speaks for it.
+ */
+async function withNewCodeMissing(view: TestsView | undefined, newCodeFor: NewCodeFor): Promise<TestsView | undefined> {
+  if (view === undefined || view.tests.kind !== "read" || view.failures === undefined) return view;
+  const missing = new Set<string>();
+  for (const id of view.newTests) {
+    const status = view.tests.statuses.get(id);
+    if ((status === "failed" || status === "error") && await saysOnlyNewCode(view.failures.get(id) ?? [], newCodeFor)) missing.add(id);
+  }
+  return missing.size === 0 ? view : { ...view, tests: { ...view.tests, newCodeMissing: missing } };
+}
 interface PendingCheck { index: number; base: { checkId: string; label: string }; facts: CheckFacts; /** B's own output (the old code with the change's tests laid over it), for the control's "nothing matched" guard. */ baseOutput?: string }
 
 /** What one run on the original code says per test: from the runners' structured reports (the clean round), else from the report the command itself writes; undefined when neither names the change's tests. */
@@ -533,7 +558,7 @@ function structuredView(head: Extract<CommandRunReport, { state: "read" }> | und
   if (side.state === "none") return { newTests, tests: side.reason === "not_written" ? { kind: "not_written" } : NO_TESTS };
   if (side.digest === head.digest) return { newTests, tests: NO_TESTS };
   const statuses = new Map<string, TestResultStatus>(side.tests.map((test) => [test.id, test.status]));
-  return { newTests, tests: { kind: "read", statuses, complete: !side.truncated, failedOutside: side.tests.some((test) => failedElsewhere(test, paths)) } };
+  return { newTests, tests: { kind: "read", statuses, complete: !side.truncated, failedOutside: side.tests.some((test) => failedElsewhere(test, paths)) }, failures: failureTextsOf(side) };
 }
 
 /**
@@ -560,7 +585,21 @@ async function legacyView(report: ReportFile | undefined, old: ReadResult | unde
   if (oldTests.length === 0 || oldTests.some((record) => record.status === "failed") === checkPassed) return { newTests, tests: NO_TESTS };
   const statuses = new Map<string, TestResultStatus>();
   for (const record of oldTests) statuses.set(await idOf(record), record.status);
-  return { newTests, tests: { kind: "read", statuses, complete: true, failedOutside: oldTests.some((record) => record.status === "failed" && !inChanged(record)) } };
+  const failures = await failureMessagesOf(oldTests, kind, idOf);
+  return { newTests, tests: { kind: "read", statuses, complete: true, failedOutside: oldTests.some((record) => record.status === "failed" && !inChanged(record)) }, failures };
+}
+
+/** A failing record's whole message: only the JSON and JUnit readers here keep the whole failure; an empty one is not known. */
+const wholeMessageOf = (record: TestRecord, kind: string | undefined): string | undefined => ((kind === "json" || kind === "junit") && record.message !== "" ? record.message : undefined);
+
+/** `TestsView.failures` of the records of a report the command itself writes. */
+async function failureMessagesOf(records: readonly TestRecord[], kind: string | undefined, idOf: (record: TestRecord) => Promise<string>): Promise<ReadonlyMap<string, ReadonlyArray<string | undefined>>> {
+  const failures = new Map<string, Array<string | undefined>>();
+  for (const record of records.filter((entry) => entry.status === "failed")) {
+    const id = await idOf(record);
+    failures.set(id, [...(failures.get(id) ?? []), wholeMessageOf(record, kind)]);
+  }
+  return failures;
 }
 
 const unlessUnsafe = (error: unknown): undefined => { if (isWorkspaceUnsafe(error)) throw error; return undefined; };
@@ -683,7 +722,7 @@ type HeadBuildContext = { views: ViewContext; signal: AbortSignal; newCodeFor: (
 
 /** One check's BH run as a side, with the change's tests head's report names. */
 async function headBuildSideOf(context: HeadBuildContext, index: number, run: OriginalRun, entry: CheckEntry, added: AddedCode | undefined): Promise<{ side: SideRun; newTests: string[] | undefined }> {
-  const view = await viewOf(context.views, index, run, entry);
+  const view = await withNewCodeMissing(await viewOf(context.views, index, run, entry), context.newCodeFor);
   const report = run.structured.get(index);
   const noTestRan = noTestRanOf(context.views, index, report);
   const failedTests = trustedTestsOf(context.views, index, report, (status) => status === "failed" || status === "error");
@@ -1213,7 +1252,10 @@ function sameFile(file: string, path: string): boolean {
   return file === path || file.endsWith(`/${path}`) || file === bare || file.endsWith(`/${bare}`);
 }
 
-/** vitest --reporter=json and jest --json: { testResults: [{ name, assertionResults: [{ fullName, status, failureMessages }] }] }. */
+/** The one failure message of a JSON case; empty (not known whole) with none or with more than one. */
+const onlyMessageOf = (messages: readonly string[] | undefined): string => (messages?.length === 1 ? messages[0]! : "");
+
+/** vitest --reporter=json and jest --json: { testResults: [{ name, assertionResults: [{ fullName, status, failureMessages }] }] }. A test with more than one failure message keeps none (`wholeMessageOf`: it is not one whole failure). */
 function parseJsonReport(text: string): TestRecord[] {
   try {
     const parsed = JSON.parse(text) as { testResults?: Array<{ name?: string; assertionResults?: Array<{ fullName?: string; title?: string; status?: string; failureMessages?: string[] }> }> };
@@ -1221,13 +1263,25 @@ function parseJsonReport(text: string): TestRecord[] {
     for (const file of parsed.testResults ?? []) {
       for (const test of file.assertionResults ?? []) {
         const status = test.status === "passed" ? "passed" : test.status === "failed" ? "failed" : "skipped";
-        records.push({ file: file.name, name: test.fullName ?? test.title ?? "", status, message: (test.failureMessages ?? []).join("\n") });
+        records.push({ file: file.name, name: test.fullName ?? test.title ?? "", status, message: onlyMessageOf(test.failureMessages) });
       }
     }
     return records;
   } catch {
     return [];
   }
+}
+
+/** A testcase's own failure text: the text of its ONE <failure> or <error>. Empty (not known) with none, with more than one, or with markup inside. The case's console output is never part of it. */
+function junitFailureText(body: string): string {
+  const at = body.search(/<(?:failure|error)\b/u);
+  const tag = at === -1 ? -1 : body.indexOf(">", at);
+  if (tag === -1 || body[tag - 1] === "/") return "";
+  const name = body.startsWith("<error", at) ? "error" : "failure";
+  const end = body.indexOf(`</${name}>`, tag + 1);
+  if (end === -1 || /<(?:failure|error)\b/u.test(body.slice(end))) return "";
+  const text = body.slice(tag + 1, end);
+  return text.includes("<") ? "" : unescapeXml(text);
 }
 
 /** JUnit XML: <testcase classname name file?> with a <failure>, <error> or <skipped> child when it did not pass. */
@@ -1241,7 +1295,7 @@ function parseJunitReport(text: string): TestRecord[] {
     const classname = attributes.get("classname");
     records.push({
       file: attributes.get("file") ?? (classname !== undefined && /[/\\]/.test(classname) ? classname : classname?.replaceAll(".", "/")),
-      name: attributes.get("name") ?? "", status, message: unescapeXml(body),
+      name: attributes.get("name") ?? "", status, message: junitFailureText(body),
       ...(classname === undefined || classname === "" ? {} : { classname }), ...(attributes.get("file") === undefined ? {} : { fileGiven: true }),
     });
   }

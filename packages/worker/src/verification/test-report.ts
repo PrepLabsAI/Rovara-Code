@@ -40,6 +40,8 @@ export interface ReportedTest {
    * Read only to find which changed file a failure points at (`failure-causes.ts`); never copied into the evidence, a log or a line. Only the first `FAILURE_TEXTS_MAX` failing tests of a report carry one.
    */
   failureText?: string;
+  /** `failureText` is not the whole of the test's failure (it was cut, markup in it was dropped, or the case holds more than one failure): it can say what failed, never that nothing else did. Set by the JUnit and JSON readers. */
+  failureTextCut?: true;
 }
 /** Failing tests of one report that keep their failure text: one more than the 50 an attribution can join, so a check with more is seen to have more. */
 export const FAILURE_TEXTS_MAX = 51;
@@ -67,6 +69,12 @@ export function failureTextOf(text: string): string | undefined {
   // eslint-disable-next-line no-control-regex -- control characters are exactly what is made a space
   const kept = text.slice(0, FAILURE_ATTRIBUTION_LIMITS.textMax * 2).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/gu, " ").slice(0, FAILURE_ATTRIBUTION_LIMITS.textMax).trim();
   return kept === "" ? undefined : kept;
+}
+
+/** `failureText` and whether it is cut, from the failure's text as the report holds it (`partial`: the caller already left some of it out). */
+function failureFieldsOf(text: string, partial: boolean): Pick<ReportedTest, "failureText" | "failureTextCut"> {
+  const failureText = failureTextOf(text);
+  return failureText === undefined ? {} : { failureText, ...(partial || text.length > FAILURE_ATTRIBUTION_LIMITS.textMax ? { failureTextCut: true as const } : {}) };
 }
 
 /** Longest text kept for a test's file or name while a report is read (a bound on memory, far above the 500 characters a valid id may have). */
@@ -231,7 +239,7 @@ export function parseJunit(text: string): ParsedTestReport | undefined {
     const time = attributes.get("time") === undefined ? undefined : Number(attributes.get("time"));
     const ms = duration(time, "s");
     // The failure's own text (a traceback names the files), for the first failing tests only; never kept in the evidence.
-    let failureText: string | undefined;
+    let failure: Pick<ReportedTest, "failureText" | "failureTextCut"> = {};
     if ((status === "failed" || status === "errored") && failing < FAILURE_TEXTS_MAX) {
       failing += 1;
       // Only the failure element's own text: from its tag to its closing tag (a self-closing one has none). The case's console output (`system-out`, `system-err`) is not the failure and is never read.
@@ -239,10 +247,14 @@ export function parseJunit(text: string): ParsedTestReport | undefined {
       if (at !== -1) {
         const opened = tagEnd(body, at + 1);
         const closing = opened === -1 || body[opened - 1] === "/" ? -1 : body.search(new RegExp(`</${body.startsWith("<error", at) ? "error" : "failure"}[\\s>]`, "u"));
-        if (opened !== -1 && closing > opened) failureText = failureTextOf(unescapeXml(body.slice(opened + 1, Math.min(closing, opened + 1 + FAILURE_ATTRIBUTION_LIMITS.textMax * 4)).replace(/<[^>]*>/gu, " ")));
+        if (opened !== -1 && closing > opened) {
+          const raw = body.slice(opened + 1, Math.min(closing, opened + 1 + FAILURE_ATTRIBUTION_LIMITS.textMax * 4));
+          const partial = opened + 1 + raw.length < closing || raw.includes("<") || (body.match(/<(?:failure|error)[\s/>]/gu)?.length ?? 0) > 1;
+          failure = failureFieldsOf(unescapeXml(raw.replace(/<[^>]*>/gu, " ")), partial);
+        }
       }
     }
-    tests.push({ ...(file === undefined ? {} : { file }), name: testText(attributes.get("name") ?? ""), status, ...(failureText === undefined ? {} : { failureText }), ...(classname === undefined || classname === "" ? {} : { classname: testText(classname) }), ...(attributes.get("file") === undefined ? {} : { fileGiven: true }), ...(ms === undefined ? {} : { durationMs: ms }) });
+    tests.push({ ...(file === undefined ? {} : { file }), name: testText(attributes.get("name") ?? ""), status, ...failure, ...(classname === undefined || classname === "" ? {} : { classname: testText(classname) }), ...(attributes.get("file") === undefined ? {} : { fileGiven: true }), ...(ms === undefined ? {} : { durationMs: ms }) });
   }
   return tests.length === 0 ? undefined : counted("junit", tests);
 }
@@ -279,13 +291,15 @@ export function parseJsonReport(text: string): ParsedTestReport | undefined {
       const status: ReportedTestStatus = result.status === "passed" ? "passed" : result.status === "failed" ? "failed" : typeof result.status === "string" && SKIPPED_STATUSES.has(result.status) ? "skipped" : "errored";
       const name = typeof result.fullName === "string" ? result.fullName : typeof result.title === "string" ? result.title : "";
       const ms = duration(typeof result.duration === "number" ? result.duration : undefined, "ms");
-      let failureText: string | undefined;
+      let failure: Pick<ReportedTest, "failureText" | "failureTextCut"> = {};
       if ((status === "failed" || status === "errored") && failing < FAILURE_TEXTS_MAX) {
         failing += 1;
         const messages = Array.isArray(result.failureMessages) ? (result.failureMessages as unknown[]).filter((message): message is string => typeof message === "string") : [];
-        failureText = failureTextOf(messages.join("\n").slice(0, FAILURE_ATTRIBUTION_LIMITS.textMax * 2));
+        const joined = messages.join("\n");
+        // More than one failure (a hook that failed after the test) is never one whole failure, as in JUnit.
+        failure = failureFieldsOf(joined.slice(0, FAILURE_ATTRIBUTION_LIMITS.textMax * 2), messages.length > 1 || joined.length > FAILURE_ATTRIBUTION_LIMITS.textMax * 2);
       }
-      tests.push({ ...(file === undefined ? {} : { file }), name: testText(name), status, ...(failureText === undefined ? {} : { failureText }), ...(ms === undefined ? {} : { durationMs: ms }) });
+      tests.push({ ...(file === undefined ? {} : { file }), name: testText(name), status, ...failure, ...(ms === undefined ? {} : { durationMs: ms }) });
     }
     // A suite that failed with no failing test of its own (it failed to load, or a hook such as afterAll failed) keeps its failure as one errored entry named for the file.
     if (suite.status === "failed" && !objects.some((result) => result.status === "failed")) {

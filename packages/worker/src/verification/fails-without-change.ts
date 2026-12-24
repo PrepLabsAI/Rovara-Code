@@ -5,7 +5,9 @@
 //   B  base code + the change's added or changed test files (and its test-support files: `isTestSupportPath`), unchanged bytes.
 //   C  the CONTROL: base code + base tests. Run only when B's answer needs it.
 // The change's own non-test files are the only difference between B and H; the change's test files are the only difference between B and C. So, per test (when the runner's own report names it on head) or per check:
-//   failed_on_old          the report shows the test RAN in B and failed (status failed or error). No text is read.
+//   failed_on_old          the report shows the test RAN in B and failed (status failed or error). No text is read for the verdict.
+//   new_code_missing_on_old  the same, where the test's OWN message says only that code the change added is missing (`SideTests.newCodeMissing`, DEEP-CHECK-PROOF-DROP-1224 F1). A more exact reason for the same verdict and the same
+//                          credit, never a credit of its own; never when a build or dependency file changed (a missing package could be the build file's), and never from another test's message.
 //   needs_change_to_load   the test did not run in B (absent from B's report, or the runner wrote no report there while it wrote one on head, or the text reads as a build or load failure), B exited non-zero, and C exited 0: the
 //                          old code builds and its own tests pass, and only the change's non-test files make the new test load.
 //   old_code_does_not_build  as above but C's own report shows the old code's tests failing here, so B's failure says nothing about the change (couldn't check). A C that failed WITHOUT running a test (a command that names
@@ -34,6 +36,7 @@ export interface Reading { verdict: TestProofVerdict; reason: TestProofReason }
 
 const reading = (verdict: TestProofVerdict, reason: TestProofReason): Reading => ({ verdict, reason });
 export const FAILED_ON_OLD = reading("proves_change", "failed_on_old");
+export const NEW_CODE_MISSING_ON_OLD = reading("proves_change", "new_code_missing_on_old");
 export const NEEDS_CHANGE_TO_LOAD = reading("proves_change", "needs_change_to_load");
 export const OLD_CODE_DOES_NOT_BUILD = reading("could_not_run_on_old", "old_code_does_not_build");
 export const PASSED_ON_OLD = reading("does_not_prove", "passed_on_old");
@@ -43,8 +46,9 @@ export const UNRECOGNIZED_ON_OLD = reading("could_not_run_on_old", "unrecognized
 
 /** What one side's run says about each test, from the runner's own report. */
 export type SideTests =
-  /** A report of this run (agreeing with its exit code, not the bytes head wrote): each test's status; `complete` when no test was cut; `failedOutside` when a test outside the change's test files FAILED (an assertion that ran). */
-  | { kind: "read"; statuses: ReadonlyMap<string, TestResultStatus>; complete: boolean; failedOutside: boolean }
+  /** A report of this run (agreeing with its exit code, not the bytes head wrote): each test's status; `complete` when no test was cut; `failedOutside` when a test outside the change's test files FAILED (an assertion that ran);
+   *  `newCodeMissing`: the change's tests that failed here and whose own message names only code the change added (`messageNamesOnlyNewCode`). */
+  | { kind: "read"; statuses: ReadonlyMap<string, TestResultStatus>; complete: boolean; failedOutside: boolean; newCodeMissing?: ReadonlySet<string> }
   /** The runner wrote a report on head and none here: it stopped before any test ran (a build or load failure). */
   | { kind: "not_written" }
   /** No report to read. */
@@ -240,9 +244,15 @@ export function decideTest(facts: CheckFacts, id: string): Reading {
   return baseIsHead(facts) ? sameAsHead(value) : value;
 }
 
+/** F1: `failed_on_old` says more where the test's own message names only code the change added, with no build or dependency file changed. Every other reading is as it was. */
+function withOwnReason(facts: CheckFacts, id: string, settled: Reading): Reading {
+  const missed = !facts.buildChanged && facts.base.tests.kind === "read" && facts.base.tests.newCodeMissing?.has(id) === true;
+  return missed && settled === FAILED_ON_OLD ? NEW_CODE_MISSING_ON_OLD : settled;
+}
+
 function testReading(facts: CheckFacts, id: string): Reading {
   const base = testClassOf(facts.base, id);
-  if (base.kind === "settled") return base.reading;
+  if (base.kind === "settled") return withOwnReason(facts, id, base.reading);
   const control = controlOf(facts);
   // E2E 1215b (X3 X5 X9 L1): a check that runs the change's NEW test file by its path gets a control that ran nothing (the old code has no such file), so C says nothing. B's own output that names only code the change added
   // (`new_code_missing_on_old`) is then the reading, exactly as the whole check already reads it with C unknown (`checkReading`): it still needs the independent review. Any other failure stays a test missing on the old code, and so

@@ -6,7 +6,7 @@
  "truth": "proves",
  "expected": {
   "verdict": "proves_change",
-  "reason": "failed_on_old"
+  "reason": "new_code_missing_on_old"
  },
  "note": "A new function in a new vitest file: vitest imports the missing export as undefined, so the test RUNS and fails.",
  "command": {

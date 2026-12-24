@@ -9,8 +9,8 @@
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
-import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
+import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, PLACEMENT_PATHS_MAX, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -1449,12 +1449,44 @@ function confirmedPlacementIdsOf(input: Pick<ProofTableInput, "plan" | "testRule
   const reviewed = reviewedKindsOf(input.testRules?.reviews);
   return new Set(flatClaims(input.plan.claims).filter((claim) => tagOf(claim) === "placement" && confirmedKindOf(claim, reviewed) === "placement").map((claim) => claim.id));
 }
+/** A path written from the workspace root: `repo/<name>/<path>`, where the name is the project's own name for the repository, which is also what the change's file list calls it (`repository`). */
+const WORKSPACE_PATH = /^repo\/([^/]+)\/(.+)$/u;
+/**
+ * Whether the change's file list shows the file a path names as added, and nothing else of it. A workspace path is looked up as it is written and, in the repository it names only, from that repository's root. Any doubt is "no": a file edited or
+ * removed under either reading, another repository's file, or a repository that has a `repo/<name>/` folder of its own in the change. Used only to hold a parent (`placementContradicted`), never as a proof.
+ */
+function shownAdded(path: string, states: NonNullable<ProofTableInput["changeFileStates"]>): boolean {
+  const files = states.map((file) => ({ repository: file.repository.split("/").pop(), path: normalFolder(file.path), state: file.state }));
+  const written = files.filter((file) => file.path === path);
+  const [, name, inside] = WORKSPACE_PATH.exec(path) ?? [];
+  const inRepository = name === undefined ? [] : files.filter((file) => file.repository === name && file.path === inside);
+  const found = [...written, ...inRepository];
+  if (found.length === 0 || found.some((file) => file.state !== "added")) return false;
+  return written.length > 0 || !files.some((file) => file.path.startsWith(`repo/${name!}/`));
+}
+/** Words that say the file was there before: a file the list shows as added contradicts them. */
+const EXISTING_FILE = /\bexisting\s+(?:[\w-]+\s+){0,2}(?:files?|modules?)\b/iu;
+/**
+ * DEEP-CHECK-PROOF-DROP-1224 F2 (review of #2334, B): the change's file list says a detail read as a placement is wrong: a file its words name was only edited, was removed, or is not in the change. Such a row decides its parent, as a
+ * disputed one does. A list that is not known and words that name no path say nothing either way. This never proves anything: a file being added does not show that the code the row names is in it.
+ */
+function placementContradicted(claim: PlanClaim, states: ProofTableInput["changeFileStates"]): boolean {
+  if (states === undefined) return false;
+  const paths = placementPathsOf(claim.text);
+  // Paths the reader leaves out (a sixth one, or one that climbs with `../`) were never looked up, so nothing says the list holds them: the row decides.
+  if (paths.length >= PLACEMENT_PATHS_MAX || /(?<![\w.])\.\.\//u.test(claim.text)) return true;
+  return paths.some((path) => !shownAdded(path, states) || EXISTING_FILE.test(claim.text));
+}
 /** The placement rule's input (`placementProofOf`): the confirmed placement rows and the change's file list by exact path (undefined when the complete list is not known). Undefined when the plan has no confirmed placement row. */
 function placementInputOf(input: ProofTableInput): PlacementInput | undefined {
   const placed = confirmedPlacementIdsOf(input);
   if (placed.size === 0) return undefined;
   const claims = flatClaims(input.plan.claims).filter((claim) => placed.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text }));
-  if (input.changeFileStates === undefined) return { claims, changedFiles: undefined };
+  return { claims, changedFiles: changedFilesOf(input) };
+}
+/** The change's file list by exact path; undefined when the complete list is not known. */
+function changedFilesOf(input: Pick<ProofTableInput, "changeFileStates">): ReadonlyMap<string, PlacementFileState> | undefined {
+  if (input.changeFileStates === undefined) return undefined;
   const changedFiles = new Map<string, PlacementFileState>();
   // A path two repositories both hold reads as the weaker state (removed, then edited, then added), so it is never better than either.
   const rank: Readonly<Record<PlacementFileState, number>> = { removed: 0, edited: 1, added: 2 };
@@ -1463,7 +1495,7 @@ function placementInputOf(input: ProofTableInput): PlacementInput | undefined {
     const was = changedFiles.get(path);
     if (was === undefined || rank[file.state] < rank[was]) changedFiles.set(path, file.state);
   }
-  return { claims, changedFiles };
+  return changedFiles;
 }
 
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument = input.plan): TestRequirementInput | undefined {
@@ -1725,9 +1757,13 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // Combine review: the safety floor (`detailSafetyFloor`) holds for a confirmed detail too, so an access, safety, permission or refusal row always decides.
   const confirmedDetail = (claim: PlanClaim): boolean => confirmedKindOf(claim, reviewed) === "detail" && detailSafetyFloor(claim);
   const wordsDetail = (claim: PlanClaim): boolean => confirmedDetail(claim) || isImplementationDetail(claim, contentOnly);
-  const isDetail = (claim: PlanClaim): boolean => looserRuleWithReview(claim, "detail", isImplementationDetail(claim, contentOnly), reviewed) && detailSafetyFloor(claim);
+  // F2: a detail read as a placement that the change's file list contradicts decides its parent too (`placementContradicted`).
+  const isDetail = (claim: PlanClaim): boolean => looserRuleWithReview(claim, "detail", isImplementationDetail(claim, contentOnly), reviewed) && detailSafetyFloor(claim)
+    && !(detailReadAsPlacement(claim, reviewed) && placementContradicted(claim, input.changeFileStates));
   // A part is left out of its parent's decision only when the tags AND the words both leave it out: a part tagged behaviour beside word details never turns the words' "every part decides" (all parts details) into leaving the others out.
-  const decidingOf = <T extends { child: PlanClaim }>(parts: readonly T[], ownProof: boolean): readonly T[] => decidingByKind(parts, isDetail, wordsDetail, ownProof);
+  const decidingOf = <T extends { child: PlanClaim }>(parts: readonly T[], ownProof: boolean): readonly T[] =>
+    // F2 (delta review of #2334): a detail read as a placement leaves only a parent its OWN measured, reviewed proof decides. A parent read from its parts, or with no proof of its own, keeps it, as the disputed row it was.
+    decidingByKind(parts, (claim) => isDetail(claim) && (ownProof || !detailReadAsPlacement(claim, reviewed)), wordsDetail, ownProof);
   // The rule proved the requirement itself (not from its parts).
   const ownProven = (claimId: string): boolean => ruleVerdicts.get(claimId)?.result === "proven";
   // A part left out of its parent's decision says so on its own row (computed leaves first, so the row is already there).
@@ -1738,7 +1774,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       if (row === undefined) continue;
       const notes = [...new Set([...(row.notes ?? []), proofNote("implementation_detail")])].slice(0, PROOF_NOTES_MAX);
       // The flag only where the row says so: a note cut for room leaves the row deciding (never a silent exemption).
-      rows[index] = { ...row, notes, ...(notes.includes(proofNote("implementation_detail")) ? { implementationDetail: true as const } : {}) };
+      // F2 (review of #2334, C): a detail read as a placement leaves its parent's decision alone but no reviewer confirmed it as a detail, so it has no flag: not proven, it still asks for the merge tick.
+      rows[index] = { ...row, notes, ...(notes.includes(proofNote("implementation_detail")) && !detailReadAsPlacement(child, reviewed) ? { implementationDetail: true as const } : {}) };
     }
   };
 
