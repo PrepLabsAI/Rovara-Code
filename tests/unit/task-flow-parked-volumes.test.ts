@@ -2,8 +2,8 @@
 // all published has its machine and volume released (as a close releases them) and says so on its workspace; unpublished work is never released; nothing safe to release is logged once a day and the task is parked all the same; and the
 // next step of a released task prepares its workspace again first.
 import { describe, expect, it } from "vitest";
-import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, WORKER_INVOCATION_FEATURES, change, type JsonValue } from "@agentx/contracts";
-import { rePreparing, reopenFailedRePrepare } from "../../packages/broker/src/core/task-flow/re-prepare.js";
+import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, PREPARE_RESUME_AT_FEATURE, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, change, type JsonValue } from "@agentx/contracts";
+import { rePreparing, reopenFailedRePrepare, resumeAtOf } from "../../packages/broker/src/core/task-flow/re-prepare.js";
 import { REPREPARE_FAILED_TASK, NEVER_STARTED_TASK, requireStartableWorkspace } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { locate } from "../../packages/broker/src/core/build-step/start.js";
 import { retakeItems } from "../../packages/broker/src/core/task-flow/parked-places.js";
@@ -24,9 +24,14 @@ async function setWorkflow(h: Harness, taskId: string, patch: Record<string, unk
   const task = (await readTask(h.deps, taskId))!;
   await h.store.update({ key: taskKey(taskId), ops: [change.set("workflow", { ...task.workflow!, revision: task.workflow!.revision + 1, ...patch } as unknown as JsonValue)] });
 }
-const pullRequest = { repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: "a".repeat(40), candidateDigest: DIGEST, required: true, state: "OPEN" };
+const HEAD = "a".repeat(40);
+const TREE = "7".repeat(40);
+const pullRequest = { repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: HEAD, headTreeSha: TREE, candidateDigest: DIGEST, required: true, state: "OPEN" };
+/** The same pull request recorded before its head tree was kept. */
+const { headTreeSha: _tree, ...pullRequestWithoutTree } = pullRequest;
+void _tree;
 /** A pull request open and holding exactly the reviewed code: everything the task made is published. */
-const published = { stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }] }, pullRequests: [pullRequest] };
+const published = { stage: "WAIT_FOR_MERGE", state: "WAITING", candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo", treeSha: TREE }] }, pullRequests: [pullRequest] };
 /** A plan waiting for its owner: nothing was built. */
 const planWaiting = { stage: "PLAN_REVIEW", state: "WAITING" };
 /** Code was built and checked, and a step stopped before any pull request: the work lives only on the volume. */
@@ -194,6 +199,17 @@ describe("the bound on the volumes parked tasks hold", () => {
     expect(eventsOf(lines, "task_flow.parked_volume_released")).toEqual([]);
   });
 
+  it("a task whose one pull request head tree is not known (and no reviewed tree stands in for it) is never released: nothing could put its workspace back on the head", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const noTree = await parked(h, "no tree", { ...published, candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }] }, pullRequests: [pullRequestWithoutTree] });
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, noTree.taskId))!)).toBe(false);
+    // The reviewed tree of the candidate the pull request holds stands in for a head tree recorded before trees were kept.
+    const candidateTree = await parked(h, "candidate tree", { ...published, pullRequests: [pullRequestWithoutTree] });
+    expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, candidateTree.taskId))!)).toBe(true);
+    expect(h.machines.released).toEqual([candidateTree.machineId]);
+  });
+
   it("a task with no recorded base, or with more than one, is never released: the preparation made again has no one commit to be pinned to", async () => {
     const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
     await h.registerProject();
@@ -327,6 +343,11 @@ describe("a released task resumes: its workspace is prepared again first, at the
     // The preparation is the first one's own payload plus the pins: the worker prepares each repository AT the pin, so the files, the "before" checks and the candidate's base are the ones the pull request was made against.
     expect(job.invocation.kind).toBe("prepare");
     expect(job.invocation.payload).toMatchObject({ setupMode: "best_effort", pins: [{ repository: "demo", commit: BASE }] });
+    // And it is put back on the pull request's recorded head, with the tree that head must hold: the step after it (a feedback review, a fix) works on the published code, never on the base.
+    expect((job.invocation.payload as Record<string, unknown>)["resumeAt"]).toEqual([{ repository: "demo", pullRequest: 1, headSha: HEAD, headTreeSha: TREE }]);
+    expect(job.operation.dispatch.requires).toEqual(expect.arrayContaining([PREPARE_PINS_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_RESUME_AT_FEATURE]));
+    // The worker's own strict parse takes it (a test that only matched the payload would hide a schema that refuses the pair).
+    expect(WorkerInvocationSchema.safeParse(job.invocation).success).toBe(true);
     expect(job.operation.rePrepare).toBe(true);
     expect((await workspaceId(w)).machine!.machineId, "a new machine with a new volume").not.toBe(releasedMachine);
     expect((await operationsOf(w)).filter((operation) => operation.kind === "prepare" && operation.rePrepare === true)).toHaveLength(1);
@@ -359,6 +380,60 @@ describe("a released task resumes: its workspace is prepared again first, at the
     expect((await startedRePreparation(current)).invocation.kind).toBe("prepare");
   });
 
+  it("an older worker (no prepare.resumeAt.v1) with this broker is refused with the plain words: nothing is sent to it, so nothing is prepared at the base in its place", async () => {
+    const old = await releasedPullRequestTask(WORKER_INVOCATION_FEATURES.filter((feature) => feature !== PREPARE_RESUME_AT_FEATURE));
+    expect(await rePreparing(old.h.deps, await taskOf(old), await workspaceId(old))).toBe(true);
+    const asked = (await operationsOf(old)).find((operation) => operation.rePrepare === true)!;
+    let ended = asked;
+    for (let attempt = 0; attempt < 30 && ended.status !== "FAILED"; attempt += 1) {
+      await old.h.flow.relayOnce();
+      await old.h.flow.dispatchOnce({ maxMessages: 10 });
+      ended = (await operationsOf(old)).find((operation) => operation.id === asked.id)!;
+      old.h.clock.advance(20);
+    }
+    expect(ended).toMatchObject({ status: "FAILED", error: "this worker is too old to run this step; upgrade it" });
+    const machineId = (await workspaceId(old)).machine?.machineId;
+    expect(machineId === undefined ? [] : old.h.machines.delivered(machineId).filter((job) => job.operationId === asked.id), "nothing was sent to it").toEqual([]);
+    // The failed preparation keeps the mark: the workspace is never taken as resumed.
+    expect(await workspaceId(old)).toMatchObject({ status: "PREPARATION_FAILED", volumeReleasedAt: expect.any(String) as string });
+  });
+
+  it("the payload's resume field is refused by the strict contract unless it is a pinned preparation of the task's own, with one recorded head per pinned repository", () => {
+    const resume = { repository: "demo", pullRequest: 1, headSha: HEAD, headTreeSha: TREE };
+    const invocation = (payload: Record<string, unknown>) => ({
+      protocolVersion: 1, kind: "prepare", operationId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), fence: 2, projectRevision: 1, callbackCapability: "c".repeat(64),
+      payload: { project: { name: "payments", revision: 1, repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "demo" }], setup: [], readiness: [], orchestratorInstructions: "x" }, repositoryGrant: "g", ...payload },
+    });
+    const pins = [{ repository: "demo", commit: BASE }];
+    expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [resume], setupMode: "best_effort" })).success, "with the best-effort setup").toBe(true);
+    expect(WorkerInvocationSchema.safeParse(invocation({ resumeAt: [resume] })).success, "not pinned").toBe(false);
+    expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [{ ...resume, repository: "other" }] })).success, "a repository with no pin").toBe(false);
+    expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [resume, resume] })).success, "two heads for one repository").toBe(false);
+    expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [resume], readOnly: true })).success, "read only").toBe(false);
+    expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [resume], checkout: [{ repository: "demo", pullRequest: 1, headSha: HEAD }] })).success, "with an agent run's checkout").toBe(false);
+    expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [{ ...resume, headTreeSha: undefined }] })).success, "no tree").toBe(false);
+  });
+
+  it("is never started without one recorded pull request head and tree to put the workspace back on: the step waits, and nothing is prepared at the base alone", async () => {
+    const w = await releasedPullRequestTask();
+    await setWorkflow(w.h, w.taskId, { candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }] }, pullRequests: [pullRequestWithoutTree] });
+    const lines = logsOf(w.h);
+    expect(await rePreparing(w.h.deps, await taskOf(w), await workspaceId(w))).toBe(true);
+    expect((await operationsOf(w)).filter((operation) => operation.rePrepare === true)).toEqual([]);
+    expect(eventsOf(lines, "task_flow.re_prepare_no_pull_request_head")).toHaveLength(1);
+  });
+
+  it("names the one recorded head: its own tree, else the reviewed tree of the candidate it holds; never with two pull requests, an unknown head, or a candidate it does not hold", () => {
+    const wf = (patch: Record<string, unknown>) => ({ ...published, ...patch }) as never;
+    expect(resumeAtOf(wf({}))).toEqual({ repository: "demo", pullRequest: 1, headSha: HEAD, headTreeSha: TREE });
+    expect(resumeAtOf(wf({ pullRequests: [pullRequestWithoutTree] }))).toEqual({ repository: "demo", pullRequest: 1, headSha: HEAD, headTreeSha: TREE });
+    expect(resumeAtOf(wf({ pullRequests: [{ ...pullRequestWithoutTree, candidateDigest: "e".repeat(64) }] }))).toBeUndefined();
+    expect(resumeAtOf(wf({ pullRequests: [{ ...pullRequest, headSha: undefined }] }))).toBeUndefined();
+    expect(resumeAtOf(wf({ pullRequests: [pullRequest, { ...pullRequest, number: 2 }] }))).toBeUndefined();
+    expect(resumeAtOf(wf({ pullRequests: [] }))).toBeUndefined();
+    expect(resumeAtOf(undefined)).toBeUndefined();
+  });
+
   it("a step asked for again while the preparation runs does not start a second one", async () => {
     const w = await releasedPullRequestTask();
     await startedRePreparation(w);
@@ -382,8 +457,9 @@ describe("a preparation made again that fails is tried again by the person's nex
     const { w, revision } = await failed();
     expect(await locate(w.h.deps, { taskId: w.taskId, workflowRevision: revision }, () => true), "the old step is dropped as a failed preparation's step is").toBe("stale");
     expect((await workspaceId(w)).status).toBe("PREPARATION_FAILED");
-    // The person acts (a fix, a retry, a send back): the workflow moves on, and its step finds the workspace opened.
-    await setWorkflow(w.h, w.taskId, {});
+    // The person acts (a fix, a retry, a send back): the workflow moves on, and its step finds the workspace opened. PV2: meanwhile an approved fix was pushed on top, so the pull request's recorded head moved.
+    const pushed = { ...pullRequest, headSha: "e".repeat(40), headTreeSha: "8".repeat(40) };
+    await setWorkflow(w.h, w.taskId, { pullRequests: [pushed] });
     const next = (await taskOf(w)).workflow.revision;
     const found = await locate(w.h.deps, { taskId: w.taskId, workflowRevision: next }, () => true);
     expect(found).not.toBe("stale");
@@ -391,6 +467,8 @@ describe("a preparation made again that fails is tried again by the person's nex
     expect((await workspaceId(w)).status).toBe("READY");
     const job = await startedRePreparation(w);
     expect(job.operation.rePrepare).toBe(true);
+    // The Retry's preparation is put back on the head the pull request holds now, never on the base or the head of the failed try.
+    expect((job.invocation.payload as Record<string, unknown>)["resumeAt"]).toEqual([{ repository: "demo", pullRequest: 1, headSha: pushed.headSha, headTreeSha: pushed.headTreeSha }]);
     expect((await operationsOf(w)).filter((operation) => operation.rePrepare === true), "a new preparation, not the failed one").toHaveLength(2);
     await finish(w, job.operation, prepared);
     expect(await workspaceId(w)).toMatchObject({ status: "READY" });

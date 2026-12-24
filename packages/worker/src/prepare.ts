@@ -221,6 +221,12 @@ export interface PrepareWorkspaceOptions {
    */
   checkout?: ReadonlyArray<{ repository: string; pullRequest: number; headSha: string }>;
   /**
+   * PV2: a task's workspace made again after its volume was released (the invocation's `resumeAt`). Each named repository is cloned and checked out at its pin first (the base the manifest records as `resolvedCommit`, so the
+   * original-code reads stay at the base), then the task's recorded pull request head is fetched by its sha and checked out detached, and the preparation fails unless the checked-out tree is exactly `headTreeSha`. A step after
+   * the resume (a feedback review, a fix) then works on the code the pull request holds; a head that cannot be fetched or holds another tree never leaves the workspace at the base in its place.
+   */
+  resumeAt?: ReadonlyArray<{ repository: string; pullRequest: number; headSha: string; headTreeSha: string }> | undefined;
+  /**
    * An agent-step run's preparation (Plan 3 final fix wave, runs I-2): clone and checkout only. The repository's own code is not run: no devcontainer,
    * no `project.setup` command and no readiness command, because the checkout may be a contributor's pull request head and the agent's steps only read.
    * The manifest is complete after the checkout, so a head that breaks the project's build can still be reviewed.
@@ -512,6 +518,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (manifest.complete && options.bestEffort === undefined && manifest.setupOutcome !== undefined && manifest.setupOutcome.setup !== "ok") {
     throw new Error("this workspace was prepared in best effort and the project's setup did not finish; a strict preparation will not reuse it");
   }
+  // PV2: a finished workspace is reused for a resume only if it holds each named repository at the recorded pull request head, with its tree (never a workspace left at the base or moved off the head).
+  await assertResumedAt(canonicalRoot, manifest, options.resumeAt);
   // START: a manifest the clone phase left `installPending` is finished here, unless this call is the clone phase again (then it is already done).
   if (isPrepared(manifest, options.phase)) {
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
@@ -564,9 +572,13 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
       });
       const head = await gitHead(destination);
       let checkedOut: { pullRequest: number; headSha: string } | undefined;
+      // PV2: a resume that stopped after its checkout and before the manifest was written: the checkout is the recorded head, and its tree is checked again.
+      const resumedEarlier = await resumedCheckoutAt(destination, head, existing, options.resumeAt, repository.name);
       if (existing === "missing") {
         await checkoutResolvedCommit(destination, resolvedCommit);
-        checkedOut = await checkoutPullRequestHeads(destination, options.pullRequestRemote?.(repository) ?? repository.url, (options.checkout ?? []).filter((entry) => entry.repository === repository.name), session, options.gitRunner);
+        checkedOut = await checkoutHeadsAfterClone(destination, options.pullRequestRemote?.(repository) ?? repository.url, repository.name, options, session);
+      } else if (resumedEarlier !== undefined) {
+        checkedOut = resumedEarlier;
       } else if (head !== resolvedCommit) {
         throw new Error(
           `unrecorded checkout at ${repository.path} has HEAD ${head}; refusing to reset it`,
@@ -1142,6 +1154,55 @@ async function checkoutPullRequestHeads(
   if (first === undefined) return undefined;
   await checkoutResolvedCommit(directory, first.headSha);
   return { pullRequest: first.pullRequest, headSha: first.headSha };
+}
+
+/** PV2: the words of a resume whose recorded pull request head does not hold the recorded tree (or is not what the workspace holds): the preparation fails, and the workspace is never left at the base in its place. */
+export const RESUME_HEAD_MISMATCH = "the workspace could not be put back on the pull request's recorded head with its reviewed code; it was not resumed at another commit";
+
+/** The tree `directory` has checked out must be the resume's recorded head tree. */
+async function assertTreeAt(directory: string, resume: { headTreeSha: string }): Promise<void> {
+  const tree = (await runIsolatedGit(directory, ["rev-parse", "--verify", "HEAD^{tree}"], { timeout: 30_000, maxBuffer: 4_096 })).trim();
+  if (tree !== resume.headTreeSha) throw new Error(`${RESUME_HEAD_MISMATCH} (tree ${tree}, recorded ${resume.headTreeSha})`);
+}
+
+/**
+ * PV2: puts a freshly cloned repository (checked out at its pin) on the task's recorded pull request head: fetched by its sha (`checkoutPullRequestHeads`: the pull request's ref only as a fallback, and only when it still names that
+ * commit), checked out detached, and its tree checked against the recorded head tree.
+ */
+async function checkoutResumeHead(directory: string, remoteUrl: string, resume: { pullRequest: number; headSha: string; headTreeSha: string }, session: CredentialSession, run?: CredentialedGitRunner): Promise<{ pullRequest: number; headSha: string }> {
+  const checkedOut = await checkoutPullRequestHeads(directory, remoteUrl, [{ pullRequest: resume.pullRequest, headSha: resume.headSha }], session, run);
+  if (checkedOut?.headSha !== resume.headSha || await gitHead(directory) !== resume.headSha) throw new Error(RESUME_HEAD_MISMATCH);
+  await assertTreeAt(directory, resume);
+  return checkedOut;
+}
+
+/**
+ * After a fresh clone checked out at its pin: a resume puts the repository on the recorded pull request head (`checkoutResumeHead`); otherwise the pull request heads an agent-step run names are checked out (`checkoutPullRequestHeads`).
+ */
+async function checkoutHeadsAfterClone(directory: string, remoteUrl: string, name: string, options: Pick<PrepareWorkspaceOptions, "resumeAt" | "checkout" | "gitRunner">, session: CredentialSession): Promise<{ pullRequest: number; headSha: string } | undefined> {
+  const resume = options.resumeAt?.find((entry) => entry.repository === name);
+  if (resume !== undefined) return checkoutResumeHead(directory, remoteUrl, resume, session, options.gitRunner);
+  return checkoutPullRequestHeads(directory, remoteUrl, (options.checkout ?? []).filter((entry) => entry.repository === name), session, options.gitRunner);
+}
+
+/** PV2: a clone that was already there (not `missing`) and is on the resume's recorded head (a resume stopped before its manifest was written), with its tree checked again; undefined when this repository is not resumed or HEAD is not that head. */
+async function resumedCheckoutAt(directory: string, head: string, existing: string, resumeAt: PrepareWorkspaceOptions["resumeAt"], name: string): Promise<{ pullRequest: number; headSha: string } | undefined> {
+  const resume = resumeAt?.find((entry) => entry.repository === name);
+  if (existing === "missing" || resume === undefined || head !== resume.headSha) return undefined;
+  await assertTreeAt(directory, resume);
+  return { pullRequest: resume.pullRequest, headSha: resume.headSha };
+}
+
+/** PV2: a finished workspace reused for a resume holds each named repository at its recorded pull request head (the manifest says so and HEAD is that commit), with the recorded tree. Nothing to check without a resume or a finished manifest. */
+async function assertResumedAt(rootPath: string, manifest: Pick<PreparationManifest, "repositories" | "complete">, resumeAt: PrepareWorkspaceOptions["resumeAt"]): Promise<void> {
+  if (resumeAt === undefined || !manifest.complete) return;
+  for (const resume of resumeAt) {
+    const repository = manifest.repositories.find((entry) => entry.name === resume.repository);
+    if (repository === undefined || repository.checkedOut?.headSha !== resume.headSha || repository.checkedOut.pullRequest !== resume.pullRequest) throw new Error(RESUME_HEAD_MISMATCH);
+    const directory = containedPath(rootPath, repository.path);
+    if (await gitHead(directory).catch(() => undefined) !== resume.headSha) throw new Error(RESUME_HEAD_MISMATCH);
+    await assertTreeAt(directory, resume);
+  }
 }
 
 /**
