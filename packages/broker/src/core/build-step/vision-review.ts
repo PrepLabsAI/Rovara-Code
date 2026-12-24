@@ -29,18 +29,23 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
-import { callWithDeadline, tierReviewTask, visionModelOf, TierReviewCallLimit, TierReviewCapError, TierReviewNoRetry, TierReviewTimeout, TierReviewUnsupported, type CheckingModel, type TierMeterAnswer, type TierReviewCall, type TierReviewImage } from "./tier-review-calls.js";
+import { callWithDeadline, tierReviewTask, visionModelOf, TierReviewAnswerCut, TierReviewCallLimit, TierReviewCapError, TierReviewNoRetry, TierReviewTimeout, TierReviewUnsupported, type CheckingModel, type TierMeterAnswer, type TierReviewCall, type TierReviewImage } from "./tier-review-calls.js";
 import { claimReview, releaseClaim, reviewCallEstimateMs, reviewCallFits, testReviewClaimKey, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS } from "./test-review-run.js";
 
 /** How long one picture check may take before it counts as not answered (a pass with an end gives it less: its time left less the commit margin). */
 export const VISION_REVIEW_TIMEOUT_MS = 90_000;
 /** How many times a row whose check did not run for a reason that was not paid for (an outage, a missing model, a call the pass's end cut) is asked again for the same code. */
 export const VISION_REVIEW_ATTEMPTS_MAX = 3;
+/**
+ * How many times a row is asked for the same code when its answers are cut off at the length limit: once more, by a later pass, metered and counted like any call. Such a call is paid for, so it is not repeated further; but how long
+ * the model thinks differs from ask to ask, and it is wrong pages that are cut, so one more ask is worth its price.
+ */
+export const VISION_ANSWER_CUT_ATTEMPTS_MAX = 2;
 /** The pseudo check id the picture check's claim is kept under (`testReviewClaimKey`), beside the test reviews' claims, so an ask left unfinished reads as one (`testReviewsState`). */
 export const VISION_REVIEW_CHECK_ID = "picture-check";
 /**
  * The failures that are final for the same code: a paid call (an answer that did not read, a call that may have been answered), nothing to look at, the allowance used, or the pass's end of the owed reviews. A call the
- * pass's own end cut (`cut_short`) is asked again, like a test review's.
+ * pass's own end cut (`cut_short`) is asked again, like a test review's; an answer cut off at its length limit (`answer_cut`) is asked once more (`VISION_ANSWER_CUT_ATTEMPTS_MAX`).
  */
 const FINAL: ReadonlySet<VisionFailure> = new Set(["malformed", "review_error", "timeout", "no_pictures", "picture_unreadable", "call_limit", "budget", "gave_up"]);
 /** The bytes of input a picture's tokens stand for in the call's time estimate (Batch TR's estimate is per KB of prompt; a token is read like about four bytes of text). */
@@ -171,10 +176,17 @@ export async function reviewRowPictures(input: {
       return "task_call_limit";
     });
   } catch (error) {
+    // A cut answer is a read only when what was written is already whole for the same strict reader; a partial one says nothing, whatever it had said so far.
+    if (error instanceof TierReviewAnswerCut) return outcomeOfAnswer(error.text, prepared.shown, "answer_cut");
     return { ran: false, failure: budgetUsed ? "budget" : failureOf(error, input.cutByPassEnd === true) };
   }
-  const read = parseVisionAnswer(text, prepared.shown);
-  return read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: read.failure };
+  return outcomeOfAnswer(text, prepared.shown);
+}
+
+/** The strict reading of an answer as the row's outcome; one that does not read is kept as `unread` (absent: what the reader says). */
+function outcomeOfAnswer(text: string, shown: readonly VisionShownPicture[], unread?: VisionFailure): VisionRowOutcome {
+  const read = parseVisionAnswer(text, shown);
+  return read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: unread ?? read.failure };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -248,8 +260,9 @@ async function readKept(store: TaskFlowDeps["store"], workspace: DocumentKey, di
 }
 
 const countOf = (count: unknown): number => (typeof count === "number" && Number.isInteger(count) && count >= 1 ? count : 1);
-/** Whether a kept read is never asked again: it ran, its failure is final, or it was asked `VISION_REVIEW_ATTEMPTS_MAX` times. */
-export const visionReadSettled = (outcome: VisionRowOutcome | undefined, attempts: number): boolean => outcome !== undefined && (outcome.ran || FINAL.has(outcome.failure) || attempts >= VISION_REVIEW_ATTEMPTS_MAX);
+/** Whether a kept read is never asked again: it ran, its failure is final, or it was asked as many times as its failure allows (`VISION_REVIEW_ATTEMPTS_MAX`; a cut answer `VISION_ANSWER_CUT_ATTEMPTS_MAX`). */
+export const visionReadSettled = (outcome: VisionRowOutcome | undefined, attempts: number): boolean =>
+  outcome !== undefined && (outcome.ran || FINAL.has(outcome.failure) || attempts >= (outcome.failure === "answer_cut" ? VISION_ANSWER_CUT_ATTEMPTS_MAX : VISION_REVIEW_ATTEMPTS_MAX));
 
 /**
  * Whether the picture checks this code owes are kept and settled. `none`: nothing was noted as owed (no row with pictures, or no asker reached the code yet); `unsettled`: a row noted as owed has no settled read for the words it

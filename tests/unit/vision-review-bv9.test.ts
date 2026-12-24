@@ -2,7 +2,7 @@
 // allowance. Real in-memory store for the allowance; the model is a stub call.
 import { describe, expect, it } from "vitest";
 import {
-  NOT_PROVEN_WHY_WORDS, VISION_CALIBRATION_BAR, VISION_REVIEW_BUDGET, VISION_ROW_RESULTS, jpegSizeOf, parseVisionAnswer, scoreVisionCalibration, visionCardWords, visionLoweredResult, visionPictureTokens,
+  NOT_PROVEN_WHY_WORDS, VISION_CALIBRATION_BAR, VISION_MAX_OUTPUT_TOKENS, VISION_REVIEW_BUDGET, VISION_ROW_RESULTS, VISION_TYPICAL_OUTPUT_TOKENS, jpegSizeOf, parseVisionAnswer, scoreVisionCalibration, visionCardWords, visionLoweredResult, visionPictureTokens,
   visionReviewTokenProfile, visionSignalOf, type VisionCalibrationCase, type VisionRowOutcome, type VisionShownPicture, type VisionSignal,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -245,6 +245,9 @@ describe("the per-task budget", () => {
   it("the estimate counts the picture check: nothing for a plan with no pictures, more for more rows, capped at the allowance", () => {
     expect(visionReviewTokenProfile(0).upTo.calls).toBe(0);
     expect(visionReviewTokenProfile(3).typical.calls).toBe(3);
+    // The most counts every call at the whole limit (what the gateway holds for it); the typical figure is what calls were measured to write, not a share of the limit.
+    expect(visionReviewTokenProfile(3).typical.output).toBe(3 * VISION_TYPICAL_OUTPUT_TOKENS);
+    expect(visionReviewTokenProfile(3).upTo.output).toBe(6 * VISION_MAX_OUTPUT_TOKENS);
     expect(visionReviewTokenProfile(100).upTo.calls).toBe(VISION_REVIEW_BUDGET.callsPerTask);
     expect(visionReviewTokenProfile(4).upTo.input).toBeGreaterThan(visionReviewTokenProfile(4).typical.input);
     // PCV: a look row a person judges is never asked (no read can change its result), so it is not priced.

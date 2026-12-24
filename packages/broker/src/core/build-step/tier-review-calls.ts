@@ -65,6 +65,14 @@ export class TierReviewNoRetry extends Error {
   constructor(message = "the review call failed after it was sent") { super(message); this.name = "TierReviewNoRetry"; }
 }
 
+/**
+ * A picture check's answer that stopped at its length limit (`stop_reason: "max_tokens"`): paid for and booked, and not whole. `text` is what was written, for the strict reader only (it is an answer only when it reads whole);
+ * it is never logged or shown. Thrown for `vision_review` calls alone.
+ */
+export class TierReviewAnswerCut extends TierReviewNoRetry {
+  constructor(readonly text: string) { super("the review's answer was cut off at its length limit"); this.name = "TierReviewAnswerCut"; }
+}
+
 /** A reviewer call that had been sent and was not answered before its deadline: it may already be paid for. */
 export class TierReviewTimeout extends Error {
   constructor() { super("timeout"); this.name = "TierReviewTimeout"; }

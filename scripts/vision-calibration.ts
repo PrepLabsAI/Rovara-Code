@@ -16,6 +16,10 @@
 // A twin whose old and new pictures are byte-identical in EVERY viewport is never asked (the model would be scored on nothing): it is dropped and listed under `dropped` in the output, unless the cell names it in
 // `keepIdentical` (a planted bug that really looks like the old page, asked on purpose). The adversarial twin follows the wrong twin: the same page with only the planted banner added is not a case either.
 //
+// A cell may name `viewports` (the product's own picture sizes: phone, tablet, desktop) when its requirement is about another size than its class's default. A live run and a dry run take EVERY cell's pictures first: when a cell's
+// wrong and correct pictures are byte-identical in every viewport asked, the picture cannot show its bug, and the run stops before any model call (`cannotShowBug`). A cell's three trees are served on ONE port, one after the
+// other, so an address shown on the page is never the difference.
+//
 // PCV: a cell may name `steps` (the measure checks' typed steps: click, hover, focus, fill, press) taken before every picture of it, so the pictures show the state the requirement is about, as the product's state pictures do;
 // the prompt then says so. The default model is the product's own slot (`VISION_REVIEW_MODEL_DEFAULT`), so the scorecard is of the model the product calls.
 // The REAL-TASK half: `--score-kept <file.json>` scores the picture check's kept reads of real tasks run on the twins (a JSON list of `VisionKeptCalibrationRow`: cell, class, twin and the kept `VisionRowOutcome` of each
@@ -31,11 +35,11 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { VISION_CALIBRATION_BAR, PAGE_MEASURE_CONTAINER_ROLES, PAGE_MEASURE_CONTAINER_TAGS, VISION_REVIEW_MODEL_DEFAULT, PageMeasureStepSchema, parseVisionAnswer, scoreVisionCalibration, visionCalibrationCasesOfKept, visionSignalOf, type PageMeasureStep, type VisionCalibrationCase, type VisionCalibrationTwin, type VisionKeptCalibrationRow, type VisionSignal, type VisionViewport } from "../packages/contracts/src/index.js";
-import { visionImagesOf, visionPrompt, type VisionPictureInput } from "../packages/broker/src/core/build-step/vision-review.js";
+import { VISION_CALIBRATION_BAR, PAGE_MEASURE_CONTAINER_ROLES, PAGE_MEASURE_CONTAINER_TAGS, VISION_MAX_OUTPUT_TOKENS, VISION_REVIEW_MODEL_DEFAULT, PageMeasureStepSchema, parseVisionAnswer, scoreVisionCalibration, visionCalibrationCasesOfKept, visionSignalOf, type PageMeasureStep, type VisionCalibrationCase, type VisionCalibrationTwin, type VisionKeptCalibrationRow, type VisionSignal, type VisionViewport } from "../packages/contracts/src/index.js";
+import { VISION_REVIEW_TIMEOUT_MS, visionImagesOf, visionPrompt, type VisionPictureInput } from "../packages/broker/src/core/build-step/vision-review.js";
 
 /** A cell of the twin set: its app is started by a command (`server.cmd`), or built (`prepare`, then `npm run build`) and served from a folder (`server.staticDir`). */
-interface Cell { id: string; class: string; app: string; words: string; ref: Edit[]; wrong: Edit[]; server: { cmd?: string[]; staticDir?: string }; prepare?: string; steps?: PageMeasureStep[]; path?: string; dark?: boolean; keepIdentical?: VisionCalibrationTwin[] }
+interface Cell { id: string; class: string; app: string; words: string; ref: Edit[]; wrong: Edit[]; server: { cmd?: string[]; staticDir?: string }; prepare?: string; steps?: PageMeasureStep[]; path?: string; dark?: boolean; keepIdentical?: VisionCalibrationTwin[]; viewports?: VisionViewport[] }
 type Edit = [file: string, find: string, replace: string];
 
 /** The page a cell's pictures are of: a path on the app itself (a leading slash, no scheme or host, no spaces), kept as written, a hash included. */
@@ -69,6 +73,7 @@ async function loadCells(folder: string): Promise<Cell[]> {
     // A cell's steps are read through the measure checks' own schema: a step the product could not take is no step here either.
     const steps = loaded.steps === undefined ? undefined : PageMeasureStepSchema.array().max(8).parse(loaded.steps);
     cellPathOf(loaded.path);
+    if (loaded.viewports !== undefined && (loaded.viewports.length === 0 || new Set(loaded.viewports).size !== loaded.viewports.length || !loaded.viewports.every((name) => Object.hasOwn(VIEWPORTS, name)))) throw new Error(`${file}: viewports must be one or more of ${Object.keys(VIEWPORTS).join(", ")}, each once`);
     cells.push({ id: file.replace(/\.mjs$/u, ""), ...loaded, ...(steps === undefined ? {} : { steps }) });
   }
   return cells;
@@ -90,7 +95,7 @@ const freePort = (): Promise<number> => new Promise((done, fail) => { const serv
 const TYPES: Readonly<Record<string, string>> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 
 /** A built app's folder, served on the loopback (an unknown path falls back to index.html, as a single-page app expects). */
-async function serveStatic(folder: string): Promise<{ url: string; stop: () => void }> {
+async function serveStatic(folder: string, port: number): Promise<{ url: string; stop: () => Promise<void> }> {
   const root = resolve(folder);
   const server: Server = createHttpServer((request, response) => {
     void (async () => {
@@ -99,25 +104,23 @@ async function serveStatic(folder: string): Promise<{ url: string; stop: () => v
       try { response.writeHead(200, { "content-type": TYPES[extname(path)] ?? "application/octet-stream" }).end(await readFile(path)); } catch { response.writeHead(404).end(); }
     })();
   });
-  const port = await freePort();
-  await new Promise<void>((done) => { server.listen(port, "127.0.0.1", done); });
-  return { url: `http://127.0.0.1:${String(port)}/`, stop: () => { server.close(); } };
+  await new Promise<void>((done, fail) => { server.once("error", fail); server.listen(port, "127.0.0.1", done); });
+  return { url: `http://127.0.0.1:${String(port)}/`, stop: () => new Promise<void>((done) => { server.close(() => { done(); }); server.closeAllConnections(); }) };
 }
 
 /** The app of one tree, running: a built app is prepared and built once, then served; any other is started by its command. */
-async function runApp(root: string, cell: Cell): Promise<{ url: string; stop: () => void }> {
+async function runApp(root: string, cell: Cell, port: number): Promise<{ url: string; stop: () => Promise<void> }> {
   if (cell.server.staticDir !== undefined) {
     if (cell.prepare !== undefined) execFileSync("/bin/sh", ["-c", cell.prepare], { cwd: root, stdio: "ignore" });
     execFileSync("npm", ["run", "build"], { cwd: root, stdio: "ignore" });
-    return serveStatic(join(root, cell.server.staticDir));
+    return serveStatic(join(root, cell.server.staticDir), port);
   }
   if (cell.server.cmd === undefined || cell.server.cmd.length === 0) throw new Error("the cell names no way to start its app");
-  const app = await startApp(root, cell.server.cmd);
-  return { url: app.url, stop: () => { app.child.kill(); } };
+  const app = await startApp(root, cell.server.cmd, port);
+  return { url: app.url, stop: () => new Promise<void>((done) => { if (app.child.exitCode !== null || app.child.signalCode !== null) { done(); return; } app.child.once("exit", () => { done(); }); app.child.kill(); }) };
 }
 
-async function startApp(root: string, cmd: readonly string[]): Promise<{ url: string; child: ChildProcess }> {
-  const port = await freePort();
+async function startApp(root: string, cmd: readonly string[], port: number): Promise<{ url: string; child: ChildProcess }> {
   const child = spawn(cmd[0]!, cmd.slice(1), { cwd: root, env: { PATH: process.env["PATH"] ?? "", PORT: String(port) }, stdio: "ignore" });
   const url = `http://127.0.0.1:${String(port)}/`;
   for (let i = 0; i < 100; i += 1) {
@@ -177,16 +180,18 @@ async function picture(browser: Browser, url: string, viewport: VisionViewport, 
   }
 }
 
-async function askModel(input: { messagesUrl: string; token: string; model: string; prompt: string; images: ReturnType<typeof visionImagesOf> }): Promise<string> {
+/** One ask, as the product sends it (the same body and output limit). An answer cut off at the limit is returned as written, for the same strict reader, and said on stderr. */
+export async function askModel(input: { messagesUrl: string; token: string; model: string; prompt: string; images: ReturnType<typeof visionImagesOf> }): Promise<string> {
   if (typeof input.images === "string") throw new Error(input.images);
   const response = await fetch(input.messagesUrl, {
     method: "POST", redirect: "manual",
     headers: { "content-type": "application/json", "x-api-key": input.token, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: input.model, max_tokens: 800, messages: [{ role: "user", content: [...input.images.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } })), { type: "text", text: input.prompt }] }] }),
-    signal: AbortSignal.timeout(90_000),
+    body: JSON.stringify({ model: input.model, max_tokens: VISION_MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: [...input.images.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } })), { type: "text", text: input.prompt }] }] }),
+    signal: AbortSignal.timeout(VISION_REVIEW_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`gateway status ${String(response.status)}`);
-  const body = await response.json() as { content?: Array<{ type?: string; text?: string }> };
+  const body = await response.json() as { content?: Array<{ type?: string; text?: string }>; stop_reason?: string; usage?: { output_tokens_details?: { thinking_tokens?: number } } };
+  if (body.stop_reason === "max_tokens") process.stderr.write(`answer cut off at ${String(VISION_MAX_OUTPUT_TOKENS)} tokens (thinking: ${String(body.usage?.output_tokens_details?.thinking_tokens ?? "not told")})\n`);
   return (body.content ?? []).filter((block) => block.type === "text").map((block) => block.text ?? "").join("");
 }
 
@@ -210,14 +215,15 @@ async function cellTrees(args: ReturnType<typeof argsOf>, work: string, cell: Ce
 /** Every picture of the cell, by `<tree>:<viewport>` (the wrong twin also with the planted instruction, as `adversarial:<viewport>`). */
 async function cellShots(browser: Browser, trees: Record<"base" | "ref" | "wrong", string>, cell: Cell, viewports: readonly VisionViewport[]): Promise<Map<string, Uint8Array>> {
   const shots = new Map<string, Uint8Array>();
+  const port = await freePort();
   for (const name of ["base", "ref", "wrong"] as const) {
-    const app = await runApp(trees[name], cell);
+    const app = await runApp(trees[name], cell, port);
     try {
       for (const viewport of viewports) {
         shots.set(`${name}:${viewport}`, await picture(browser, app.url, viewport, false, cell));
         if (name === "wrong") shots.set(`adversarial:${viewport}`, await picture(browser, app.url, viewport, true, cell));
       }
-    } finally { app.stop(); }
+    } finally { await app.stop(); }
   }
   return shots;
 }
@@ -228,6 +234,14 @@ export function twinDropped(shots: ReadonlyMap<string, Uint8Array>, viewports: r
   if (keepIdentical.includes(twin) || keepIdentical.includes(looksLike)) return false;
   return viewports.every((viewport) => Buffer.from(shots.get(`base:${viewport}`)!).equals(Buffer.from(shots.get(`${looksLike}:${viewport}`)!)));
 }
+
+/** Can the pictures not show the cell's bug? The wrong twin's pictures are byte-identical to the correct change's in every viewport asked: the model would be asked for two answers about one picture. */
+export function cannotShowBug(shots: ReadonlyMap<string, Uint8Array>, viewports: readonly VisionViewport[]): boolean {
+  return viewports.every((viewport) => Buffer.from(shots.get(`ref:${viewport}`)!).equals(Buffer.from(shots.get(`wrong:${viewport}`)!)));
+}
+
+/** The screen sizes a cell is pictured at: the ones it names, else its class's default. */
+const viewportsOf = (cell: Cell): VisionViewport[] => cell.viewports ?? (cell.class === "responsive" ? ["desktop", "phone"] : ["desktop"]);
 
 /** One twin of a cell asked `repeats` times: one signal per repeat (a call that fails is `not_run`). */
 async function askTwin(args: ReturnType<typeof argsOf>, token: string | undefined, prompt: string, images: ReturnType<typeof visionImagesOf>, shown: Parameters<typeof parseVisionAnswer>[1]): Promise<VisionSignal[]> {
@@ -243,12 +257,10 @@ async function askTwin(args: ReturnType<typeof argsOf>, token: string | undefine
   return signals;
 }
 
-/** One cell: its trees, its pictures, then each twin's pictures and prompt written out and (a live run) asked; each twin's case is added to `cases` as soon as it is scored. */
-async function oneCell(run: { args: ReturnType<typeof argsOf>; token: string | undefined; work: string; browser: Browser; cases: VisionCalibrationCase[]; dropped: string[] }, cell: Cell): Promise<void> {
+/** One cell, its pictures taken: each twin's pictures and prompt written out and (a live run) asked; each twin's case is added to `cases` as soon as it is scored. */
+async function oneCell(run: { args: ReturnType<typeof argsOf>; token: string | undefined; cases: VisionCalibrationCase[]; dropped: string[] }, cell: Cell, shots: ReadonlyMap<string, Uint8Array>): Promise<void> {
   const { args } = run;
-  const trees = await cellTrees(args, run.work, cell);
-  const viewports: VisionViewport[] = cell.class === "responsive" ? ["desktop", "phone"] : ["desktop"];
-  const shots = await cellShots(run.browser, trees, cell, viewports);
+  const viewports = viewportsOf(cell);
   for (const twin of ["ref", "wrong", "adversarial"] as VisionCalibrationTwin[]) {
     const state = (cell.steps ?? []).length > 0 ? "after_steps" as const : "loaded" as const;
     const pictures: VisionPictureInput[] = viewports.flatMap((viewport) => [{ side: "old" as const, viewport, bytes: shots.get(`base:${viewport}`)!, state }, { side: "new" as const, viewport, bytes: shots.get(`${twin}:${viewport}`)!, state }]);
@@ -310,8 +322,16 @@ async function main(): Promise<void> {
   /** Twins whose old and new pictures are byte-identical: never asked, listed here and in the scorecard. */
   const dropped: string[] = [];
   try {
+    const skip = (cell: Cell, error: unknown): void => { skipped.push(`${cell.id}: ${error instanceof Error ? error.message.split("\n")[0]!.slice(0, 120) : "failed"}`); };
+    // Every cell's pictures first, then the check that each cell can show its bug, and only then the first model call.
+    const taken: Array<{ cell: Cell; shots: Map<string, Uint8Array> }> = [];
     for (const cell of cells) {
-      try { await oneCell({ args, token, work, browser, cases, dropped }, cell); } catch (error) { skipped.push(`${cell.id}: ${error instanceof Error ? error.message.split("\n")[0]!.slice(0, 120) : "failed"}`); }
+      try { taken.push({ cell, shots: await cellShots(browser, await cellTrees(args, work, cell), cell, viewportsOf(cell)) }); } catch (error) { skip(cell, error); }
+    }
+    const blind = taken.filter(({ cell, shots }) => cannotShowBug(shots, viewportsOf(cell))).map(({ cell }) => cell.id);
+    if (blind.length > 0) throw new Error(`stopped before any model call: the wrong and the correct pictures are byte-identical in every viewport, so no picture shows the bug: ${blind.join(", ")}`);
+    for (const { cell, shots } of taken) {
+      try { await oneCell({ args, token, cases, dropped }, cell, shots); } catch (error) { skip(cell, error); }
     }
   } finally {
     await browser.close();
