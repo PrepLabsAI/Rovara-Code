@@ -1060,6 +1060,25 @@ describe("PV2 (owner 2026-12-23): a pull request OPEN only by the merge observat
     expect(await closedAt(w)).toBeDefined();
   });
 
+  it("the confirm fact landing after the published-work check and before the close (it moves no revision): the task is not closed and its pull request stays open", async () => {
+    const w = await world({ inspection: "clean" });
+    await w.wait("WAIT_FOR_MERGE", "WAITING", { candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo", treeSha: TREE }] }, pullRequests: [{ ...openPullRequest, state: "UNKNOWN" }] });
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ noticed: 1 });
+    w.days(1.1);
+    // The decision is made (the retained inspection says clean), then the merge observation's confirm fact lands, then the close is attempted.
+    const inspect = w.h.deps.closeInspection!.retained.bind(w.h.deps.closeInspection!);
+    w.h.deps.closeInspection!.retained = async (input) => {
+      await w.h.store.update({ key: taskKey(w.taskId), ops: [change.set("pullRequestOpenConfirmed", { repositoryId: "demo", number: 1, headSha: HEAD, at: new Date(w.h.clock.now).toISOString() })] });
+      return inspect(input);
+    };
+    expect(await w.sweep()).toMatchObject({ closed: 0 });
+    expect(await closedAt(w)).toBeUndefined();
+    expect(w.events("task_flow.stale_wait_closed")).toHaveLength(0);
+    expect(w.events("task_flow.stale_close_skipped_unpublished")).toEqual([expect.objectContaining({ taskId: w.taskId, reason: "unchecked" })]);
+    expect(await w.h.store.get(closePullRequestsPendingKey(w.h.deps.companyId, w.taskId))).toBeUndefined();
+  });
+
   it("a confirmed task Rovara later pushes a fix to (a new recorded head, a new wait) is published the normal way and judged as before", async () => {
     const w = await waitingForMerge(true);
     await w.wait("WAIT_FOR_MERGE", "WAITING", { pullRequests: [{ ...openPullRequest, headSha: "e".repeat(40), headTreeSha: "8".repeat(40) }] });
