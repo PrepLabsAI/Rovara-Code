@@ -203,6 +203,7 @@ export const PAGE_LAYOUT_GAPS = ["gapAtLeast", "gapAtMost"] as const;
  *   - overlapping, or not on that side at all (stacked panels asked for as side by side): the distance is negative, a failure for both ops;
  *   - on that side but sharing no stretch of the other axis (a diagonal: the next row, one column along): "couldn't check", because no edge faces the other and the number is not a space a person sees;
  *   - within the policy's band of the asked distance on the failing side (15.5 px for 16): "couldn't check"; a whole band short (15 px) is a failure;
+ *   - the boxes meet the distance but what is drawn does not: "couldn't check". Content that spills out of its box into the space, and for "at most" a box whose edge does not show (padding of a wrapper with no background);
  *   - a hidden element is not there (a failure, as for any positive), a box with no area is "couldn't check", several matches that disagree are "couldn't check".
  * An exact distance is the two ops together (at least 16 and at most 16): no tolerance member, so a plan cannot choose its own slack. `gapAtLeast` starts at 1 px: a distance of 0 is what `rightOf` and the others already say.
  * Sent only to a worker that lists `PAGE_MEASURE_GAPS_FEATURE` (an older worker's strict parse refuses it).
@@ -388,8 +389,8 @@ export const PAGE_MEASURE_COULD_NOT_CHECK = [
   "unparsed_value", "canvas_content",
   // LOC: a container locator's anchor has more than one shown match, or no container surrounds it. Only a container locator gives either.
   "anchor_ambiguous", "no_container",
-  // GAP: a distance within the policy's band of the asked one, or two boxes with no edge facing the other. Only a distance gives either.
-  "gap_near_edge", "gap_not_facing",
+  // GAP: a distance within the policy's band of the asked one, or two boxes with no edge facing the other; or the boxes meet the distance and what is drawn does not (content that spills into the space, or an edge that does not show).
+  "gap_near_edge", "gap_not_facing", "gap_content_spills", "gap_edge_not_shown",
 ] as const;
 export type PageMeasureCouldNotCheck = (typeof PAGE_MEASURE_COULD_NOT_CHECK)[number];
 

@@ -154,6 +154,8 @@ describe("4. the words of a distance", () => {
     expect(line(side("fail", boxes(box(0, 316, 400, 300), LEFT)), side("pass", apart(16)))).toBe('Space between the "Ingredients" section and the "Method" section to its right (needs at least 16 px): was none, it is not to its right, is now 16 px. Looked at on a 1280 px screen.');
     expect(line(side("fail", apart(0)), side("fail", apart(-20)))).toContain("was 0 px, is now none, they overlap by 20 px.");
     expect(line(side("fail", apart(12.25)), { result: "could_not_check", reason: "gap_near_edge" })).toContain("was 12.25 px, is now couldn't be read (too close to the needed space to call)");
+    expect(line(side("fail", apart(0)), { result: "could_not_check", reason: "gap_content_spills" })).toContain("is now couldn't be read (content spills into the space)");
+    expect(line(side("fail", apart(40)), { result: "could_not_check", reason: "gap_edge_not_shown" })).toContain("is now couldn't be read (the edge of one of them does not show)");
     expect(line({ result: "could_not_check", reason: "gap_not_facing" }, side("pass", apart(16)))).toContain("couldn't be read (not next to each other)");
     // A relation's line is unchanged.
     expect(pageMeasureFactsLine({ kind: "layout", by: method, test: { op: "rightOf", of: ingredients } }, outcome("pm1.1", side("fail", apart(-1)), side("pass", apart(16))), policy)).toContain("position: was at 399, 0, 500 x 300 px");
@@ -191,6 +193,8 @@ describe("5. BV-06's sentence is a plan that can be written", () => {
     expect(PAGE_MEASURE_GAPS_GUIDANCE).toContain('"test": { "op": "gapAtLeast", "side": "rightOf", "of": the Ingredients panel, "px": 16 }');
     for (const text of [PAGE_MEASURE_GAPS_GUIDANCE, MEASURE_GAP_RULE]) for (const word of ["gapAtLeast", "gapAtMost", ...PAGE_GAP_SIDES, "facing edges"]) expect(text).toContain(word);
     expect(MEASURE_GAP_RULE).toContain("CAN be measured: when the plan does not measure it, ask for this measure by its op, side and px");
+    // BV-06's panels are stacked today and side by side after the change: the plan check must not call that the wrong side.
+    expect(MEASURE_GAP_RULE).toContain("will not have at the check's screen size after the change (on today's code they may sit another way");
     expect(PAGE_REVIEW_RULES).toHaveLength(7);
     expect(PAGE_REVIEW_RULES[1]).toContain("an exact distance needs both");
   });

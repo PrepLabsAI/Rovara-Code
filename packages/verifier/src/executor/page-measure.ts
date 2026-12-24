@@ -5,7 +5,7 @@
 //   visible, hidden  a shown match (`flag` true) or none (`absent`); text: whether a shown match's whole rendered text equals the words.
 //   style            the resolved value of one allow-listed property: a colour WITH its alpha (BV1's judge says a transparent colour fails), a number, or a keyword of the property's list (`other` otherwise);
 //                    `colourDiffersFrom` reads both colours (`colourPair`).
-//   layout           both boxes and the screen size (`boxes`; a distance is worked out from them by the judge), or, for `notCovered`, whether the element is on top at its centre (`flag`).
+//   layout           both boxes and the screen size (`boxes`; a distance is worked out from them by the judge, and a pass is held to what is drawn of the two elements: `gapReadOf`), or, for `notCovered`, whether the element is on top at its centre (`flag`).
 //   fits             the page's scroll width and client width, and one box per named element (`overflow`).
 //   state            the state's current value (`flag`); `urlIs` whether the path is the one named.
 //   accessible       role or name equal (`flag`), the text and background colours (`contrast`), the box (`boxes`), axe-core's two counts (`axe`).
@@ -26,8 +26,8 @@
 // canary reads `not_run`, and no later canary runs on that page. Canaries run only in measure visits, which are never recorded or photographed: no picture or video can show a planted value.
 import type { CDPSession, Page } from "playwright-core";
 import {
-  PAGE_STYLE_PROPERTIES, judgePageMeasure, pageViewportKeyOf, pageViewportSizeOf, parsePageColour,
-  type PageColour, type PageJudgeCouldNotCheck, type PageMeasureAssertion, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasurePolicy,
+  PAGE_STYLE_PROPERTIES, isPageGapTest, judgePageMeasure, pageViewportKeyOf, pageViewportSizeOf, parsePageColour,
+  type PageColour, type PageGapTest, type PageJudgeCouldNotCheck, type PageMeasureAssertion, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasurePolicy,
   type PageMeasureRun, type PageMeasureSide, type PageMeasureStep, type PageMeasuredValue, type PageStyleValueType, type PageViewportSize,
 } from "@agentx/contracts";
 import { installMeasureKit, type KitElementReading, type KitLocator, type MeasureKit } from "./page-measure-kit.js";
@@ -126,12 +126,12 @@ function agreed(expectation: PageMeasureExpectation, reads: readonly Read[], pol
 }
 
 /** The one element a reference names (the other side of a relation, an element `fits` names): its reading, none, or several that differ. */
-async function oneElement(world: MeasureWorld, by: PageMeasureLocator, request: { property?: string; uncovered: boolean }): Promise<KitElementReading | "none" | "differ" | "unresolved"> {
-  const read = await world.call("read", { by: asKit(by), uncovered: request.uncovered, opacity: true, ...(request.property === undefined ? {} : { property: request.property, colour: true }) });
+async function oneElement(world: MeasureWorld, by: PageMeasureLocator, request: { property?: string; uncovered: boolean; drawn?: boolean }): Promise<KitElementReading | "none" | "differ" | "unresolved"> {
+  const read = await world.call("read", { by: asKit(by), uncovered: request.uncovered, opacity: true, ...(request.drawn === true ? { drawn: true } : {}), ...(request.property === undefined ? {} : { property: request.property, colour: true }) });
   if (!read.found) return "unresolved";
   const [first, ...rest] = read.elements;
   if (first === undefined) return "none";
-  return rest.every((other) => sameJson(other.box, first.box) && other.raw === first.raw) || (request.property !== undefined && rest.every((other) => other.raw === first.raw)) ? first : "differ";
+  return rest.every((other) => sameJson(other.box, first.box) && sameJson(other.drawn, first.drawn) && other.raw === first.raw) || (request.property !== undefined && rest.every((other) => other.raw === first.raw)) ? first : "differ";
 }
 
 /** A resolved colour: the executor's parser on the computed value, else on the browser's own sRGB of it (a value just outside sRGB, as the screen shows it). Undefined when neither parses: never a guess. */
@@ -164,18 +164,43 @@ async function readStyle(world: MeasureWorld, expectation: Extract<PageMeasureEx
   return agreed(expectation, subjects.map((subject) => ("value" in subject && subject.value.type === "colour" ? value({ type: "colourPair", subject: subject.value.colour, other: otherColour }) : subject)), policy);
 }
 
+/** How far something may be drawn outside its box and still count as in it: a rounding of the layout, never a spill a person sees. */
+const DRAWN_ROUNDING_PX = 0.1;
+const nearlySame = (box: readonly number[], drawn: readonly number[]): boolean => [drawn[0]! - box[0]!, drawn[1]! - box[1]!, drawn[0]! + drawn[2]! - box[0]! - box[2]!, drawn[1]! + drawn[3]! - box[1]! - box[3]!].every((off) => Math.abs(off) <= DRAWN_ROUNDING_PX);
+
+/**
+ * GAP: a distance the two BOXES meet must also be met by what is DRAWN of them, or it is "couldn't check" (never a pass): content that spills out of its panel fills the space, and for "at most" an edge that does not show (padding of a
+ * wrapper with no background) makes the space look wider than the boxes say. Only a pass is held to it: a failure stays one.
+ */
+function gapReadOf(expectation: PageMeasureExpectation, test: PageGapTest, element: KitElementReading, other: KitElementReading, viewport: PageViewportSize, policy: PageMeasurePolicy): Read {
+  const boxes = (subject: KitElementReading["box"], second: KitElementReading["box"]) => ({ type: "boxes" as const, subject: boxOf(subject), other: boxOf(second), viewport: { ...viewport } });
+  const passes = (subject: KitElementReading["box"], second: KitElementReading["box"]): boolean => judgePageMeasure(expectation, boxes(subject, second), policy).verdict === "pass";
+  const read = value(boxes(element.box, other.box));
+  if (!passes(element.box, other.box)) return read;
+  const [mine, theirs] = [element.drawn, other.drawn];
+  if (mine === undefined || theirs === undefined) return couldNot("not_run");
+  const drawnBox = (box: KitElementReading["box"], drawn: KitElementReading["box"]) => (nearlySame(box, drawn) ? box : drawn);
+  if (!passes(drawnBox(element.box, mine.outer), drawnBox(other.box, theirs.outer))) return couldNot("gap_content_spills");
+  if (test.op === "gapAtLeast") return read;
+  if (mine.inner === null || theirs.inner === null || !passes(drawnBox(element.box, mine.inner), drawnBox(other.box, theirs.inner))) return couldNot("gap_edge_not_shown");
+  return read;
+}
+
 async function readLayout(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "layout" }>, viewport: PageViewportSize, policy: PageMeasurePolicy): Promise<Read> {
   const { test } = expectation;
   const notCovered = test.op === "notCovered";
-  const read = await world.call("read", { by: asKit(expectation.by), uncovered: !notCovered, opacity: true });
+  const gap = isPageGapTest(test) ? test : undefined;
+  const drawn = gap === undefined ? {} : { drawn: true };
+  const read = await world.call("read", { by: asKit(expectation.by), uncovered: !notCovered, opacity: true, ...drawn });
   if (!read.found) return unfound(world);
   if (notCovered) return agreed(expectation, read.elements.map((element) => (element.covered === undefined ? couldNot("page_not_painted") : flag(!element.covered))), policy);
   let other: ReturnType<typeof boxOf> | undefined;
   if ("of" in test) {
-    const found = await oneElement(world, test.of, { uncovered: true });
+    const found = await oneElement(world, test.of, { uncovered: true, ...drawn });
     if (found === "unresolved") return unfound(world);
     if (found === "differ") return couldNot("matches_differ");
     if (found === "none") return ABSENT_ELEMENT;
+    if (gap !== undefined) return agreed(expectation, read.elements.map((element) => gapReadOf(expectation, gap, element, found, viewport, policy)), policy);
     other = boxOf(found.box);
   }
   return agreed(expectation, read.elements.map((element) => value({ type: "boxes", subject: boxOf(element.box), ...(other === undefined ? {} : { other }), viewport: { ...viewport } })), policy);

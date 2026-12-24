@@ -75,6 +75,7 @@ const COULD_NOT_WORDS: Readonly<Record<PageMeasureCouldNotCheck, string>> = {
   canvas_content: "drawn on a canvas",
   anchor_ambiguous: "more than one element to start from", no_container: "no section around it",
   gap_near_edge: "too close to the needed space to call", gap_not_facing: "not next to each other",
+  gap_content_spills: "content spills into the space", gap_edge_not_shown: "the edge of one of them does not show",
 };
 const round = (value: number, places = 0): string => { const factor = 10 ** places; return String(Math.round(value * factor) / factor); };
 

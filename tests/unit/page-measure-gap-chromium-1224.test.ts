@@ -140,3 +140,65 @@ describe.skipIf(skipWithoutChromium)("where the two are not side by side", () =>
     expect(await verdictOn(cards, { kind: "layout", by: { text: "Start" }, test: { op: "gapAtLeast", side: "leftOf", of: { text: "Item" }, px: 16 } })).toBe("matches_differ");
   }, 120_000);
 });
+
+// The boxes meet the distance; what a person sees does not. Kills: a pass that rests on the boxes alone (a false Proven).
+describe.skipIf(skipWithoutChromium)("what is drawn must meet the distance too, or it is couldn't check", () => {
+  const ROW = ".row{display:flex;gap:16px}.panel{flex:0 0 300px;width:300px}";
+  const most = gap({ op: "gapAtMost" });
+  const left = (inside: string) => `<div class="row"><section id="ingredients" class="panel"><h2>Ingredients</h2>${inside}</section>${METHOD}</div>`;
+  const LONG = `<p>${"unbreakable".repeat(8)}</p>`;
+
+  it("content that spills into the space is no pass, on either panel and either axis", async () => {
+    for (const [css, inside] of [
+      ["", LONG],
+      ["", '<div style="width:290px;height:20px;background:#c00"></div>'],
+      ["", '<img alt="" width="290" height="20" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">'],
+      ["", '<div style="margin-right:-40px;height:20px;background:#c00"></div>'],
+      ["", '<div style="position:relative"><b style="position:absolute;left:260px;white-space:nowrap">New today</b></div>'],
+      ["", '<div style="overflow:hidden;height:20px"><b style="position:absolute;left:310px">New</b></div>'],
+      ["#ingredients{direction:ltr}#method{direction:rtl}#method p{white-space:nowrap}", "<p>Flour</p>"],
+    ] as const) {
+      const body = css === "" ? left(inside) : left(inside).replace("<p>Mix</p>", LONG);
+      expect(await verdictsOn(page(ROW + css, body), [gap(), gap({ px: 17 })]), inside + css).toEqual(["gap_content_spills", "fail"]);
+    }
+    // Stacked: a panel of a fixed height whose text runs on over the one below.
+    const tall = page(".panel{height:100px}.panel+.panel{margin-top:16px}", `${left("<p>Flour</p><p>Eggs</p><p>Milk</p>").replace('<div class="row">', "").replace(METHOD, `${METHOD}<div>`)}`);
+    expect(await verdictOn(tall, gap({ side: "below" }))).toBe("gap_content_spills");
+  }, 240_000);
+
+  it("content that stays in, is clipped, is not seen, or spills away from the space keeps its pass", async () => {
+    for (const [css, inside] of [
+      ["", "<p>Flour</p>"],
+      ["#ingredients{overflow:hidden}", LONG],
+      ["#ingredients{overflow-x:auto}", LONG],
+      ["#ingredients p{overflow:hidden;text-overflow:ellipsis}", LONG],
+      ["", `<div style="visibility:hidden">${LONG}</div><div style="opacity:0">${LONG}</div>`],
+      ["", '<span style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;white-space:nowrap">for screen readers only</span><span style="position:absolute;left:-9999px">skip</span>'],
+      ["", '<div style="margin:0 -60px;height:0"></div><div style="margin-left:-20px;height:10px;background:#c00"></div>'],
+      ["h2,p{line-height:1}", "<p>Flour</p>"],
+    ] as const) expect(await verdictsOn(page(ROW + css, left(inside)), [gap(), most]), inside + css).toEqual(["pass", "pass"]);
+  }, 240_000);
+
+  it("at most: an edge that does not show is no pass (a transparent wrapper, a white one on a white page); at least still is", async () => {
+    const wrapped = (style: string) => `<div class="row"><section class="wrap" style="${style}"><h2>Ingredients</h2><p>Flour</p></section>${METHOD}</div>`;
+    for (const style of ["flex:0 0 300px;padding:0 40px", "flex:0 0 300px;padding:0 40px;background:#fff", "flex:0 0 300px;padding:0 40px;border:1px solid transparent"])
+      expect(await verdictsOn(page(ROW, wrapped(style)), [gap(), most]), style).toEqual(["pass", "gap_edge_not_shown"]);
+    for (const style of ["flex:0 0 300px;padding:0 40px;background:#eee", "flex:0 0 300px;padding:0 40px;box-shadow:0 0 2px #000", "flex:0 0 300px"])
+      expect(await verdictsOn(page(ROW, wrapped(style)), [gap(), most]), style).toEqual(["pass", "pass"]);
+    // A label's own text ends where its words end, not where its wide box does.
+    const label = page(".row{display:flex;gap:8px}label{flex:0 0 200px}", '<div class="row"><label for="q">Name</label><input id="q"></div>');
+    const field: PageMeasureExpectation = { kind: "layout", by: { role: "textbox", name: "Name" }, test: { op: "gapAtMost", side: "rightOf", of: { text: "Name" }, px: 8 } };
+    expect(await verdictOn(label, field)).toBe("gap_edge_not_shown");
+    expect(await verdictOn(label.replace("flex:0 0 200px", "flex:none"), field)).toBe("pass");
+  }, 240_000);
+
+  it("right to left, zoom, a sticky panel, a scroller and a row that wraps read what is on the screen", async () => {
+    const both = [gap(), gap({ side: "leftOf" }), gap({ side: "leftOf", px: 17 })];
+    expect(await verdictsOn(page(`${ROW}.row{direction:rtl}`), both)).toEqual(["fail", "pass", "fail"]);
+    expect(await verdictsOn(page(`${ROW}.row{zoom:1.5}`), [gap({ px: 24 }), gap({ px: 25 })])).toEqual(["pass", "fail"]);
+    expect(await verdictsOn(page(`${ROW}.row{transform:scale(.5);transform-origin:0 0}`), [gap({ px: 8 }), gap()])).toEqual(["pass", "fail"]);
+    expect(await verdictOn(page(`${ROW}#ingredients{position:sticky;top:0;align-self:start}`))).toBe("pass");
+    expect(await verdictOn(page(`${ROW}.row{overflow:auto;width:500px}`))).toBe("pass");
+    expect(await verdictOn(page(`${ROW}.row{flex-wrap:wrap;width:500px}`))).toBe("fail");
+  }, 240_000);
+});
