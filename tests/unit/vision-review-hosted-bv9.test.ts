@@ -2,7 +2,7 @@
 // `tier_vision` of the task's own reviewer grant, priced on the pictures' token bound; pictures never ride on any other review, and a picture check never goes without them. Stubs as in hosted-tier-review-call.test.ts.
 import { describe, expect, it, vi } from "vitest";
 import { applyUpdateOps, evaluateCondition, VISION_CALL_PICTURE_BYTES_MAX, VISION_MAX_OUTPUT_TOKENS, type Condition, type StoredDocument, type UpdateOp } from "@agentx/contracts";
-import { TierReviewNoRetry, callWithDeadline, tierReviewTask, type TierReviewImage } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewNoRetry, callWithDeadline, tierReviewTask, type TierReviewImage } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { inlineImageBound } from "../../packages/model-gateway/src/inline-image.js";
 import { MAX_BODY_BYTES } from "../../packages/model-gateway/src/guard.js";
 import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
@@ -44,6 +44,7 @@ function rowsStore() {
 function world(input: { store?: ReturnType<typeof rowsStore>["store"]; taskLimitMicros?: number; taskLimitSupported?: () => Promise<boolean>; room?: number; reply?: () => Promise<Response> | Response; booking?: (report: unknown) => Promise<boolean>; timeoutMs?: number } = {}) {
   const posts: Array<{ headers: Headers; body: string }> = [];
   const booked: unknown[] = [];
+  const logs: Array<Record<string, unknown>> = [];
   const fetchStub = (async (url: string | URL, init?: RequestInit) => {
     const where = new URL(String(url));
     if (where.pathname.endsWith("/rate-quote")) return Response.json({ runPrice: { ...price, expiresAt: Date.now() + 300_000 } });
@@ -52,13 +53,13 @@ function world(input: { store?: ReturnType<typeof rowsStore>["store"]; taskLimit
     const reply = input.reply;
     return new Promise<Response>((resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))); Promise.resolve(reply()).then(resolve, reject); });
   }) as unknown as typeof fetch;
-  const flow = { store: input.store ?? (input.taskLimitMicros === undefined ? rowsStore().store : { ...rowsStore().store, get: async () => ({ ...TASK, taskLimitMicros: input.taskLimitMicros }) }), companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
+  const flow = { log: (entry: Record<string, unknown>) => { logs.push(entry); }, store: input.store ?? (input.taskLimitMicros === undefined ? rowsStore().store : { ...rowsStore().store, get: async () => ({ ...TASK, taskLimitMicros: input.taskLimitMicros }) }), companyId: COMPANY, admission: { admit: async () => ({ allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
   const built = hostedTierReview({
     env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: () => new Date(),
     taskRoomUsd: async () => input.room ?? 5, booking: { bookUsageReport: input.booking ?? (async (report) => { booked.push(report); return true; }) }, fetch: fetchStub, ...(input.taskLimitSupported === undefined ? {} : { taskLimitSupported: input.taskLimitSupported }), ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   })!;
   const run = (prompt = PROMPT) => tierReviewTask.run({ taskId: "t1" }, () => built.call({ model: undefined, prompt, purpose: "code_review", signal: new AbortController().signal }));
-  return { built, run, posts, booked };
+  return { built, run, posts, booked, logs };
 }
 /** A JPEG header of the given size (a whole start of frame, then start of scan), as the gateway reads one (inline-image.ts). */
 function jpeg(width: number, height: number): Buffer {
@@ -142,6 +143,46 @@ describe("the hosted picture check call", () => {
     expect(held).toHaveLength(1);
     expect(held[0]).toMatchObject({ taskId: "t1", callId: claimsOf(w.posts[0]!.headers.get("x-api-key")!).op });
     expect(held[0]!["worstMicros"]).toBe(Math.ceil(claimsOf(w.posts[0]!.headers.get("x-api-key")!).reviewer!.ceilingUsd * 1_000_000));
+  });
+
+  /** The gateway's reply to an answer, with why it stopped and its counts (as the 12-24 logs have them). */
+  const answered = (text: string, stop: string, tokens: { output: number; thinking: number }) => () => Response.json({
+    content: [{ type: "thinking", thinking: "" }, { type: "text", text }], stop_reason: stop, usage: { input_tokens: 3_822, output_tokens: tokens.output, output_tokens_details: { thinking_tokens: tokens.thinking } },
+  });
+  it("an answer cut off at the limit is booked once at its real counts, thrown as a cut answer and logged with its counts, never with its text", async () => {
+    const partial = '{"pictures":[{"id":"p1","verdict":"looks_wrong","reason":"other_defect","region":{"x":0.24';
+    const w = world({ reply: answered(partial, "max_tokens", { output: VISION_MAX_OUTPUT_TOKENS, thinking: 2_900 }) });
+    const error: unknown = await callWithDeadline((input) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call(input)), { model: undefined, prompt: PROMPT, purpose: "vision_review", images: [IMAGE] }, 10_000).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(TierReviewAnswerCut);
+    expect((error as TierReviewAnswerCut).text).toBe(partial);
+    expect(w.posts, "never repeated at once").toHaveLength(1);
+    expect(w.booked).toMatchObject([{ payload: { tokens: { input: 3_822, output: VISION_MAX_OUTPUT_TOKENS } } }]);
+    // One line, and none that says the call itself failed.
+    expect(w.logs).toHaveLength(1);
+    expect(w.logs[0]).toMatchObject({ event: "vision_review.answer_cut", taskId: "t1", maxTokens: VISION_MAX_OUTPUT_TOKENS, outputTokens: VISION_MAX_OUTPUT_TOKENS, thinkingTokens: 2_900 });
+    expect(JSON.stringify(w.logs)).not.toContain("looks_wrong");
+  });
+
+  it("a long answer that ended by itself is returned whole and not logged as cut; another review's cut answer is returned as before", async () => {
+    const long = `{"pictures":[]}${" ".repeat(9_000)}`;
+    const w = world({ reply: answered(long, "end_turn", { output: 2_990, thinking: 2_600 }) });
+    expect(await callAs(w, { purpose: "vision_review", images: [IMAGE] })).toBe(long);
+    expect(w.logs).toEqual([]);
+    const other = world({ reply: answered("{", "max_tokens", { output: 4_096, thinking: 0 }) });
+    expect(await callAs(other, { purpose: "code_review" })).toBe("{");
+  });
+
+  it("the money held for a call covers the whole limit: the grant's ceiling is at least the limit at the output price, and a room under it sends nothing", async () => {
+    const w = world();
+    await callAs(w, { purpose: "vision_review", images: [IMAGE] });
+    const ceiling = claimsOf(w.posts[0]!.headers.get("x-api-key")!).reviewer!.ceilingUsd;
+    const output = VISION_MAX_OUTPUT_TOKENS * price.outputUsdPerMillion / 1_000_000;
+    expect(ceiling).toBeGreaterThan(output);
+    const short = world({ room: output });
+    await expect(callAs(short, { purpose: "vision_review", images: [IMAGE] })).rejects.toThrow();
+    expect(short.posts).toHaveLength(0);
+    expect(await short.built.meter({ taskId: "t1", purpose: "vision_review", model: undefined, promptChars: PROMPT.length, prompt: PROMPT, pictures: [{ mediaType: "image/jpeg", tokens: 1_500 }] })).toBe("room_short");
+    expect(await w.built.meter({ taskId: "t1", purpose: "vision_review", model: undefined, promptChars: PROMPT.length, prompt: PROMPT, pictures: [{ mediaType: "image/jpeg", tokens: 1_500 }] })).toBe(true);
   });
 
   it("the call's pictures, at their bound and in base64, with a large prompt and the JSON around them, stay under the gateway's body bound (a larger body is refused unpaid)", () => {

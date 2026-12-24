@@ -7,10 +7,10 @@ import { describe, expect, it } from "vitest";
 import { MERGE_PROOF_WORDS, NOT_PROVEN_WHY_WORDS, VISION_CALL_PICTURE_BYTES_MAX, VISION_HELD_REASON, mergePendingWordsOf, mergeProofRefusal, mergeProofStandingOf, picturePendingCount, reviewPendingCount } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { TierReviewNoRetry, TierReviewTimeout, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS, ensureRow, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { reviewsStateOf } from "../../packages/broker/src/core/build-step/changed-files.js";
-import { VISION_REVIEW_ATTEMPTS_MAX, VISION_REVIEW_TIMEOUT_MS, proofWithVisionAt, visionImagesOf, runVisionReviews, visionCallEstimateMs, visionReviewsKey, visionReviewsState } from "../../packages/broker/src/core/build-step/vision-review.js";
+import { VISION_ANSWER_CUT_ATTEMPTS_MAX, VISION_REVIEW_ATTEMPTS_MAX, VISION_REVIEW_TIMEOUT_MS, proofWithVisionAt, visionImagesOf, runVisionReviews, visionCallEstimateMs, visionReviewsKey, visionReviewsState } from "../../packages/broker/src/core/build-step/vision-review.js";
 import { withVisionRead, withVisionReads } from "../../packages/broker/src/core/proof/vision-lower.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import type { ProofRow } from "../../packages/broker/src/core/proof/proof-table.js";
@@ -128,6 +128,45 @@ describe("couldn't check on a vision failure", () => {
     expect(await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF })).toBe("already");
     expect(applied(await w.proofNow(), provenRow()).vision?.words).toBe("Picture check: couldn't check (the model was not available). A picture check is never proof.");
     expect(await visionReviewsState(w.deps, w.workspace, DIGEST)).toBe("settled");
+  });
+
+  // The 12-24 calibration: an answer that already said "wrong" and stopped at the length limit.
+  const CUT = '{"pictures":[{"id":"p1","verdict":"looks_wrong","reason":"wrong_colour","region":null},{"id":"p2","verdict":"looks_wrong","reason":"wrong_colour"';
+  const keptRead = async (w: Awaited<ReturnType<typeof world>>) => ((await w.store.get(visionReviewsKey(w.workspace, DIGEST)))?.["reads"] as Record<string, unknown>)["c1"];
+
+  it("a cut answer is couldn't check, never a verdict either way: the row is held, asked once more (metered again), then settles as measured", async () => {
+    const w = await world({ call: async () => { throw new TierReviewAnswerCut(CUT); } });
+    for (let attempt = 1; attempt <= VISION_ANSWER_CUT_ATTEMPTS_MAX; attempt += 1) {
+      expect(await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF })).toBe("reviewed");
+      expect(await keptRead(w)).toEqual({ ran: false, failure: "answer_cut" });
+      expect(await visionReviewsState(w.deps, w.workspace, DIGEST), `attempt ${String(attempt)}`).toBe(attempt < VISION_ANSWER_CUT_ATTEMPTS_MAX ? "unsettled" : "settled");
+    }
+    expect(await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF })).toBe("already");
+    expect({ calls: w.calls.length, meters: w.meters() }).toEqual({ calls: 2, meters: 2 });
+    const row = applied(await w.proofNow(), provenRow());
+    expect(row).toMatchObject({ result: "proven", vision: { signal: "not_run", words: "Picture check: couldn't check (the model's answer was cut off at its length limit). A picture check is never proof." } });
+  });
+
+  it("a cut answer, then a whole one: held until the second ask, which lowers the wrong page", async () => {
+    let asks = 0;
+    const w = await world({ call: async () => { asks += 1; if (asks === 1) throw new TierReviewAnswerCut(CUT); return DISAGREES; } });
+    await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
+    expect(applied(await w.proofNow(), provenRow()).ruleVerdict).toMatchObject({ result: "could_not_check", reason: VISION_HELD_REASON });
+    await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
+    expect(applied(await w.proofNow(), provenRow())).toMatchObject({ result: "passed", notProvenWhy: "picture_check_disagrees" });
+    expect(await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF })).toBe("already");
+    expect(w.calls).toHaveLength(2);
+  });
+
+  it("what was written before the limit counts only when it is whole for the strict reader; a whole list followed by more text does not", async () => {
+    const whole = await world({ call: async () => { throw new TierReviewAnswerCut(DISAGREES); } });
+    await runVisionReviews(whole.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
+    expect(await keptRead(whole)).toMatchObject({ ran: true });
+    for (const text of ["", `${AGREES}\n\nWait, correcting p2: {"pictures":[`, AGREES.slice(0, -1)]) {
+      const w = await world({ call: async () => { throw new TierReviewAnswerCut(text); } });
+      await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
+      expect(await keptRead(w)).toEqual({ ran: false, failure: "answer_cut" });
+    }
   });
 
   it("no reviewer, no meter or no picture: couldn't check with the reason, and nothing is sent", async () => {

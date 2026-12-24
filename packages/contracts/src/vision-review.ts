@@ -86,7 +86,7 @@ export const VisionPictureReadSchema = z.strictObject({
 export type VisionPictureRead = z.infer<typeof VisionPictureReadSchema>;
 
 /** Why a picture check gave no read: every one of these is "couldn't check", and none ever changes a row. */
-export const VISION_FAILURES = ["no_reviewer", "no_meter", "no_model", "no_pictures", "picture_unreadable", "cap", "call_limit", "budget", "timeout", "cut_short", "malformed", "unsupported", "review_error", "unavailable", "gave_up"] as const;
+export const VISION_FAILURES = ["no_reviewer", "no_meter", "no_model", "no_pictures", "picture_unreadable", "cap", "call_limit", "budget", "timeout", "cut_short", "malformed", "answer_cut", "unsupported", "review_error", "unavailable", "gave_up"] as const;
 export type VisionFailure = (typeof VISION_FAILURES)[number];
 export const VISION_FAILURE_WORDS: Readonly<Record<VisionFailure, string>> = {
   no_reviewer: "this install has no model call for it",
@@ -100,6 +100,7 @@ export const VISION_FAILURE_WORDS: Readonly<Record<VisionFailure, string>> = {
   timeout: "the model did not answer in time",
   cut_short: "the check's time ran out before the model answered",
   malformed: "the model's answer could not be read",
+  answer_cut: "the model's answer was cut off at its length limit",
   unsupported: "the model gateway cannot serve it",
   review_error: "it failed",
   unavailable: "the model was not available",
@@ -248,8 +249,15 @@ export function visionModelFor<M extends { provider: string; modelId: string }>(
  * also inside the dollars the task may spend. A row past either is "couldn't check" (`call_limit` / `budget` / `cap`), never a pass.
  */
 export const VISION_REVIEW_BUDGET = { callsPerCode: 12, callsPerTask: 24, inputTokensPerTask: 300_000 } as const;
-/** The output a picture check may write (tokens): a short JSON list. */
-export const VISION_MAX_OUTPUT_TOKENS = 800;
+/**
+ * The output a picture check may write (tokens), its thinking included: the ONE limit the product's call, its price and the calibration script use. The answer itself is a short JSON list (at most 379 tokens for six pictures in
+ * the 12-24 logs), but the model thinks before it answers when the pictures are hard to judge, and that thinking counts toward `max_tokens` though it is never returned: at 800, 11 of the 12 answers cut that day had spent 429 to
+ * 757 tokens on it (the twelfth wrote its answer twice). 3,000 leaves about 2,600 for thinking beside the longest answer, over three times the most seen before a cut, and is still written within one reviews pass (about 40 s at
+ * the slowest speed measured, 74 tokens a second, of the pass's 47 s). Only tokens written are paid for: the limit raises what a call may cost and what is held for it, not what a short answer costs.
+ */
+export const VISION_MAX_OUTPUT_TOKENS = 3_000;
+/** The output a picture check typically writes (tokens), for the estimate: the logged calls averaged 246 and 297 (12-24, thinking included). Not derived from the limit above, which few calls come near. */
+export const VISION_TYPICAL_OUTPUT_TOKENS = 400;
 /** The largest side of a picture the check takes (px); a larger one is not sent (`picture_unreadable`). */
 export const VISION_PICTURE_SIDE_MAX = 1_600;
 /** The largest picture the check sends (bytes), well inside the gateway's inline bound. */
@@ -330,7 +338,7 @@ export function visionReviewTokenProfile(pictureRows: number): { typical: { call
   const typicalCalls = Math.min(rows, VISION_REVIEW_BUDGET.callsPerTask);
   const upToCalls = rows === 0 ? 0 : Math.min(VISION_REVIEW_BUDGET.callsPerTask, rows * 2);
   return {
-    typical: { calls: typicalCalls, input: typicalCalls * (VISION_TEXT_TOKENS + 2 * DESKTOP_PICTURE_TOKENS), output: typicalCalls * VISION_MAX_OUTPUT_TOKENS / 2 },
+    typical: { calls: typicalCalls, input: typicalCalls * (VISION_TEXT_TOKENS + 2 * DESKTOP_PICTURE_TOKENS), output: typicalCalls * VISION_TYPICAL_OUTPUT_TOKENS },
     upTo: { calls: upToCalls, input: upToCalls * (VISION_TEXT_TOKENS + VISION_PICTURES_PER_CALL_MAX * DESKTOP_PICTURE_TOKENS), output: upToCalls * VISION_MAX_OUTPUT_TOKENS },
   };
 }

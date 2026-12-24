@@ -20,7 +20,7 @@
 //                 unreadable: no call, or a failed call, and the tier review is not recorded, so the change cannot merge. Nothing the gateway or the model sent is echoed.
 import { randomUUID } from "node:crypto";
 import { agentModelIdentity, agentModelName, isRovaraAiPaused, VISION_MAX_OUTPUT_TOKENS, visionPictureTokens, type ModelSelection, type OrgId, type RunPrice } from "@agentx/contracts";
-import { TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
+import { TierReviewAnswerCut, TierReviewCapError, TierReviewNoRetry, TierReviewUnsupported, tierReviewTask, type TierMeterAnswer, type TierReviewCall, type TierReviewImage, type TierReviewMeter, type TierReviewPurpose } from "../core/build-step/tier-review-calls.js";
 import { taskPayerOf } from "../core/model-gateway/describer.js";
 import { mintTaskToken, type TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { RUN_START_ACTION } from "../core/task-flow/money-stop.js";
@@ -45,7 +45,7 @@ export const TIER_REVIEW_STEP = "tier_review";
 /** The reviewer kind of the grant (the gateway requires the step to equal it) and the slot each review asks under: one grant, with its own ceiling and a fresh jti, per review. */
 export const TIER_REVIEW_KIND = "tier_review";
 const SLOT_OF = { code_review: "tier_code", security_review: "tier_security", questions: "tier_questions", vision_review: "tier_vision" } as const;
-/** The most a review answers (tokens): a list of findings. A picture check (BV9) answers a short JSON list. */
+/** The most a review answers (tokens): a list of findings. A picture check (BV9) answers a short JSON list, after thinking that counts toward the same limit (`VISION_MAX_OUTPUT_TOKENS`). */
 const MAX_OUTPUT_TOKENS = 4_096;
 const maxOutputOf = (purpose: TierReviewPurpose | undefined): number => (purpose === "vision_review" ? VISION_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS);
 /** BV9: the pictures of a call as the price reads them: each one's media type and the most input tokens it can cost, from the size its header says (the gateway's own bound). */
@@ -267,6 +267,14 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     }
   };
 
+  /** A picture check's answer that stopped at its limit is thrown as one, with one log line: the limit and the counts (how much of it was thinking, where the provider says), never the answer. Any other review's is returned as it is. */
+  const refuseCutAnswer = (purpose: TierReviewPurpose, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string): void => {
+    if (purpose !== "vision_review" || body?.stop_reason !== "max_tokens") return;
+    const thinking = (body.usage?.["output_tokens_details"] as { thinking_tokens?: unknown } | null | undefined)?.thinking_tokens;
+    note({ event: "vision_review.answer_cut", taskId, maxTokens: VISION_MAX_OUTPUT_TOKENS, outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
+    throw new TierReviewAnswerCut(text);
+  };
+
   const callOnce: TierReviewCall = async ({ model, prompt, purpose, signal, images }) => {
     refuseMisplacedPictures(purpose, images);
     const taskId = tierReviewTask.getStore()?.taskId;
@@ -337,11 +345,12 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
       throw new TierReviewNoRetry();
     }
     // A 2xx is a call that was paid for: it is booked whether or not its answer can be read, and never repeated.
-    let body: { content?: unknown; usage?: Record<string, unknown> } | undefined;
+    let body: { content?: unknown; stop_reason?: unknown; usage?: Record<string, unknown> } | undefined;
     try { body = JSON.parse(await boundedText(response, REPLY_MAX_BYTES)) as typeof body; } catch { body = undefined; }
     await bookUsage(body?.usage, response.headers.get("x-rovara-cost-usd"));
     const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
     if (isRovaraAiPaused(response.status, body) || blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw new TierReviewNoRetry(TIER_REVIEW_CALL_FAILED);
+    refuseCutAnswer(purpose, taskId, body, textOf(blocks));
     return textOf(blocks);
   };
   /** A review call that failed for a reason other than the task's limit leaves one line (the error's name and the gateway's status when it refused): the reviews' failure words are the same for every outage. */
@@ -349,7 +358,8 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
     try {
       return await callOnce(input);
     } catch (error) {
-      if (!(error instanceof TierReviewCapError)) {
+      // A cut answer has its own line (`refuseCutAnswer`): the call itself did not fail.
+      if (!(error instanceof TierReviewCapError) && !(error instanceof TierReviewAnswerCut)) {
         const status = (error as { cause?: { gatewayStatus?: unknown } } | undefined)?.cause?.gatewayStatus;
         note({ event: "tier_review.call_failed", taskId: tierReviewTask.getStore()?.taskId, purpose: input.purpose, error: error instanceof Error ? error.name : "unknown", ...(typeof status === "number" ? { gatewayStatus: status } : {}) });
       }
