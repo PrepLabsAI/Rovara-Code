@@ -7,9 +7,11 @@
 //     read at 375 px is never drawn on a 1280 px picture.
 // Browser-safe and pure.
 import { isTransparent, pageColourFamilyOf, pageContrastRatio, type PageColour } from "./page-measure-colour.js";
+import { pageGapOf } from "./page-measure-judge.js";
 import type { PageMeasurePolicy, PageViewportSize } from "./page-measure-policy.js";
+import { PAGE_GAP_SIDE_WORDS } from "./page-measure-words.js";
 import {
-  PAGE_STYLE_PROPERTIES, PageMeasureRunSchema, pageMeasureAssertionsOf, pageMeasureCheckIdOf, type PageMeasureAnchor, type PageMeasureCheck, type PageBox, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasureRun, type PageMeasureSide,
+  PAGE_STYLE_PROPERTIES, PageMeasureRunSchema, isPageGapTest, type PageGapTest, pageMeasureAssertionsOf, pageMeasureCheckIdOf, type PageMeasureAnchor, type PageMeasureCheck, type PageBox, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasureRun, type PageMeasureSide,
   type PageMeasuredValue, type PageStyleProperty, type PageStyleValueType,
 } from "./page-measures.js";
 
@@ -33,6 +35,11 @@ const anchorWords = (by: PageMeasureAnchor): string => ("role" in by ? `"${clip(
 /** LOC: a container locator reads "Section around the "Method" heading". */
 const locatorWords = (by: PageMeasureLocator): string => ("containerOf" in by ? `Section around the ${anchorWords(by.containerOf)}` : anchorWords(by));
 
+/** GAP: one of the two elements of a distance, kept short because the line names both: `the "Method" section`. */
+const gapLocatorWords = (by: PageMeasureLocator): string => ("containerOf" in by ? `the "${clip(by.containerOf.name, 30)}" section` : "role" in by ? `the "${clip(by.name, 30)}" ${by.role}` : `"${clip(by.text, 30)}"`);
+const gapSubjectOf = (by: PageMeasureLocator, test: PageGapTest): string =>
+  `Space between ${gapLocatorWords(test.of)} and ${gapLocatorWords(by)} ${PAGE_GAP_SIDE_WORDS[test.side]} (needs at ${test.op === "gapAtLeast" ? "least" : "most"} ${String(test.px)} px)`;
+
 const STYLE_WORDS: Readonly<Record<PageStyleProperty, string>> = {
   "color": "text colour", "background-color": "background colour", "border-top-color": "top border colour", "border-right-color": "right border colour", "border-bottom-color": "bottom border colour", "border-left-color": "left border colour",
   "outline-color": "outline colour", "font-size": "font size", "font-weight": "font weight", "opacity": "opacity", "border-top-width": "top border width", "border-top-left-radius": "corner radius", "text-transform": "letter case",
@@ -52,7 +59,7 @@ function subjectOf(expectation: PageMeasureExpectation): string {
     case "visible": case "hidden": return `${locatorWords(expectation.by)} shown`;
     case "text": return `${locatorWords(expectation.by)} text matches`;
     case "style": return `${locatorWords(expectation.by)} ${STYLE_WORDS[expectation.property]}`;
-    case "layout": return `${locatorWords(expectation.by)} position`;
+    case "layout": return isPageGapTest(expectation.test) ? gapSubjectOf(expectation.by, expectation.test) : `${locatorWords(expectation.by)} position`;
     case "fits": return "Page width";
     case "state": return stateSubjectOf(expectation.test);
     case "accessible": return accessibleSubjectOf(expectation.test);
@@ -67,6 +74,7 @@ const COULD_NOT_WORDS: Readonly<Record<PageMeasureCouldNotCheck, string>> = {
   matches_differ: "more than one match", no_single_colour: "no single colour", not_opaque: "see-through", step_not_actionable: "a step could not be taken", out_of_time: "out of time", unparsed_value: "unreadable value",
   canvas_content: "drawn on a canvas",
   anchor_ambiguous: "more than one element to start from", no_container: "no section around it",
+  gap_near_edge: "too close to the needed space to call", gap_not_facing: "not next to each other",
 };
 const round = (value: number, places = 0): string => { const factor = 10 ** places; return String(Math.round(value * factor) / factor); };
 
@@ -77,6 +85,18 @@ function colourWords(colour: PageColour, policy: PageMeasurePolicy): string {
   return "family" in family ? `${family.family} ${numbers}` : numbers;
 }
 const boxWords = (box: PageBox): string => `at ${round(box.x)}, ${round(box.y)}, ${round(box.width)} x ${round(box.height)} px`;
+
+/** GAP: the measured space, or that there is none: the two overlap, or the element is not on that side. */
+function gapWords(test: PageGapTest, subject: PageBox, other: PageBox): string {
+  const { distance, facing } = pageGapOf(test.side, subject, other);
+  if (distance >= 0) return `${round(distance, 2)} px`;
+  // Behind the facing edge by less than its own size and level with it: the two boxes overlap. Otherwise the element is somewhere else (stacked, or on the other side).
+  const depth = Math.min(subject.x + subject.width, other.x + other.width) - Math.max(subject.x, other.x);
+  const height = Math.min(subject.y + subject.height, other.y + other.height) - Math.max(subject.y, other.y);
+  return facing > 0 && depth > 0 && height > 0 ? `none, they overlap by ${round(Math.min(depth, height), 2)} px` : `none, it is not ${PAGE_GAP_SIDE_WORDS[test.side]}`;
+}
+const boxesWords = (value: Extract<PageMeasuredValue, { type: "boxes" }>, expectation: PageMeasureExpectation): string =>
+  (expectation.kind === "layout" && isPageGapTest(expectation.test) && value.other !== undefined ? gapWords(expectation.test, value.subject, value.other) : boxWords(value.subject));
 
 const keywordsOf = (property: PageStyleProperty): readonly string[] => { const spec: PageStyleValueType = PAGE_STYLE_PROPERTIES[property]; return spec.type === "keyword" ? spec.keywords : []; };
 
@@ -103,7 +123,7 @@ function valueWords(value: PageMeasuredValue, expectation: PageMeasureExpectatio
     case "contrast": return `${round(pageContrastRatio(value.foreground, value.background), 2)} to 1`;
     case "number": return numberWords(value, expectation);
     case "keyword": return keywordWords(value, expectation);
-    case "boxes": return boxWords(value.subject);
+    case "boxes": return boxesWords(value, expectation);
     case "overflow": return overflowWords(value);
     case "axe": return axeWords(value);
     case "focusTrap": return focusTrapWords(value);

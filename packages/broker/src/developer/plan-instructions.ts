@@ -286,6 +286,15 @@ export const PAGE_MEASURE_CONTAINERS_GUIDANCE = 'Measuring a whole section: a me
 export const MEASURE_CONTAINER_RULE = "A measure locator may also be the section a heading heads: {\"containerOf\": {\"role\": \"heading\", \"name\": \"Method\", \"exact\": true}} names the nearest section, article, aside, nav, main, form, fieldset, dialog or details element (or an element whose own role attribute is a landmark, group, dialog or tabpanel role) around that ONE shown heading, when no other shown heading in it has the same level or a higher one. It reaches a panel that has no accessible name on today's code through the heading that heads it today and after the change, so such a panel CAN be measured on today's code: when a requirement is about the whole panel and a heading heads such an element today, ask for this locator in place of the smaller element. Report as blocking, about that check, a containerOf whose heading could match more than one shown element, or that heads no such element on today's code (a plain div panel is not one): it measures nothing.";
 
 /**
+ * GAP (BV-06, beta 12-24): the plan check asked for the space between two panels to be measured, and no measure could say a distance. Asked only with the measure checks and only of a worker whose executor judges it (the delivery takes
+ * it out for a worker that does not list `task.browserEvidenceMeasureGaps.v1`). Exported so the guidance text stays pinned by a test.
+ */
+export const PAGE_MEASURE_GAPS_GUIDANCE = 'Measuring the space between two elements: a layout test may also be { "op": "gapAtLeast" | "gapAtMost", "side": "rightOf" | "leftOf" | "above" | "below", "of": <locator>, "px": <number> } (on the flat form, "op", "side", "other" and "px"). It measures the space in pixels between the facing edges of the two elements as they are drawn, whatever makes it (a margin, a gap, padding of a wrapper): "by" sits on the named side of "of". For "at least 16 px between the Ingredients and Method panels, side by side" write one layout expectation with "by" the Method panel and "test": { "op": "gapAtLeast", "side": "rightOf", "of": the Ingredients panel, "px": 16 }. Use it for every requirement that gives a distance in pixels between two elements: at least is gapAtLeast (1 px or more), at most is gapAtMost, and an exact distance is both, with the same number. rightOf, noOverlap and the others say nothing about how much space there is (they pass at 0 px), and a test that reads the CSS text does not prove it. Name the two elements whose edges the requirement is about: the panels themselves, never a heading or a text inside them (the panel\'s own padding would be counted as space). Pick the side the two have at the check\'s screen size after your change: panels that stack on a phone are "below" there, not "rightOf". Overlapping elements, or an element that is not on that side, fail; two elements that are not next to each other (one is diagonal to the other) cannot be read.';
+
+/** GAP: the plan check's half of the distance measure (critic.ts, its own paragraph after the container locator's), so it asks for exactly what a plan can write; the delivery takes it out with the planner's guidance. Exported so the wording stays pinned by a test. */
+export const MEASURE_GAP_RULE = "A layout measure may also be a distance: {\"op\": \"gapAtLeast\" or \"gapAtMost\", \"side\": \"rightOf\", \"leftOf\", \"above\" or \"below\", \"of\": <locator>, \"px\": <number>} measures the space in pixels between the facing edges of two elements as they are drawn (an exact distance is both, with the same number). So a requirement that gives a distance in pixels between two elements CAN be measured: when the plan does not measure it, ask for this measure by its op, side and px. Report as blocking, about that check, a distance measured between smaller elements inside the two the requirement is about (a panel's own padding would count as space), a different number or direction than the requirement gives, or a side the two elements do not have at the check's screen size.";
+
+/**
  * AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): asked of every coding plan (a project with no AI feature just writes nothing). The members are the plan's `promptChecks` and `promptRunner` (packages/contracts/src/prompt-checks.ts): inputs for the
  * app's AI feature and the rules an answer must pass, data and never code, run on the old and the new code. Cases come from the project's own eval cases or golden files first, then drafted. Exported so the guidance text stays pinned by a test.
  */
@@ -342,7 +351,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   "- Keep every proof simple and correct: one program with plain arguments, whose exit status is the answer. That a file holds a line or some text is a `file-contains` check, that a line is the file's LAST line (the request says \"ends with\" or \"append to the end\") is a `file-ends-with` check, and that it lacks some text is a `file-not-contains` check: never an awk, grep, python or node script (Rovara cannot prove a requirement with a script that reads a file). A command whose exit status does not depend on the result (`tail`, `cat`, `ls`, `echo`, `git diff --name-only`) proves nothing. Scale the proofs to the change, but a change to what code does always has a test that runs.",
   `- ${TEST_LOADS_ON_BASE_GUIDANCE}`,
   ...(pageChecks ? [`- ${pageMeasures ? PAGE_CHECKS_WITH_MEASURES : PAGE_CHECKS_GUIDANCE}${appPages.length === 0 ? "" : ` The app's pages, from the project profile: ${appPages.join(", ")}. A requirement about what shows on the page the request names, or on one of these, needs its page check even when its own words name no path.`}`] : []),
-  ...(pageChecks && pageMeasures ? [`- ${PAGE_MEASURES_GUIDANCE}`, `- ${PAGE_MEASURE_CONTAINERS_GUIDANCE}`] : []),
+  ...(pageChecks && pageMeasures ? [`- ${PAGE_MEASURES_GUIDANCE}`, `- ${PAGE_MEASURE_CONTAINERS_GUIDANCE}`, `- ${PAGE_MEASURE_GAPS_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks ? [`- ${SIGNED_IN_CHECKS_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks && pageMeasures && signedInMeasures ? [`- ${SIGNED_IN_MEASURES_GUIDANCE}`] : []),
   ...(pageChecks && signedInChecks && signUpSetup ? [`- ${SIGN_UP_SETUP_GUIDANCE}`] : []),
@@ -379,8 +388,8 @@ export const asksForSignedInMeasures = (prompt: string): boolean => prompt.inclu
  * "appearance" (`PAGE_CHECKS_GUIDANCE`). Such a worker's executor cannot read them (a plan that carried them would keep every measure row "Couldn't check"), and an older worker's strict plan parser would refuse the member.
  */
 export function withoutPageMeasuresText(prompt: string): string {
-  // BVW2: the signed-in measure checks are written as measure checks, so they go with them; LOC: so does the container locator.
-  return withoutPageMeasureContainersText(withoutSignedInMeasuresText(prompt)).replace(`\n- ${PAGE_MEASURES_GUIDANCE}`, "").replace(`- ${PAGE_CHECKS_WITH_MEASURES}`, `- ${PAGE_CHECKS_GUIDANCE}`);
+  // BVW2: the signed-in measure checks are written as measure checks, so they go with them; LOC, GAP: so do the container locator and the distance.
+  return withoutPageMeasureGapsText(withoutPageMeasureContainersText(withoutSignedInMeasuresText(prompt))).replace(`\n- ${PAGE_MEASURES_GUIDANCE}`, "").replace(`- ${PAGE_CHECKS_WITH_MEASURES}`, `- ${PAGE_CHECKS_GUIDANCE}`);
 }
 
 /**
@@ -393,6 +402,14 @@ export function withoutPageMeasureContainersText(prompt: string): string {
 
 /** LOC: whether a prompt offers the container locator (the planner's guidance or the plan check's rule). */
 export const asksForPageMeasureContainers = (prompt: string): boolean => prompt.includes(PAGE_MEASURE_CONTAINERS_GUIDANCE) || prompt.includes(MEASURE_CONTAINER_RULE);
+
+/** GAP: a prompt as a worker that does not list `task.browserEvidenceMeasureGaps.v1` gets it: without the distance measure, in the planner's guidance and in the plan check's rule alike. */
+export function withoutPageMeasureGapsText(prompt: string): string {
+  return prompt.replace(`\n- ${PAGE_MEASURE_GAPS_GUIDANCE}`, "").replace(`\n\n${MEASURE_GAP_RULE}`, "");
+}
+
+/** GAP: whether a prompt offers the distance measure (the planner's guidance or the plan check's rule). */
+export const asksForPageMeasureGaps = (prompt: string): boolean => prompt.includes(PAGE_MEASURE_GAPS_GUIDANCE) || prompt.includes(MEASURE_GAP_RULE);
 
 /** Whether a planning prompt asks for measure checks. */
 export const asksForPageMeasures = (prompt: string): boolean => prompt.includes(PAGE_MEASURES_GUIDANCE) || prompt.includes(PAGE_CHECKS_WITH_MEASURES);

@@ -152,15 +152,16 @@ const WireMeasureStepSchema = z.object({
 const WireMeasureExpectSchema = z.object({
   kind: z.enum(["visible", "hidden", "text", "style", "layout", "fits", "state", "accessible", "focusTrap"]).describe("what is measured; set only the members that kind (and its op) uses"),
   by: WireMeasureLocatorSchema.optional().describe("the element measured (every kind but fits and urlIs; for focusTrap, the dialog)"),
-  op: z.string().optional().describe("style: colourIs, colourDiffersFrom, equalsKeyword, atLeast, atMost; layout: rightOf, leftOf, above, below, inside, noOverlap, alignedWith, inViewportHalf, widthAtMost, widthAtLeast, heightAtMost, heightAtLeast, notCovered; state: focused, focusWithin, expanded, checked, disabled, pressed, selected, urlIs; accessible: hasName, hasRole, contrastAtLeast, targetAtLeast, axeRulePasses"),
-  other: WireMeasureLocatorSchema.optional().describe("the second element: style colourDiffersFrom (from), layout relations and alignedWith (of), accessible axeRulePasses (within), focusTrap (the opener)"),
+  op: z.string().optional().describe("style: colourIs, colourDiffersFrom, equalsKeyword, atLeast, atMost; layout: rightOf, leftOf, above, below, inside, noOverlap, alignedWith, inViewportHalf, widthAtMost, widthAtLeast, heightAtMost, heightAtLeast, notCovered, and only when the prompt offers them gapAtLeast, gapAtMost; state: focused, focusWithin, expanded, checked, disabled, pressed, selected, urlIs; accessible: hasName, hasRole, contrastAtLeast, targetAtLeast, axeRulePasses"),
+  other: WireMeasureLocatorSchema.optional().describe("the second element: style colourDiffersFrom (from), layout relations, alignedWith and gaps (of), accessible axeRulePasses (within), focusTrap (the opener)"),
   equals: z.string().optional().describe("text: the exact text expected"),
   property: z.string().optional().describe("style: the CSS property, such as color, background-color, font-weight, font-size, text-transform"),
   colourHex: z.string().optional().describe("style colourIs: an exact #rrggbb from the request or a design token (preferred)"),
   colourFamily: z.string().optional().describe("style colourIs: instead of colourHex, a plain colour word such as green or red"),
   keyword: z.string().optional().describe("style equalsKeyword: the keyword, such as uppercase, underline or italic"),
   value: z.number().optional().describe("style atLeast or atMost: the number (px for sizes)"),
-  px: z.number().optional().describe("layout sizes, accessible targetAtLeast: pixels"),
+  px: z.number().optional().describe("layout sizes and gaps, accessible targetAtLeast: pixels"),
+  side: z.enum(["rightOf", "leftOf", "above", "below"]).optional().describe("layout gapAtLeast or gapAtMost: where `by` sits from `other`; the gap is the space between their facing edges"),
   edge: z.enum(["left", "right", "top", "bottom", "centreX", "centreY"]).optional().describe("layout alignedWith: the edge"),
   half: z.enum(["left", "right"]).optional().describe("layout inViewportHalf: the half of the screen"),
   flag: z.boolean().optional().describe("state (not urlIs): the state's expected value"),
@@ -403,6 +404,7 @@ function measureStepOf(step: Json): Json {
 }
 
 const SIZE_OPS: readonly unknown[] = ["widthAtMost", "widthAtLeast", "heightAtMost", "heightAtLeast"];
+const GAP_OPS: readonly unknown[] = ["gapAtLeast", "gapAtMost"];
 const only = (wanted: boolean, value: unknown): unknown => (wanted ? value : undefined);
 
 function styleTestOf(op: unknown, item: Json): Json {
@@ -412,8 +414,9 @@ function styleTestOf(op: unknown, item: Json): Json {
 
 function layoutTestOf(op: unknown, item: Json): Json {
   const sized = SIZE_OPS.includes(op);
+  const gap = GAP_OPS.includes(op);
   const related = op !== "inViewportHalf" && op !== "notCovered" && !sized;
-  return present({ op, of: only(related, measureLocatorOf(item["other"])), edge: only(op === "alignedWith", item["edge"]), half: only(op === "inViewportHalf", item["half"]), px: only(sized, item["px"]) });
+  return present({ op, of: only(related, measureLocatorOf(item["other"])), edge: only(op === "alignedWith", item["edge"]), half: only(op === "inViewportHalf", item["half"]), side: only(gap, item["side"]), px: only(sized || gap, item["px"]) });
 }
 
 function stateTestOf(op: unknown, item: Json): Json {

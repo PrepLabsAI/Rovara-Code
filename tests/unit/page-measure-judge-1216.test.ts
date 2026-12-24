@@ -292,6 +292,7 @@ describe("no read of the wrong type ever passes (sweep)", () => {
     { kind: "style", by, property: "color", test: { op: "colourDiffersFrom", from: other } }, { kind: "style", by, property: "font-size", test: { op: "atLeast", value: 1 } },
     { kind: "style", by, property: "font-size", test: { op: "atMost", value: 100 } }, { kind: "style", by, property: "text-transform", test: { op: "equalsKeyword", keyword: "uppercase" } },
     { kind: "layout", by, test: { op: "rightOf", of: other } }, { kind: "layout", by, test: { op: "alignedWith", of: other, edge: "left" } }, { kind: "layout", by, test: { op: "inViewportHalf", half: "right" } },
+    { kind: "layout", by, test: { op: "gapAtLeast", side: "rightOf", of: other, px: 1 } }, { kind: "layout", by, test: { op: "gapAtMost", side: "rightOf", of: other, px: 10_000 } },
     { kind: "layout", by, test: { op: "widthAtMost", px: 10_000 } }, { kind: "layout", by, test: { op: "notCovered" } }, { kind: "fits" }, { kind: "state", test: { op: "focused", by, value: true } },
     { kind: "state", test: { op: "urlIs", path: "/" } }, { kind: "accessible", test: { op: "hasName", by, name: "x" } }, { kind: "accessible", test: { op: "contrastAtLeast", by, ratio: 1 } },
     { kind: "accessible", test: { op: "targetAtLeast", by, px: 1 } }, { kind: "accessible", test: { op: "axeRulePasses", rule: "label" } }, { kind: "focusTrap", dialog: by, opener: other, tabs: 2 },

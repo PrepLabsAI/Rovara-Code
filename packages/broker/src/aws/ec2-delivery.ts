@@ -1,5 +1,5 @@
-import { PAGE_MEASURES_FEATURE, PAGE_MEASURE_CONTAINERS_FEATURE, SIGNED_IN_MEASURES_FEATURE, GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, REQUIREMENT_KINDS_FEATURE, REQUIREMENT_KINDS_V2_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
-import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForRequirementKinds, asksForNewRequirementKinds, asksForSignedInChecks, asksForSignUpSetup, asksForPageMeasures, asksForPageMeasureContainers, asksForSignedInMeasures, withoutPageMeasuresText, withoutPageMeasureContainersText, withoutSignedInMeasuresText, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutRequirementKindsText, withoutNewRequirementKindsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
+import { PAGE_MEASURES_FEATURE, PAGE_MEASURE_CONTAINERS_FEATURE, PAGE_MEASURE_GAPS_FEATURE, SIGNED_IN_MEASURES_FEATURE, GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, REQUIREMENT_KINDS_FEATURE, REQUIREMENT_KINDS_V2_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
+import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForRequirementKinds, asksForNewRequirementKinds, asksForSignedInChecks, asksForSignUpSetup, asksForPageMeasures, asksForPageMeasureContainers, asksForPageMeasureGaps, asksForSignedInMeasures, withoutPageMeasuresText, withoutPageMeasureContainersText, withoutPageMeasureGapsText, withoutSignedInMeasuresText, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutRequirementKindsText, withoutNewRequirementKindsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
 import { withoutReviewBrowserEvidence, withoutReviewPicturesWhenLarge } from "./ec2-review-browser-evidence.js";
 import { MACHINE_GONE_WORDS, type MachineToCheck, type MachineVerifier } from "./machine-check.js";
@@ -474,7 +474,7 @@ async function forWorkerFeatures(
     }));
   }
   // Rung 3: the signed-in checks guidance goes only to a worker that has a real signed-in runner (`task.signedInRunner.v1`); any other would keep every signed-in row "Couldn't check".
-  const unsigned = withoutNewRequirementKinds(withoutRequirementKinds(withoutProvesTests(withoutSignUpSetup(withoutSignedInChecks(withoutSignedInMeasures(withoutPageMeasureContainers(withoutPageMeasures(planned, features), features), features), features), features), features), features), features);
+  const unsigned = withoutNewRequirementKinds(withoutRequirementKinds(withoutProvesTests(withoutSignUpSetup(withoutSignedInChecks(withoutSignedInMeasures(withoutPageMeasureGaps(withoutPageMeasureContainers(withoutPageMeasures(planned, features), features), features), features), features), features), features), features), features);
   const qualified = withoutPlanQuality(unsigned, features);
   if (qualified !== unsigned) {
     console.log(JSON.stringify({
@@ -555,7 +555,7 @@ function withoutCodeAnchors(invocation: WorkerInvocation, features: readonly str
 }
 
 /** The one log line of a run sent without a guidance or a field its worker cannot take: ids only (and the fixed reason word where the caller has one). */
-function logGuidanceOmitted(event: "dispatch.signed_in_checks_omitted" | "dispatch.sign_up_setup_omitted" | "dispatch.page_measures_omitted" | "dispatch.page_measure_containers_omitted" | "dispatch.signed_in_measures_omitted" | "dispatch.environment_test_services_omitted", invocation: WorkerInvocation, reason?: string): void {
+function logGuidanceOmitted(event: "dispatch.signed_in_checks_omitted" | "dispatch.sign_up_setup_omitted" | "dispatch.page_measures_omitted" | "dispatch.page_measure_containers_omitted" | "dispatch.page_measure_gaps_omitted" | "dispatch.signed_in_measures_omitted" | "dispatch.environment_test_services_omitted", invocation: WorkerInvocation, reason?: string): void {
   console.log(JSON.stringify({ component: "dispatcher", event, ...(reason === undefined ? {} : { reason }), operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
 }
 
@@ -581,6 +581,13 @@ function withoutPageMeasureContainers(invocation: WorkerInvocation, features: re
   if (invocation.kind !== "task" || !asksForPageMeasureContainers(invocation.payload.prompt) || features.includes(PAGE_MEASURE_CONTAINERS_FEATURE)) return invocation;
   logGuidanceOmitted("dispatch.page_measure_containers_omitted", invocation);
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutPageMeasureContainersText(invocation.payload.prompt) } };
+}
+
+/** GAP: a planning prompt (or a plan check's) without the distance measure, for a worker that does not list `task.browserEvidenceMeasureGaps.v1` (its executor image cannot judge one, or its plan parser predates it). */
+function withoutPageMeasureGaps(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
+  if (invocation.kind !== "task" || !asksForPageMeasureGaps(invocation.payload.prompt) || features.includes(PAGE_MEASURE_GAPS_FEATURE)) return invocation;
+  logGuidanceOmitted("dispatch.page_measure_gaps_omitted", invocation);
+  return { ...invocation, payload: { ...invocation.payload, prompt: withoutPageMeasureGapsText(invocation.payload.prompt) } };
 }
 
 /** BVW2: a planning prompt without the signed-in measure checks guidance, for a worker that does not list `task.signedInMeasures.v1` (its runner or executor cannot read them, or its plan parser predates them). */

@@ -66,7 +66,7 @@ import { isTerminalStatus, readOperation, recordOperationResult } from "./result
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
 import { needsEvalGateway, withoutUnsupportedPromptChecks } from "../build-step/prompt-checks-part.js";
-import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedPageMeasures, withoutUnsupportedSignedInChecks, withNewOnlyStatesAccepted, withoutUnsupportedContainerLocators } from "../build-step/browser-evidence-part.js";
+import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedPageMeasures, withoutUnsupportedSignedInChecks, withNewOnlyStatesAccepted, withoutUnsupportedContainerLocators, withoutUnsupportedGapMeasures } from "../build-step/browser-evidence-part.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -723,8 +723,9 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedBrowserEvidence(browserDropped, payload, (entry) => log(deps, entry));
   // Rung 2: a verification run's page checks go only to a worker whose executor image evaluates them.
   withoutUnsupportedPageChecks(payload, features, (entry) => log(deps, entry));
-  // BV: the measure checks likewise, only to a worker whose executor image reads them (LOC: and a check with a container locator only to one whose image resolves it).
+  // BV: the measure checks likewise, only to a worker whose executor image reads them (LOC: and a check with a container locator only to one whose image resolves it; GAP: and one that states a distance only to one whose image judges it).
   withoutUnsupportedContainerLocators(payload, features, (entry) => log(deps, entry));
+  withoutUnsupportedGapMeasures(payload, features, (entry) => log(deps, entry));
   withoutUnsupportedPageMeasures(payload, features, (entry) => log(deps, entry));
   // FX4 item 1: the broker's "I accept new-only state pictures" is the dispatcher's own, added now and never stored (as `evalGatewayUrl`).
   withNewOnlyStatesAccepted(payload, features);

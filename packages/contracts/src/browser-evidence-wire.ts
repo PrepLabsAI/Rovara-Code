@@ -69,6 +69,9 @@ export const BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE = "v1" as const;
  */
 export const BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL = "io.rovara.browser-evidence.measure-containers" as const;
 export const BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL_VALUE = "v1" as const;
+/** GAP: the label the executor image carries when it judges a distance (`gapAtLeast`, `gapAtMost`, `page-measures.ts`). The worker lists `PAGE_MEASURE_GAPS_FEATURE` only while the image on its host has it (and the measures label). */
+export const BROWSER_EVIDENCE_GAPS_IMAGE_LABEL = "io.rovara.browser-evidence.measure-gaps" as const;
+export const BROWSER_EVIDENCE_GAPS_IMAGE_LABEL_VALUE = "v1" as const;
 /** PCV: the invocation payload's field: take the state pictures. Only beside `browserEvidencePageMeasures`. */
 export const BrowserEvidenceStatePicturesPayloadSchema = z.literal(true);
 /**

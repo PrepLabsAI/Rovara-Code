@@ -2,7 +2,7 @@
 // (`workflow-plan-document.ts`) and the plan card (`plan-one-screen.ts` in the broker) read them. Every word is fixed or an enum value; the only plan text is a locator's own role name or text, which the caller flattens and cuts.
 // Saying what is measured never says it is proven: these words describe a planned check, nothing more. Browser-safe and pure.
 import { DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf, type PageMeasurePolicy } from "./page-measure-policy.js";
-import type { PageMeasureCheck, PageMeasureExpectation, PageMeasureLocator, PageMeasureStep, PageViewportRef } from "./page-measures.js";
+import type { PageGapSide, PageMeasureCheck, PageMeasureExpectation, PageMeasureLocator, PageMeasureStep, PageViewportRef } from "./page-measures.js";
 
 /** A locator in words: `button "Export CSV"` or `"SHIPPED"`, with how its text is matched when the check is strict about it, or the section around one of those. */
 export function pageMeasureLocatorWords(locator: PageMeasureLocator): string {
@@ -50,6 +50,9 @@ const LAYOUT_WORDS: Record<string, string> = {
   widthAtMost: "at most this wide:", widthAtLeast: "at least this wide:", heightAtMost: "at most this tall:", heightAtLeast: "at least this tall:",
 };
 
+/** GAP: where the measured element sits from the other one, said after both are named: "between A and B to its right". */
+export const PAGE_GAP_SIDE_WORDS: Readonly<Record<PageGapSide, string>> = { rightOf: "to its right", leftOf: "to its left", above: "above it", below: "below it" };
+
 function layoutWords(expectation: Extract<PageMeasureExpectation, { kind: "layout" }>): string {
   const subject = `where ${pageMeasureLocatorWords(expectation.by)} sits`;
   const { test } = expectation;
@@ -57,6 +60,7 @@ function layoutWords(expectation: Extract<PageMeasureExpectation, { kind: "layou
     case "alignedWith": return `measures ${subject}: its ${test.edge} edge lines up with ${pageMeasureLocatorWords(test.of)}`;
     case "inViewportHalf": return `measures ${subject}: in the ${test.half} half of the screen`;
     case "notCovered": return `measures ${subject}: nothing covers it`;
+    case "gapAtLeast": case "gapAtMost": return `measures the space between ${pageMeasureLocatorWords(test.of)} and ${pageMeasureLocatorWords(expectation.by)} ${PAGE_GAP_SIDE_WORDS[test.side]}: at ${test.op === "gapAtLeast" ? "least" : "most"} ${String(test.px)} px`;
     case "widthAtMost": case "widthAtLeast": case "heightAtMost": case "heightAtLeast": return `measures ${subject}: ${LAYOUT_WORDS[test.op]!} ${String(test.px)} px`;
     default: return `measures ${subject}: ${LAYOUT_WORDS[test.op]!} ${pageMeasureLocatorWords(test.of)}`;
   }

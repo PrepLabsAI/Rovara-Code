@@ -69,5 +69,7 @@ LABEL io.rovara.browser-evidence.measures="v1"
 LABEL io.rovara.browser-evidence.states="v1"
 # LOC: the measure kit resolves container locators ({ containerOf }, the section around one shown element); the worker lists task.browserEvidenceMeasureContainers.v1 only while the image carries this.
 LABEL io.rovara.browser-evidence.measure-containers="v1"
+# GAP: the executor judges a distance between two elements (gapAtLeast, gapAtMost); the worker lists task.browserEvidenceMeasureGaps.v1 only while the image carries this.
+LABEL io.rovara.browser-evidence.measure-gaps="v1"
 USER node
 CMD ["node", "/opt/agentx/packages/verifier/dist/executor/entry.js"]

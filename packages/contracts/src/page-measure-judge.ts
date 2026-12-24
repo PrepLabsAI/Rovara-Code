@@ -9,13 +9,14 @@
 import { isOpaque, isTransparent, pageColourDistance, pageColourFamilyNamed, pageColourFamilyOf, pageColourOfHex, pageContrastRatio, type PageColour } from "./page-measure-colour.js";
 import type { PageMeasurePolicy } from "./page-measure-policy.js";
 import {
-  PAGE_STYLE_PROPERTIES, PageMeasuredValueSchema, type PageBox, type PageLayoutTest, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureSide, type PageMeasuredValue, type PageStyleValueType,
+  PAGE_STYLE_PROPERTIES, PageMeasuredValueSchema, isPageGapTest, type PageBox, type PageGapSide, type PageGapTest, type PageLayoutTest, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureSide, type PageMeasuredValue, type PageStyleValueType,
 } from "./page-measures.js";
 
 /** Why a judgement is "couldn't check". Fixed codes; never built from a page's or a check's words. */
 export const PAGE_JUDGE_COULD_NOT_CHECK = [
   "wrong_measure_type", "invalid_measure", "within_band", "not_opaque", "family_border", "between_neutral_and_colour", "no_family", "unknown_family", "empty_box", "axe_incomplete", "inside_count_mismatch", "unknown_value",
   "too_few_reads", "unstable_read", "result_disagrees",
+  "gap_near_edge", "gap_not_facing",
 ] as const;
 export type PageJudgeCouldNotCheck = (typeof PAGE_JUDGE_COULD_NOT_CHECK)[number];
 
@@ -125,11 +126,35 @@ function judgeHalf(half: "left" | "right", subject: PageBox, viewportWidth: numb
   return offset === 0 || Math.abs(offset) <= band ? couldNot("within_band") : pick(offset > 0);
 }
 
-/** A relation or an alignment of two boxes: both must be there and have an area. */
+/** How long a stretch two boxes share on each axis (negative: how far apart they are on it). */
+const sharedX = (subject: PageBox, other: PageBox): number => Math.min(right(subject), right(other)) - Math.max(subject.x, other.x);
+const sharedY = (subject: PageBox, other: PageBox): number => Math.min(bottom(subject), bottom(other)) - Math.max(subject.y, other.y);
+
+/** GAP: the distance between two boxes on the named side, edge to edge (negative when the subject overlaps `other` or is not on that side), and how long a stretch of the other axis they share (what makes the edges face each other). */
+export function pageGapOf(side: PageGapSide, subject: PageBox, other: PageBox): { distance: number; facing: number } {
+  return { distance: RELATION_MARGIN[side](subject, other), facing: side === "rightOf" || side === "leftOf" ? sharedY(subject, other) : sharedX(subject, other) };
+}
+
+/**
+ * GAP: a distance. Not on that side (overlapping, or stacked when asked for side by side) is a failure whatever was asked: "at most" is never met by an overlap. On that side with no facing edge (a diagonal) is "couldn't check": the
+ * number is no space a person sees. Then the threshold: met outright is a pass, short by the whole band or more is a failure (15 px for 16 under a 1 px band), anything between is "couldn't check".
+ */
+function judgeGap(test: PageGapTest, subject: PageBox, other: PageBox, band: number): PageJudgement {
+  const { distance, facing } = pageGapOf(test.side, subject, other);
+  if (!Number.isFinite(distance) || !Number.isFinite(facing)) return couldNot("invalid_measure");
+  if (distance < 0 && distance <= -band) return FAIL;
+  if (facing <= band) return couldNot("gap_not_facing");
+  const margin = test.op === "gapAtLeast" ? distance - test.px : Math.min(test.px - distance, distance);
+  if (margin >= 0) return PASS;
+  return margin <= -band ? FAIL : couldNot("gap_near_edge");
+}
+
+/** A relation, a distance or an alignment of two boxes: both must be there and have an area. */
 function judgePair(test: Extract<PageLayoutTest, { of: unknown }>, subject: PageBox, other: PageBox | undefined, policy: PageMeasurePolicy): PageJudgement {
   if (other === undefined) return WRONG;
   if (isEmpty(subject) || isEmpty(other)) return couldNot("empty_box");
   const band = policy.bands.layoutBandPx;
+  if (isPageGapTest(test)) return judgeGap(test, subject, other, band);
   if (test.op === "alignedWith") return pageThresholdJudgement(policy.bands.alignTolerancePx - Math.abs(EDGE[test.edge](subject) - EDGE[test.edge](other)), band);
   return pageThresholdJudgement(RELATION_MARGIN[test.op](subject, other), band);
 }
@@ -137,7 +162,7 @@ function judgePair(test: Extract<PageLayoutTest, { of: unknown }>, subject: Page
 function judgeLayoutBoxes(test: Exclude<PageLayoutTest, { op: "notCovered" }>, measured: Extract<PageMeasuredValue, { type: "boxes" }>, policy: PageMeasurePolicy): PageJudgement {
   const { subject, other, viewport } = measured;
   // An empty box meets any "at most" for free (a collapsed or unpainted element): "couldn't check", never a pass. An "at least" on it is a real failure.
-  if ("px" in test) return (test.op === "widthAtMost" || test.op === "heightAtMost") && isEmpty(subject) ? couldNot("empty_box") : pageThresholdJudgement(SIZE_MARGIN[test.op](subject, test.px), policy.bands.layoutBandPx);
+  if ("px" in test && !isPageGapTest(test)) return (test.op === "widthAtMost" || test.op === "heightAtMost") && isEmpty(subject) ? couldNot("empty_box") : pageThresholdJudgement(SIZE_MARGIN[test.op](subject, test.px), policy.bands.layoutBandPx);
   if (test.op === "inViewportHalf") return judgeHalf(test.half, subject, viewport.width, policy.bands.layoutBandPx);
   return judgePair(test, subject, other, policy);
 }

@@ -5,7 +5,7 @@
 //   visible, hidden  a shown match (`flag` true) or none (`absent`); text: whether a shown match's whole rendered text equals the words.
 //   style            the resolved value of one allow-listed property: a colour WITH its alpha (BV1's judge says a transparent colour fails), a number, or a keyword of the property's list (`other` otherwise);
 //                    `colourDiffersFrom` reads both colours (`colourPair`).
-//   layout           both boxes and the screen size (`boxes`), or, for `notCovered`, whether the element is on top at its centre (`flag`).
+//   layout           both boxes and the screen size (`boxes`; a distance is worked out from them by the judge), or, for `notCovered`, whether the element is on top at its centre (`flag`).
 //   fits             the page's scroll width and client width, and one box per named element (`overflow`).
 //   state            the state's current value (`flag`); `urlIs` whether the path is the one named.
 //   accessible       role or name equal (`flag`), the text and background colours (`contrast`), the box (`boxes`), axe-core's two counts (`axe`).
@@ -297,6 +297,7 @@ const EXECUTOR_REASON_OF: Readonly<Record<PageJudgeCouldNotCheck, PageMeasureCou
   not_opaque: "not_opaque", family_border: "no_single_colour", between_neutral_and_colour: "no_single_colour", no_family: "no_single_colour", unknown_family: "no_single_colour", empty_box: "page_not_painted",
   too_few_reads: "unstable_read", unstable_read: "unstable_read", result_disagrees: "unstable_read",
   wrong_measure_type: "unparsed_value", invalid_measure: "unparsed_value", unknown_value: "unparsed_value", inside_count_mismatch: "unparsed_value", within_band: "unparsed_value", axe_incomplete: "unparsed_value",
+  gap_near_edge: "gap_near_edge", gap_not_facing: "gap_not_facing",
 };
 
 /** A side from its reads: all equal (the stable-read rule), then BV1's judgement of them. The reads go as they are, so the proof rule recomputes the verdict itself. */
