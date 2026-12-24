@@ -11,9 +11,30 @@ import { readTask, workspaceOperations } from "../task-flow/reads.js";
 import { isTerminalStatus, readOperation } from "../task-flow/results.js";
 import { commitWorkflow, readWorkspace } from "../task-flow/stage-machine.js";
 import { iso } from "../task-flow/support.js";
+import { PREPARATION_TIMEOUT_MS } from "../task-flow/prepare-watch.js";
 import { feedbackDigest, feedbackReportPrefix, writeFeedbackBytes } from "./artifacts.js";
 
 export const PR_FEEDBACK_REVIEW_DEADLINE_MS = 12 * 60_000;
+/**
+ * PV2: the most time a queued feedback review may wait on its workspace being prepared again (a volume released while the task waited, `re-prepare.ts`) without that time counting toward its deadline. Above a preparation's own
+ * limit (`PREPARATION_TIMEOUT_MS`, after which the preparation ends failed), so a preparation that ends in time never times the review out; and finite, so the whole wait is bounded (12 minutes plus at most this).
+ */
+export const PR_FEEDBACK_RE_PREPARE_ALLOWANCE_MS = PREPARATION_TIMEOUT_MS + 10 * 60_000;
+
+/**
+ * How long the workspace spent being prepared again since `sinceMs` (the queued review's row was written), up to `PR_FEEDBACK_RE_PREPARE_ALLOWANCE_MS`: each preparation made again counts from when it started (or the row, if later)
+ * to when it ended (or now, while it runs). Only those preparations: a wait for anything else still counts.
+ */
+export async function rePrepareWaitMs(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, sinceMs: number, nowMs: number): Promise<number> {
+  let total = 0;
+  for (const operation of await workspaceOperations(deps, workspaceId)) {
+    if (operation.kind !== "prepare" || operation.rePrepare !== true) continue;
+    const start = Math.max(Date.parse(operation.createdAt), sinceMs);
+    const end = isTerminalStatus(operation.status) ? Date.parse(operation.updatedAt) : nowMs;
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) total += end - start;
+  }
+  return Math.min(total, PR_FEEDBACK_RE_PREPARE_ALLOWANCE_MS);
+}
 
 export async function saveFeedbackReport(deps: TaskFlowDeps, task: TaskRecord, report: WorkflowFeedbackReviewReport): Promise<WorkflowFeedbackReviewRef> {
   const checked = WorkflowFeedbackReviewReportSchema.parse(report);
@@ -52,11 +73,19 @@ export async function failQueuedReview(deps: TaskFlowDeps, task: TaskRecord, rea
   return commitWorkflow(deps, task, next, [{ kind: "put", item: toDocument({ ...built.operation, status: "FAILED" }), condition: when.absent() }, resolveRowItem(deps, task.taskId, wf.revision)], [], when.eq("companyId", deps.companyId));
 }
 
+/** Whether a queued review waited past its deadline: the time since its row was written, less the time its workspace spent being prepared again (bounded; an unreadable time is past it). */
+async function queuedTooLong(deps: TaskFlowDeps, task: TaskRecord, createdMs: number, nowMs: number): Promise<boolean> {
+  if (!Number.isFinite(createdMs)) return true;
+  const waited = nowMs - createdMs;
+  if (waited < PR_FEEDBACK_REVIEW_DEADLINE_MS) return false;
+  return waited - await rePrepareWaitMs(deps, task.workspaceId, createdMs, nowMs) >= PR_FEEDBACK_REVIEW_DEADLINE_MS;
+}
+
 async function recoverQueued(deps: TaskFlowDeps, task: TaskRecord, now: string): Promise<void> {
   const wf = task.workflow!;
     const key = dispatchRowKey(deps.companyId, task.taskId, wf.revision);
     const row = await deps.store.get(key);
-    if (row !== undefined && (Number(row["attempts"]) >= 8 || Date.parse(now) - Date.parse(typeof row["createdAt"] === "string" ? row["createdAt"] : "") >= PR_FEEDBACK_REVIEW_DEADLINE_MS)) {
+    if (row !== undefined && (Number(row["attempts"]) >= 8 || await queuedTooLong(deps, task, Date.parse(typeof row["createdAt"] === "string" ? row["createdAt"] : ""), Date.parse(now)))) {
       await failQueuedReview(deps, task, "The feedback review did not start before its deadline. Retry, keep the pull request, or close the task.");
     } else if (row === undefined) {
       await deps.store.transact([{ kind: "check", key: { pk: task.pk, sk: task.sk }, condition: when.and(when.eq("companyId", deps.companyId), when.eq(["workflow", "revision"], wf.revision), when.notExists("closedAt")) }, dispatchRowItem(deps, task.taskId, wf.revision, "REVIEW", now)]);
