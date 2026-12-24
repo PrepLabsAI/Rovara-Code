@@ -167,11 +167,15 @@ describe("who may ask and for which company", () => {
     w.h.db.set({ pk: `SESSION#session-${OWNER}`, sk: "META", developerId: OWNER, amr: "slack", startedAt: TIME, endsAt: NOW / 1000 + 86_400 });
     const cli = await w.call(ask, { authorization: `Bearer e30.${Buffer.from(JSON.stringify({})).toString("base64url")}.sig` });
     expect(cli.status).toBe(403);
+    // Refused by the web-app-only check itself, not by some earlier step.
+    expect(cli.body.error).toMatchObject({ code: "FORBIDDEN", message: "This is done on the Rovara website, not from a tool." });
     w.h.db.set({ ...signInClientKey("client-tool"), entityType: "SIGN_IN_CLIENT", clientId: "client-tool", installLevel: true, name: "Tool", audience: "tool", redirectUris: [], loopback: false, secretHash: "a".repeat(64), fullAccess: true, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", updatedBy: "operator" });
     w.h.db.set({ pk: `SESSION#session-${OWNER}`, sk: "META", developerId: OWNER, amr: "slack", clientId: "client-tool", startedAt: TIME, endsAt: NOW / 1000 + 86_400 });
     w.h.claims["azp"] = "client-tool";
     const tool = await w.call(ask, { authorization: `Bearer e30.${Buffer.from(JSON.stringify({ azp: "client-tool" })).toString("base64url")}.sig` });
     expect(tool.status).toBe(403);
+    expect(tool.body.error).toMatchObject({ code: "FORBIDDEN", message: "This is done on the Rovara website, not from a tool." });
+    expect(w.sent).not.toHaveBeenCalled();
     expect(w.written).toEqual([]);
   });
 
