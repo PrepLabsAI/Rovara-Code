@@ -24,7 +24,7 @@ import { collectTrackedFeedback } from "../core/pr-feedback/service.js";
 //
 // Nothing here names a provider; the code host is whatever the repository's record names, and a host that cannot read a merge (`mergeObservation`) is simply never seen merged.
 import {
-  OrgIdSchema, agentXError, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, queryAll, when,
+  OrgIdSchema, agentXError, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, confirmWorkflowPullRequestOpen, queryAll, when,
   type Autonomy, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SWEEP_INTERVAL_MS, type MergeRecoveryResult } from "../core/merge/budget.js";
@@ -861,11 +861,25 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   // The merge observation: what a webhook would have told. A pull request the host says merged (or closed) is recorded in the workflow with the milestone and the state it leaves, in one commit, only when the head
   // the host shows is the head Rovara recorded; any other head is not the reviewed code, and is left for the owner to see on the pull request.
   const recordContext: MergeRecordContext = { flow, milestones, timeline, companyId, log };
+  /**
+   * PV2: a pull request Rovara opened and never observed (`UNKNOWN`) that the host shows open at exactly the recorded head is recorded OPEN, as a fact that moves no revision, stage or state (`confirmWorkflowPullRequestOpen`): the rules
+   * that need the host's word that the pull request is open (the release of a parked volume, the stale-wait close) then see it. Any other head is not the reviewed code, and stays unconfirmed. The fact is written only while the workflow
+   * is still at the revision it was read at (a write that loses is made again on the next pass). Returns the workflow as it now is for the rest of this pass.
+   */
+  const confirmOpen = async (task: { taskId: string }, workflow: WorkflowSnapshot, pullRequest: { repositoryId: string; number: number; state: string; headSha?: string | undefined }, hostHead: string | undefined): Promise<WorkflowSnapshot> => {
+    if (pullRequest.state !== "UNKNOWN" || pullRequest.headSha === undefined || hostHead !== pullRequest.headSha) return workflow;
+    const at = new Date(now()).toISOString();
+    const next = confirmWorkflowPullRequestOpen(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: pullRequest.headSha, observedAt: at }, at);
+    const written = await store.transact([workflowUpdateItem(task.taskId, next, workflow.revision, workflow)]).then((result) => result.applied, () => false);
+    if (written) log({ component: "merge_tracking", event: "merge_tracking.pull_request_confirmed_open", taskId: task.taskId, number: pullRequest.number });
+    return written ? next : workflow;
+  };
   const observeMerge = async (taskId: string, budget: ReadBudget): Promise<MergeRecoveryResult> => {
     const task = await loadTask(taskId);
     if (task === undefined) return { kind: "MISSING" };
-    const workflow = task.workflow;
-    if (task.closedAt !== undefined || task.releasedAt !== undefined || workflow === undefined || workflow.stage === "MERGED" || workflow.stage === "CLOSED") return { kind: "TERMINAL", release: "confirmed" };
+    const recorded = task.workflow;
+    if (task.closedAt !== undefined || task.releasedAt !== undefined || recorded === undefined || recorded.stage === "MERGED" || recorded.stage === "CLOSED") return { kind: "TERMINAL", release: "confirmed" };
+    let workflow: WorkflowSnapshot = recorded;
     for (const pullRequest of workflow.pullRequests ?? []) {
       if (pullRequest.state === "MERGED") continue;
       const home = await resolver(task.project, task.startingRevision, pullRequest.repositoryId, companyId);
@@ -875,7 +889,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const state = details.state === "merged" ? "MERGED" as const : details.state === "closed" ? "CLOSED" as const : "OPEN" as const;
       // Only a change the workflow does not know: a merge, a close, or a closed pull request opened again. An open pull request the workflow has as open (or does not know yet) is left as it is, so a fix
       // being coded or pushed is never moved back to waiting by a read.
-      if (state === "OPEN" && pullRequest.state !== "CLOSED") continue;
+      if (state === "OPEN" && pullRequest.state !== "CLOSED") {
+        // PV2: one never observed (`UNKNOWN`) open at exactly the recorded head is recorded OPEN (`confirmOpen`); nothing else changes.
+        workflow = await confirmOpen(task, workflow, pullRequest, details.headRevision);
+        continue;
+      }
       const at = new Date(now()).toISOString();
       if (state !== "OPEN" && details.headRevision !== pullRequest.headSha) {
         // Merged or closed at a head Rovara did not check (a reviewer's fix-up, say): that is not the merge of the checked code and the workflow does not say it is. The task stops waiting, with the fact in
