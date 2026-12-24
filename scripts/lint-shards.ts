@@ -14,7 +14,7 @@
 //
 // Node runs this file directly, so only erasable syntax. Usage, from the repository root, after `tsc -b` (the packages import each other
 // through their built declarations):
-//   node scripts/lint-shards.ts [--list] [--only <shard>[,<shard>...]] [--jobs <n>] [--heap <MB>] [--timeout <seconds>]
+//   node scripts/lint-shards.ts [--list] [--only <shard>[,<shard>...] | --group <i>/<n>] [--jobs <n>] [--heap <MB>] [--timeout <seconds>]
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
@@ -75,6 +75,18 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   { name: "infra-scripts", directories: ["infra", "scripts"] },
 ];
 
+/**
+ * About how long each shard's eslint takes on a CI runner with two at a time (seconds, run 51507369871, 2026-12-24). Only the balance of `--group` reads it: a shard
+ * that is not here (a new one) counts as DEFAULT_SHARD_SECONDS and still gets a group, so an old number makes a group slower and never leaves a shard out.
+ */
+export const SHARD_SECONDS: Readonly<Record<string, number>> = {
+  "tests-contract-a-d": 74, "tests-contract-e-j": 65, "tests-contract-l-p": 70, "tests-contract-r-s": 74, "tests-contract-t-z": 68,
+  "tests-unit-a": 48, "tests-unit-b": 48, "tests-unit-c": 101, "tests-unit-d-f": 48, "tests-unit-e": 60, "tests-unit-g-l": 72, "tests-unit-m": 86,
+  "tests-unit-n-q": 77, "tests-unit-r-v": 107, "tests-unit-w-z": 86, "tests-unit-folders": 58, "tests-integration": 65, "tests-support": 78,
+  broker: 191, cli: 28, worker: 55, verifier: 33, contracts: 53, "small-packages": 48, "infra-scripts": 52, [REST]: 51,
+};
+export const DEFAULT_SHARD_SECONDS = 70;
+
 export interface Shard {
   name: string;
   /** What eslint is given on the command line: the group's paths, or "." for the last shard. */
@@ -108,6 +120,30 @@ export function planShards(): Shard[] {
     })),
     { name: REST, targets: ["."], ignore: named.map(everything), include: ["**/*.ts"], exclude: named.map(everything) },
   ];
+}
+
+const shardSeconds = (shard: Shard): number => SHARD_SECONDS[shard.name] ?? DEFAULT_SHARD_SECONDS;
+
+/**
+ * The shards split into `count` groups of about the same run time, for CI jobs that lint side by side (`--group i/count`). Longest first, each shard goes to the group with
+ * the least time so far, so every shard is in exactly one group whatever the list holds, and every run of the same checkout makes the same groups.
+ */
+export function groupShards(all: readonly Shard[], count: number): Shard[][] {
+  const groups = Array.from({ length: count }, () => ({ seconds: 0, shards: [] as Shard[] }));
+  for (const shard of [...all].sort((a, b) => shardSeconds(b) - shardSeconds(a))) {
+    const lightest = groups.reduce((least, group) => (group.seconds < least.seconds ? group : least));
+    lightest.shards.push(shard);
+    lightest.seconds += shardSeconds(shard);
+  }
+  return groups.map((group) => group.shards);
+}
+
+/** `--group`'s value: "2/3" is the second of three groups. Undefined when it is not a group that exists. */
+export function parseGroup(value: string | undefined): { index: number; count: number } | undefined {
+  const match = /^([1-9]\d?)\/([1-9]\d?)$/.exec(value ?? "");
+  if (match === null) return undefined;
+  const [index, count] = [Number(match[1]), Number(match[2])];
+  return index <= count && count <= planShards().length ? { index, count } : undefined;
 }
 
 /** A shard directory entry as a test: a directory means everything under it; a glob over the files directly in a folder ("tests/contract/a*.ts") takes `*` and `?`. */
@@ -184,29 +220,33 @@ export function defaultJobs(totalMemoryBytes: number, cores: number): number {
   return totalMemoryBytes >= 14 * 1024 ** 3 && cores >= 4 ? 2 : 1;
 }
 
-export interface Options { list: boolean; heapMb: number; timeoutSeconds?: number; jobs?: number; only?: ReadonlySet<string>; eslintBin?: string; filesList?: string }
+export interface Options { list: boolean; heapMb: number; timeoutSeconds?: number; jobs?: number; only?: ReadonlySet<string>; group?: { index: number; count: number }; eslintBin?: string; filesList?: string }
+
+/** The options that take a whole number, and what each says when it gets anything else. */
+const NUMBER_OPTIONS = {
+  "--heap": { key: "heapMb", min: 512, max: Infinity, needs: "--heap needs a number of megabytes, at least 512" },
+  "--jobs": { key: "jobs", min: 1, max: 8, needs: "--jobs needs a whole number from 1 to 8" },
+  "--timeout": { key: "timeoutSeconds", min: 1, max: Infinity, needs: "--timeout needs a number of seconds, at least 1" },
+} as const;
 
 export function parseOptions(argv: readonly string[]): Options | string {
   const options: Options = { list: false, heapMb: DEFAULT_HEAP_MB };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     if (arg === "--list") options.list = true;
-    else if (arg === "--heap") {
+    else if (Object.hasOwn(NUMBER_OPTIONS, arg)) {
+      const { key, min, max, needs } = NUMBER_OPTIONS[arg as keyof typeof NUMBER_OPTIONS];
       const value = Number(argv[++index]);
-      if (!Number.isInteger(value) || value < 512) return "--heap needs a number of megabytes, at least 512";
-      options.heapMb = value;
-    } else if (arg === "--jobs") {
-      const value = Number(argv[++index]);
-      if (!Number.isInteger(value) || value < 1 || value > 8) return "--jobs needs a whole number from 1 to 8";
-      options.jobs = value;
-    } else if (arg === "--timeout") {
-      const value = Number(argv[++index]);
-      if (!Number.isInteger(value) || value < 1) return "--timeout needs a number of seconds, at least 1";
-      options.timeoutSeconds = value;
+      if (!Number.isInteger(value) || value < min || value > max) return needs;
+      options[key] = value;
     } else if (arg === "--only") {
       const value = argv[++index];
       if (value === undefined || value === "") return "--only needs a comma-separated list of shard names";
       options.only = new Set(value.split(","));
+    } else if (arg === "--group") {
+      const group = parseGroup(argv[++index]);
+      if (group === undefined) return "--group needs <i>/<n>, the i-th of n groups of shards (1/3, 2/3, 3/3)";
+      options.group = group;
     } else if (arg === "--files") {
       const value = argv[++index];
       if (value === undefined || value === "") return "--files needs the path of a file listing the changed paths, one per line";
@@ -215,8 +255,9 @@ export function parseOptions(argv: readonly string[]): Options | string {
       const value = argv[++index];
       if (value === undefined || value === "") return "--eslint-bin needs a path";
       options.eslintBin = value;
-    } else return `Unknown option ${arg}. Usage: node scripts/lint-shards.ts [--list] [--only <shard>[,<shard>...]] [--jobs <n>] [--heap <MB>] [--timeout <seconds>] [--files <changed-paths list>]`;
+    } else return `Unknown option ${arg}. Usage: node scripts/lint-shards.ts [--list] [--only <shard>[,<shard>...]] [--group <i>/<n>] [--jobs <n>] [--heap <MB>] [--timeout <seconds>] [--files <changed-paths list>]`;
   }
+  if (options.group !== undefined && (options.only !== undefined || options.filesList !== undefined)) return "--group splits the whole lint: it does not go with --only or --files";
   return options;
 }
 
@@ -300,7 +341,7 @@ async function main(): Promise<void> {
   const all = planShards();
   const unknown = [...(options.only ?? [])].filter((name) => !all.some((shard) => shard.name === name));
   if (unknown.length > 0) { console.error(`No such shard: ${unknown.join(", ")}. Shards: ${all.map((shard) => shard.name).join(", ")}`); process.exitCode = 2; return; }
-  let selected = all.filter((shard) => options.only === undefined || options.only.has(shard.name));
+  let selected = options.group === undefined ? all.filter((shard) => options.only === undefined || options.only.has(shard.name)) : groupShards(all, options.group.count)[options.group.index - 1]!;
   if (options.filesList !== undefined) {
     // A pull request's lint: only the changed TypeScript files that still exist, each in its own shard's program (see shardsForFiles).
     const listed = readFileSync(options.filesList, "utf8").split("\n").map((line) => line.trim()).filter((line) => /\.ts$/.test(line) && existsSync(join(root, line)));

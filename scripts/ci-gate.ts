@@ -1,4 +1,4 @@
-// CI's gate. The `plan` job (scripts/ci-plan.ts) decides what a run needs; `quick`, `build`, the test shards, the Linux runtime check, the `ci-mode (full)` check and the
+// CI's gate. The `plan` job (scripts/ci-plan.ts) decides what a run needs; `quick`, the whole lint's legs, `build`, the test shards, the Linux runtime check, the `ci-mode (full)` check and the
 // release check run as separate jobs; the job called `local` waits for all of them and is the one check a pull request needs. GitHub counts a skipped job as a pass, so a plain `needs` would let
 // a pull request go green with a job missing. This reads the plan's answers and holds each job to them: a job the plan skipped by design must have been skipped (it counts as
 // a pass), a job the plan required must have succeeded, and a full run must have run everything. The tests run once, in the merge queue: a pull request's ordinary plan has no tests
@@ -10,7 +10,7 @@ export interface GateVerdict { ok: boolean; reason: string }
 export type PlanOutputs = Readonly<Record<string, string | undefined>>;
 
 /** The jobs `local` judges besides `plan`, in the order they are reported. */
-export const GATED_JOBS = ["quick", "typecheck", "build", "test", "linux-runtime", "ci-mode", "release-check", "worker-image"] as const;
+export const GATED_JOBS = ["quick", "typecheck", "lint", "build", "test", "linux-runtime", "ci-mode", "release-check", "worker-image"] as const;
 
 /** The shard list of a run that executes the whole suite (scripts/ci-plan.ts FULL_SHARDS). */
 export const FULL_SHARD_LIST = "[1,2,3,4,5,6,7,8]";
@@ -45,6 +45,12 @@ function runKind(plan: PlanOutputs): string {
   return plan.tests === "none" ? "fast checks only (the tests run in the merge queue)" : "affected run";
 }
 
+/** The whole lint has jobs of its own (`lint`, a matrix whose result is success only when every leg's is), and they and the test shards read the `build` job's output. */
+function lintResults(tests: string, lint: string): { lint: "success" | "skipped"; build: "success" | "skipped" } {
+  const whole = lint === "all";
+  return { lint: whole ? "success" : "skipped", build: whole || tests !== "none" ? "success" : "skipped" };
+}
+
 /** What each job's result must be, from the plan: "success" when the plan needs the job, "skipped" when it skipped the job by design. Or a reason the plan itself is not trusted. */
 export function expectedResults(plan: PlanOutputs, event?: string): Expected {
   const { mode, docs_only: docsOnly, tests, lint, linux, release, worker_image: workerImage } = plan;
@@ -56,8 +62,8 @@ export function expectedResults(plan: PlanOutputs, event?: string): Expected {
     if (value === undefined || !BOOLEANS.includes(value)) return { problem: `the plan's ${name} is ${JSON.stringify(value)}, not true or false` };
   }
   // A full run runs everything but the Linux runtime check, which runs when its area changes, per batch, nightly or on request (#1185, ci-plan.ts linuxRuns),
-  // and the whole lint, which a "Batch " or "Sync mainline" pull request replaces with its changed files (ci-plan.ts fullLint); the lint runs in `quick`, so its
-  // scope changes no job's expected result. A plan that says full but also skips anything else is not one to trust.
+  // and the whole lint, which a "Batch " or "Sync mainline" pull request replaces with its changed files (ci-plan.ts fullLint; that lint is
+  // a step of `quick`). A plan that says full but also skips anything else is not one to trust.
   if (mode === "full" && !(tests === "all" && release === "true" && docsOnly === "false")) {
     return { problem: `the plan says full but also skips part of the run (tests ${tests}, lint ${lint}, release ${release}, docs_only ${docsOnly})` };
   }
@@ -72,7 +78,7 @@ export function expectedResults(plan: PlanOutputs, event?: string): Expected {
     expected: {
       quick: checks,
       typecheck: checks,
-      build: tests === "none" ? "skipped" : "success",
+      ...lintResults(tests, lint),
       test: tests === "none" ? "skipped" : "success",
       "linux-runtime": linux === "true" ? "success" : "skipped",
       "ci-mode": mode === "full" ? "success" : "skipped",

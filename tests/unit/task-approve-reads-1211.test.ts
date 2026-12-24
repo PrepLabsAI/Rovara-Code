@@ -63,7 +63,8 @@ describe("one Approve press of the door", () => {
     expect(planDocumentReads(done.documents)).toBe(1);
     expect(done.documents.filter((key) => key.endsWith(".quality.json"))).toHaveLength(1);
     // Reads of the table: it was 113 gets and 6 queries for this press; the answer keeps the view (controller decision 12-11), which costs about 28 gets more than the viewless answer's 55.
-    expect(done.table["GetItemCommand"]).toBeLessThanOrEqual(90);
+    // 92 since the plan card says the limit approving sets (12-23): the card reads the task's cap and the maximum the way the approval does (`limitOnApproval`), two gets more that nothing else in the press shares.
+    expect(done.table["GetItemCommand"]).toBeLessThanOrEqual(92);
     // 7 queries since the override rows joined the view: every reader of the view reads the task's OVERRIDE# rows (the page's "Approved anyway by ..." lines), one query no other read of the press covers (CI run 48856263617: 7 was seen, 6 pinned).
     // 8 since the view names the model of each step (op-later-cost): its read of the workspace's operations (`picksOfTask`) comes after the press's own write, which empties the request's read memo, so it is one more query (batch 2 integration, the one extra seen was `model-picks.ts`).
     // 9 since FAKES-PROD (12-13): approving a plan also approves the project's pending fakes, one more query (the project's fixture rows filtered by status, `planFakesOf`) that no other read of the press covers.

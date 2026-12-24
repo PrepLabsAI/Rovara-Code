@@ -7,16 +7,16 @@ const AFFECTED: PlanOutputs = { mode: "affected", docs_only: "false", tests: "ch
 const AFFECTED_LINUX: PlanOutputs = { ...AFFECTED, linux: "true" };
 // The tests run once, in the merge queue: a pull request's ordinary plan has no tests (build and test skipped by design), the queue's has them.
 const FAST: PlanOutputs = { mode: "affected", docs_only: "false", tests: "none", shards: "[1]", lint: "changed", linux: "false", release: "false", worker_image: "false" };
-const fastRan = { plan: "success", quick: "success", typecheck: "success", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
+const fastRan = { plan: "success", quick: "success", typecheck: "success", lint: "skipped", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
 const DOCS: PlanOutputs = { mode: "affected", docs_only: "true", tests: "none", shards: "[1]", lint: "none", linux: "false", release: "false", worker_image: "false" };
 
-const fullRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "success", "ci-mode": "success", "release-check": "success", "worker-image": "success" };
-const affectedRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
-const docsRan = { plan: "success", quick: "skipped", typecheck: "skipped", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
+const fullRan = { plan: "success", quick: "success", typecheck: "success", lint: "success", build: "success", test: "success", "linux-runtime": "success", "ci-mode": "success", "release-check": "success", "worker-image": "success" };
+const affectedRan = { plan: "success", quick: "success", typecheck: "success", lint: "skipped", build: "success", test: "success", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
+const docsRan = { plan: "success", quick: "skipped", typecheck: "skipped", lint: "skipped", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
 
 describe("the gate behind the local check: what each job must have done, from the plan", () => {
   it("passes a full run only when every job succeeded, ci-mode (full) included", () => {
-    expect(gateVerdict({ plan: FULL, results: fullRan })).toEqual({ ok: true, reason: "FULL run; 8 jobs succeeded" });
+    expect(gateVerdict({ plan: FULL, results: fullRan })).toEqual({ ok: true, reason: "FULL run; 9 jobs succeeded" });
     for (const job of GATED_JOBS) {
       for (const result of ["failure", "cancelled", "skipped"]) {
         const verdict = gateVerdict({ plan: FULL, results: { ...fullRan, [job]: result } });
@@ -29,12 +29,12 @@ describe("the gate behind the local check: what each job must have done, from th
   });
 
   it("passes an affected run when the jobs the plan skipped by design were skipped and the rest succeeded", () => {
-    expect(gateVerdict({ plan: AFFECTED, results: affectedRan })).toEqual({ ok: true, reason: "affected run; 4 jobs succeeded, 4 skipped by design (linux-runtime, ci-mode, release-check, worker-image)" });
+    expect(gateVerdict({ plan: AFFECTED, results: affectedRan })).toEqual({ ok: true, reason: "affected run; 4 jobs succeeded, 5 skipped by design (lint, linux-runtime, ci-mode, release-check, worker-image)" });
     expect(gateVerdict({ plan: AFFECTED_LINUX, results: { ...affectedRan, "linux-runtime": "success" } }).ok).toBe(true);
   });
 
   it("passes a pull request's ordinary run on the fast checks alone: no test shard and no build for them, and says so", () => {
-    expect(gateVerdict({ plan: FAST, results: fastRan, event: "pull_request" })).toEqual({ ok: true, reason: "fast checks only (the tests run in the merge queue); 2 jobs succeeded, 6 skipped by design (build, test, linux-runtime, ci-mode, release-check, worker-image)" });
+    expect(gateVerdict({ plan: FAST, results: fastRan, event: "pull_request" })).toEqual({ ok: true, reason: "fast checks only (the tests run in the merge queue); 2 jobs succeeded, 7 skipped by design (lint, build, test, linux-runtime, ci-mode, release-check, worker-image)" });
     // The fast checks still have to pass, and a test shard that ran although the plan has none is a disagreement.
     expect(gateVerdict({ plan: FAST, results: { ...fastRan, quick: "failure" }, event: "pull_request" }).ok).toBe(false);
     expect(gateVerdict({ plan: FAST, results: { ...fastRan, typecheck: "skipped" }, event: "pull_request" }).reason).toBe("typecheck was skipped, but the plan needs it to succeed");
@@ -81,7 +81,7 @@ describe("the gate behind the local check: what each job must have done, from th
   });
 
   it("passes a Markdown-only change only when every heavy job was skipped", () => {
-    expect(gateVerdict({ plan: DOCS, results: docsRan })).toEqual({ ok: true, reason: "Markdown-only change; 0 jobs succeeded, 8 skipped by design (quick, typecheck, build, test, linux-runtime, ci-mode, release-check, worker-image)" });
+    expect(gateVerdict({ plan: DOCS, results: docsRan })).toEqual({ ok: true, reason: "Markdown-only change; 0 jobs succeeded, 9 skipped by design (quick, typecheck, lint, build, test, linux-runtime, ci-mode, release-check, worker-image)" });
     expect(gateVerdict({ plan: DOCS, results: { ...docsRan, test: "success" } }).reason).toBe("test was success, but the plan skipped it");
     expect(gateVerdict({ plan: DOCS, results: { ...docsRan, quick: "failure" } }).ok).toBe(false);
   });
@@ -107,17 +107,37 @@ describe("the gate behind the local check: what each job must have done, from th
   });
 
   // #1246: a Batch or Sync mainline pull request lints only its changed files (ci-plan.ts fullLint); every job is still held to the full run's results.
-  it("accepts a full run that lints only the changed files, or none, with every job still required", () => {
+  it("accepts a full run that lints only the changed files, or none, with the whole lint's legs skipped and every other job still required", () => {
     for (const lint of ["changed", "none"]) {
-      expect(gateVerdict({ plan: { ...FULL, lint }, results: fullRan }).ok, lint).toBe(true);
-      expect(gateVerdict({ plan: { ...FULL, lint }, results: { ...fullRan, quick: "skipped" } }).ok, lint).toBe(false);
+      const ran = { ...fullRan, lint: "skipped" };
+      expect(gateVerdict({ plan: { ...FULL, lint }, results: ran }).ok, lint).toBe(true);
+      expect(gateVerdict({ plan: { ...FULL, lint }, results: { ...ran, quick: "skipped" } }).ok, lint).toBe(false);
+      expect(gateVerdict({ plan: { ...FULL, lint }, results: fullRan }).reason, lint).toBe("lint was success, but the plan skipped it");
+    }
+  });
+
+  it("holds the whole lint's legs, and the build they read, to success on every event whenever the plan lints everything, tests or no tests", () => {
+    const wholeLint: PlanOutputs = { ...FAST, lint: "all" };
+    const ran = { ...fastRan, lint: "success", build: "success" };
+    for (const event of ["pull_request", "schedule"]) {
+      expect(gateVerdict({ plan: wholeLint, results: ran, event }).ok, event).toBe(true);
+      expect(gateVerdict({ plan: wholeLint, results: { ...ran, build: "failure", lint: "skipped" }, event }).ok, event).toBe(false);
+    }
+    const cases: [PlanOutputs, Record<string, string>, string][] = [
+      [wholeLint, ran, "pull_request"], [wholeLint, ran, "schedule"], [{ ...AFFECTED, lint: "all" }, { ...affectedRan, lint: "success" }, "merge_group"],
+      [FULL, fullRan, "pull_request"], [FULL, fullRan, "push"], [FULL, fullRan, "workflow_dispatch"],
+    ];
+    for (const [plan, results, event] of cases) {
+      expect(gateVerdict({ plan, results, event }).ok, event).toBe(true);
+      for (const result of ["failure", "cancelled", "skipped"]) expect(gateVerdict({ plan, results: { ...results, lint: result }, event }).ok, `${event} ${result}`).toBe(false);
+      expect(gateVerdict({ plan, results: Object.fromEntries(Object.entries(results).filter(([job]) => job !== "lint")), event }).reason, event).toBe("lint was missing");
     }
   });
 
   // #1185: a FULL run (a Batch or Sync mainline pull request whose change does not reach the Linux runtime area) may skip linux-runtime by design.
   it("accepts a full run that skips the Linux runtime check by design, and holds it to that skip", () => {
     const fullNoLinux = { ...FULL, linux: "false" };
-    expect(gateVerdict({ plan: fullNoLinux, results: { ...fullRan, "linux-runtime": "skipped" } })).toEqual({ ok: true, reason: "FULL run; 7 jobs succeeded, 1 skipped by design (linux-runtime)" });
+    expect(gateVerdict({ plan: fullNoLinux, results: { ...fullRan, "linux-runtime": "skipped" } })).toEqual({ ok: true, reason: "FULL run; 8 jobs succeeded, 1 skipped by design (linux-runtime)" });
     expect(gateVerdict({ plan: fullNoLinux, results: fullRan }).ok).toBe(false);
     expect(gateVerdict({ plan: FULL, results: { ...fullRan, "linux-runtime": "skipped" } }).ok).toBe(false);
   });
