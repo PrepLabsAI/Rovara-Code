@@ -1,5 +1,5 @@
 // FX4 item 3: the beta-only parked volumes test bound reaches the BROKER function through the release's context, and production (and a self-hosted deploy) can never carry it. Synth only: no deploy, no AWS call.
-// COMPANY below is a made-up id with the right shape for the synth cases; the release data names the real beta test company (RovaraBeta, owner 2026-12-22).
+// COMPANY below is a made-up id with the right shape for the synth cases; beta's release data does not pass the setting today (owner 2026-12-23).
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -52,13 +52,11 @@ describe("the parked volumes test bound through infra", () => {
     expect(carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.production }))).toEqual([]);
   });
 
-  it("beta's release data passes it for the beta test company with bound 2, and production's never does", () => {
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta[PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY]).toBe("beta:org_88isms2r7kmihd3t3beq:2");
-    expect(parkedVolumesTestBoundFromContext(CONTROL_PLANE_RELEASE_CONTEXT.beta[PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY], "beta")).toBe("beta:org_88isms2r7kmihd3t3beq:2");
+  // Off in beta's release data since the owner's call of 2026-12-23 (until parked volume resume is fixed); the mechanism above stays so it can be switched back on.
+  it("neither beta's nor production's release data passes it, so no function carries it", () => {
+    expect(Object.keys(CONTROL_PLANE_RELEASE_CONTEXT.beta)).not.toContain(PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY);
     expect(Object.keys(CONTROL_PLANE_RELEASE_CONTEXT.production)).not.toContain(PARKED_VOLUMES_TEST_BOUND_CONTEXT_KEY);
-    const found = carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.beta }));
-    expect(found.map(([id]) => id.replace(/[^A-Za-z].*$/u, "").slice(0, 6))).toEqual(["Broker"]);
-    expect(found[0]![1]).toBe("beta:org_88isms2r7kmihd3t3beq:2");
+    expect(carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.beta }))).toEqual([]);
     expect(carriers(controlPlane({ ...CONTROL_PLANE_RELEASE_CONTEXT.production }))).toEqual([]);
   });
 
