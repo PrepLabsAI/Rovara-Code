@@ -19,9 +19,9 @@ const review = (pass: boolean, kind?: RequirementKind): TestReviewOutcome => ({ 
 type State = "added" | "edited" | "removed";
 
 /** A behaviour row (its test failed on the old code, its review passed) with one part; the part's own test review fails, as on the beta. */
-function table(part: { text?: string; tag?: RequirementKind; kinds?: readonly RequirementKind[]; files?: Record<string, State> | null; linked?: boolean; parentReview?: boolean; partReview?: boolean; passedOnOld?: boolean; parentTests?: readonly string[] | null }) {
+function table(part: { text?: string; tag?: RequirementKind; kinds?: readonly RequirementKind[]; files?: Record<string, State> | null; linked?: boolean; parentReview?: boolean; partReview?: boolean; passedOnOld?: boolean; parentTests?: readonly string[] | null; repositories?: Record<string, string> }) {
   const claims: PlanClaim[] = [{ id: "1", text: BEHAVIOUR, kind: "behaviour", children: [{ id: "1.1", text: part.text ?? IN_FILE, kind: part.tag ?? "detail" }, ...(part.parentTests === undefined ? [] : [{ id: "1.2", text: "A value above max returns max.", kind: "behaviour" as const }])] }];
-  const states = part.files === null ? undefined : Object.entries(part.files ?? { [SOURCE]: "added", [TEST_FILE]: "added" }).map(([path, state]) => ({ repository: "o/clamp", path, state }));
+  const states = part.files === null ? undefined : Object.entries(part.files ?? { [SOURCE]: "added", [TEST_FILE]: "added" }).map(([path, state]) => ({ repository: part.repositories?.[path] ?? "clamp", path, state }));
   const [first, ...others] = part.kinds ?? ["placement"];
   const input = {
     plan: { schemaVersion: 1, title: "Clamp", why: [{ text: "Add clamp.", author: "w" }], notChanging: [], risks: [], decisions: [], claims,
@@ -70,6 +70,28 @@ describe("a detail the reviewer read as a placement", () => {
       expect(parent.result, JSON.stringify(one)).not.toBe("proven");
     }
   });
+  // Owner 12-24: the parent keeps its own decision only while nothing contradicts the part. Kills: a workspace path (`repo/<name>/<path>`) never looked up, or matched in another repository or against a real `repo/` folder.
+  it("a workspace path is looked up in the repository it names, and any doubt holds the parent", () => {
+    const text = `The clamp function is added in the new file repo/clamp/${SOURCE}.`;
+    const inFolder = `repo/clamp/${SOURCE}`;
+    const held: Array<{ files: Record<string, State>; repositories?: Record<string, string> }> = [
+      { files: { [SOURCE]: "edited" } }, { files: { [SOURCE]: "removed" } }, { files: { [SOURCE]: "removed", "lib/moved.mjs": "edited" } }, { files: { "lib/other.mjs": "added" } }, { files: {} },
+      { files: { [SOURCE]: "added" }, repositories: { [SOURCE]: "web" } }, { files: { [inFolder]: "edited", [SOURCE]: "added" } }, { files: { [inFolder]: "added", [SOURCE]: "edited" } },
+      { files: { [SOURCE]: "added", "repo/clamp/package.json": "edited" } },
+    ];
+    for (const one of held) expect(table({ ...one, text }).parent.result, JSON.stringify(one)).not.toBe("proven");
+    for (const one of [{ files: { [SOURCE]: "added" as const } }, { files: { [inFolder]: "added" as const } }, { files: { [SOURCE]: "added" as const, "lib/a.ts": "edited" as const }, repositories: { "lib/a.ts": "web" } }]) {
+      const { merge, parent, part } = table({ ...one, text });
+      expect(parent.result, JSON.stringify(one)).toBe("proven");
+      expect(part.result, JSON.stringify(one)).not.toBe("proven");
+      expect(merge, JSON.stringify(one)).toMatchObject({ notProvenCount: 1 });
+      for (const weak of [{ parentReview: false }, { passedOnOld: true }, { parentTests: null }]) expect(table({ ...one, ...weak, text }).parent.result, JSON.stringify([one, weak])).not.toBe("proven");
+    }
+  });
+  // Kills: words that say the file was there before, beside a list that shows it as new, read as no contradiction.
+  it("an 'existing file' the change adds holds the parent", () => {
+    for (const path of [TEST_FILE, `repo/clamp/${TEST_FILE}`]) expect(table({ text: `Tests are added to the existing file ${path}.` }).parent.result, path).not.toBe("proven");
+  });
   // Delta review of #2334. Kills: a path the reader leaves out (a sixth one, one with ../) read as nothing to contradict.
   it("a path that was never looked up holds the parent where the list is known", () => {
     const five = ["a", "b", "c", "d", "e"].map((name) => `lib/${name}.mjs`);
@@ -84,9 +106,9 @@ describe("a detail the reviewer read as a placement", () => {
     expect(table({ parentTests: [OK] }).parent.result).toBe("proven");
     for (const parentTests of [null, ["test/gone.test.js::clamps"]]) expect(table({ parentTests }).parent.result, JSON.stringify(parentTests)).not.toBe("proven");
   });
-  // Kills (B): a list that is not known, or a workspace path it cannot match, read as a contradiction (the lost rows of the beta), or as proof of the part.
-  it("an unknown list or a workspace path is no contradiction: the parent keeps its own measured, reviewed decision", () => {
-    const cases = [{ files: null }, { text: `The clamp function is added in the new file repo/clamp/${SOURCE}.` }, { files: { "lib/other.mjs": "added" as const }, text: `The tests are added in the new file repo/clamp/${TEST_FILE}.` }];
+  // Kills (B): a list that is not known, or a workspace path of a file that was added, read as a contradiction (the lost rows of the beta), or as proof of the part.
+  it("an unknown list or a workspace path of an added file is no contradiction: the parent keeps its own measured, reviewed decision", () => {
+    const cases = [{ files: null }, { text: `The clamp function is added in the new file repo/clamp/${SOURCE}.` }];
     for (const one of cases) {
       const { parent, part } = table(one);
       expect(parent.result, JSON.stringify(one)).toBe("proven");

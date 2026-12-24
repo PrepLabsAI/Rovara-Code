@@ -1449,18 +1449,33 @@ function confirmedPlacementIdsOf(input: Pick<ProofTableInput, "plan" | "testRule
   const reviewed = reviewedKindsOf(input.testRules?.reviews);
   return new Set(flatClaims(input.plan.claims).filter((claim) => tagOf(claim) === "placement" && confirmedKindOf(claim, reviewed) === "placement").map((claim) => claim.id));
 }
-/** A path written from the workspace root (`repo/<name>/<path>`): the change's file list holds paths from the repository root, so such a path not in the list was not matched, which says nothing about the file. */
-const WORKSPACE_PATH = /^repo\/[^/]+\/./u;
+/** A path written from the workspace root: `repo/<name>/<path>`, where the name is the project's own name for the repository, which is also what the change's file list calls it (`repository`). */
+const WORKSPACE_PATH = /^repo\/([^/]+)\/(.+)$/u;
+/**
+ * Whether the change's file list shows the file a path names as added, and nothing else of it. A workspace path is looked up as it is written and, in the repository it names only, from that repository's root. Any doubt is "no": a file edited or
+ * removed under either reading, another repository's file, or a repository that has a `repo/<name>/` folder of its own in the change. Used only to hold a parent (`placementContradicted`), never as a proof.
+ */
+function shownAdded(path: string, states: NonNullable<ProofTableInput["changeFileStates"]>): boolean {
+  const files = states.map((file) => ({ repository: file.repository.split("/").pop(), path: normalFolder(file.path), state: file.state }));
+  const written = files.filter((file) => file.path === path);
+  const [, name, inside] = WORKSPACE_PATH.exec(path) ?? [];
+  const inRepository = name === undefined ? [] : files.filter((file) => file.repository === name && file.path === inside);
+  const found = [...written, ...inRepository];
+  if (found.length === 0 || found.some((file) => file.state !== "added")) return false;
+  return written.length > 0 || !files.some((file) => file.path.startsWith(`repo/${name!}/`));
+}
+/** Words that say the file was there before: a file the list shows as added contradicts them. */
+const EXISTING_FILE = /\bexisting\s+(?:[\w-]+\s+){0,2}(?:files?|modules?)\b/iu;
 /**
  * DEEP-CHECK-PROOF-DROP-1224 F2 (review of #2334, B): the change's file list says a detail read as a placement is wrong: a file its words name was only edited, was removed, or is not in the change. Such a row decides its parent, as a
- * disputed one does. A list that is not known, words that name no path, and a workspace path the list cannot match say nothing either way. This never proves anything: a file being added does not show that the code the row names is in it.
+ * disputed one does. A list that is not known and words that name no path say nothing either way. This never proves anything: a file being added does not show that the code the row names is in it.
  */
-function placementContradicted(claim: PlanClaim, changedFiles: ReadonlyMap<string, PlacementFileState> | undefined): boolean {
-  if (changedFiles === undefined) return false;
+function placementContradicted(claim: PlanClaim, states: ProofTableInput["changeFileStates"]): boolean {
+  if (states === undefined) return false;
   const paths = placementPathsOf(claim.text);
   // Paths the reader leaves out (a sixth one, or one that climbs with `../`) were never looked up, so nothing says the list holds them: the row decides.
   if (paths.length >= PLACEMENT_PATHS_MAX || /(?<![\w.])\.\.\//u.test(claim.text)) return true;
-  return paths.some((path) => { const state = changedFiles.get(path); return state === undefined ? !WORKSPACE_PATH.test(path) : state !== "added"; });
+  return paths.some((path) => !shownAdded(path, states) || EXISTING_FILE.test(claim.text));
 }
 /** The placement rule's input (`placementProofOf`): the confirmed placement rows and the change's file list by exact path (undefined when the complete list is not known). Undefined when the plan has no confirmed placement row. */
 function placementInputOf(input: ProofTableInput): PlacementInput | undefined {
@@ -1743,9 +1758,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const confirmedDetail = (claim: PlanClaim): boolean => confirmedKindOf(claim, reviewed) === "detail" && detailSafetyFloor(claim);
   const wordsDetail = (claim: PlanClaim): boolean => confirmedDetail(claim) || isImplementationDetail(claim, contentOnly);
   // F2: a detail read as a placement that the change's file list contradicts decides its parent too (`placementContradicted`).
-  const changedFiles = changedFilesOf(input);
   const isDetail = (claim: PlanClaim): boolean => looserRuleWithReview(claim, "detail", isImplementationDetail(claim, contentOnly), reviewed) && detailSafetyFloor(claim)
-    && !(detailReadAsPlacement(claim, reviewed) && placementContradicted(claim, changedFiles));
+    && !(detailReadAsPlacement(claim, reviewed) && placementContradicted(claim, input.changeFileStates));
   // A part is left out of its parent's decision only when the tags AND the words both leave it out: a part tagged behaviour beside word details never turns the words' "every part decides" (all parts details) into leaving the others out.
   const decidingOf = <T extends { child: PlanClaim }>(parts: readonly T[], ownProof: boolean): readonly T[] =>
     // F2 (delta review of #2334): a detail read as a placement leaves only a parent its OWN measured, reviewed proof decides. A parent read from its parts, or with no proof of its own, keeps it, as the disputed row it was.
