@@ -24,7 +24,8 @@ parallel incremental shards (`scripts/typecheck-shards.ts`), writing `.tsbuildin
 process per group of directories, each with its own, smaller TypeScript program, then one for everything else. One process
 over the whole repository needs more than 6 GB. Each shard has a 4 GB heap cap, and two run at a time on a machine with 16 GB or
 more (`--jobs 1` runs them one after the other). Run `npm run typecheck` first: the programs read the packages' built
-declarations. `node scripts/lint-shards.ts --only <shard>[,<shard>]` lints some shards, and `--list` names them. A plain
+declarations. `node scripts/lint-shards.ts --only <shard>[,<shard>]` lints some shards, and `--list` names them.
+CI runs the whole lint as three jobs, each with `--group <i>/3`: the script splits its own shard list into that many groups. A plain
 `npx eslint <file>` still works and uses the whole-repository program (tsconfig.lint.json).
 
 Run `npm run build` (`tsc -b`) once after `npm ci` before running an operator script from `scripts/` that imports `packages/*/src` (`preflight`, `eval`, `ec2-preflight`, the `test-deploy*` family, `test-model-canary`, `test-qualify-runtime`, `test-services-mirror`, `saved-env-builder-copy`): the Code API package (`packages/code-api`) is loaded from its built `dist/`, which a fresh checkout does not have. `scripts/release-production.ts` is the exception: the release builds run it straight after `npm ci`, so it loads nothing from `packages/` until its own build step (`tests/contract/release-fresh-checkout.test.ts`).
