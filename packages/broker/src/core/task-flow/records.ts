@@ -378,6 +378,12 @@ export type QueueRecordFields = {
   placeFreedAt?: string;
   /** Set while the task waits on a person and its open-task place is given back (`parked-places.ts`); removed when it resumes and takes a place again. */
   placeParkedAt?: string;
+  /**
+   * PV2 (owner 2026-12-23): written with the merge observation's fact that a pull request Rovara opened and never observed (`UNKNOWN`) is open at exactly the recorded head (`confirmWorkflowPullRequestOpen`). That OPEN may release the
+   * task's volume, but it is not the normal way a pull request is recorded open, so the stale-wait close never acts on it (`confirmedOpenOnly`, stale-wait/published-work.ts). It names the head it was confirmed at: once Rovara pushes
+   * to the pull request (a fix, a merge of the base), the recorded head is another commit and the task is published the normal way again. Kept outside the workflow, whose strict schema older readers (a rolled-back broker, Cloud) parse.
+   */
+  pullRequestOpenConfirmed?: { repositoryId: string; number: number; headSha: string; at: string };
   /** Set while a run of this task, resumed after its task waited on a person, waits in the person's line for an open-task place (`resume-line.ts`): when it joined, and which run it is. Gone once the place is taken. */
   placeWaiting?: { at: string; operationId: string };
 };

@@ -1016,3 +1016,56 @@ describe("a long list of open sessions is covered inside a day", () => {
     expect(passes).toBeLessThan(96);
   }, 240_000);
 });
+
+describe("PV2 (owner 2026-12-23): a pull request OPEN only by the merge observation's confirm fact is never stale-closed", () => {
+  const DIGEST = "d".repeat(64), HEAD = "a".repeat(40), TREE = "7".repeat(40);
+  const openPullRequest = { repositoryId: "demo", number: 1, url: "https://examplehost/example/demo/pull/1", headSha: HEAD, headTreeSha: TREE, candidateDigest: DIGEST, required: true, state: "OPEN" };
+  /** The task waits for the merge with its one pull request OPEN and the workspace idle: all its work published by the workflow's record. `confirmed`: that OPEN came from the confirm fact (the task is marked). */
+  async function waitingForMerge(confirmed: boolean) {
+    const w = await world();
+    await w.h.store.update({ key: workspaceKey(w.h.deps.companyId, w.task.workspaceId), ops: [change.set("status", "READY"), change.set("activeOperationId", null)] });
+    await w.wait("WAIT_FOR_MERGE", "WAITING", { candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo", treeSha: TREE }] }, pullRequests: [openPullRequest] });
+    if (confirmed) await w.h.store.update({ key: taskKey(w.taskId), ops: [change.set("pullRequestOpenConfirmed", { repositoryId: "demo", number: 1, headSha: HEAD, at: new Date(w.h.clock.now).toISOString() })] });
+    return w;
+  }
+
+  it("a confirmed task gets no 'closes tomorrow' notice and is never closed, even 15 and 30 days later; it gets the one last reminder, as before PV2", async () => {
+    const w = await waitingForMerge(true);
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ closed: 0, noticed: 0, skippedUnpublished: 1 });
+    expect(w.events("task_flow.stale_wait_close_notice")).toHaveLength(0);
+    w.days(2);
+    expect(await w.sweep()).toMatchObject({ closed: 0, noticed: 0 });
+    w.days(15);
+    expect(await w.sweep()).toMatchObject({ closed: 0, noticed: 0 });
+    expect(await closedAt(w)).toBeUndefined();
+    expect(w.events("task_flow.stale_close_skipped_unpublished")).toEqual([expect.objectContaining({ taskId: w.taskId, reason: "unchecked" })]);
+  });
+
+  it("even with its volume released (which a confirmed task may be): never closed", async () => {
+    const w = await waitingForMerge(true);
+    await w.h.store.update({ key: workspaceKey(w.h.deps.companyId, w.task.workspaceId), ops: [change.set("volumeReleasedAt", new Date(w.h.clock.now).toISOString())] });
+    w.days(13.1); await w.sweep();
+    w.days(2); await w.sweep();
+    expect(await closedAt(w)).toBeUndefined();
+    expect(w.events("task_flow.stale_wait_close_notice")).toHaveLength(0);
+  });
+
+  it("a task published the normal way is unchanged: the notice at 13 days, the close after it stood a day", async () => {
+    const w = await waitingForMerge(false);
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ noticed: 1 });
+    w.days(1.1);
+    expect(await w.sweep()).toMatchObject({ closed: 1 });
+    expect(await closedAt(w)).toBeDefined();
+  });
+
+  it("a confirmed task Rovara later pushes a fix to (a new recorded head, a new wait) is published the normal way and judged as before", async () => {
+    const w = await waitingForMerge(true);
+    await w.wait("WAIT_FOR_MERGE", "WAITING", { pullRequests: [{ ...openPullRequest, headSha: "e".repeat(40), headTreeSha: "8".repeat(40) }] });
+    w.days(13.1);
+    expect(await w.sweep()).toMatchObject({ noticed: 1 });
+    w.days(1.1);
+    expect(await w.sweep()).toMatchObject({ closed: 1 });
+  });
+});

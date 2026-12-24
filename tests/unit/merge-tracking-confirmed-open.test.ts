@@ -7,7 +7,7 @@ import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { forgetFeedbackCollections } from "../../packages/broker/src/services/merge-tracking.js";
 import { releaseReasonOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
-import { recordedAsPublished } from "../../packages/broker/src/core/stale-wait/published-work.js";
+import { confirmedOpenOnly, publishedWorkCheck, recordedAsPublished } from "../../packages/broker/src/core/stale-wait/published-work.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 
 beforeEach(() => { forgetFeedbackCollections(); });
@@ -23,14 +23,43 @@ async function unobserved(): Promise<FeedbackWorld> {
 }
 const workflowOf = async (w: FeedbackWorld) => (await readTask(w.h.deps, w.task.taskId))!.workflow!;
 
-it("open at the recorded head: written OPEN, the revision, stage and state unchanged; the strict release and stale-wait rules then see it", async () => {
+it("open at the recorded head: written OPEN, the revision, stage and state unchanged; the strict release rule then sees it, and the task is marked confirmed so the stale-wait close never does (owner 2026-12-23)", async () => {
   const w = await unobserved();
   const before = await workflowOf(w);
   expect(releaseReasonOf(before)).toBeUndefined();
+  expect(confirmedOpenOnly((await readTask(w.h.deps, w.task.taskId))!)).toBe(false);
   await w.tracking.sweep();
   const after = await workflowOf(w);
   expect(after).toMatchObject({ revision: before.revision, stage: before.stage, state: before.state, pullRequests: [{ state: "OPEN", headSha: before.pullRequests![0]!.headSha, observedAt: expect.any(String) as string }] });
   expect(recordedAsPublished(after)).toBe("work_published");
+  const task = (await readTask(w.h.deps, w.task.taskId))!;
+  const recorded = before.pullRequests![0]!;
+  expect(task.pullRequestOpenConfirmed).toEqual({ repositoryId: recorded.repositoryId, number: recorded.number, headSha: recorded.headSha, at: expect.any(String) as string });
+  // The stale-wait close's check: never `clean` for this task, whatever else is true (a released volume included).
+  expect(confirmedOpenOnly(task)).toBe(true);
+  expect(await publishedWorkCheck(w.h.deps, task)).toBe("unchecked");
+  // A second pass writes nothing more: the pull request is OPEN now, so the fact is not made again.
+  await w.tracking.sweep();
+  expect((await readTask(w.h.deps, w.task.taskId))!.pullRequestOpenConfirmed).toEqual(task.pullRequestOpenConfirmed);
+});
+
+it("once Rovara pushes to the confirmed pull request (a fix: another recorded head, OPEN by its own push record) the task is published the normal way again", async () => {
+  const w = await unobserved();
+  await w.tracking.sweep();
+  const task = (await readTask(w.h.deps, w.task.taskId))!;
+  expect(confirmedOpenOnly(task)).toBe(true);
+  // What a fix push records (`recordWorkflowPullRequestUpdate`): the pull request's new head, OPEN, at a new revision.
+  const pushed = { ...task.workflow!, revision: task.workflow!.revision + 1, pullRequests: task.workflow!.pullRequests!.map((pullRequest) => ({ ...pullRequest, headSha: "e".repeat(40), headTreeSha: "8".repeat(40), state: "OPEN" as const })) };
+  expect(confirmedOpenOnly({ ...task, workflow: pushed })).toBe(false);
+});
+
+it("a pull request recorded OPEN the normal way (Rovara's own push) is never marked: the stale-wait close judges it as before", async () => {
+  const w = await feedbackWorld();
+  w.read.mockRejectedValue(new Error("feedback unavailable"));
+  await w.tracking.sweep();
+  const task = (await readTask(w.h.deps, w.task.taskId))!;
+  expect(task.pullRequestOpenConfirmed).toBeUndefined();
+  expect(confirmedOpenOnly(task)).toBe(false);
 });
 
 it("open at another head (someone pushed): stays UNKNOWN, never confirmed", async () => {

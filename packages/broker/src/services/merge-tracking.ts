@@ -864,13 +864,19 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   /**
    * PV2: a pull request Rovara opened and never observed (`UNKNOWN`) that the host shows open at exactly the recorded head is recorded OPEN, as a fact that moves no revision, stage or state (`confirmWorkflowPullRequestOpen`): the rules
    * that need the host's word that the pull request is open (the release of a parked volume, the stale-wait close) then see it. Any other head is not the reviewed code, and stays unconfirmed. The fact is written only while the workflow
-   * is still at the revision it was read at (a write that loses is made again on the next pass). Returns the workflow as it now is for the rest of this pass.
+   * is still at the revision it was read at (a write that loses is made again on the next pass). The same write marks the task `pullRequestOpenConfirmed` (owner 2026-12-23): the volume release may use this OPEN, the stale-wait close
+   * never does. Returns the workflow as it now is for the rest of this pass.
    */
   const confirmOpen = async (task: { taskId: string }, workflow: WorkflowSnapshot, pullRequest: { repositoryId: string; number: number; state: string; headSha?: string | undefined }, hostHead: string | undefined): Promise<WorkflowSnapshot> => {
     if (pullRequest.state !== "UNKNOWN" || pullRequest.headSha === undefined || hostHead !== pullRequest.headSha) return workflow;
     const at = new Date(now()).toISOString();
     const next = confirmWorkflowPullRequestOpen(workflow, { repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: pullRequest.headSha, observedAt: at }, at);
-    const written = await store.transact([workflowUpdateItem(task.taskId, next, workflow.revision, workflow)]).then((result) => result.applied, () => false);
+    // The task says where its OPEN came from (owner 2026-12-23): this fact may release its volume, but never lets the stale-wait close act on it (`pullRequestOpenConfirmed`, task-flow/records.ts).
+    const update = workflowUpdateItem(task.taskId, next, workflow.revision, workflow);
+    const marked: TransactItem = update.kind === "update"
+      ? { ...update, ops: [...update.ops, change.set("pullRequestOpenConfirmed", { repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: pullRequest.headSha, at })] }
+      : update;
+    const written = await store.transact([marked]).then((result) => result.applied, () => false);
     if (written) log({ component: "merge_tracking", event: "merge_tracking.pull_request_confirmed_open", taskId: task.taskId, number: pullRequest.number });
     return written ? next : workflow;
   };

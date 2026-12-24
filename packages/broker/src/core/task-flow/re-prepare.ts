@@ -6,7 +6,7 @@
 // started from (`preparedBase`) and put back on the task's recorded pull request head (`resumeAt`). The worker clones each repository, checks it out at its pin (the base the manifest records, so the "before" reads stay there), then
 // fetches the recorded head by its sha, checks it out detached and fails the preparation unless its tree is the recorded head tree. So the step that waited works on the code the pull request holds: a feedback review reads the
 // working tree as it is and refuses any tree that is not the head's; a fix starts from that head. Only a merge of the base fetches the head from the code host itself. A task with no one recorded head and tree is not prepared again
-// (it waits): never at the base in its place. The worker must list `prepare.resumeAt.v1`; an older one is refused with the plain "too old" words. Its success removes `volumeReleasedAt` (`workspaceAfterPrepare` in install-phase.ts);
+// (the step is not started and the task is blocked in words that say why, `rePreparing`): never at the base in its place. The worker must list `prepare.resumeAt.v1`; an older one is refused with the plain "too old" words. Its success removes `volumeReleasedAt` (`workspaceAfterPrepare` in install-phase.ts);
 // its failure is a failed preparation, as for any preparation, and the workspace keeps the mark so the next try prepares it again.
 import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, PREPARE_RESUME_AT_FEATURE, change, when, type PrepareResumeAt } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
@@ -147,11 +147,19 @@ export async function startFirstPrepareAgain(deps: TaskFlowDeps, task: Pick<Task
  * The step gate's question for an idle workspace: was its volume released while its task waited on a person? If so the preparation is started again (the step is tried again when it ends)
  * and the answer is true, so the step waits. False for any workspace that still has its volume.
  */
-export async function rePreparing(deps: TaskFlowDeps, task: TaskRecord, workspace: WorkspaceRecord): Promise<boolean> {
+export async function rePreparing(deps: TaskFlowDeps, task: TaskRecord, workspace: WorkspaceRecord): Promise<boolean | typeof RE_PREPARE_NO_HEAD> {
   if (workspace.volumeReleasedAt === undefined) return false;
+  // No one recorded pull request head and tree to put the workspace back on: it is never prepared again (never at the base in its place), and the step does not wait for a preparation that will not come; the caller says so.
+  const resumeAt = resumeAtOf(task.workflow);
+  if (resumeAt === undefined || task.preparedBase?.some((entry) => entry.repositoryId === resumeAt.repository) !== true) return RE_PREPARE_NO_HEAD;
   await startRePrepare(deps, task, workspace);
   return true;
 }
+
+/** `rePreparing`'s answer for a released workspace with no one recorded pull request head and tree: the step is not started, and the task is blocked with `RE_PREPARE_NO_HEAD_TASK`. */
+export const RE_PREPARE_NO_HEAD = "no_pull_request_head" as const;
+/** What a task says when its released workspace cannot be prepared again because Rovara has no one recorded pull request head to put it back on. Its work is on its pull request, which stays as it is. */
+export const RE_PREPARE_NO_HEAD_TASK = "Rovara can't set up this task's workspace again: its saved copy was released, and Rovara has no one pull request head to put it back on. Its work is on its pull request, which stays as it is. Close the task, or start a new one.";
 
 /** A workspace whose preparation made again failed: it is PREPARATION_FAILED and still says its volume was released. */
 export const rePrepareFailed = (workspace: Pick<WorkspaceRecord, "status" | "volumeReleasedAt">): boolean => workspace.status === "PREPARATION_FAILED" && workspace.volumeReleasedAt !== undefined;

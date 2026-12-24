@@ -3,6 +3,7 @@
 // How the MANUAL close checks today (close-inspection.ts): the guarded close needs a retained inspection of the workspace made by a `CloseInspectionProvider` (the worker's `inspectWorkspaceForClose`: uncommitted changes, new files,
 // commits or a branch not pushed). That provider is a port NOTHING WIRES on the deployed core yet (the guarded close is refused in core-host/dev-routes.ts for the same reason), and the plain close (closeLoadedTask) checks nothing.
 // So this check asks, in order, the same question from every source that can answer it positively:
+//   0. (PV2, owner 2026-12-23) Never `clean` for a task whose pull request is OPEN only by the merge observation's confirm fact (`confirmedOpenOnly`): its volume may be released, but it is never stale-closed.
 //   1. A retained inspection, when the host wires the provider: exactly the manual path (`readCloseSnapshot`). It can say `unpublished` (never closed) as well as `clean`.
 //   2. The workspace's volume was released while the task waited (`volumeReleasedAt`, core/task-flow/parked-volumes.ts): that is only ever done for a task whose work is all published, so it is published by definition.
 //   3. What the workflow recorded (the same rule the volume release uses): nothing was ever built (planning and understanding only read), or ONE open pull request holds exactly the reviewed code of a one-repository workspace and
@@ -60,8 +61,21 @@ async function inspected(flow: TaskFlowDeps, task: TaskRecord): Promise<"clean" 
   }
 }
 
+/**
+ * PV2 (owner 2026-12-23): the task's one pull request is OPEN only by the merge observation's confirm fact (`pullRequestOpenConfirmed`, written when the host showed a never-observed pull request open at exactly the recorded head), and
+ * Rovara has not pushed to it since (its recorded head is still the confirmed one). Such a task's volume may be released, but the stale-wait close never acts on it: no "closes tomorrow" notice, no close, its pull request left open. A task
+ * whose pull request Rovara pushed to after the confirm (a fix, a merge of the base: another recorded head) is published the normal way and judged as before.
+ */
+export function confirmedOpenOnly(task: Pick<TaskRecord, "workflow" | "pullRequestOpenConfirmed">): boolean {
+  const confirmed = task.pullRequestOpenConfirmed;
+  if (confirmed === undefined) return false;
+  return (task.workflow?.pullRequests ?? []).some((pullRequest) => pullRequest.repositoryId === confirmed.repositoryId && pullRequest.number === confirmed.number && pullRequest.headSha === confirmed.headSha);
+}
+
 /** What the existing close check says of the task's workspace: `clean`, `unpublished`, or `unchecked` (nothing positive says the work is published). Never throws. */
 export async function publishedWorkCheck(flow: TaskFlowDeps, task: TaskRecord): Promise<PublishedWork> {
+  // Before every source (a released volume included): a task OPEN only by the confirm fact is never one the stale-wait close acts on (`confirmedOpenOnly`); it gets the one last reminder, as before PV2.
+  if (confirmedOpenOnly(task)) return "unchecked";
   const retained = await inspected(flow, task);
   if (retained !== undefined) return retained;
   try {

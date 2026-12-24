@@ -3,7 +3,7 @@
 // next step of a released task prepares its workspace again first.
 import { describe, expect, it } from "vitest";
 import { PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PINS_FEATURE, PREPARE_RESUME_AT_FEATURE, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, change, type JsonValue } from "@agentx/contracts";
-import { rePreparing, reopenFailedRePrepare, resumeAtOf } from "../../packages/broker/src/core/task-flow/re-prepare.js";
+import { RE_PREPARE_NO_HEAD, rePreparing, reopenFailedRePrepare, resumeAtOf, startRePrepare } from "../../packages/broker/src/core/task-flow/re-prepare.js";
 import { REPREPARE_FAILED_TASK, NEVER_STARTED_TASK, requireStartableWorkspace } from "../../packages/broker/src/core/task-flow/owner-round.js";
 import { locate } from "../../packages/broker/src/core/build-step/start.js";
 import { retakeItems } from "../../packages/broker/src/core/task-flow/parked-places.js";
@@ -13,6 +13,7 @@ import { OPERATION_SK_PREFIX, taskKey, workspaceKey } from "../../packages/broke
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { PARKED_VOLUMES_MAX, PARKED_VOLUMES_TEST_BOUND_VARIABLE, boundParkedVolumes, parkedRowKey, parkedVolumesBoundFor, parkedVolumesTestBoundOf, releaseParkedVolume, releaseReasonOf } from "../../packages/broker/src/core/task-flow/parked-volumes.js";
 import { syncParkedPlaces } from "../../packages/broker/src/core/task-flow/parked-places.js";
+import { confirmedOpenOnly } from "../../packages/broker/src/core/stale-wait/published-work.js";
 import { fromDocument, type OperationRecord, type WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { BASE, finish, nextJob, taskOf, world, type World } from "../support/design-review-flow-world.js";
 
@@ -208,6 +209,17 @@ describe("the bound on the volumes parked tasks hold", () => {
     const candidateTree = await parked(h, "candidate tree", { ...published, pullRequests: [pullRequestWithoutTree] });
     expect(await releaseParkedVolume(h.deps, (await readTask(h.deps, candidateTree.taskId))!)).toBe(true);
     expect(h.machines.released).toEqual([candidateTree.machineId]);
+  });
+
+  it("PV2 (owner 2026-12-23): a task whose pull request is OPEN only by the merge observation's confirm fact may still be released (its volume only; the stale-wait close never acts on it)", async () => {
+    const h = createHarness({ limits: { member: 100, organization: 200 }, understandFirst: true });
+    await h.registerProject();
+    const confirmed = await parked(h, "confirmed open", published);
+    await h.store.update({ key: taskKey(confirmed.taskId), ops: [change.set("pullRequestOpenConfirmed", { repositoryId: "demo", number: 1, headSha: HEAD, at: iso(h.deps) })] });
+    const task = (await readTask(h.deps, confirmed.taskId))!;
+    expect(confirmedOpenOnly(task)).toBe(true);
+    expect(await releaseParkedVolume(h.deps, task)).toBe(true);
+    expect(h.machines.released).toEqual([confirmed.machineId]);
   });
 
   it("a task with no recorded base, or with more than one, is never released: the preparation made again has no one commit to be pinned to", async () => {
@@ -414,14 +426,17 @@ describe("a released task resumes: its workspace is prepared again first, at the
     expect(WorkerInvocationSchema.safeParse(invocation({ pins, resumeAt: [{ ...resume, headTreeSha: undefined }] })).success, "no tree").toBe(false);
   });
 
-  it("is never started without one recorded pull request head and tree to put the workspace back on: the step waits, and nothing is prepared at the base alone", async () => {
+  it("is never started without one recorded pull request head and tree to put the workspace back on: nothing is prepared at the base alone, and the step is not left waiting for it", async () => {
     const w = await releasedPullRequestTask();
     await setWorkflow(w.h, w.taskId, { candidate: { digest: DIGEST, repositories: [{ repositoryId: "demo" }] }, pullRequests: [pullRequestWithoutTree] });
     const lines = logsOf(w.h);
-    expect(await rePreparing(w.h.deps, await taskOf(w), await workspaceId(w))).toBe(true);
+    expect(await rePreparing(w.h.deps, await taskOf(w), await workspaceId(w))).toBe(RE_PREPARE_NO_HEAD);
+    // The preparation's own guard refuses too, whoever calls it.
+    expect(await startRePrepare(w.h.deps, await taskOf(w), await workspaceId(w))).toBe(false);
     expect((await operationsOf(w)).filter((operation) => operation.rePrepare === true)).toEqual([]);
     expect(eventsOf(lines, "task_flow.re_prepare_no_pull_request_head")).toHaveLength(1);
   });
+
 
   it("names the one recorded head: its own tree, else the reviewed tree of the candidate it holds; never with two pull requests, an unknown head, or a candidate it does not hold", () => {
     const wf = (patch: Record<string, unknown>) => ({ ...published, ...patch }) as never;
