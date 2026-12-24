@@ -1,10 +1,11 @@
 // DEEP-CHECK-PROOF-DROP-1224 F2. The planner tagged "The clamp function is added in the new file lib/clamp.mjs" detail; the independent reviewer read it as placement. Both say it is not behaviour, but the pair read as a dispute (Batch TP
-// added the placement kind), so the row decided its parent and pulled it down. Now the pair is no dispute; the row's words must still say it is a detail, and the row itself is Proven only by the change's file list or by a
-// measured, reviewed test as before. Each case names the mutant it kills.
+// added the placement kind), so the row decided its parent and pulled it down. Now the pair is no dispute; the row's words must still say it is a detail, the change's file list must not contradict it, and the row itself is Proven only by a
+// measured, reviewed test as before: never by the file list, and not proven it still asks for the merge tick (review of #2334). Each case names the mutant it kills.
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, REQUIREMENT_KINDS, testReviewKeyForRequirement, type PlanClaim, type PlanDocument, type RequirementKind } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, REQUIREMENT_KINDS, mergeProofStandingOf, testReviewKeyForRequirement, type PlanClaim, type PlanDocument, type RequirementKind } from "@agentx/contracts";
 import type { TestReviewOutcome } from "../../../packages/contracts/src/test-review-verdict.js";
 import { buildProofTable, type ProofTableInput } from "../../../packages/broker/src/core/proof/proof-table.js";
+import { buildProofSummary } from "../../../packages/broker/src/core/proof/proof-summary.js";
 import { confirmedKindOf, detailReadAsPlacement, disputedKind, kindReviewKeyFor } from "../../../packages/broker/src/core/proof/row-kind.js";
 
 const DIGEST = "d".repeat(64);
@@ -35,25 +36,62 @@ function table(part: { text?: string; tag?: RequirementKind; kinds?: readonly Re
       testSources: [{ path: TEST_FILE, source: "+test(\"clamps\", () => { assert.equal(clamp(0, 1, 2), 1); });" }], changedSources: [SOURCE],
     },
   } as unknown as ProofTableInput;
-  const rows = buildProofTable(input).rows;
-  return { parent: rows.find((row) => row.claimId === "1")!, part: rows.find((row) => row.claimId === "1.1")! };
+  const built = buildProofTable(input);
+  const rows = built.rows;
+  return { merge: mergeProofStandingOf(buildProofSummary({ table: built, checkResults: input.checkResults })), parent: rows.find((row) => row.claimId === "1")!, part: rows.find((row) => row.claimId === "1.1")! };
 }
 
 describe("a detail the reviewer read as a placement", () => {
   // Reproduces cause A3: on fb4ffb9c4 the part was disputed, so it decided its parent, which read Not proven.
-  it("leaves its parent's own decision, and is Proven by the change's file list", () => {
-    const { parent, part } = table({});
-    expect(parent.result).toBe("proven");
-    expect(part.ruleVerdict).toMatchObject({ kind: "change", result: "proven", reason: "placement_added" });
-    expect(part.result).toBe("proven");
-  });
-  // Kills: the pair read as credit with no fact behind it.
-  it("gets no credit where the file list does not show the file added, and still does not decide its parent", () => {
-    for (const files of [{ [SOURCE]: "edited" }, { [SOURCE]: "removed" }, { "lib/other.mjs": "added" }, null] as const) {
-      const { parent, part } = table({ files });
-      expect(part.result, JSON.stringify(files)).not.toBe("proven");
-      expect(parent.result, JSON.stringify(files)).toBe("proven");
+  // Kills (review of #2334, A): the file list crediting the part. An added file does not show that the named function is in it.
+  it("leaves its parent's own decision, and an added file does not prove the part, which says why", () => {
+    for (const text of [IN_FILE, `The memoized clamp function is added in ${SOURCE}.`, `The tests are added in the new file ${TEST_FILE}.`]) {
+      const { parent, part } = table({ text });
+      expect(parent.result, text).toBe("proven");
+      expect(part.result, text).not.toBe("proven");
+      expect(part.ruleVerdict, text).toMatchObject({ kind: "test", result: "checked_not_proven" });
+      expect(part.ruleVerdict?.words, text).toMatch(/not proven/iu);
+      expect(part.notes, text).toContain("implementation detail: does not decide the parent");
     }
+  });
+  // Kills: the credit that was there on fb4ffb9c4 (tag placement, read as placement) removed with the new one.
+  it("a confirmed placement row is still Proven by the file list", () => {
+    expect(table({ tag: "placement" }).part.ruleVerdict).toMatchObject({ kind: "change", result: "proven", reason: "placement_added" });
+  });
+  // Kills (B): a parent Proven while the file list says the part is wrong; one contradicted path hidden by another that holds.
+  it("a part the file list contradicts decides its parent", () => {
+    const cases: Array<{ files: Record<string, State>; text?: string }> = [
+      { files: { [SOURCE]: "edited" } }, { files: { [SOURCE]: "removed" } }, { files: { "lib/other.mjs": "added" } }, { files: {} },
+      { files: { [SOURCE]: "added", [TEST_FILE]: "edited" }, text: `The code is added in ${SOURCE} and ${TEST_FILE}.` }, { files: { "lib/other.mjs": "added" }, text: `The code is added in repo/clamp/${SOURCE} and ${TEST_FILE}.` },
+    ];
+    for (const one of cases) {
+      const { parent, part } = table(one);
+      expect(part.result, JSON.stringify(one)).not.toBe("proven");
+      expect(parent.result, JSON.stringify(one)).not.toBe("proven");
+    }
+  });
+  // Kills (B): a list that is not known, or a workspace path it cannot match, read as a contradiction (the lost rows of the beta), or as proof of the part.
+  it("an unknown list or a workspace path is no contradiction: the parent keeps its own measured, reviewed decision", () => {
+    const cases = [{ files: null }, { text: `The clamp function is added in the new file repo/clamp/${SOURCE}.` }, { files: { "lib/other.mjs": "added" as const }, text: `The tests are added in the new file repo/clamp/${TEST_FILE}.` }];
+    for (const one of cases) {
+      const { parent, part } = table(one);
+      expect(parent.result, JSON.stringify(one)).toBe("proven");
+      expect(part.result, JSON.stringify(one)).not.toBe("proven");
+      expect(table({ ...one, parentReview: false }).parent.result, JSON.stringify(one)).not.toBe("proven");
+      expect(table({ ...one, passedOnOld: true }).parent.result, JSON.stringify(one)).not.toBe("proven");
+    }
+  });
+  // Kills (C): the part marked as a detail that does not decide the merge. A detail the reviewer confirmed is left out of it, as before.
+  it("a part not proven still asks for the merge tick", () => {
+    for (const one of [{}, { files: null }, { text: `The clamp function is added in the new file repo/clamp/${SOURCE}.` }]) {
+      const { merge, parent, part } = table(one);
+      expect(parent.result, JSON.stringify(one)).toBe("proven");
+      expect(part.implementationDetail, JSON.stringify(one)).toBeUndefined();
+      expect(merge, JSON.stringify(one)).toMatchObject({ notProvenCount: 1 });
+      expect(merge.detailsNotProven, JSON.stringify(one)).toBeUndefined();
+    }
+    expect(table({ kinds: ["detail"] }).merge).toMatchObject({ detailsNotProven: 1 });
+    expect(table({ kinds: ["detail"] }).merge.notProvenCount).toBeUndefined();
   });
   // Kills: the pair making its parent Proven: the parent needs its own measured and reviewed test.
   it("never carries its parent", () => {
@@ -84,7 +122,7 @@ describe("a detail the reviewer read as a placement", () => {
       `No clamp function is added in ${SOURCE}.`, `No tests are added in ${TEST_FILE}.`, `Neither function is in ${SOURCE}.`, `Five tests are added in ${TEST_FILE}.`, `12 tests are in ${TEST_FILE}.`, `Several test files are in ${TEST_FILE}.`,
       `All tests are in ${TEST_FILE}.`, `Every test is in ${TEST_FILE}.`, `Both functions are in ${SOURCE}.`, `Existing tests are in ${TEST_FILE}.`, `The passing tests are in ${TEST_FILE}.`,
     ]) expect(table({ text }).part.result, text).not.toBe("proven");
-    for (const text of [`The tests are in ${TEST_FILE}.`, `The \`clamp\` function is added in \`${SOURCE}\`.`]) expect(table({ text }).part.result, text).toBe("proven");
+    for (const text of [`The tests are in ${TEST_FILE}.`, `The \`clamp\` function is added in \`${SOURCE}\`.`]) expect(table({ text }).part.result, text).not.toBe("proven");
   });
   // Kills: any pair but detail/placement taken for agreement, or one placement answer outvoting another review's kind.
   it("every other disputed pair stays disputed", () => {
