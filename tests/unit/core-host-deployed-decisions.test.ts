@@ -1225,6 +1225,61 @@ describe("a plan above $25 says so on its card (owner decision 2026-12-03)", () 
   });
 });
 
+describe("a plan's card says the limit approving sets, only when it goes up (owner decision 2026-12-23)", () => {
+  const RAISED = "Raised from $10.00 to $20.84 on approval (2\u00d7 the plan's estimate)";
+  async function limitWorld(highUsd: number, maximumUsd: number | undefined = 50, capUsd: number | undefined = 10) {
+    const t = await setup();
+    const taskId = await t.waitingTask("dev-a");
+    await t.world.store.put({ item: { ...(await t.world.store.get(taskKey(taskId)))!, runEstimate: { lowUsd: 1, highUsd, runLimitUsd: 10, stopAtUsd: 10, basis: "default", samples: 0 } } });
+    t.runtime.flow.deps.taskCapUsd = async () => capUsd;
+    t.runtime.flow.deps.taskMaximumUsd = async () => maximumUsd;
+    t.runtime.flow.deps.taskSpendUsd = async () => 0;
+    const item = async () => (await t.deps.sources.list(cardCaller("dev-a"))).find((entry) => entry.taskId === taskId && entry.kind === "approve_plan") as { limitRaise?: unknown } | undefined;
+    const limitChip = async () => projectDecisionCards([(await item())! as never]).cards[0]!.evidence.find((chip) => chip.label === "Task limit");
+    return { ...t, taskId, item, limitChip };
+  }
+
+  it("a plan that doubles past the limit names both figures and the rule; the figures are the ones the approval then writes", async () => {
+    const t = await limitWorld(10.42);
+    expect((await t.item())!.limitRaise).toEqual({ fromUsd: 10, toUsd: 20.84, byPlan: true });
+    expect(await t.limitChip()).toMatchObject({ kind: "cost", value: RAISED });
+    const card = projectDecisionCards([(await t.item())! as never]).cards[0]!;
+    expect(DecisionCardSchema.safeParse(card).success).toBe(true);
+    // Nothing else on the card changed: still no tick or run-limit member, and Approve stays.
+    expect(card).not.toHaveProperty("runLimit");
+    expect(card.actions.map((action) => action.kind)).toContain("approve");
+    const done = await approve(t.deps, t.taskId, cardCaller("dev-a"));
+    expect(JSON.stringify(done)).not.toMatch(/refused/u);
+    expect(((await t.world.store.get(taskKey(t.taskId)))!)["taskLimitMicros"]).toBe(20_840_000);
+  });
+
+  it("a plan that leaves the limit as it is says nothing, and neither does one whose limit already holds twice its figure", async () => {
+    const small = await limitWorld(3);
+    expect((await small.item())!.limitRaise).toBeUndefined();
+    expect(await small.limitChip()).toBeUndefined();
+    const roomy = await limitWorld(10.42, 50, 25);
+    expect((await roomy.item())!.limitRaise).toBeUndefined();
+    expect(await roomy.limitChip()).toBeUndefined();
+  });
+
+  it("the maximum that holds the new limit down is said, not 'twice the estimate'; a limit that cannot be read says nothing", async () => {
+    const capped = await limitWorld(10.42, 15);
+    expect((await capped.item())!.limitRaise).toEqual({ fromUsd: 10, toUsd: 15, byPlan: false });
+    expect(await capped.limitChip()).toMatchObject({ value: "Raised from $10.00 to $15.00 on approval (the most allowed here)" });
+    const unreadable = await limitWorld(10.42);
+    unreadable.runtime.flow.deps.taskMaximumUsd = async () => { throw new Error("unreadable"); };
+    unreadable.runtime.flow.deps.taskCapUsd = async () => { throw new Error("unreadable"); };
+    expect((await unreadable.item())!.limitRaise).toEqual({ fromUsd: 10, toUsd: 20.84, byPlan: true });
+  });
+
+  it("a viewer who does not see money gets no figure", async () => {
+    const t = await limitWorld(10.42);
+    const item = (await t.item())! as { revealMoney?: boolean };
+    const hidden = projectDecisionCards([{ ...item, revealMoney: false } as never]).cards[0]!;
+    expect(JSON.stringify(hidden)).not.toMatch(/20\.84|Raised from/u);
+  });
+});
+
 // A plan above the company's spending limit for one task waits on every live company owner and admin too: they read it in "Needs you" (the admins' pool, one row per task). In the ordinary case an admin is never nominated.
 describe("a plan that only a company admin may approve is in every admin's list (owner decision 2026-12-11)", () => {
   async function adminWorld(highUsd: number) {
