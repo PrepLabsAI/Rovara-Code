@@ -23,7 +23,7 @@ import {
   type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { visionAsksOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
+import { visionAsksOf, visionSkipsOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
 import type { ProofContext } from "../proof/proof-section.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -375,11 +375,25 @@ function logNewOnly(deps: TaskFlowDeps, task: TaskRecord, rows: readonly RowAsk[
   }
 }
 
+/** OBS 12-23: a run with nothing eligible for the picture check, where a browser check does name a requirement, says so with the fixed-word reasons, each with the number of requirements it left out (before this it wrote nothing, so "no picture check ran" could not be told from "it was never reached"). Never throws, never changes the outcome. */
+function logNone(deps: TaskFlowDeps, task: TaskRecord, proof: VisionRunInput["proof"], digest: string | undefined): void {
+  try {
+    // Only a task a browser check names (BV-14) says it: no code, no plan, a look row or a requirement no browser check names would write this line on every pass of every task with no picture to check.
+    if (digest === undefined) return;
+    const reasons = visionSkipsOf(proof, digest);
+    if (reasons.browser_check_not_live === undefined && reasons.not_visual === undefined && reasons.no_picture === undefined) return;
+    log(deps, { event: "vision_review.none", taskId: task.taskId, reasons });
+  } catch { /* a log line never decides anything */ }
+}
+
 async function visionReviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: VisionRunInput): Promise<VisionRunOutcome> {
   const digest = input.workflow.candidate?.digest;
   const rows = visionRowsOf(input.proof, digest);
   logNewOnly(deps, task, rows);
-  if (digest === undefined || rows.length === 0) return "not_applicable";
+  if (digest === undefined || rows.length === 0) {
+    logNone(deps, task, input.proof, digest);
+    return "not_applicable";
+  }
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
     const paying: TaskFlowDeps = input.paidStore === undefined ? deps : { ...deps, store: input.paidStore };
