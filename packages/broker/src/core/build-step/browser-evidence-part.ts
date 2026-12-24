@@ -5,7 +5,7 @@
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was. The approved plan's page checks ride with that recipe too (`pageChecksMember`), so a task with no CHECKS rerun still gets a verdict
 //     for each of them from the capture it already takes; a worker that cannot take them is sent the run without them (`withoutUnsupportedPageChecks`).
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SIGNED_IN_MEASURES_FEATURE, SignedInDispatchSchema, SignedInMeasureChecksSchema, type PageCheck, type SignedInDispatch, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE, PageMeasureChecksSchema, type PageMeasureCheck } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SIGNED_IN_MEASURES_FEATURE, SignedInDispatchSchema, SignedInMeasureChecksSchema, type PageCheck, type SignedInDispatch, PAGE_MEASURES_FEATURE, BROWSER_EVIDENCE_STATES_FEATURE, BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE, PageMeasureChecksSchema, type PageMeasureCheck, PAGE_MEASURE_CONTAINERS_FEATURE, pageMeasureCheckUsesContainer } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
@@ -151,6 +151,49 @@ export function withoutUnsupportedPageMeasures(payload: Record<string, unknown>,
   delete payload["browserEvidenceStatePictures"];
   delete payload["browserEvidenceNewOnlyStates"];
   log({ event: "browser_evidence_page_measures_dropped_unsupported_worker" });
+}
+
+/**
+ * LOC: a measure check that names a container locator (`{ containerOf }`) goes only to a worker that lists `task.browserEvidenceMeasureContainers.v1` (its executor image resolves it; an older worker's strict parse would refuse the
+ * whole field). For any other worker the dispatch keeps the checks that do not use one and drops those that do, signed-out and signed-in alike; a dropped check gets no outcome, so its requirement reads "Couldn't check", never
+ * Proven. The stored step keeps every check (the digest the run is bound to is the stored one's, the plan's own). With no measure check left, the measure members go as they do for a worker without measures. The drop is logged.
+ * Run before `withoutUnsupportedPageMeasures`.
+ */
+export function withoutUnsupportedContainerLocators(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (features.includes(PAGE_MEASURE_CONTAINERS_FEATURE)) return;
+  const dropped = withoutContainerPageMeasures(payload) + withoutContainerSignedInMeasures(payload);
+  if (dropped > 0) log({ event: "browser_evidence_measure_containers_dropped_unsupported_worker" });
+}
+
+/** The checks of a list that name no container locator, and how many did; undefined for a value that is no list. */
+function withoutContainerChecks(checks: unknown): { kept: unknown[]; dropped: number } | undefined {
+  if (!Array.isArray(checks)) return undefined;
+  const usesContainer = (check: unknown): boolean => typeof check === "object" && check !== null && Array.isArray((check as { expect?: unknown }).expect) && pageMeasureCheckUsesContainer(check as PageMeasureCheck);
+  const kept = checks.filter((check) => !usesContainer(check));
+  return { kept, dropped: checks.length - kept.length };
+}
+
+/** The signed-out measure checks without those that name a container; with none left, the measure members go (as for a worker without measures). How many were dropped. */
+function withoutContainerPageMeasures(payload: Record<string, unknown>): number {
+  const measures = withoutContainerChecks(payload["browserEvidencePageMeasures"]);
+  if (measures === undefined || measures.dropped === 0) return 0;
+  if (measures.kept.length > 0) payload["browserEvidencePageMeasures"] = measures.kept;
+  else { delete payload["browserEvidencePageMeasures"]; delete payload["browserEvidenceStatePictures"]; delete payload["browserEvidenceNewOnlyStates"]; }
+  return measures.dropped;
+}
+
+/** The signed-in measure checks without those that name a container, and only the claims the rest prove; with no signed-in check left, nothing signed-in is sent. How many were dropped. */
+function withoutContainerSignedInMeasures(payload: Record<string, unknown>): number {
+  const signedIn = payload["browserEvidenceSignedIn"];
+  if (typeof signedIn !== "object" || signedIn === null) return 0;
+  const { measures, ...rest } = signedIn as Record<string, unknown> & { checks?: ReadonlyArray<{ proves: readonly string[] }>; claims?: ReadonlyArray<{ claimId: string }> };
+  const held = withoutContainerChecks(measures);
+  if (held === undefined || held.dropped === 0) return held?.dropped ?? 0;
+  const left = held.kept as ReadonlyArray<{ proves: readonly string[] }>;
+  if (left.length === 0 && rest.checks === undefined) { delete payload["browserEvidenceSignedIn"]; return held.dropped; }
+  const linked = new Set([...(rest.checks ?? []), ...left].flatMap((check) => check.proves));
+  payload["browserEvidenceSignedIn"] = { ...rest, ...(left.length === 0 ? {} : { measures: left }), claims: (rest.claims ?? []).filter((claim) => linked.has(claim.claimId)) };
+  return held.dropped;
 }
 
 /**

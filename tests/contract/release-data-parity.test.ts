@@ -19,7 +19,7 @@ describe("today's release data", () => {
   it("the allow-list is short and every row says why, who decided and until when", () => {
     expect(allow.length).toBeLessThanOrEqual(5);
     for (const row of allow) expect(Object.values(row).every((v) => typeof v === "string" && v.trim() !== "")).toBe(true);
-    expect(allow.map((r) => r.key)).toEqual(["controlPlane.context.agentxSigninEnvLabel", "slack.app.slashCommands", "controlPlane.context.agentxParkedVolumesTestBound"]);
+    expect(allow.map((r) => r.key)).toEqual(["controlPlane.context.agentxSigninEnvLabel", "slack.app.slashCommands"]);
   });
 
   it("the owner's 2026-12-12 prod decisions are in the data: one gate classifier, verification results and own Bedrock on both, no install-wide OpenRouter secret on either", () => {
@@ -30,7 +30,7 @@ describe("today's release data", () => {
       expect(data["controlPlane.parameter.OpenRouterSecretArn"]).toBe("");
       expect(data["slackOrchestrator.parameter.OpenRouterSecretArn"]).toBe("");
     }
-    expect(diffReleaseData(beta, production).map((d) => d.key)).toEqual(["controlPlane.context.agentxParkedVolumesTestBound", "controlPlane.context.agentxSigninEnvLabel", "slack.app.slashCommands"]);
+    expect(diffReleaseData(beta, production).map((d) => d.key)).toEqual(["controlPlane.context.agentxSigninEnvLabel", "slack.app.slashCommands"]);
   });
 
   it("TestServiceImages is mirrored on both and is not a difference (the first item of the check)", () => {
@@ -53,8 +53,8 @@ describe("today's release data", () => {
   it("covers the model lists, switches and parameters it claims to", () => {
     const keys = Object.keys(beta);
     for (const prefix of ["controlPlane.parameter.", "controlPlane.context.", "gateway.context.", "models.offered", "models.held", "models.default.", "models.registerVersion", "slackOrchestrator.parameter.", "signIn.", "slack.", "linear."]) expect(keys.some((k) => k.startsWith(prefix))).toBe(true);
-    // Beta alone carries the parked volumes test bound (owner 2026-12-22): its one allow-list row is the only reason the key sets differ.
-    expect(Object.keys(production).sort()).toEqual(keys.filter((k) => k !== "controlPlane.context.agentxParkedVolumesTestBound").sort());
+    // The parked volumes test bound is off in beta's data (owner 2026-12-23), so the two environments carry the same keys.
+    expect(Object.keys(production).sort()).toEqual([...keys].sort());
   });
 
   it("says nothing about the commit or the environment's own name", () => {
@@ -93,7 +93,6 @@ describe("the check fails when it should", () => {
     expect(pins).toEqual({
       "controlPlane.context.agentxSigninEnvLabel": ["beta", "(not set)"],
       "slack.app.slashCommands": ["(not set)", "/rovara"],
-      "controlPlane.context.agentxParkedVolumesTestBound": ["beta:org_88isms2r7kmihd3t3beq:2", "(not set)"],
     });
   });
 
@@ -123,9 +122,8 @@ describe("the check fails when it should", () => {
     expect(production["gateway.context.rovaraModelGatewayRovaraAi"]).toBe("catalog");
   });
 
-  it("an empty allow-list fails today, naming the three known differences", () => {
+  it("an empty allow-list fails today, naming the two known differences", () => {
     expect(checkParity(beta, production, []).failures.map((d) => d.key)).toEqual([
-      "controlPlane.context.agentxParkedVolumesTestBound",
       "controlPlane.context.agentxSigninEnvLabel",
       "slack.app.slashCommands",
     ]);

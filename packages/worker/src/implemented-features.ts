@@ -92,6 +92,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   BROWSER_EVIDENCE_STATES_FEATURE,
   // FX4 item 1: this worker reads `browserEvidenceNewOnlyStates` (the broker accepts state pictures with the new picture alone) and keeps such a picture only when it got it. The broker sends the field only to a worker that lists this.
   BROWSER_EVIDENCE_NEW_ONLY_STATES_FEATURE,
+  // LOC: the measure checks may name a container locator (`{ containerOf }`, the section around one shown element). Withheld while the executor image lacks `io.rovara.browser-evidence.measure-containers`.
+  "task.browserEvidenceMeasureContainers.v1",
   // Rung 3: a CHECKS run that carries `browserEvidenceSignedIn` (the approved plan's signed-in checks, the verified app and its sign-in facts) keeps one row per requirement: the verdicts of the host's signed-in runner, or the fixed reason it could not run here (browser-evidence-signed-in.ts).
   "task.browserEvidenceSignedIn.v1",
   // TE-H1 stage 3: a review's context may carry the browser evidence of the changed pages (per page: before and after taken or why not, console errors) and a few masked pictures (review.ts, browser-evidence-review.ts).

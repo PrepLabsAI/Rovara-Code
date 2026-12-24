@@ -110,7 +110,7 @@ export function measureSubjectOf(expectation: PageMeasureExpectation): PageMeasu
     case "fits": return undefined;
   }
 }
-const locatorKey = (by: PageMeasureLocator): string => ("role" in by ? `role:${by.role}:${by.name}` : `text:${by.text}`).replace(/\s+/gu, " ").trim().toLowerCase();
+const locatorKey = (by: PageMeasureLocator): string => ("containerOf" in by ? `container:${locatorKey(by.containerOf)}` : ("role" in by ? `role:${by.role}:${by.name}` : `text:${by.text}`).replace(/\s+/gu, " ").trim().toLowerCase());
 
 // ---- the rule
 

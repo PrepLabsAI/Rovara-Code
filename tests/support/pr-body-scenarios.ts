@@ -94,17 +94,18 @@ const file = (path: string, added: number, removed: number, over: Partial<Change
 /** `inputs` are what the description was built from, for a test that builds another surface (the "Rovara" Check's verdict) from the very same facts. */
 export interface Scenario { name: string; title: string; body: string; inputs: { workflow: WorkflowSnapshot; context: PullRequestBodyContext; proofLines: readonly string[] } }
 
-function render(name: string, input: { workflow: WorkflowSnapshot; evidence: EvidencePack; claims: number; files: ChangedFileEntry[]; context: PullRequestBodyContext; dependencies?: Map<string, readonly { dependencyId: string; trust: "real" | "recorded" | "made_by_rovara" }[]>; checkCount: number; provenAt: readonly number[]; compared?: boolean; proofLines?: string[] }): Scenario {
+function render(name: string, input: { workflow: WorkflowSnapshot; evidence: EvidencePack; claims: number; files: ChangedFileEntry[]; context: PullRequestBodyContext; dependencies?: Map<string, readonly { dependencyId: string; trust: "real" | "recorded" | "made_by_rovara" }[]>; checkCount: number; provenAt: readonly number[]; compared?: boolean; proofLines?: string[]; hosted?: true }): Scenario {
   const read = readEvidencePack(JSON.parse(JSON.stringify(evidencePackV2Of(input.evidence, { ...WRITER, changedFiles: input.files }))));
   const outcome = testingViewOf({ workflow: input.workflow, facts: {}, budget: BUDGET, evidence: input.evidence, alreadyFailing: [] });
+  // PRC 12-23: a HOSTED description has no Testing view (nothing sets `context.testing`) and no evidence lines (`proof.evidence` is set only where those lines are written); the pack rides in `proof.runPack` (build-step/run-pack.ts).
   const proof = {
     plan: planOf(input.claims), testProof: testProofOf(input.checkCount, input.provenAt, input.compared === true),
-    evidence: { pack: input.evidence, read, mode: "link" as const, origin: ORIGIN, taskUrl: SESSION },
+    ...(input.hosted === true ? { runPack: input.evidence } : { evidence: { pack: input.evidence, read, mode: "link" as const, origin: ORIGIN, taskUrl: SESSION } }),
     ...(input.dependencies === undefined ? {} : { checkDependencies: input.dependencies }),
   };
   const context: PullRequestBodyContext = {
     changedFiles: { files: input.files, complete: true }, proof, evidenceWriter: 2, repositoryKnownPrivate: true, attribution: ATTRIBUTION,
-    ...(outcome.view === undefined ? {} : { testing: outcome.view }), ...input.context,
+    ...(outcome.view === undefined || input.hosted === true ? {} : { testing: outcome.view }), ...input.context,
   };
   const body = workflowPullRequestBodyOf(input.workflow, context, input.proofLines ?? []);
   return { name, title: "Rovara: Show tax on the invoice page and the invoice PDF", body, inputs: { workflow: input.workflow, context, proofLines: input.proofLines ?? [] } };
@@ -124,7 +125,7 @@ const LESSONS = { count: 2, taskUrl: SESSION, entries: [
 ] };
 
 /** The typical task of design example 1, but with every requirement proven and the tests before and after compared. `agreed`: a second review in mode on agreed. */
-export function greenScenario(variant: "today" | "clean" = "today", extra: Partial<PullRequestBodyContext> = {}): Scenario {
+export function greenScenario(variant: "today" | "clean" = "today", extra: Partial<PullRequestBodyContext> = {}, hosted?: true): Scenario {
   const provenAt = variant === "clean" ? [0, 1, 2] : [0];
   const compared = variant === "clean";
   const evidence = packOf({
@@ -136,7 +137,8 @@ export function greenScenario(variant: "today" | "clean" = "today", extra: Parti
     verification: { candidateDigest: CODE.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: NOW, results: ["unit", "int", "lint", "types"].map((checkId) => ({ checkId, status: "PASS" })) },
     reviews: [review("CRITIC", { risk: "low" }), review("SECURITY")],
   });
-  return render(variant === "clean" ? "green-clean" : "green", {
+  return render(hosted === true ? "green-hosted" : variant === "clean" ? "green-clean" : "green", {
+    ...(hosted === true ? { hosted } : {}),
     workflow, evidence, claims: 3, checkCount: 4, provenAt: provenAt, compared: compared, files: [file("src/invoice/view.ts", 40, 6), file("src/invoice/pdf.ts", 30, 4), file("tests/invoice/tax.test.ts", 9, 1), file("tests/invoice/pdf.test.ts", 7, 1)],
     dependencies: new Map([["unit", [{ dependencyId: "Postgres", trust: "real" as const }, { dependencyId: "Stripe", trust: "recorded" as const }]]]),
     context: { lessonsUsed: LESSONS, linearIssueKey: "ENG-482", reviewSameModel: false, ciBasis: "required", baseBranch: "main", secondReview: { state: "agreed" }, ...extra },
@@ -211,5 +213,5 @@ export function largestScenario(): Scenario {
 }
 
 export const SCENARIOS: ReadonlyArray<{ name: string; build: () => Scenario }> = [
-  { name: "green", build: () => greenScenario() }, { name: "green-clean", build: () => greenScenario("clean") }, { name: "exceptions", build: exceptionsScenario }, { name: "largest", build: largestScenario },
+  { name: "green", build: () => greenScenario() }, { name: "green-clean", build: () => greenScenario("clean") }, { name: "green-hosted", build: () => greenScenario("today", {}, true) }, { name: "exceptions", build: exceptionsScenario }, { name: "largest", build: largestScenario },
 ];

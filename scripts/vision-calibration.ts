@@ -31,7 +31,7 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { VISION_CALIBRATION_BAR, VISION_REVIEW_MODEL_DEFAULT, PageMeasureStepSchema, parseVisionAnswer, scoreVisionCalibration, visionCalibrationCasesOfKept, visionSignalOf, type PageMeasureStep, type VisionCalibrationCase, type VisionCalibrationTwin, type VisionKeptCalibrationRow, type VisionSignal, type VisionViewport } from "../packages/contracts/src/index.js";
+import { VISION_CALIBRATION_BAR, PAGE_MEASURE_CONTAINER_ROLES, PAGE_MEASURE_CONTAINER_TAGS, VISION_REVIEW_MODEL_DEFAULT, PageMeasureStepSchema, parseVisionAnswer, scoreVisionCalibration, visionCalibrationCasesOfKept, visionSignalOf, type PageMeasureStep, type VisionCalibrationCase, type VisionCalibrationTwin, type VisionKeptCalibrationRow, type VisionSignal, type VisionViewport } from "../packages/contracts/src/index.js";
 import { visionImagesOf, visionPrompt, type VisionPictureInput } from "../packages/broker/src/core/build-step/vision-review.js";
 
 /** A cell of the twin set: its app is started by a command (`server.cmd`), or built (`prepare`, then `npm run build`) and served from a folder (`server.staticDir`). */
@@ -128,9 +128,13 @@ async function startApp(root: string, cmd: readonly string[]): Promise<{ url: st
   throw new Error("the app did not start");
 }
 
-/** A measure step's target as a Playwright locator (a role and a name, or a text: the measure checks' own locator shapes). */
-const locatorOf = (page: Page, target: { role?: string | undefined; name?: string | undefined; text?: string | undefined; exact?: boolean | undefined }) =>
+type Anchor = { role?: string | undefined; name?: string | undefined; text?: string | undefined; exact?: boolean | undefined };
+const anchorOf = (page: Page, target: Anchor) =>
   target.role !== undefined ? page.getByRole(target.role as never, target.name === undefined ? {} : { name: target.name, exact: target.exact === true }) : page.getByText(target.text ?? "", { exact: target.exact === true });
+/** LOC: the nearest container around an anchor (the contract's tags and roles; a calibration aid only, the executor's kit is the rule). */
+const CONTAINER_XPATH = `xpath=ancestor::*[${[...PAGE_MEASURE_CONTAINER_TAGS.map((tag) => `self::${tag}`), ...PAGE_MEASURE_CONTAINER_ROLES.map((role) => `@role="${role}"`)].join(" or ")}][1]`;
+/** A measure step's target as a Playwright locator (a role and a name, or a text: the measure checks' own locator shapes; or the container around one). */
+const locatorOf = (page: Page, target: Anchor | { containerOf: Anchor }) => ("containerOf" in target ? anchorOf(page, target.containerOf).locator(CONTAINER_XPATH) : anchorOf(page, target));
 
 type Located = ReturnType<typeof locatorOf>;
 const ACTS: Readonly<Record<Exclude<PageMeasureStep["do"], "press">, (target: Located, step: PageMeasureStep) => Promise<void>>> = {

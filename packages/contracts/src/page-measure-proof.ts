@@ -84,6 +84,8 @@ export const pageMeasureReviewReasonOf = (rule: number | undefined): "review_dis
 export const PAGE_MEASURE_PROOF_REASONS = [
   "failed_before_passes_now", "candidate_failed", "candidate_not_run", "candidate_unreadable", "passes_without_change", "negative_only", "base_not_run", "base_unreadable", "needs_sign_in", "app_not_started", "no_page_to_open", "policy_mismatch", "unknown_policy_term",
   "canary_not_caught", "canary_not_run", "review_disagrees", ...PAGE_MEASURE_REVIEW_RULE_REASONS, "review_not_asked", "review_not_set_up", "review_gave_up",
+  // LOC: a container locator (`{ containerOf }`) found no ONE element to measure, on either side.
+  "container_anchor_ambiguous", "container_not_found",
 ] as const;
 /** Deep check 12-20, issue 1b: a measure check no run took may carry the ledger's reason (`ledger_<reason>`, `proof-ledger.ts`), as a page check's does: "the check was not run (<why>)", never "did not run on the change". */
 export type PageMeasureProofReason = (typeof PAGE_MEASURE_PROOF_REASONS)[number] | LedgerVerdictReason;
@@ -119,6 +121,9 @@ export const PAGE_MEASURE_PROOF_WORDS: Readonly<Record<PageMeasureProofReason, s
   review_not_set_up: "Couldn't check: the review of browser checks is not set up",
   // BV9W: the owed review ended with no answer (its attempts or its time): final, never "being reviewed" for good.
   review_gave_up: "Couldn't check: the browser check could not be reviewed",
+  // LOC: never measured, so never Proven, and the words say why.
+  container_anchor_ambiguous: "Couldn't check: the browser check looks for the section around one element, and more than one element matched, so it measured nothing",
+  container_not_found: "Couldn't check: the browser check looks for the section around an element, and no section surrounds it, so it measured nothing",
   // Issue 1b: a planned measure check that no run took, and the ledger says why (the same words as a page check's).
   ...LEDGER_VERDICT_WORDS,
 };
@@ -174,11 +179,26 @@ function judgeAssertion(assertion: PageMeasureAssertion, outcome: PageMeasureOut
 const sideNotTaken = (judgement: PageSideJudgement | Mismatch): boolean =>
   judgement.verdict === "could_not_check" && (judgement.reason === "not_run" || judgement.reason === "out_of_time" || judgement.reason === "app_not_started" || judgement.reason === "viewport_mismatch");
 
+/**
+ * LOC: a container locator that found no one element to measure, on EITHER side (its anchor matched more than one shown element, or no container surrounds it). The requirement is never Proven on it, even beside another assertion
+ * that failed before: the part of the requirement that check stands for was not measured. The words say which.
+ */
+function containerFaultOf(judged: readonly Judged[]): Verdict | undefined {
+  const sides = judged.flatMap((entry) => [entry.after, entry.before]);
+  const faultOf = (reason: PageMeasureCouldNotCheck): PageSideJudgement | Mismatch | undefined => sides.find((side) => side.verdict === "could_not_check" && side.reason === reason);
+  const ambiguous = faultOf("anchor_ambiguous");
+  if (ambiguous !== undefined) return withDetail({ result: "could_not_check", reason: "container_anchor_ambiguous" }, ambiguous);
+  const missing = faultOf("no_container");
+  return missing === undefined ? undefined : withDetail({ result: "could_not_check", reason: "container_not_found" }, missing);
+}
+
 /** Rule 1, on the change. Undefined when every linked assertion passed. */
 function candidateVerdict(judged: readonly Judged[]): Verdict | undefined {
   const signIn = judged.find((entry) => entry.after.verdict === "could_not_check" && entry.after.reason === "needs_sign_in");
   if (signIn !== undefined) return { result: "could_not_check", reason: "needs_sign_in" };
   if (judged.some((entry) => entry.after.verdict === "fail")) return { result: "failed", reason: "candidate_failed" };
+  const fault = containerFaultOf(judged);
+  if (fault !== undefined) return fault;
   const unchecked = judged.find((entry) => entry.after.verdict !== "pass");
   // FX3 item 2: a side that was taken but gave no clear read is "ran, could not read", not "did not run on the change"; the result is the same, only the words are honest. A side never taken keeps "did not run" (it wins when both kinds are present).
   if (unchecked === undefined) return undefined;

@@ -104,7 +104,10 @@ export const MACHINE_INSTALL_VCPU: Readonly<Record<ReleaseEnvironment, number>> 
 /** The running-vCPU quota the release assumes in each account; the cap above must stay below it. */
 export const ASSUMED_VCPU_QUOTA = 256;
 
-/** The beta test company (RovaraBeta) and the lowered bound of 2 for it: the exact form `beta:<company id>:<n>` that infra/lib/parked-volumes-test-bound.ts accepts only in a beta release. */
+/**
+ * The beta test company (RovaraBeta) and the lowered bound of 2 for it: the exact form `beta:<company id>:<n>` that infra/lib/parked-volumes-test-bound.ts accepts only in a beta release.
+ * NOT PASSED TODAY (owner 2026-12-23): the setting is off in beta's release data until parked volume resume is fixed. To switch it back on for the re-proof, add `agentxParkedVolumesTestBound: BETA_PARKED_VOLUMES_TEST_BOUND` to beta below and restore its one parity allow-list row.
+ */
 export const BETA_PARKED_VOLUMES_TEST_BOUND = "beta:org_88isms2r7kmihd3t3beq:2";
 
 /**
@@ -120,8 +123,7 @@ const AUTO_REQUALIFY_CONTEXT = Object.freeze({
   "agentx:autoRequalify": "enabled", "agentx:autoRequalifyPin": "machine-image", "agentx:autoRequalifySchedule": "enabled", "agentx:e2eQualificationTransport": "enabled",
 });
 export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  // BETA ONLY (owner 2026-12-22): the parked volumes test bound for the beta test company, so the release of parked volumes is proven on beta without parking 26 tasks (infra/lib/parked-volumes-test-bound.ts; production never carries it, and its one parity allow-list row names only this key).
-  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.beta), agentxParkedVolumesTestBound: BETA_PARKED_VOLUMES_TEST_BOUND, ...AUTO_REQUALIFY_CONTEXT }),
+  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.beta), ...AUTO_REQUALIFY_CONTEXT }),
   production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.production), ...AUTO_REQUALIFY_CONTEXT }),
 });
 

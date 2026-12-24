@@ -138,6 +138,7 @@ const WireMeasureLocatorSchema = z.object({
   text: z.string().optional().describe("instead of role and name: text the element shows"),
   exact: z.boolean().optional().describe("true: the whole text or name must match, letter case included"),
   caseSensitive: z.boolean().optional().describe("true: a part of the text, but letter case must match (SHIPPED is not shipped)"),
+  container: z.boolean().optional().describe("only when the prompt offers it, with role heading: true measures the section that ONE heading heads (an unnamed panel under its heading), not the heading"),
 }).strict();
 
 const WireMeasureStepSchema = z.object({
@@ -389,10 +390,12 @@ function pageCheckOf(check: Json): Json {
   return { ...check, expect };
 }
 
-/** A measure locator as the document holds it: a switch the planner set false is a switch left out (the document has only `true`). */
+/** A measure locator as the document holds it: a switch the planner set false is a switch left out (the document has only `true`); LOC: `container: true` wraps it as `{ containerOf }`. */
 function measureLocatorOf(raw: unknown): unknown {
   if (!isRecord(raw)) return raw;
-  return present({ role: raw["role"], name: raw["name"], text: raw["text"], exact: raw["exact"] === false ? undefined : raw["exact"], caseSensitive: raw["caseSensitive"] === false ? undefined : raw["caseSensitive"] });
+  const anchor = present({ role: raw["role"], name: raw["name"], text: raw["text"], exact: raw["exact"] === false ? undefined : raw["exact"], caseSensitive: raw["caseSensitive"] === false ? undefined : raw["caseSensitive"] });
+  // LOC: `container: true` is the section around the element the other members name (`{ containerOf }`); any other value of it is kept for the reader to refuse in its own words, never dropped without a word.
+  return raw["container"] === undefined || raw["container"] === false ? anchor : raw["container"] === true ? { containerOf: anchor } : { ...anchor, container: raw["container"] };
 }
 
 function measureStepOf(step: Json): Json {
