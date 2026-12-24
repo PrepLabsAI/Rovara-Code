@@ -7454,6 +7454,8 @@ function buildBrokerHandler(callbackSigningKey: string) {
   // Lane E2 step 6: the core engine's root. Every new task of a member company starts on it (#1275).
   // PC2: the environment is read once here and handed to both the root and the package cache wiring.
   const environment = process.env;
+  // BV9 calibration (vision-cal-token-route.ts): the beta release's token step, for the /v1/admin route and the web app's /v1/dev route; undefined (and both routes not served) outside the beta release with its secret.
+  const visionCal = ((wiring) => (wiring === undefined ? {} : { visionCalToken: wiring }))(visionCalTokenFromEnvironment(environment, { taskTokens: pinnedTaskTokens, secrets: secretsManager, log: brokerLogLine }));
   const coreRoot = createBrokerCoreRoot({
     applicationSource: (repositoryUrl, commit) => githubCredentials.captureE2ESourceSnapshot(repositoryUrl, commit),
     env: environment,
@@ -7530,7 +7532,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
   });
   builtCoreRoot = coreRoot;
   // Lane L12: where a core is wired, the core's /v1/app/* routes too (coreApp); without one, neither is set and the developer configuration is as before.
-  const developer = linkingOnly || signIn === undefined ? undefined : withCoreRoutes(signIn, coreRoot);
+  const developer = linkingOnly || signIn === undefined ? undefined : withCoreRoutes({ ...signIn, ...visionCal }, coreRoot);
   return createAwsBrokerHandler({
     core: coreRoot,
     ...brokerSlackAndCoreHeaderWiring(),
@@ -7561,9 +7563,8 @@ function buildBrokerHandler(callbackSigningKey: string) {
       await ec2Sessions.deleteSession(workspaceId);
     },
     ...brokerSlackWiring(),
-    // BV9 calibration (vision-cal-token-route.ts): the beta release's token step. Its one setting is the declared row core.visionCalTokenSecret (packed `vc`, set by infra in the beta stack only), read from the environment read once above;
-    // unset anywhere else, and then the route is not served.
-    ...((wiring) => (wiring === undefined ? {} : { visionCalToken: wiring }))(visionCalTokenFromEnvironment(environment, { taskTokens: pinnedTaskTokens, secrets: secretsManager, log: brokerLogLine })),
+    // Its one setting is the declared row core.visionCalTokenSecret (packed `vc`, set by infra in the beta stack only).
+    ...visionCal,
   });
 }
 

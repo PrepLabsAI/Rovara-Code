@@ -41,6 +41,7 @@ describe("the one route table", () => {
     // SLACK-LINK (Code API 1.31): eight developer rows, web app only: the person's Slack links (list, pending read, confirm, unlink), the company's (list, remove one person) and the People confirmation (read, confirm) (203 became 211).
     // MODEL-POLICY (model system slice 3): three developer rows, GET /v1/dev/company/model-policy (the record now), GET .../model-policy/preview and PUT /v1/dev/company/model-policy, full access only, after the engine-model rows (211 became 214). Only their scope: no schema, no version bump.
     // TEST-MODEL (model system slice 6): one developer row, POST /v1/dev/company/test-model, full access only, after the engine-model rows (214 became 215). Only its scope: no schema, no version bump.
+    // BV9 calibration (12-23): one developer row, POST /v1/dev/company/vision-cal/token, full access only (the web app's own client is checked in the handler), after the test-model row (249 became 250). Only its scope: no schema, no `webAppOnly`, no version bump.
     // MODEL-CHANGE (model system slice 4): one developer row, POST /v1/dev/tasks/{taskId}/model-change (a person's change of the models for one task), task-act scope, after the cancel row (215 became 216). Only its scope: no schema, no version bump.
     // IDENTITY-LINKING (design 1207, C2): two app rows for the company's "Recognise people by their work email" switch, GET and PUT /v1/app/org/identity-linking, after the agent-guardrails rows (111 became 113). Only their scope: no schema, no version bump.
     // DECISIONS-INDEX: one app row for one decision card, GET /v1/app/decisions/{kind}/{subject} (the page's read before a press), after the decisions list row (113 became 114). Only its scope: no schema, no version bump.
@@ -58,8 +59,8 @@ describe("the one route table", () => {
     // Batch WIKI-CODE (12-13, Code API 1.48) adds four app rows (/wiki/tree, /wiki/history, /wiki/settings, /wiki/answers) to CONNECTORS' three (119 + 4 + 3 = 126).
     // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
     // HOSTED ASK (12-14): two app rows, POST /v1/app/sessions/{sessionId}/ask and GET /v1/app/sessions/{sessionId}/asks/{askId} (a full sign-in; Ask about this task answered by AI from the task's own data), 129 became 131. Plain `full` rows: no schema, the 1.48 digest is untouched.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 131]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([250, 131]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("3d1284cce7084c5d9a7e065d69507f917bbada87b8b7cf720cbb350eb9dc4db2");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("753a363b7e0df6e93313c5d547dac868bd49e123aaad7015e8543480b5bd2eb2");
   });
 
