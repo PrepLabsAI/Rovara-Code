@@ -233,7 +233,7 @@ describe("session manager: deletion", () => {
     await provisionToReady(sessions, workspaceId);
     expect(await sessions.deleteSession(workspaceId)).toEqual({ state: "DELETING" });
     const call = startExecution.mock.calls.at(-1)![0];
-    expect(call).toMatchObject({ stateMachineArn: DELETER, name: `ws-${workspaceId}-delete` });
+    expect(call).toMatchObject({ stateMachineArn: DELETER, name: `ws-${workspaceId}-gen-1-delete` });
     expect(JSON.parse(call.input)).toEqual({ workspaceId, instanceId: "i-0123456789abcdef0", volumeId: "vol-0123456789abcdef0" });
     expect(await sessions.deleteSession(workspaceId)).toEqual({ state: "DELETING" });
     await sessions.markDeleted(workspaceId);
@@ -305,6 +305,63 @@ describe("session manager: releasing the compute of a workspace that stays open"
     const { sessions, workspaceId } = setup();
     await sessions.ensureSession({ workspaceId, binding });
     await expect(sessions.releaseForResume(workspaceId)).rejects.toThrow(/WORKSPACE_BUSY/);
+  });
+  /** Step Functions as it answers: one execution per name (for 90 days); a second start under a used name is refused with ExecutionAlreadyExists, and nothing runs. */
+  function uniqueNames() {
+    const used = new Set<string>();
+    const start: StartExecution = async (input) => {
+      if (used.has(input.name)) { const error = new Error("Execution Already Exists"); error.name = "ExecutionAlreadyExists"; throw error; }
+      used.add(input.name);
+      return startedExecution(input);
+    };
+    return { start, used };
+  }
+  /** Provisions the session's next generation to READY with its own instance and volume. */
+  async function readyAgain(sessions: SessionManager, workspaceId: string, generation: number): Promise<void> {
+    expect(await sessions.ensureSession({ workspaceId, binding })).toMatchObject({ state: "PROVISIONING", generation });
+    await sessions.markVolume(workspaceId, generation, `vol-0${String(generation).repeat(16)}`);
+    await sessions.markInstance(workspaceId, generation, `i-0${String(generation).repeat(16)}`, `10.42.128.${String(10 + generation)}`);
+    await sessions.markReady(workspaceId, generation);
+  }
+
+  it("a second release, of the generation made after the first, starts its own deletion under a new name: the new instance and volume are deleted now, not left for the reconciler", async () => {
+    const names = uniqueNames();
+    const { sessions, startExecution, workspaceId, session } = setup({ startExecution: names.start });
+    await provisionToReady(sessions, workspaceId);
+    await sessions.releaseForResume(workspaceId);
+    const first: unknown = await startExecution.mock.results.at(-1)!.value;
+    await sessions.markDeleted(workspaceId);
+    await readyAgain(sessions, workspaceId, 2);
+    expect(await sessions.releaseForResume(workspaceId)).toEqual({ state: "DELETING" });
+    const deletions = startExecution.mock.calls.filter(([call]) => call.stateMachineArn === DELETER).map(([call]) => call);
+    expect(deletions.map((call) => call.name)).toEqual([`ws-${workspaceId}-gen-1-delete`, `ws-${workspaceId}-gen-2-delete`]);
+    // The second execution really started (it was not refused and pointed at the first, finished one), and it deletes the second generation's instance and volume.
+    expect(JSON.parse(deletions[1]!.input ?? "")).toEqual({ workspaceId, instanceId: "i-02222222222222222", volumeId: "vol-02222222222222222" });
+    expect(session()).toMatchObject({ state: "DELETING", generation: 2, resumable: true, executionArn: `${DELETER.replace(":stateMachine:", ":execution:")}:ws-${workspaceId}-gen-2-delete` });
+    expect(session()?.["executionArn"]).not.toBe(first);
+  });
+
+  it("a Close after a release (of the generation prepared again) starts its own deletion too; a retried start of one generation's deletion is still the first one's duplicate", async () => {
+    const names = uniqueNames();
+    const { db, sessions, startExecution, workspaceId, session } = setup({ startExecution: names.start });
+    await provisionToReady(sessions, workspaceId);
+    await sessions.releaseForResume(workspaceId);
+    await sessions.markDeleted(workspaceId);
+    await readyAgain(sessions, workspaceId, 2);
+    expect(await sessions.deleteSession(workspaceId)).toEqual({ state: "DELETING" });
+    expect(new Set([...names.used].filter((name) => name.endsWith("-delete")))).toEqual(new Set([`ws-${workspaceId}-gen-1-delete`, `ws-${workspaceId}-gen-2-delete`]));
+    expect(session()).toMatchObject({ state: "DELETING", generation: 2, executionArn: `${DELETER.replace(":stateMachine:", ":execution:")}:ws-${workspaceId}-gen-2-delete` });
+    expect(session()).not.toHaveProperty("resumable");
+    // A start of the same generation's deletion again (its ARN lost before it was written): the name is taken, and the answer is that execution, not a second one.
+    const row = { ...session() } as Record<string, unknown>;
+    delete row["executionArn"];
+    db.set(row);
+    const before = startExecution.mock.calls.length;
+    expect(await sessions.deleteSession(workspaceId)).toEqual({ state: "DELETING" });
+    expect(startExecution.mock.calls.length, "the start was asked again").toBe(before + 1);
+    expect(startExecution.mock.calls.at(-1)![0].name).toBe(`ws-${workspaceId}-gen-2-delete`);
+    expect([...names.used].filter((name) => name.endsWith("-delete")), "and no second execution ran").toHaveLength(2);
+    expect(session()).toMatchObject({ executionArn: `${DELETER.replace(":stateMachine:", ":execution:")}:ws-${workspaceId}-gen-2-delete` });
   });
 });
 
