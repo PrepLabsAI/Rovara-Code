@@ -45,9 +45,6 @@ async function ran(proof: ProofContext | undefined, digest: string | null = DIGE
 describe("a run with nothing eligible for the picture check says so", () => {
   // Kills: the zero-ask case staying silent (BV-14: "no event at all"), or a reason word or count that is wrong.
   it.each<[string, ProofContext, Record<string, number>]>([
-    ["no plan", proofOf({ noPlan: true }), { no_plan: 1 }],
-    ["a look row a person judges", proofOf({ noCheck: { "1": { kind: "appearance" } } }), { never_asked: 1 }],
-    ["a requirement no browser check names", proofOf({ claimList: [EXTRA], check: { ...SHOWN, proves: ["9"] } }), { no_browser_check: 1 }],
     ["a browser check that failed, so no read could change it", proofOf({ after: "fail" }), { browser_check_not_live: 1 }],
     ["a check about focus, not about what is shown", proofOf({ check: FOCUS }), { not_visual: 1 }],
     ["a check with no picture of its state", proofOf({ statePictures: [] }), { no_picture: 1 }],
@@ -58,12 +55,23 @@ describe("a run with nothing eligible for the picture check says so", () => {
     expect(result.none).toEqual([expect.objectContaining({ taskId: "t1", reasons })]);
   });
 
-  it("each reason counts its requirements, and a task with no code says so", async () => {
+  it("each reason counts its requirements", async () => {
     const mixed = await ran(proofOf({ after: "fail", claimList: [...claims, EXTRA] }));
     expect(mixed.none).toEqual([expect.objectContaining({ reasons: { browser_check_not_live: 1, no_browser_check: 1 } })]);
-    const noCode = await ran(proofOf(), null);
-    expect(noCode.none).toEqual([expect.objectContaining({ reasons: { no_candidate: 1 } })]);
-    expect(noCode.outcomeOf).toBe("not_applicable");
+  });
+
+  // Kills: the line written on every pass of every task that has no picture to check (log volume): no code, no plan, a look row, a requirement no browser check names.
+  it.each<[string, ProofContext | undefined, string | null]>([
+    ["no plan", proofOf({ noPlan: true }), DIGEST],
+    ["no proof", undefined, DIGEST],
+    ["a look row a person judges", proofOf({ noCheck: { "1": { kind: "appearance" } } }), DIGEST],
+    ["a requirement no browser check names", proofOf({ claimList: [EXTRA], check: { ...SHOWN, proves: ["9"] } }), DIGEST],
+    ["no code", proofOf(), null],
+  ])("%s: no line, outcome as before", async (_name, proof, digest) => {
+    const result = await ran(proof, digest);
+    expect(result.outcomeOf).toBe("not_applicable");
+    expect(result.logs).toEqual([]);
+    expect(result.calls).toEqual([]);
   });
 
   // Kills: a behaviour change (a call, a kept row, a different outcome) riding on the log line.

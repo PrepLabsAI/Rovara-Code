@@ -82,4 +82,16 @@ describe("a hosted description shows the per-test counts", () => {
     const stale = { ...workflow, verification: { ...workflow.verification!, candidateDigest: "e".repeat(64) } } as WorkflowSnapshot;
     expect(checkRowsOf(stale, pack).some((row) => row.passedTests !== undefined)).toBe(false);
   });
+
+  // Kills: a count printed for a check whose own report says it did not pass (a count may never say more than was proven; the recorded result stays the status).
+  it.each([
+    ["a check the pack reads failed", (check: EvidencePack["checks"][number]) => ({ ...check, after: "failed" as const })],
+    ["a check with a failed test", (check: EvidencePack["checks"][number]) => ({ ...check, tests: { ...check.tests!, failed: 1, total: check.tests!.total + 1 } })],
+    ["a check with an errored test", (check: EvidencePack["checks"][number]) => ({ ...check, tests: { ...check.tests!, errored: 1, total: check.tests!.total + 1 } })],
+  ])("%s gives that row no count, the others keep theirs", (_name, make) => {
+    const { workflow, pack } = hosted();
+    const rows = checkRowsOf(workflow, { ...pack, checks: pack.checks.map((check, index) => (index === 0 ? make(check) : check)) });
+    expect(rows.map((row) => row.passedTests)).toEqual([undefined, 38, undefined, undefined]);
+    expect(statusesOf(rows)).toEqual(statusesOf(checkRowsOf(workflow)));
+  });
 });

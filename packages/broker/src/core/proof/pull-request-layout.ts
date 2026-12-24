@@ -77,7 +77,9 @@ export function checkRowsOf(workflow: WorkflowSnapshot, pack?: EvidencePack): Te
   // (a pack that does not name exactly the recorded checks gives no count for any row). Only a passed row takes a count, the same `tests.passed` the Testing view prints; statuses and reasons are never read from the pack.
   const planIds = planIdsOfEvidence(workflow, pack?.checks);
   const passedOf = (checkId: string): { passedTests: number } | Record<string, never> => {
-    const passed = pack?.checks.find((entry) => planIds?.get(entry.checkId) === checkId)?.tests?.passed;
+    const entry = pack?.checks.find((candidate) => planIds?.get(candidate.checkId) === checkId);
+    // A count says only what was proven: the pack's own check must also read passed with no failed or errored test, else the row stays a bare "passed" (the recorded result is still the status).
+    const passed = entry?.after === "passed" && entry.tests?.failed === 0 && entry.tests.errored === 0 ? entry.tests.passed : undefined;
     return passed === undefined ? {} : { passedTests: passed };
   };
   return workflowSelectedChecks(workflow.checkPolicy).map((check): TestingRow => {
