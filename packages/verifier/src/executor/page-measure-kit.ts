@@ -358,31 +358,38 @@ export function installMeasureKit(): void {
     };
     const addOuter = (edges: Edges): void => { if (seen(edges)) outer = around(outer, edges); };
     const addInner = (edges: Edges): void => { if (seen(edges)) inner = around(inner, edges); };
+    const addBox = (item: KitElement, style: KitStyle, clip: Edges): void => {
+      const paint = boxPaint(item, style);
+      const box = cut(edgesOf(item.getBoundingClientRect()), clip);
+      if (paint !== "nothing") addOuter(box);
+      if (paint === "seen") addInner(box);
+    };
+    const addText = (item: KitElement, style: KitStyle, clip: Edges): void => {
+      const texts = textEdgesOf(item, style);
+      const inside = clipBy(item, style, clip);
+      for (const text of texts) addOuter(cut(text, inside));
+      const words = texts.reduce<Edges | undefined>(around, undefined);
+      if (words === undefined) return;
+      // The element's own text ends where its words end; a text block inside it keeps its column (a paragraph's ragged right side is not space).
+      const room = insideOf(edgesOf(item.getBoundingClientRect()), style, "padding");
+      addInner(cut(item === element ? [words[0], room[1], words[2], room[3]] : room, inside));
+    };
+    const childrenOf = (item: KitElement): KitElement[] => [item.shadowRoot, item].flatMap((root) => Array.from(root?.children ?? [])).filter((child) => !SKIPPED.has(child.tagName));
+    const clipOf = (item: KitElement, position: string, clip: Edges, held: Edges): Edges => (position === "fixed" ? EVERYWHERE : position === "absolute" && item !== element ? held : clip);
     /** `clip`: what cuts an ordinary child; `held`: what cuts an absolutely placed one (it leaves every clip up to its nearest positioned ancestor). */
     const visit = (item: KitElement, clip: Edges, held: Edges): void => {
       const style = styleOf(item);
       if (style.display === "none" || (Number.parseFloat(style.opacity) || 0) === 0) return;
       const position = style.getPropertyValue("position");
-      const from = position === "fixed" ? EVERYWHERE : position === "absolute" && item !== element ? held : clip;
-      const box = edgesOf(item.getBoundingClientRect());
+      const from = clipOf(item, position, clip, held);
       if (style.visibility === "visible" && style.display !== "contents") {
-        const paint = boxPaint(item, style);
-        if (paint !== "nothing") addOuter(cut(box, from));
-        if (paint === "seen") addInner(cut(box, from));
-        const texts = drawsItself(item) ? [] : textEdgesOf(item, style);
-        const inside = clipBy(item, style, from);
-        for (const text of texts) addOuter(cut(text, inside));
-        if (texts.length > 0) {
-          // The element's own text ends where its words end; a text block inside it keeps its column (a paragraph's ragged right side is not space).
-          const room = insideOf(box, style, "padding");
-          const words = texts.reduce<Edges | undefined>(around, undefined)!;
-          addInner(cut(item === element ? [words[0], room[1], words[2], room[3]] : room, inside));
-        }
+        addBox(item, style, from);
+        if (!drawsItself(item)) addText(item, style, from);
       }
       if (drawsItself(item)) return;
       const next = style.display === "contents" ? from : clipBy(item, style, from);
       const places = position !== "static" || style.getPropertyValue("transform") !== "none";
-      for (const root of [item.shadowRoot, item]) for (const child of Array.from(root?.children ?? [])) if (!SKIPPED.has(child.tagName)) visit(child, next, places ? next : held);
+      for (const child of childrenOf(item)) visit(child, next, places ? next : held);
     };
     let clip = EVERYWHERE;
     for (let item = element.parentElement ?? element.getRootNode().host ?? null; item !== null && item !== doc.body && item !== doc.documentElement; item = item.parentElement ?? item.getRootNode().host ?? null) clip = clipBy(item, styleOf(item), clip);
