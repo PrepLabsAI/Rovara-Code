@@ -19,20 +19,20 @@ const review = (pass: boolean, kind?: RequirementKind): TestReviewOutcome => ({ 
 type State = "added" | "edited" | "removed";
 
 /** A behaviour row (its test failed on the old code, its review passed) with one part; the part's own test review fails, as on the beta. */
-function table(part: { text?: string; tag?: RequirementKind; kinds?: readonly RequirementKind[]; files?: Record<string, State> | null; linked?: boolean; parentReview?: boolean; partReview?: boolean; passedOnOld?: boolean }) {
-  const claims: PlanClaim[] = [{ id: "1", text: BEHAVIOUR, kind: "behaviour", children: [{ id: "1.1", text: part.text ?? IN_FILE, kind: part.tag ?? "detail" }] }];
+function table(part: { text?: string; tag?: RequirementKind; kinds?: readonly RequirementKind[]; files?: Record<string, State> | null; linked?: boolean; parentReview?: boolean; partReview?: boolean; passedOnOld?: boolean; parentTests?: readonly string[] | null }) {
+  const claims: PlanClaim[] = [{ id: "1", text: BEHAVIOUR, kind: "behaviour", children: [{ id: "1.1", text: part.text ?? IN_FILE, kind: part.tag ?? "detail" }, ...(part.parentTests === undefined ? [] : [{ id: "1.2", text: "A value above max returns max.", kind: "behaviour" as const }])] }];
   const states = part.files === null ? undefined : Object.entries(part.files ?? { [SOURCE]: "added", [TEST_FILE]: "added" }).map(([path, state]) => ({ repository: "o/clamp", path, state }));
   const [first, ...others] = part.kinds ?? ["placement"];
   const input = {
     plan: { schemaVersion: 1, title: "Clamp", why: [{ text: "Add clamp.", author: "w" }], notChanging: [], risks: [], decisions: [], claims,
-      checks: { proposed: [{ id: "proposed-1", label: "node --test", kind: "test", command: { executable: "node", args: ["--test", TEST_FILE], cwd: ".", timeoutSeconds: 60 } }], proves: { "proposed-1": part.linked === true ? ["1", "1.1"] : ["1"] }, expectOnBase: { "proposed-1": "fail" } },
-      provesTests: { "1": [OK], ...(part.linked === true ? { "1.1": [OK] } : {}) } } as unknown as PlanDocument,
+      checks: { proposed: [{ id: "proposed-1", label: "node --test", kind: "test", command: { executable: "node", args: ["--test", TEST_FILE], cwd: ".", timeoutSeconds: 60 } }], proves: { "proposed-1": [...(part.parentTests === null ? [] : ["1"]), ...(part.linked === true ? ["1.1"] : []), ...(part.parentTests === undefined ? [] : ["1.2"])] }, expectOnBase: { "proposed-1": "fail" } },
+      provesTests: { ...(part.parentTests === null ? {} : { "1": part.parentTests ?? [OK] }), ...(part.parentTests === undefined ? {} : { "1.2": [OK] }), ...(part.linked === true ? { "1.1": [OK] } : {}) } } as unknown as PlanDocument,
     checkResults: [{ checkId: "proposed-1", status: "PASS", testsRan: 1 }], scenarioRows: [], candidateDigest: DIGEST, recordedCheckIds: ["proposed-1"],
     testProof: { schemaVersion: 1, proofRules: PROOF_RULES_VERSION, candidateDigest: DIGEST, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 1,
       items: [{ checkId: "readiness:0", label: "node --test", granularity: "test", test: OK, ...(part.passedOnOld === true ? { verdict: "does_not_prove", reason: "passed_on_old" } : { verdict: "proves_change", reason: "new_code_missing_on_old" }) }] },
     changedTestFiles: [{ repository: "o/clamp", path: TEST_FILE }], changeFileList: states?.map(({ repository, path }) => ({ repository, path })), changeFileStates: states,
     testRules: {
-      reviews: { [testReviewKeyForRequirement("proposed-1", "1")]: review(part.parentReview ?? true), [testReviewKeyForRequirement("proposed-1", "1.1")]: review(part.partReview ?? false, others[0]), ...(first === undefined ? {} : { [kindReviewKeyFor("1.1")]: review(true, first) }) },
+      reviews: { [testReviewKeyForRequirement("proposed-1", "1.2")]: review(true), [testReviewKeyForRequirement("proposed-1", "1")]: review(part.parentReview ?? true), [testReviewKeyForRequirement("proposed-1", "1.1")]: review(part.partReview ?? false, others[0]), ...(first === undefined ? {} : { [kindReviewKeyFor("1.1")]: review(true, first) }) },
       testSources: [{ path: TEST_FILE, source: "+test(\"clamps\", () => { assert.equal(clamp(0, 1, 2), 1); });" }], changedSources: [SOURCE],
     },
   } as unknown as ProofTableInput;
@@ -69,6 +69,20 @@ describe("a detail the reviewer read as a placement", () => {
       expect(part.result, JSON.stringify(one)).not.toBe("proven");
       expect(parent.result, JSON.stringify(one)).not.toBe("proven");
     }
+  });
+  // Delta review of #2334. Kills: a path the reader leaves out (a sixth one, one with ../) read as nothing to contradict.
+  it("a path that was never looked up holds the parent where the list is known", () => {
+    const five = ["a", "b", "c", "d", "e"].map((name) => `lib/${name}.mjs`);
+    const files: Record<string, State> = { ...Object.fromEntries(five.map((path) => [path, "added" as const])), [SOURCE]: "edited" };
+    for (const text of [`The code is added in ${five.join(", ")} and ${SOURCE}.`, `The clamp function is added in ../${SOURCE}.`]) {
+      expect(table({ text, files }).parent.result, text).not.toBe("proven");
+      expect(table({ text, files: null }).parent.result, text).toBe("proven");
+    }
+  });
+  // Delta review of #2334. Kills: the part left out of a parent that has no measured, reviewed test of its own (the parent then read Proven from its other parts alone).
+  it("a parent with no proof of its own is still held by the part", () => {
+    expect(table({ parentTests: [OK] }).parent.result).toBe("proven");
+    for (const parentTests of [null, ["test/gone.test.js::clamps"]]) expect(table({ parentTests }).parent.result, JSON.stringify(parentTests)).not.toBe("proven");
   });
   // Kills (B): a list that is not known, or a workspace path it cannot match, read as a contradiction (the lost rows of the beta), or as proof of the part.
   it("an unknown list or a workspace path is no contradiction: the parent keeps its own measured, reviewed decision", () => {
