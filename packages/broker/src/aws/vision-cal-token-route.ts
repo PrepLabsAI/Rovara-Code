@@ -18,6 +18,10 @@
 //   4. the caller's LIVE membership of that company is owner or admin (the same capability row as choosing the company's model), read by the caller's own key: a person who is an administrator of the install but not of
 //      RovaraBeta is refused.
 //
+// THE WEB APP'S WAY IN: app.beta's web origin passes only the developer routes to the broker, never /v1/admin, so the SAME route is also `POST /v1/dev/company/vision-cal/token { companyId }` (developer-routes.ts `visionCalWebRoute`),
+// for the web app's own sign-in client only, as the signed-in person: the administrator claim is replaced by that person's live owner-or-admin membership of the beta test company (checked either way), and everything else, the
+// mint, the one secret, the answer and the log, is the same function (`mintForMember`). Where this function has no wiring (production, a self-hosted install, a beta stack without the secret) the route is unknown (404) before
+// anyone is authenticated. The browser's own origin rules (the CSRF header, the same-origin check, `x-amz-content-sha256` on a POST) are the web server's, in front of this route.
 // THE ANSWER: `{ written: true, expiresAt }` (the broker adds its usual requestId). Nothing else. A refusal carries fixed words and, in the log, a closed reason code; no token, price body, key or cause text is ever echoed.
 // EVERY MINT IS LOGGED: who (the caller's owner key, a hash), the company, the task id and when, never the token (`vision_cal.token_minted`).
 //
@@ -41,6 +45,8 @@ import type { CompanyMembershipReader } from "./company-check.js";
 /** The only company a calibration token is made for: the beta test company (never a pilot or a customer). */
 export const BETA_TEST_COMPANY_ID = "org_88isms2r7kmihd3t3beq";
 export const VISION_CAL_TOKEN_PATH = "/v1/admin/vision-cal/token";
+/** The web app's path to the same route (a developer route: the web origin does not pass /v1/admin to the broker). */
+export const VISION_CAL_WEB_PATH = "/v1/dev/company/vision-cal/token";
 // The one secret the token is written to: created empty by the beta stack (infra/lib/vision-cal-secret.ts), which also gives this broker `PutSecretValue` on it alone. Its ARN is the declared setting
 // `visionCalTokenSecret` (row core.visionCalTokenSecret, VISION_CAL_TOKEN_SECRET_ARN_VARIABLE in contracts): packed by infra in the beta stack only, hydrated into the broker's environment at start-up, unset anywhere else.
 /** The task's own limit: $5 in whole micro-dollars. */
@@ -92,10 +98,11 @@ export function visionCalEnabled(env: NodeJS.ProcessEnv): boolean {
 
 const refuse = (code: "FORBIDDEN" | "CONFIG_INVALID" | "RUNTIME_UNAVAILABLE", words: string) => agentXError(code, words);
 
-async function checkCaller(identity: AuthenticatedIdentity, companies: CompanyMembershipReader | undefined): Promise<void> {
+/** The person's LIVE membership: an owner or admin of the beta test company (the same capability row as choosing the company's model). `personId` is the caller's own key. */
+async function checkCaller(personId: string, companies: CompanyMembershipReader | undefined): Promise<void> {
   if (companies?.membershipOf === undefined) throw refuse("FORBIDDEN", VISION_CAL_WORDS.notAdminOfCompany);
   let member: Awaited<ReturnType<NonNullable<CompanyMembershipReader["membershipOf"]>>>;
-  try { member = await companies.membershipOf(identity.ownerKey); } catch { throw refuse("RUNTIME_UNAVAILABLE", VISION_CAL_WORDS.membershipUnreadable); }
+  try { member = await companies.membershipOf(personId); } catch { throw refuse("RUNTIME_UNAVAILABLE", VISION_CAL_WORDS.membershipUnreadable); }
   if (member === undefined || member.companyId !== BETA_TEST_COMPANY_ID || !roleMay(member.role, "company.model")) throw refuse("FORBIDDEN", VISION_CAL_WORDS.notAdminOfCompany);
 }
 
@@ -140,21 +147,14 @@ async function mintAndStore(wiring: VisionCalTokenWiring, secretId: string): Pro
   return minted.expiresAt;
 }
 
-/**
- * The route: `POST /v1/admin/vision-cal/token { companyId }`. `companies` is the caller's company membership reader (as the other /v1/admin routes read it). Answers `{ written, expiresAt }`; every refusal is fixed words.
- */
-export async function routeVisionCalToken(wiring: VisionCalTokenWiring | undefined, identity: AuthenticatedIdentity, companies: CompanyMembershipReader | undefined, method: string, body: unknown): Promise<{ written: true; expiresAt: string }> {
-  // 1. The stage: not served anywhere but the beta release with its secret (a production template carries neither).
-  if (wiring === undefined || method !== "POST" || !visionCalEnabled(wiring.env)) throw routeNotServed();
-  // 2. The administrator claim.
-  if (!identity.isAdministrator) throw refuse("FORBIDDEN", VISION_CAL_WORDS.adminOnly);
+/** Steps 3 to 5 of the route, shared by the admin route and the web-session route (no second copy of the mint): the company named, the caller's live membership, the one mint and write, the log line. */
+async function mintForMember(wiring: VisionCalTokenWiring, actor: string, companies: CompanyMembershipReader | undefined, body: unknown): Promise<{ written: true; expiresAt: string }> {
   // 3. The company named, and exactly the beta test company.
   const parsed = Body.safeParse(body);
   if (!parsed.success) throw refuse("CONFIG_INVALID", VISION_CAL_WORDS.badBody);
   if (parsed.data.companyId !== BETA_TEST_COMPANY_ID) throw refuse("FORBIDDEN", VISION_CAL_WORDS.wrongCompany);
   // 4. The caller's live membership: an owner or admin of that company.
-  const actor = identity.ownerKey;
-  try { await checkCaller(identity, companies); } catch (error) {
+  try { await checkCaller(actor, companies); } catch (error) {
     wiring.log({ event: "vision_cal.token_refused", company: BETA_TEST_COMPANY_ID, actor, reason: "not_admin_of_company" });
     throw error;
   }
@@ -163,6 +163,27 @@ export async function routeVisionCalToken(wiring: VisionCalTokenWiring | undefin
   // Who and when, never the token.
   wiring.log({ event: "vision_cal.token_minted", company: BETA_TEST_COMPANY_ID, actor, taskId: calibrationDescription((wiring.now ?? Date.now)()).taskId, at: new Date((wiring.now ?? Date.now)()).toISOString(), expiresAt: new Date(expiresAt).toISOString() });
   return { written: true, expiresAt: new Date(expiresAt).toISOString() };
+}
+
+/**
+ * The route: `POST /v1/admin/vision-cal/token { companyId }`. `companies` is the caller's company membership reader (as the other /v1/admin routes read it). Answers `{ written, expiresAt }`; every refusal is fixed words.
+ */
+export async function routeVisionCalToken(wiring: VisionCalTokenWiring | undefined, identity: AuthenticatedIdentity, companies: CompanyMembershipReader | undefined, method: string, body: unknown): Promise<{ written: true; expiresAt: string }> {
+  // 1. The stage: not served anywhere but the beta release with its secret (a production template carries neither).
+  if (wiring === undefined || method !== "POST" || !visionCalEnabled(wiring.env)) throw routeNotServed();
+  // 2. The administrator claim.
+  if (!identity.isAdministrator) throw refuse("FORBIDDEN", VISION_CAL_WORDS.adminOnly);
+  return await mintForMember(wiring, identity.ownerKey, companies, body);
+}
+
+/**
+ * The same route for the signed-in web app: `POST /v1/dev/company/vision-cal/token { companyId }` (the web app's own client, a full-access developer token, checked where the caller is authenticated), because the web origin
+ * reaches the broker only through the developer routes and never the /v1/admin ones. The stage, the body, the live owner-or-admin membership of the beta test company, the mint and the answer are the admin route's own
+ * (`mintForMember`); only the caller's identity differs: the person's developer id instead of the administrator claim.
+ */
+export async function routeVisionCalTokenForPerson(wiring: VisionCalTokenWiring | undefined, personId: string, companies: CompanyMembershipReader | undefined, method: string, body: unknown): Promise<{ written: true; expiresAt: string }> {
+  if (wiring === undefined || method !== "POST" || !visionCalEnabled(wiring.env)) throw routeNotServed();
+  return await mintForMember(wiring, personId, companies, body);
 }
 
 /**
