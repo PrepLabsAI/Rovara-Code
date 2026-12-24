@@ -69,6 +69,8 @@ export type DecisionItem =
     claims: number; untestedClaims: number; cost?: Cost | undefined; tooBig?: boolean | undefined;
     /** Slice 2: the run limit approving sets (`proposedUsd`) and the one the task has now (`currentUsd`, absent: none). The card shows it and, when it raises the limit, asks for a tick. */
     runLimit?: { currentUsd?: number | undefined; proposedUsd: number } | undefined;
+    /** Approving raises the task's limit from `fromUsd` to `toUsd` (`limitOnApproval`, the rule the approval writes with); `byPlan` is whether that is twice the plan's up-to figure. Absent: the limit does not change. The card says it in a chip, with no tick. */
+    limitRaise?: { fromUsd: number; toUsd: number; byPlan: boolean } | undefined;
     /** What the request asked for and the plan leaves out ("Not in this plan"); the card asks the person to accept it. Absent: the plan covers every ask. */
     notInPlan?: readonly string[] | undefined;
     /** Slice 2 review fix: the files or the checks could not be read from the plan. The card shows neither chip and is at least medium (risk-tier). */
@@ -249,6 +251,13 @@ const planNeedsLook = (item: DecisionItem): boolean => item.kind === "approve_pl
 /** The chip that says who approves a plan above $25: a company owner or admin. None for a plan any approver may approve. */
 const adminChips = (item: Extract<DecisionItem, { kind: "approve_plan" }>): EvidenceChip[] => (item.needsAdmin === undefined ? [] : [chip("other", "Who approves", "A company owner or admin", "warning")]);
 
+/** The words of a plan's limit change, before the approval: what the limit is now, what approving makes it, and why (twice the plan's up-to figure, or the most the install allows). Said after the label "Task limit". */
+export const limitRaiseWords = (raise: { fromUsd: number; toUsd: number; byPlan: boolean }): string =>
+  `Raised from ${usd(raise.fromUsd)} to ${usd(raise.toUsd)} on approval (${raise.byPlan ? "2\u00d7 the plan's estimate" : "the most allowed here"})`;
+/** The chip that says it, after the other chips so a card full of them never loses one of those to it. Only for a viewer who sees money, and only when the limit goes up: a plan that leaves the limit as it is says nothing. */
+const limitChips = (item: Extract<DecisionItem, { kind: "approve_plan" }>): EvidenceChip[] =>
+  item.revealMoney === true && item.limitRaise !== undefined && item.limitRaise.toUsd > item.limitRaise.fromUsd ? [chip("cost", "Task limit", limitRaiseWords(item.limitRaise), "unknown")] : [];
+
 function approvePlanWhy(item: Extract<DecisionItem, { kind: "approve_plan" }>): string {
   if (item.needsAdmin !== undefined) return planNeedsAdminWords(item.revealMoney === true);
   if (item.unread === true) return "The plan does not say what it changes or how it is proved; read it before you approve.";
@@ -328,6 +337,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
           ...(item.tooBig === true ? [chip("other", "Size", "too big for one screen", "warning")] : []),
           ...(item.setupChange === true ? [chip("environment", "Setup", SETUP_CHANGE_CHIP, "warning")] : []),
           ...adminChips(item),
+          ...limitChips(item),
         ],
         why: approvePlanWhy(item),
       };

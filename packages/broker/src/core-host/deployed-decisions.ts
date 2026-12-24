@@ -51,6 +51,7 @@ import { engineProjectRole, roleMay, taskMay } from "../developer/role-may.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
+import { limitOnApproval } from "../core/task-flow/task-limit.js";
 import { keepGoingCardActs, keepGoingCardItem, needsAdminOf } from "./keep-going-card.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
 import { ownerActingProved, planDeciderOf, type PlanDecider } from "../core/task-flow/plan-decider.js";
@@ -95,6 +96,16 @@ function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown
     ...(typeof low === "number" && Number.isFinite(low) && low >= 0 && low <= highUsd ? { lowUsd: low } : {}),
     ...(typeof minutesLow === "number" && typeof minutesHigh === "number" && Number.isInteger(minutesLow) && Number.isInteger(minutesHigh) && minutesLow >= 0 && minutesLow <= minutesHigh ? { minutes: { low: minutesLow, high: minutesHigh } } : {}),
   };
+}
+
+/**
+ * The plan card's `limitRaise`: the limit approving sets, by the rule the approval writes with (`limitOnApproval`), said only for a viewer who sees money (`revealMoney`) and only when it goes up. A limit that
+ * cannot be read (the cap or the maximum failed to read) says nothing.
+ */
+async function limitRaiseOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd">, task: TaskRecord, estimate: unknown, revealMoney: boolean): Promise<{ limitRaise?: { fromUsd: number; toUsd: number; byPlan: boolean } }> {
+  if (!revealMoney || typeof estimate !== "number" || !Number.isFinite(estimate) || estimate < 0) return {};
+  const approval = await limitOnApproval(flow, task, { highUsd: estimate }).catch(() => undefined);
+  return approval === undefined || approval.unreadable || approval.raised.usd <= approval.currentUsd ? {} : { limitRaise: { fromUsd: approval.currentUsd, toUsd: approval.raised.usd, byPlan: approval.byPlan } };
 }
 
 /** What the plan leaves out of the request, for its card; nothing when it covers every ask. */
@@ -483,6 +494,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; updatedAfterPlanning?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
       const estimate = runEstimate?.highUsd;
       const problems = await (ahead.problems ?? planProblemsOf(blobs, artifact, workflow));
+      const limitRaise = await limitRaiseOf(flow, task, estimate, revealMoney);
       // A plan whose up-to figure is above $25 is approved only by a company owner or admin; the card says so, and for anyone else carries no Approve (the decision refuses them in words anyway).
       return {
         ...needsAdminOf(estimate, viewer.role),
@@ -493,6 +505,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         ...(planOpensAccess({ loaded, workflow, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined }) ? { accessChange: true } : {}),
         ...(facts.unread ? { unread: true } : {}), ...planSetupCardMembers(loaded), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate, (task as { runEstimateFromPlan?: unknown }).runEstimateFromPlan === true) } : {}),
         ...notInPlanOf(loaded),
+        ...limitRaise,
       };
     }
     if (type === "requirements") return { ...base, kind: "approve_requirements", claims };
