@@ -370,6 +370,8 @@ describe("6b. the plan check's rule can always be met", () => {
     expect(MEASURE_LOCATOR_RULE).toContain("Still report as blocking, about that check, a measure that does not test what the requirement asks");
     for (const words of ["a different property or a looser test", "the wrong screen size for a phone or tablet requirement", "an element the requirement is not about", "would already pass on today's code"]) expect(MEASURE_LOCATOR_RULE).toContain(words);
     expect(PLAN_REVISION_REQUEST).toContain("A point that says a measure does not test what its requirement asks is still blocking: change that measure so it does, or remove it.");
+    // LOC review: the plan check no longer ASKS for a name only the change adds, and it still BLOCKS a measure that uses one (BV-06 plan v2's p4): such a check cannot be measured on today's code.
+    expect(MEASURE_LOCATOR_RULE).toContain("a locator that names a role or accessible name only the change adds (for a requirement that does not ask to add it: it cannot be measured on today's code)");
   });
 
   // BV-06 p3 as the plan check wrote it, given back to the planner: the request tells it what it can do.

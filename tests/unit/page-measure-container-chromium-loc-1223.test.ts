@@ -155,4 +155,20 @@ describe.skipIf(skipWithoutChromium)("2. one element or none, never a guess", ()
       expect(await world.call("fault")).toBeUndefined();
     } finally { await context.close(); }
   }, 60_000);
+
+  // Kills (LOC review): a focus trap's dialog, named by a container locator that cannot be resolved after Escape (its heading now has two shown matches), read as "the dialog closed" (escapeClosed true, a false pass).
+  it("a focus trap whose dialog locator cannot be resolved at the end is lost (couldn't check), never closed", async () => {
+    const context = await browser!.newContext({ ...MEASURE_CONTEXT_OPTIONS });
+    try {
+      await context.route("http://corpus.invalid/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: doc('<button>Open</button><div role="dialog" aria-label="Settings"><h2>Settings</h2><button>OK</button></div>') }));
+      const tab = await context.newPage();
+      await tab.goto("http://corpus.invalid/", { waitUntil: "load" });
+      const world = openMeasureWorld(tab, axeSource);
+      const dialog = { containerOf: { role: "heading", name: "Settings", exact: true } } as const;
+      expect(await world.call("trapBegin", dialog, { role: "button", name: "Open", exact: true })).toMatchObject({ found: true, dialogs: 1, openers: 1 });
+      expect(await world.call("trapEnd", dialog)).toMatchObject({ dialogShown: true, lost: false });
+      await tab.evaluate('document.querySelector("article").insertAdjacentHTML("beforeend", "<section><h2>Settings</h2></section>")');
+      expect(await world.call("trapEnd", dialog)).toEqual({ dialogShown: false, onOpener: false, lost: true });
+    } finally { await context.close(); }
+  }, 60_000);
 });

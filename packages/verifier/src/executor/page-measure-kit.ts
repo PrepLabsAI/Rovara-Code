@@ -400,7 +400,9 @@ export function installMeasureKit(): void {
   }
   function trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean; lost: boolean } {
     if (trap === undefined) return { dialogShown: false, onOpener: false, lost: true };
-    const open = shown(dialog, false) ?? [];
+    // LOC review: a dialog locator that cannot be resolved now (a container locator whose heading became ambiguous, or heads no container) says nothing about whether the dialog closed: never "closed" (`lost`: couldn't check).
+    const open = shown(dialog, false);
+    if (open === undefined) return { dialogShown: false, onOpener: false, lost: true };
     return { dialogShown: open.includes(trap.dialog), onOpener: deepActive() === trap.opener, lost: false };
   }
 
