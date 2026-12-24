@@ -1,4 +1,4 @@
-import { BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL, BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_STATES_IMAGE_LABEL, BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL, BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL, BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_STATES_IMAGE_LABEL, BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE, BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL, BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL_VALUE } from "@agentx/contracts";
 import { createProcessDockerCli, type DockerCli } from "@agentx/verifier";
 
 const INSPECT_TIMEOUT_MS = 10_000;
@@ -36,4 +36,12 @@ export function executorImageRunsPageMeasures(image: string, docker: DockerCli =
  */
 export function executorImageTakesStatePictures(image: string, docker: DockerCli = createProcessDockerCli()): Promise<boolean> {
   return executorImageHasLabel(image, BROWSER_EVIDENCE_STATES_IMAGE_LABEL, BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE, docker);
+}
+
+/**
+ * LOC: whether the executor image on this host resolves container locators (`{ containerOf }`): the image carries `io.rovara.browser-evidence.measure-containers`. The worker lists `task.browserEvidenceMeasureContainers.v1` only while
+ * this is true (and the image reads measures at all): an older image refuses a plan with such a locator whole, which would cost the run its pictures and every other measure too.
+ */
+export function executorImageResolvesContainers(image: string, docker: DockerCli = createProcessDockerCli()): Promise<boolean> {
+  return executorImageHasLabel(image, BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL, BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL_VALUE, docker);
 }

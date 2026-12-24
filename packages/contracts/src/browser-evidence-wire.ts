@@ -63,6 +63,12 @@ export const BROWSER_EVIDENCE_MEASURES_IMAGE_LABEL_VALUE = "v1" as const;
 export const BROWSER_EVIDENCE_STATES_FEATURE = "task.browserEvidenceStates.v1" as const;
 export const BROWSER_EVIDENCE_STATES_IMAGE_LABEL = "io.rovara.browser-evidence.states" as const;
 export const BROWSER_EVIDENCE_STATES_IMAGE_LABEL_VALUE = "v1" as const;
+/**
+ * LOC: the label the executor image carries when its measure kit resolves container locators (`{ containerOf }`, `page-measures.ts`). The worker lists `PAGE_MEASURE_CONTAINERS_FEATURE` only while the image on its host has it (and
+ * the measures label): an older image refuses a plan with such a locator whole (its strict parse), and would lose the pictures and every other measure too.
+ */
+export const BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL = "io.rovara.browser-evidence.measure-containers" as const;
+export const BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL_VALUE = "v1" as const;
 /** PCV: the invocation payload's field: take the state pictures. Only beside `browserEvidencePageMeasures`. */
 export const BrowserEvidenceStatePicturesPayloadSchema = z.literal(true);
 /**

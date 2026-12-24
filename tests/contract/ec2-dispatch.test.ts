@@ -5,7 +5,8 @@ import { PLAN_DRY_RUN_FEATURE, WorkerInvocationSchema, planQualityFinding, agent
 import { createDispatcherHandler, workerPingFeatures } from "../../packages/broker/src/aws/dispatcher.js";
 import { guardTaskDispatch as coreGuardTaskDispatch } from "../../packages/broker/src/aws/task-dispatch-access.js";
 import { machineFallbackMessage, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
-import { PROVES_TESTS_GUIDANCE, REQUIREMENT_KIND_GUIDANCE, planDocumentInstructions, withoutProvesTestsText, withoutRequirementKindsText } from "../../packages/broker/src/aws/broker-shared.js";
+import { MEASURE_CONTAINER_RULE, PAGE_MEASURE_CONTAINERS_GUIDANCE, PROVES_TESTS_GUIDANCE, REQUIREMENT_KIND_GUIDANCE, planDocumentInstructions, withoutPageMeasureContainersText, withoutProvesTestsText, withoutRequirementKindsText } from "../../packages/broker/src/aws/broker-shared.js";
+import { planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
 import type { DurableOutboxRecord, Ec2OutboxRecord } from "../../packages/broker/src/aws/lambda.js";
 import { planRevisionPrompt } from "../../packages/broker/src/developer/plan-self-check.js";
 import { verifyInvokeAuthorization, invocationMatchesClaims, invokePublicKey } from "../../packages/worker/src/invoke-auth.js";
@@ -430,6 +431,28 @@ describe("ec2-ebs delivery", () => {
       const capable = delivery({ workerFeatures: async () => [...base, "task.requirementKinds.v2"] });
       expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
       expect(postedPayload(capable.post).prompt).toBe(revision);
+    });
+
+    // LOC: the container locator is offered (to the planner and to the plan check) only to a worker that lists task.browserEvidenceMeasureContainers.v1: an older one's strict plan parser would refuse a plan that carried one.
+    it("offers the container locator to a planning run and a plan check only on a worker that lists task.browserEvidenceMeasureContainers.v1", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE, "task.provesTests.v1", "task.requirementKinds.v1", "task.requirementKinds.v2", "task.browserEvidenceMeasures.v1"];
+      const asking = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true, pageMeasures: true });
+      expect(asking).toContain(PAGE_MEASURE_CONTAINERS_GUIDANCE);
+      const critique = planCritiquePrompt({ plan: "Plan: measure the Method section." });
+      expect(critique).toContain(MEASURE_CONTAINER_RULE);
+      for (const prompt of [`Planning phase only.\n\n${asking}\n\nRequest:\nput Method right of Ingredients`, critique]) {
+        const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt });
+        const older = delivery({ workerFeatures: async () => base });
+        expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
+        expect(postedPayload(older.post).prompt).toBe(withoutPageMeasureContainersText(prompt));
+        expect(postedPayload(older.post).prompt).not.toContain("containerOf");
+        expect(log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown)).toContainEqual(expect.objectContaining({ event: "dispatch.page_measure_containers_omitted", operationId: record.operationId }));
+        const capable = delivery({ workerFeatures: async () => [...base, "task.browserEvidenceMeasureContainers.v1"] });
+        expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
+        expect(postedPayload(capable.post).prompt).toBe(prompt);
+      }
+      log.mockRestore();
     });
 
     it("asks a planning run for signed-in checks only on a worker that lists task.signedInRunner.v1; any other is sent the prompt without that guidance", async () => {

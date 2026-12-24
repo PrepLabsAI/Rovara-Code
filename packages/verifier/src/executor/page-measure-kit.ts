@@ -3,13 +3,17 @@
 // `window.axe` there, so nothing the page runs can change what is measured. The pinned axe-core is loaded into the same isolated world before the kit; the kit uses it for the rules and for roles and accessible names.
 //
 // The kit is self-contained (no import, nothing from the module around it: only its source is sent). It finds elements itself (a role and a name through axe-core's accessibility functions, or a text as Playwright's
-// `getByText` does), so even WHICH element is measured never goes through the page's world. Locators are DATA: a role from the fixed list, a name or a text matched as a literal (never a selector or a pattern).
+// `getByText` does, or the one container around such a match: LOC), so even WHICH element is measured never goes through the page's world. Locators are DATA: a role from the fixed list, a name or a text matched as a literal (never a selector or a pattern).
 //
 // It answers with numbers, booleans and the raw computed value of one allow-listed property (a colour or a keyword, which the executor parses and turns into the typed reading). The only page words it returns are those raw
 // computed values, and they never leave the executor (`page-measure.ts` keeps numbers and fixed enums only).
 
-/** A locator as the kit takes it: the plan's own shape (`PageMeasureLocator`). */
-export type KitLocator = { role: string; name: string; exact?: true | undefined; caseSensitive?: true | undefined } | { text: string; exact?: true | undefined; caseSensitive?: true | undefined };
+/** An anchor as the kit takes it: a role and a name, or a text (`PageMeasureAnchor`). */
+export type KitAnchor = { role: string; name: string; exact?: true | undefined; caseSensitive?: true | undefined } | { text: string; exact?: true | undefined; caseSensitive?: true | undefined };
+/** A locator as the kit takes it: the plan's own shape (`PageMeasureLocator`): an anchor, or the container around one (LOC). */
+export type KitLocator = KitAnchor | { containerOf: { role: "heading"; name: string; exact?: true | undefined; caseSensitive?: true | undefined } };
+/** LOC: why a container locator found nothing to measure: its anchor had more than one shown match, or no container surrounds it. Never a guess: the caller reads it as "couldn't check". */
+export type KitFault = "anchor_ambiguous" | "no_container";
 /** What the kit reads of one element: its box in document coordinates, its effective opacity, whether something else is on top at its centre, the raw value of the property asked for, its states, and for contrast the layers under it. */
 export interface KitElementReading {
   box: [number, number, number, number];
@@ -49,6 +53,8 @@ export interface MeasureKit {
   /** `lost`: this world never began the trap (a navigation made a new world): the step says nothing. */
   trapStep(): { inside: boolean; revisit: boolean; lost: boolean };
   trapEnd(dialog: KitLocator): { dialogShown: boolean; onOpener: boolean; lost: boolean };
+  /** LOC: why the LAST lookup that answered `found: false` found nothing, when it was a container locator's fault; undefined otherwise (and after any lookup that resolved). */
+  fault(): KitFault | undefined;
 }
 
 // The few DOM shapes the kit uses (this package compiles without the DOM library).
@@ -117,7 +123,7 @@ export function installMeasureKit(): void {
   const renderedOf = (element: KitElement): string => folded(element.tagName === "INPUT" ? element.value ?? "" : element.innerText ?? element.textContent ?? "");
 
   /** The letter-case rule of a locator on a text: a part in any case (the default), a part in the same case, or the whole text in the same case. */
-  function textMeets(text: string, wanted: string, by: KitLocator): boolean {
+  function textMeets(text: string, wanted: string, by: KitAnchor): boolean {
     const want = folded(wanted);
     if (by.exact === true) return text === want;
     return by.caseSensitive === true ? text.includes(want) : text.toLowerCase().includes(want.toLowerCase());
@@ -172,11 +178,54 @@ export function installMeasureKit(): void {
     return opacity;
   }
 
-  /** The shown matches of a locator (visible; with `opacity`, also not fully transparent), at most `MATCHES_MAX`; undefined when the locator cannot be resolved here. */
+  /**
+   * LOC: the container rule (the contract's `PAGE_MEASURE_CONTAINER_TAGS` and `PAGE_MEASURE_CONTAINER_ROLES`; the kit is self-contained, so the lists are repeated here and pinned equal by a test). A `<header>` or `<footer>` is never
+   * one: a panel's heading often sits in one, and the panel is what is meant.
+   */
+  const CONTAINER_TAGS = new Set(["SECTION", "ARTICLE", "ASIDE", "NAV", "MAIN", "FORM", "FIELDSET", "DIALOG", "DETAILS"]);
+  const CONTAINER_ROLES = new Set(["region", "article", "complementary", "navigation", "main", "form", "search", "group", "dialog", "alertdialog", "tabpanel"]);
+  const isContainer = (element: KitElement): boolean => CONTAINER_TAGS.has(element.tagName.toUpperCase()) || CONTAINER_ROLES.has((element.getAttribute("role") ?? "").trim().split(/\s+/u)[0] ?? "");
+  /** A heading's level: its `aria-level` when it is a whole number from 1, else its tag's (h1 to h6), else 2 (ARIA's default for `role="heading"`). Undefined for an element that is no heading. */
+  function headingLevelOf(element: KitElement): number | undefined {
+    const tag = /^H([1-6])$/u.exec(element.tagName.toUpperCase());
+    if (tag === null && (element.getAttribute("role") ?? "").trim().split(/\s+/u)[0] !== "heading") return undefined;
+    const aria = Number.parseInt(element.getAttribute("aria-level") ?? "", 10);
+    return Number.isInteger(aria) && aria >= 1 ? aria : tag !== null ? Number(tag[1]) : 2;
+  }
+  /** Whether the heading heads the container: no other shown heading in it has the heading's level or a higher one (a smaller number). */
+  function heads(container: KitElement, heading: KitElement): boolean {
+    const level = headingLevelOf(heading) ?? 2;
+    const inside: KitElement[] = [];
+    const walk = (root: KitParent): void => { for (const child of Array.from(root.children)) { inside.push(child); if (child.shadowRoot !== null) walk(child.shadowRoot); walk(child); } };
+    walk(container);
+    return !inside.some((other) => other !== heading && !within(heading, other) && (headingLevelOf(other) ?? 99) <= level && isVisible(other));
+  }
+  /** The section a heading heads: the nearest container strictly around it (through shadow roots), when the heading heads it; undefined otherwise (never the next one out: that is a wider section, not this heading's). */
+  function containerAround(element: KitElement): KitElement | undefined {
+    for (let item = element.parentElement ?? element.getRootNode().host ?? null; item !== null; item = item.parentElement ?? item.getRootNode().host ?? null) if (isContainer(item)) return heads(item, element) ? item : undefined;
+    return undefined;
+  }
+  const visibleMatches = (matches: readonly KitElement[], opacity: boolean): KitElement[] => matches.filter((element) => isVisible(element) && (!opacity || opacityOf(element) > 0)).slice(0, MATCHES_MAX);
+  let lastFault: KitFault | undefined;
+
+  /**
+   * The shown matches of a locator (visible; with `opacity`, also not fully transparent), at most `MATCHES_MAX`; undefined when the locator cannot be resolved here. LOC: a container locator resolves to exactly ONE element or to
+   * nothing: no shown heading is no match (the element is not there); more than one shown heading, or no section that heading heads, is undefined with its fault kept for `fault()` (never the first match, never a guess).
+   */
   function shown(by: KitLocator, opacity: boolean): KitElement[] | undefined {
+    lastFault = undefined;
+    if ("containerOf" in by) {
+      const anchors = shown(by.containerOf, false);
+      if (anchors === undefined) return undefined;
+      if (anchors.length === 0) return [];
+      if (anchors.length > 1) { lastFault = "anchor_ambiguous"; return undefined; }
+      const container = containerAround(anchors[0]!);
+      if (container === undefined) { lastFault = "no_container"; return undefined; }
+      return visibleMatches([container], opacity);
+    }
     const matches = "role" in by ? byRole(by) : byText(by);
     if (matches === undefined) return undefined;
-    return matches.filter((element) => isVisible(element) && (!opacity || opacityOf(element) > 0)).slice(0, MATCHES_MAX);
+    return visibleMatches(matches, opacity);
   }
 
   // ---- reading one element
@@ -407,6 +456,7 @@ export function installMeasureKit(): void {
       return { found: true, shown: 1, x: point.x, y: point.y, covered: coveredAt(element, rect) !== false };
     },
     plant, restore, plantWide, removeWide, checkRestored, trapPin, trapBegin, trapStep, trapEnd,
+    fault: () => lastFault,
   };
   view.__rovaraMeasureKit = kit;
 }

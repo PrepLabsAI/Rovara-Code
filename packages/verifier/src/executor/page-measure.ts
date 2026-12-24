@@ -108,6 +108,15 @@ const verdictKey = (expectation: PageMeasureExpectation, read: Read, policy: Pag
   return judged.verdict === "could_not_check" ? `cnc:${judged.reason}` : judged.verdict;
 };
 
+/**
+ * LOC: why a lookup found nothing to read (`found: false`): a container locator's own fault (its anchor matched more than one shown element: `anchor_ambiguous`; no container surrounds it: `no_container`), else "not read". Each is
+ * "couldn't check", never a pass and never a failure.
+ */
+async function unfound(world: MeasureWorld): Promise<Read> {
+  const fault = await world.call("fault").catch(() => undefined);
+  return couldNot(fault === "anchor_ambiguous" || fault === "no_container" ? fault : "not_run");
+}
+
 /** Several matches give one read when their judgements agree (the first's); otherwise "couldn't check". None is `absent`. */
 function agreed(expectation: PageMeasureExpectation, reads: readonly Read[], policy: PageMeasurePolicy): Read {
   const [first] = reads;
@@ -143,11 +152,11 @@ export function styleReadOf(spec: PageStyleValueType, raw: string, srgb?: string
 async function readStyle(world: MeasureWorld, expectation: Extract<PageMeasureExpectation, { kind: "style" }>, policy: PageMeasurePolicy): Promise<Read> {
   const spec: PageStyleValueType = PAGE_STYLE_PROPERTIES[expectation.property];
   const read = await world.call("read", { by: asKit(expectation.by), property: expectation.property, colour: spec.type === "colour", uncovered: true, opacity: true });
-  if (!read.found) return couldNot("not_run");
+  if (!read.found) return unfound(world);
   const subjects = read.elements.map((element) => styleReadOf(spec, element.raw, element.srgb));
   if (expectation.test.op !== "colourDiffersFrom") return agreed(expectation, subjects, policy);
   const other = await oneElement(world, expectation.test.from, { property: expectation.property, uncovered: true });
-  if (other === "unresolved") return couldNot("not_run");
+  if (other === "unresolved") return unfound(world);
   if (other === "differ") return couldNot("matches_differ");
   if (other === "none") return ABSENT_ELEMENT;
   const otherColour = colourOfRaw(other.raw, other.srgb);
@@ -159,12 +168,12 @@ async function readLayout(world: MeasureWorld, expectation: Extract<PageMeasureE
   const { test } = expectation;
   const notCovered = test.op === "notCovered";
   const read = await world.call("read", { by: asKit(expectation.by), uncovered: !notCovered, opacity: true });
-  if (!read.found) return couldNot("not_run");
+  if (!read.found) return unfound(world);
   if (notCovered) return agreed(expectation, read.elements.map((element) => (element.covered === undefined ? couldNot("page_not_painted") : flag(!element.covered))), policy);
   let other: ReturnType<typeof boxOf> | undefined;
   if ("of" in test) {
     const found = await oneElement(world, test.of, { uncovered: true });
-    if (found === "unresolved") return couldNot("not_run");
+    if (found === "unresolved") return unfound(world);
     if (found === "differ") return couldNot("matches_differ");
     if (found === "none") return ABSENT_ELEMENT;
     other = boxOf(found.box);
@@ -184,7 +193,7 @@ async function readFits(world: MeasureWorld, expectation: Extract<PageMeasureExp
   const inside: Array<ReturnType<typeof boxOf> | null> = [];
   for (const by of expectation.inside ?? []) {
     const read = await world.call("read", { by: asKit(by), uncovered: false, opacity: true });
-    if (!read.found) return couldNot("not_run");
+    if (!read.found) return unfound(world);
     // The kit reads at most its `MATCHES_MAX` (50) shown matches. A read that reached it may have been cut, so a pass could hide a later row that overflows: never concluded.
     if (read.elements.length >= FITS_MATCHES_READ_MAX) return couldNot("matches_differ");
     const margin = (box: readonly [number, number, number, number]) => Math.min(box[0], widths.client - (box[0] + box[2]));
@@ -200,7 +209,7 @@ async function readState(world: MeasureWorld, page: Page, expectation: Extract<P
   const { test } = expectation;
   if (test.op === "urlIs") return flag(pathOf(page.url()) === pathOf(test.path));
   const read = await world.call("read", { by: asKit(test.by), uncovered: false, opacity: false });
-  if (!read.found) return couldNot("not_run");
+  if (!read.found) return unfound(world);
   return agreed(expectation, read.elements.map((element) => flag(element.state[test.op])), policy);
 }
 
@@ -236,7 +245,8 @@ export function contrastReadOf(element: KitElementReading): Read {
 
 async function readAxe(world: MeasureWorld, rule: string, within: PageMeasureLocator | undefined): Promise<Read> {
   const counts = await world.call("axe", rule, within === undefined ? null : asKit(within));
-  if (!counts.found || "noEngine" in counts) return couldNot("not_run");
+  if (!counts.found) return unfound(world);
+  if ("noEngine" in counts) return couldNot("not_run");
   if (counts.shown === 0) return ABSENT_ELEMENT;
   if (counts.shown > 1) return couldNot("matches_differ");
   // A rule with nothing to apply to proves nothing either way.
@@ -249,11 +259,11 @@ async function readAccessible(world: MeasureWorld, expectation: Extract<PageMeas
   if (test.op === "axeRulePasses") return readAxe(world, test.rule, test.within);
   if (test.op === "hasName" || test.op === "hasRole") {
     const found = await world.call("accessible", asKit(test.by), test.op === "hasRole" ? { role: test.role } : { name: test.name });
-    return found.found ? agreed(expectation, found.flags.map(flag), policy) : couldNot("not_run");
+    return found.found ? agreed(expectation, found.flags.map(flag), policy) : unfound(world);
   }
   const contrast = test.op === "contrastAtLeast";
   const read = await world.call("read", { by: asKit(test.by), uncovered: contrast, opacity: true, stack: contrast });
-  if (!read.found) return couldNot("not_run");
+  if (!read.found) return unfound(world);
   return agreed(expectation, read.elements.map((element) => (contrast ? contrastReadOf(element) : value({ type: "boxes", subject: boxOf(element.box), viewport: { ...viewport } }))), policy);
 }
 
@@ -265,11 +275,11 @@ export async function readOnce(expectation: PageMeasureExpectation, context: Rea
   switch (expectation.kind) {
     case "visible": case "hidden": {
       const read = await world.call("read", { by: asKit(expectation.by), uncovered: false, opacity: true });
-      return !read.found ? couldNot("not_run") : read.elements.length > 0 ? flag(true) : ABSENT_ELEMENT;
+      return !read.found ? unfound(world) : read.elements.length > 0 ? flag(true) : ABSENT_ELEMENT;
     }
     case "text": {
       const found = await world.call("textEquals", asKit(expectation.by), expectation.equals);
-      return !found.found ? couldNot("not_run") : found.shown === 0 ? ABSENT_ELEMENT : flag(found.equal);
+      return !found.found ? unfound(world) : found.shown === 0 ? ABSENT_ELEMENT : flag(found.equal);
     }
     case "style": return readStyle(world, expectation, policy);
     case "layout": return readLayout(world, expectation, viewport, policy);

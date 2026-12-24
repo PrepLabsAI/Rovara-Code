@@ -9,7 +9,7 @@
 import { isTransparent, pageColourFamilyOf, pageContrastRatio, type PageColour } from "./page-measure-colour.js";
 import type { PageMeasurePolicy, PageViewportSize } from "./page-measure-policy.js";
 import {
-  PAGE_STYLE_PROPERTIES, PageMeasureRunSchema, pageMeasureAssertionsOf, pageMeasureCheckIdOf, type PageMeasureCheck, type PageBox, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasureRun, type PageMeasureSide,
+  PAGE_STYLE_PROPERTIES, PageMeasureRunSchema, pageMeasureAssertionsOf, pageMeasureCheckIdOf, type PageMeasureAnchor, type PageMeasureCheck, type PageBox, type PageMeasureCouldNotCheck, type PageMeasureExpectation, type PageMeasureLocator, type PageMeasureOutcome, type PageMeasureRun, type PageMeasureSide,
   type PageMeasuredValue, type PageStyleProperty, type PageStyleValueType,
 } from "./page-measures.js";
 
@@ -29,7 +29,9 @@ export function readPageMeasureRun(value: unknown): PageMeasureRun | undefined {
 // ---- words for the plan's locator (the plan's own words, never the page's)
 
 const clip = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, most - 1)}…`);
-const locatorWords = (by: PageMeasureLocator): string => ("role" in by ? `"${clip(by.name, 60)}" ${by.role}` : `"${clip(by.text, 60)}"`);
+const anchorWords = (by: PageMeasureAnchor): string => ("role" in by ? `"${clip(by.name, 60)}" ${by.role}` : `"${clip(by.text, 60)}"`);
+/** LOC: a container locator reads "Section around the "Method" heading". */
+const locatorWords = (by: PageMeasureLocator): string => ("containerOf" in by ? `Section around the ${anchorWords(by.containerOf)}` : anchorWords(by));
 
 const STYLE_WORDS: Readonly<Record<PageStyleProperty, string>> = {
   "color": "text colour", "background-color": "background colour", "border-top-color": "top border colour", "border-right-color": "right border colour", "border-bottom-color": "bottom border colour", "border-left-color": "left border colour",
@@ -64,6 +66,7 @@ const COULD_NOT_WORDS: Readonly<Record<PageMeasureCouldNotCheck, string>> = {
   not_run: "not read", needs_sign_in: "behind sign-in", app_not_started: "app not started", page_not_painted: "page did not show", unstable_read: "kept changing", animation_running: "still animating", fonts_not_loaded: "fonts not loaded",
   matches_differ: "more than one match", no_single_colour: "no single colour", not_opaque: "see-through", step_not_actionable: "a step could not be taken", out_of_time: "out of time", unparsed_value: "unreadable value",
   canvas_content: "drawn on a canvas",
+  anchor_ambiguous: "more than one element to start from", no_container: "no section around it",
 };
 const round = (value: number, places = 0): string => { const factor = 10 ** places; return String(Math.round(value * factor) / factor); };
 
