@@ -296,7 +296,8 @@ export function parseJsonReport(text: string): ParsedTestReport | undefined {
         failing += 1;
         const messages = Array.isArray(result.failureMessages) ? (result.failureMessages as unknown[]).filter((message): message is string => typeof message === "string") : [];
         const joined = messages.join("\n");
-        failure = failureFieldsOf(joined.slice(0, FAILURE_ATTRIBUTION_LIMITS.textMax * 2), joined.length > FAILURE_ATTRIBUTION_LIMITS.textMax * 2);
+        // More than one failure (a hook that failed after the test) is never one whole failure, as in JUnit.
+        failure = failureFieldsOf(joined.slice(0, FAILURE_ATTRIBUTION_LIMITS.textMax * 2), messages.length > 1 || joined.length > FAILURE_ATTRIBUTION_LIMITS.textMax * 2);
       }
       tests.push({ ...(file === undefined ? {} : { file }), name: testText(name), status, ...failure, ...(ms === undefined ? {} : { durationMs: ms }) });
     }

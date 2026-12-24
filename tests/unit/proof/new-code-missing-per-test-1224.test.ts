@@ -12,7 +12,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CommandRun, CommandRunReport, ProjectCommand, TestProof } from "../../../packages/contracts/src/index.js";
 import type { CheckRunners } from "../../../packages/worker/src/verification/checks.js";
 import { runWithReport, type RunOutput } from "../../../packages/worker/src/verification/runner-reports.js";
-import { runTestProof } from "../../../packages/worker/src/verification/test-proof.js";
+import { messageNamesOnlyNewCode } from "../../../packages/worker/src/verification/missing-new-code.js";
+import { ASSERTION_FAILURE, runTestProof } from "../../../packages/worker/src/verification/test-proof.js";
+import { parseJsonReport } from "../../../packages/worker/src/verification/test-report.js";
 import { passedEntry, repositoryWithCandidate } from "../../support/test-proof-fixture.js";
 
 const exec = promisify(execFile);
@@ -196,4 +198,31 @@ describe("pytest's JUnit form", () => {
     expect(reasons(await prove(base, change, [{ cwd: ".", executable: "pytest", args: ["tests/test_clamp.py"], timeoutSeconds: 60 }], pytestRun))).toEqual(wanted);
     expect(reasons(await prove(base, change, [{ cwd: ".", executable: "pytest", args: ["tests/test_clamp.py", "--junitxml=report.xml"], timeoutSeconds: 60 }], pytestRun, { ownReport: true }))).toEqual(wanted);
   }, 60_000);
+});
+
+// ---- review of #2334: a second failure whose class has no "Error" in its name
+describe("a second failure beside the missing code", () => {
+  const added = { words: new Set(["clamp"]), files: new Set(["clamp"]) };
+  const only = (message: string): boolean => messageNamesOnlyNewCode(message, added, ASSERTION_FAILURE);
+  const MISSING = "E   ModuleNotFoundError: No module named 'lib.clamp'";
+  // Kills: only a header that says Error or Exception counted as another failure.
+  it.each([
+    ["a pytest chain that ends in Timeout", `${MISSING}\n\nDuring handling of the above exception, another exception occurred:\n\nE   requests.exceptions.Timeout: timed out`],
+    ["a pytest chain that ends in a bare class", `${MISSING}\n\nDuring handling of the above exception, another exception occurred:\n\nE   _queue.Empty`],
+    ["raise ... from", `${MISSING}\n\nThe above exception was the direct cause of the following exception:\n\nE   app.models.Order.DoesNotExist: no row`],
+    ["an exception group", `E   ExceptionGroup: errors (2 sub-exceptions)\n${MISSING}`],
+    ["a cause", "TypeError: clamp is not a function\n    at t.js:1:1\nCaused by: connect refused"],
+    ["a cause as Node prints it", "TypeError: clamp is not a function\n    at t.js:1:1 {\n  [cause]: Timeout: refused"],
+    ["another class", "TypeError: clamp is not a function\n    at t.js:1:1\nTimeout: the database did not answer"],
+  ])("%s is not only missing new code", (_name, message) => { expect(only(message)).toBe(false); });
+  it("the missing code alone still is", () => {
+    expect(only(MISSING)).toBe(true);
+    expect(only("TypeError: clamp is not a function\n    at t.js:1:1")).toBe(true);
+  });
+  // Kills: several failure messages of one JSON case joined and read as one whole failure.
+  it("a JSON case with more than one failure message is not one whole failure", () => {
+    const report = (failureMessages: string[]) => parseJsonReport(JSON.stringify({ testResults: [{ name: "/w/test/a.test.js", status: "failed", assertionResults: [{ fullName: "a", status: "failed", failureMessages }] }] }))?.tests[0]?.failureTextCut;
+    expect(report(["TypeError: clamp is not a function", "connection refused"])).toBe(true);
+    expect(report(["TypeError: clamp is not a function"])).toBeUndefined();
+  });
 });

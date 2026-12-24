@@ -544,8 +544,9 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
   const control = keeps ? controlReadingsOf(claimId, checkIds, input) : new Map<string, ControlKeepReading>();
   const itemChecks = checkIds.filter((checkId) => control.get(checkId)?.shown !== true);
   // Review P2 1216: the requirement's OWN linked tests in a check its control run shows still speak when one failed on the original code by an assertion (B, per test): the behaviour that test names was different there, so the check
-  // is never shown unchanged by the requirement's other, kept tests. A linked test that only needed the new code to build or load (L1) says nothing here, as with no link.
-  const linkedFailedOnOld = [...control].some(([checkId, reading]) => reading.shown && (linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId) ?? []).some((item) => keepReading(item) === "keep_not_shown"));
+  // is never shown unchanged by the requirement's other, kept tests. A linked test that could not build or load there (L1) says nothing here, as with no link.
+  // Review of #2334: one that RAN there and stopped at code the change added (`new_code_missing_on_old`, now read per test) never reached what it says of the behaviour, and it may hold a changed result: it blocks too, as it did when it read `failed_on_old`.
+  const linkedOnOld = [...control].flatMap(([checkId, reading]) => (reading.shown ? linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId) ?? [] : [])).filter((item) => item.verdict === "proves_change").map(keepReading);
   const { items: claimItems, scopedChecks } = itemsOfClaim(claimId, itemChecks, input);
   const items = keeps ? keepItemsOf(claimItems, scopedChecks) : claimItems;
   // The requirement's linked tests are none of the new ones in every check read per test: its own test did not change, so it was never shown failing before. A check read as a whole beside it never stands in for the missing
@@ -553,7 +554,7 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
   if (scopedChecks.length > 0 && !items.some((item) => scopedChecks.includes(item.checkId))) return verdictOf("checked_not_proven", "test_not_among_new");
   // A linked check with no item says nothing about the original code: that is no measurement, never a proof (a check read per test has its own items above; a check its control run reads has that reading).
   const unmeasured = itemChecks.filter((checkId) => !scopedChecks.includes(checkId) && !items.some((item) => item.checkId === checkId) && control.get(checkId) === undefined);
-  const readings: ItemReading[] = [...items.map((item) => (keeps ? keepReading(item) : itemReading(item))), ...[...control.values()].map((reading): ItemReading => (reading.shown ? "strong" : "keep_not_shown")), ...(linkedFailedOnOld ? ["keep_not_shown" as const] : [])];
+  const readings: ItemReading[] = [...items.map((item) => (keeps ? keepReading(item) : itemReading(item))), ...[...control.values()].map((reading): ItemReading => (reading.shown ? "strong" : "keep_not_shown")), ...linkedOnOld];
   const weakest = ITEM_ORDER.slice().reverse().find((reading) => readings.includes(reading));
   if (unmeasured.length > 0 && (weakest === undefined || weakest === "strong")) return ITEM_VERDICT.unclear;
   if (weakest !== undefined && weakest !== "strong") return ITEM_VERDICT[weakest];

@@ -1451,14 +1451,17 @@ function confirmedPlacementIdsOf(input: Pick<ProofTableInput, "plan" | "testRule
   return new Set(flatClaims(input.plan.claims).filter((claim) => (tagOf(claim) === "placement" && confirmedKindOf(claim, reviewed) === "placement")
     || (detailReadAsPlacement(claim, reviewed) && isImplementationDetail(claim, input.docsOnly === true) && placementShownAdded(claim, changedFiles))).map((claim) => claim.id));
 }
+/** Words of a subject that say more than a place, which a file list cannot show: none ("No function is added in ..."), how many ("Five tests"), all of them, or that they were there before. */
+const SAYS_MORE_THAN_PLACE = /\b(?:no|not|none|neither|nor|never|zero|every|each|all|both|any|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|single|several|many|multiple|more|most|few|fewer|some|other|remaining|existing|old|previous|same|passing|failing|unused)\b|(?<![\w`.$-])\d/iu;
 /** A whole sentence that says only where code or tests go: a code subject, "is added in" (or like), and one path. Anything more in it (a clause, a second sentence) is not this. */
-const PLACEMENT_ONLY = /^(?:(?:the|a|an|all|its)\s+)?(?:(?!(?:that|which|who|when|while|with|without|and|or|so|if|for|to|must|only)\b)[`\w$.-]+\s+){0,4}(?:functions?|methods?|class(?:es)?|modules?|helpers?|components?|hooks?|constants?|types?|code|implementation|tests?|files?|scripts?)\s+(?:is|are|lives?|goes?|go)(?:\s+(?:added|placed|put|created|defined|located))?\s+(?:in|into|to|at|under)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:(?:test\s+)?(?:file|module)\s+)?`?[\w@./-]+`?\.?$/iu;
+const PLACEMENT_ONLY = /^(?:(?:the|a|an|its)\s+)?(?:(?!(?:that|which|who|when|while|with|without|and|or|so|if|for|to|must|only)\b)[`\w$.-]+\s+){0,4}(?:functions?|methods?|class(?:es)?|modules?|helpers?|components?|hooks?|constants?|types?|code|implementation|tests?|files?|scripts?)\s+(?:is|are|lives?|goes?|go)(?:\s+(?:added|placed|put|created|defined|located))?\s+(?:in|into|to|at|under)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:(?:test\s+)?(?:file|module)\s+)?`?[\w@./-]+`?\.?$/iu;
 /**
  * DEEP-CHECK-PROOF-DROP-1224 F2: a detail the reviewer read as a placement is judged by the change's file list only where the list settles it: its words say nothing but a place, and the change ADDS every file they name. Anywhere else (an edited
  * file, a file not in the change, words that say more) the row keeps the strict reading it had, so the pair never reads Proven because a file was merely touched.
  */
 function placementShownAdded(claim: PlanClaim, changedFiles: ReadonlyMap<string, PlacementFileState> | undefined): boolean {
-  return PLACEMENT_ONLY.test(claim.text.trim()) && placementProofOf({ claims: [{ claimId: claim.id, text: claim.text }], changedFiles })[0]?.reason === "placement_added";
+  const text = claim.text.trim();
+  return PLACEMENT_ONLY.test(text) && !SAYS_MORE_THAN_PLACE.test(text.split(/\s(?:is|are|lives?|goes?|go)\s/iu)[0]!) && placementProofOf({ claims: [{ claimId: claim.id, text: claim.text }], changedFiles })[0]?.reason === "placement_added";
 }
 /** The placement rule's input (`placementProofOf`): the confirmed placement rows and the change's file list by exact path (undefined when the complete list is not known). Undefined when the plan has no confirmed placement row. */
 function placementInputOf(input: ProofTableInput): PlacementInput | undefined {

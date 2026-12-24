@@ -78,6 +78,14 @@ describe("a detail the reviewer read as a placement", () => {
   it("words that add anything to the place are no placement, even where they read as a detail", () => {
     for (const text of [`The clamp function is added in the new file ${SOURCE} using the same helper as total.`, `The clamp function is added in the new file ${SOURCE}, exported from src/index.js.`]) expect(table({ text }).part.result, text).not.toBe("proven");
   });
+  // Review of #2334. Kills: a subject that says none, how many, all, or already there read as a place: the file list shows none of these ("No clamp function is added in lib/clamp.mjs" read Proven because the file was added).
+  it("a subject that says more than a place gets no credit from the file list", () => {
+    for (const text of [
+      `No clamp function is added in ${SOURCE}.`, `No tests are added in ${TEST_FILE}.`, `Neither function is in ${SOURCE}.`, `Five tests are added in ${TEST_FILE}.`, `12 tests are in ${TEST_FILE}.`, `Several test files are in ${TEST_FILE}.`,
+      `All tests are in ${TEST_FILE}.`, `Every test is in ${TEST_FILE}.`, `Both functions are in ${SOURCE}.`, `Existing tests are in ${TEST_FILE}.`, `The passing tests are in ${TEST_FILE}.`,
+    ]) expect(table({ text }).part.result, text).not.toBe("proven");
+    for (const text of [`The tests are in ${TEST_FILE}.`, `The \`clamp\` function is added in \`${SOURCE}\`.`]) expect(table({ text }).part.result, text).toBe("proven");
+  });
   // Kills: any pair but detail/placement taken for agreement, or one placement answer outvoting another review's kind.
   it("every other disputed pair stays disputed", () => {
     for (const tag of REQUIREMENT_KINDS) for (const kind of REQUIREMENT_KINDS) {

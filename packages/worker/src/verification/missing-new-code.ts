@@ -157,18 +157,23 @@ export function namesOnlyNewCode(output: string, added: AddedCode): boolean {
 /** An error's own header (`TypeError: ...`, `Error [ERR_X]: ...`, pytest's `Failed: ...`): each one in a test's message must itself name the missing code. Vitest's `Serialized Error: {...}` lists the fields of the error above it and is none. */
 const ERROR_HEADER = /(?<!Serialized )\b(?:\w*(?:Error|Exception)|Failed|SystemExit|KeyboardInterrupt)\b(?:\s*\[[^\]\n]{0,80}\])?\s*:/u;
 
+/** Python's words for a second exception raised while the first was handled (or from it), and for several raised together: the missing code is then not all that failed, whatever the other exception's class is called (`Timeout`, `queue.Empty`). */
+const SECOND_EXCEPTION = /During handling of the above exception|The above exception was the direct cause|\bExceptionGroup\b|\bsub-exceptions?\b/u;
+/** A line that starts another error with no `Error` in its name: a cause (`Caused by: ...`, `[cause]: ...`) or a class of any other name at the start of a line (`Timeout: ...`, pytest's `E   app.NotFound: ...`). It must name the missing code too. */
+const OTHER_FAILURE_LINE = /^\s*(?:Caused by|\[cause\]|\[errors\]):|^(?:E\s+)?(?:\w+\.)*[A-Z]\w*: \S/u;
+
 /**
  * DEEP-CHECK-PROOF-DROP-1224 F1: whether ONE test's own failure message says only that code the change added is missing: `namesOnlyNewCode`, and nothing else in the message is another failure. Stricter than the whole check's reading,
  * because a message holds one test's failure and nothing around it: an assertion, or an error header (a chained exception, a cause) that names no missing thing, is some other failure. `added` must already be `absentOnBase` for this message.
  */
 export function messageNamesOnlyNewCode(message: string, added: AddedCode, assertions: readonly RegExp[]): boolean {
-  if (!namesOnlyNewCode(message, added) || assertions.some((pattern) => pattern.test(message))) return false;
+  if (!namesOnlyNewCode(message, added) || SECOND_EXCEPTION.test(message) || assertions.some((pattern) => pattern.test(message))) return false;
   const lines = message.split("\n");
   // Only the start of a very long line is read (`missingOf`), so the rest of one could hide another failure.
   if (lines.some((line) => line.length > LINE_MAX)) return false;
   const headers = lines.filter((line) => ERROR_HEADER.test(line));
   const namesMissing = (line: string): boolean => { const { names, modules } = missingOf(line); return names.length + modules.length > 0; };
-  if (!headers.every(namesMissing)) return false;
+  if (![...headers, ...lines.filter((line) => OTHER_FAILURE_LINE.test(line))].every(namesMissing)) return false;
   // The missing code must be what was RAISED, not words in the test's source that a report prints beside the failure: pytest's own `E ` lines, else the first line or an error header.
   const raised = lines.filter((line) => /^E\s/u.test(line));
   return (raised.length > 0 ? raised : [...lines.filter((line) => line.trim() !== "").slice(0, 1), ...headers]).some(namesMissing);

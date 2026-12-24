@@ -1252,7 +1252,7 @@ function sameFile(file: string, path: string): boolean {
   return file === path || file.endsWith(`/${path}`) || file === bare || file.endsWith(`/${bare}`);
 }
 
-/** vitest --reporter=json and jest --json: { testResults: [{ name, assertionResults: [{ fullName, status, failureMessages }] }] }. */
+/** vitest --reporter=json and jest --json: { testResults: [{ name, assertionResults: [{ fullName, status, failureMessages }] }] }. A test with more than one failure message keeps none (`wholeMessageOf`: it is not one whole failure). */
 function parseJsonReport(text: string): TestRecord[] {
   try {
     const parsed = JSON.parse(text) as { testResults?: Array<{ name?: string; assertionResults?: Array<{ fullName?: string; title?: string; status?: string; failureMessages?: string[] }> }> };
@@ -1260,7 +1260,7 @@ function parseJsonReport(text: string): TestRecord[] {
     for (const file of parsed.testResults ?? []) {
       for (const test of file.assertionResults ?? []) {
         const status = test.status === "passed" ? "passed" : test.status === "failed" ? "failed" : "skipped";
-        records.push({ file: file.name, name: test.fullName ?? test.title ?? "", status, message: (test.failureMessages ?? []).join("\n") });
+        records.push({ file: file.name, name: test.fullName ?? test.title ?? "", status, message: test.failureMessages?.length === 1 ? test.failureMessages[0]! : "" });
       }
     }
     return records;

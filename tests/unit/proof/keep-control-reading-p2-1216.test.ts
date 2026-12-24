@@ -87,12 +87,12 @@ describe("C3b: a requirement to keep reads C and H by test id", () => {
   });
 
   // ADVERSARIAL (review P2 1216): a linked test of the requirement's own that failed on the original code by an ASSERTION shows that behaviour different there; the requirement's other, kept tests never hide it.
-  it("a requirement with links: a linked new test that failed on the old code by an assertion keeps the row from Proven; one that only needed the new code to load does not", () => {
+  it("a requirement with links: a linked new test that failed on the old code by an assertion keeps the row from Proven, and so does one that ran there and stopped at missing new code; one that could not load there does not", () => {
     const links = { "2": ["example.com/m/sliceutil::TestMap", "sliceutil/chunk_test.go::TestMapNil"] };
     const newTest = (verdict: TestRequirementItem["verdict"], reason: TestRequirementItem["reason"]) => [testItem("sliceutil/chunk_test.go::TestMapNil", verdict, reason)];
     expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "assertion_failed_on_old") })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
     expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "failed_on_old") })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_not_shown" });
-    expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "new_code_missing_on_old") })).toMatchObject({ result: "proven" });
+    expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("proves_change", "new_code_missing_on_old") })).toMatchObject({ result: "checked_not_proven", reason: "test_keep_needed_new_code" });
     expect(verdictOf({ controlRuns: [control()], testLinks: links, proofItems: newTest("could_not_run_on_old", "load_failure_on_old") })).toMatchObject({ result: "proven" });
     // The same new test NOT linked (W10: the change's new test beside the kept ones) says nothing of the behaviour to keep.
     expect(verdictOf({ controlRuns: [control()], testLinks: { "2": ["example.com/m/sliceutil::TestMap"] }, proofItems: newTest("proves_change", "assertion_failed_on_old") })).toMatchObject({ result: "proven" });
