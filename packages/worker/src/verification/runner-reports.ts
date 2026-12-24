@@ -68,6 +68,25 @@ export async function resultsOf(parsed: ParsedTestReport, context: { root: strin
   return { totals, tests, truncated: tests.length < all.length };
 }
 
+/**
+ * DEEP-CHECK-PROOF-DROP-1224 F1: each failing test's own failure text, whole, by test id, for TESTPROOF's per-test reading of a run on the original code. The report's `message` is one line of 300 characters for the pack: it can lose the
+ * rest of a failure, so it never says that nothing else failed. Kept beside the report object in this process only: never in the pack, a log or a message. One entry per failing case of the id; undefined where its text is missing or cut.
+ */
+const FAILURE_TEXTS = new WeakMap<CommandRunReport, ReadonlyMap<string, ReadonlyArray<string | undefined>>>();
+export const failureTextsOf = (report: CommandRunReport | undefined): ReadonlyMap<string, ReadonlyArray<string | undefined>> => (report === undefined ? undefined : FAILURE_TEXTS.get(report)) ?? new Map();
+/** The report kinds whose reader says when a failure text is cut (`failureTextCut`). */
+const WHOLE_TEXT_KINDS: ReadonlySet<ReportKind> = new Set<ReportKind>(["junit", "vitest-json", "jest-json"]);
+
+async function failureTextsIn(parsed: ParsedTestReport, at: { root: string; cwd: string }): Promise<ReadonlyMap<string, ReadonlyArray<string | undefined>>> {
+  const texts = new Map<string, Array<string | undefined>>();
+  for (const test of (await withTestIds(parsed, at)).tests) {
+    if (test.status !== "failed" && test.status !== "errored") continue;
+    const id = testIdOf(test);
+    texts.set(id, [...(texts.get(id) ?? []), test.failureTextCut === true ? undefined : test.failureText]);
+  }
+  return texts;
+}
+
 /** A report that agrees with the exit code: a run that exited 0 has no failing or errored test, and one that did not has one. */
 export const agreesWithExit = (exitCode: number | null, totals: { failed: number; error: number }): boolean => exitCode !== null && (exitCode === 0) === (totals.failed + totals.error === 0);
 
@@ -108,7 +127,9 @@ async function reportOf(read: Read, input: ReportRunInput, runner: RunnerRow, re
   try {
     const { totals, tests, truncated } = await resultsOf(read.report, context(input));
     if (!agreesWithExit(result.exitCode, totals)) return noReport("disagrees_with_exit");
-    return { state: "read", kind, source, totals, tests, truncated, digest: read.digest };
+    const report: CommandRunReport = { state: "read", kind, source, totals, tests, truncated, digest: read.digest };
+    if (totals.failed + totals.error > 0 && WHOLE_TEXT_KINDS.has(kind)) FAILURE_TEXTS.set(report, await failureTextsIn(read.report, context(input)));
+    return report;
   } catch { return noReport("unreadable"); }
 }
 

@@ -6,7 +6,7 @@
  "truth": "proves",
  "expected": {
   "verdict": "proves_change",
-  "reason": "failed_on_old"
+  "reason": "new_code_missing_on_old"
  },
  "note": "A new method of an existing class, in a new test file.",
  "command": {

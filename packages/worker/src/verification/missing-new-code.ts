@@ -154,6 +154,26 @@ export function namesOnlyNewCode(output: string, added: AddedCode): boolean {
   return names.every((name) => added.words.has(name)) && modules.every((module) => added.files.has(module));
 }
 
+/** An error's own header (`TypeError: ...`, `Error [ERR_X]: ...`, pytest's `Failed: ...`): each one in a test's message must itself name the missing code. Vitest's `Serialized Error: {...}` lists the fields of the error above it and is none. */
+const ERROR_HEADER = /(?<!Serialized )\b(?:\w*(?:Error|Exception)|Failed|SystemExit|KeyboardInterrupt)\b(?:\s*\[[^\]\n]{0,80}\])?\s*:/u;
+
+/**
+ * DEEP-CHECK-PROOF-DROP-1224 F1: whether ONE test's own failure message says only that code the change added is missing: `namesOnlyNewCode`, and nothing else in the message is another failure. Stricter than the whole check's reading,
+ * because a message holds one test's failure and nothing around it: an assertion, or an error header (a chained exception, a cause) that names no missing thing, is some other failure. `added` must already be `absentOnBase` for this message.
+ */
+export function messageNamesOnlyNewCode(message: string, added: AddedCode, assertions: readonly RegExp[]): boolean {
+  if (!namesOnlyNewCode(message, added) || assertions.some((pattern) => pattern.test(message))) return false;
+  const lines = message.split("\n");
+  // Only the start of a very long line is read (`missingOf`), so the rest of one could hide another failure.
+  if (lines.some((line) => line.length > LINE_MAX)) return false;
+  const headers = lines.filter((line) => ERROR_HEADER.test(line));
+  const namesMissing = (line: string): boolean => { const { names, modules } = missingOf(line); return names.length + modules.length > 0; };
+  if (!headers.every(namesMissing)) return false;
+  // The missing code must be what was RAISED, not words in the test's source that a report prints beside the failure: pytest's own `E ` lines, else the first line or an error header.
+  const raised = lines.filter((line) => /^E\s/u.test(line));
+  return (raised.length > 0 ? raised : [...lines.filter((line) => line.trim() !== "").slice(0, 1), ...headers]).some(namesMissing);
+}
+
 // A new test's lookup that finds nothing (`document.querySelector(".badge").textContent`) fails on the original code with V8's "Cannot read properties of undefined (reading 'textContent')". That is a missing VALUE, which the rules above never
 // take for missing new code (it can come from unrelated breakage), so it proves the change only when all of this holds: the output holds no other kind of error, EVERY such error is thrown from a line of a changed test file (the
 // first stack frame), and the lookup on or just above that line uses a word the change added and the original code did not have (`absentOnBase`, asked with these words). The test's text is the candidate's.
