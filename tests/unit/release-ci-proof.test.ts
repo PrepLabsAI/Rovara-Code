@@ -205,6 +205,9 @@ describe("ignoring linux-runtime-only failures on full CI runs (#1559)", () => {
     expect(fullNonLinuxSuitePassed(fullSuite({ "test (4/8)": { conclusion: "failure" } }))).toBe(false);
     expect(fullNonLinuxSuitePassed(fullSuite({ quick: { conclusion: "failure" } }))).toBe(false);
     expect(fullNonLinuxSuitePassed(fullSuite({ typecheck: { conclusion: "failure" } }))).toBe(false);
+    // The whole lint's legs (ci.yml `lint`) are not required by name (a Batch run skips them by design), but one that failed or was cancelled fails the suite.
+    for (const conclusion of ["failure", "cancelled", "timed_out"]) expect(fullNonLinuxSuitePassed(fullSuite({}, [run({ id: 210, name: "lint (2/3)", conclusion })])), conclusion).toBe(false);
+    expect(fullNonLinuxSuitePassed(fullSuite({}, [run({ id: 210, name: "lint (2/3)", conclusion: "success" })]))).toBe(true);
     expect(fullNonLinuxSuitePassed(fullSuite({ "release-check": { conclusion: "skipped" } }))).toBe(false);
     expect(fullNonLinuxSuitePassed(fullSuite({ "port-guard": { conclusion: "failure" } }))).toBe(false);
     // Missing a shard (e.g. an affected run) is rejected.

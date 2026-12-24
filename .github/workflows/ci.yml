@@ -33,8 +33,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Two modes (DEC 242; scripts/ci-plan.ts decides, in the `plan` job, and every other job reads its answer), and the tests run once, in the merge queue:
-# FULL: a manual run, a pull request labelled `full-ci` or titled "Batch ..." or "Sync mainline ...". Everything runs: the typecheck and the whole lint
-#   in `quick`, the release check, all 8 `test (n/8)` shards, and the check `ci-mode (full)`, which exists only in this mode: a merge needs it. This is how a person asks for a full run on a pull request.
+# FULL: a manual run, a pull request labelled `full-ci` or titled "Batch ..." or "Sync mainline ...". Everything runs: `quick`, the typecheck, the whole lint
+#   in the `lint (n/3)` legs, the release check, all 8 `test (n/8)` shards, and the check `ci-mode (full)`, which exists only in this mode: a merge needs it. This is how a person asks for a full run on a pull request.
 # AFFECTED, on a pull request (the default): the FAST checks only. The typecheck stays full; lint covers the changed files; the release check runs only when its area changes; NO test shard runs
 #   (the plan says tests: none, so `build` and `test` are skipped by design and `local` passes when the fast checks do); a Markdown-only change that no test reads runs nothing but `plan`.
 # AFFECTED, in the merge queue (merge_group): the same fast checks and the tests the change can reach, in 2 shards (the whole suite, 8 shards, when something shared changes). The queue is the only run of
@@ -163,13 +163,8 @@ jobs:
       - name: "checks: npm run build"
         timeout-minutes: 15
         run: npm run build
-      # The whole repository with the rules of `eslint .`, but in shards (scripts/lint-shards.ts), two eslint processes at a time. One process
-      # over the whole repository needed more than 6 GB; each shard stays under a 4 GB heap cap. It reads the packages' declarations that
-      # the build just made. A pull request that changes no lint setting lints only its changed TypeScript files, each in its own shard's program.
-      - name: "checks: npm run lint"
-        if: needs.plan.outputs.lint == 'all'
-        timeout-minutes: 15
-        run: npm run lint
+      # A pull request that changes no lint setting lints only its changed TypeScript files, each in its own shard's program (scripts/lint-shards.ts). It reads the
+      # packages' declarations that the build just made. The whole lint is the `lint` job.
       - name: "checks: lint the changed files"
         if: needs.plan.outputs.lint == 'changed'
         timeout-minutes: 15
@@ -190,6 +185,38 @@ jobs:
       - name: "checks: complexity ratchet"
         timeout-minutes: 5
         run: node scripts/complexity.ts check
+
+  # The whole repository with the rules of `eslint .`, but in shards (scripts/lint-shards.ts), two eslint processes at a time per leg. One process over the whole
+  # repository needed more than 6 GB. In one job the shards came to 15 minutes, its limit, so they are split over three legs: the script puts every shard in exactly
+  # one group, balanced by run time, and the group count is the matrix's own size. The legs read the packages' declarations from the `build` job's output.
+  lint:
+    needs: [plan, build]
+    if: needs.plan.outputs.lint == 'all'
+    name: lint (${{ matrix.group }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: "lint: npm ci"
+        timeout-minutes: 15
+        run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-output
+          path: ${{ runner.temp }}/build-output
+      - name: Unpack the build output
+        run: tar -xzf "$RUNNER_TEMP/build-output/build-output.tgz"
+      - name: "lint: npm run lint"
+        timeout-minutes: 15
+        run: npm run lint -- --group ${{ matrix.group }}/${{ strategy.job-total }}
 
   # The type check, beside `quick` instead of before its lint: `npm run typecheck:all` builds the packages (`tsc -b`)
   # then checks tests/ and scripts/ in parallel incremental shards (issue #1327, scripts/typecheck-shards.ts), restoring
@@ -253,10 +280,10 @@ jobs:
           npm run release:build -- --version 0.0.0-ci --out "$RUNNER_TEMP/release-a"
           npm run release:verify -- "$RUNNER_TEMP/release-a"
 
-  # Builds the packages once and hands the output to the test shards (they used to run `npm run build` eight times). Skipped when the plan runs no tests (an ordinary pull request); `quick` builds for itself.
+  # Builds the packages once and hands the output to the test shards (they used to run `npm run build` eight times) and the whole lint's legs. Skipped when the plan runs neither (an ordinary pull request); `quick` builds for itself.
   build:
     needs: plan
-    if: needs.plan.outputs.tests != 'none'
+    if: needs.plan.outputs.tests != 'none' || needs.plan.outputs.lint == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -815,7 +842,7 @@ jobs:
 
   # The one check a pull request needs. It runs even when a job before it failed or was cancelled.
   local:
-    needs: [plan, quick, typecheck, build, test, linux-runtime, ci-mode, release-check, worker-image]
+    needs: [plan, quick, typecheck, lint, build, test, linux-runtime, ci-mode, release-check, worker-image]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -832,9 +859,15 @@ jobs:
         id: gate
         env:
           NEEDS: ${{ toJSON(needs) }}
+          LINT_PLAN: ${{ needs.plan.outputs.lint }}
+          LINT_RESULT: ${{ needs.lint.result }}
           CI_EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
+          # The whole lint's legs, held to the plan here as well as in ci-gate.ts: the base's copy of the gate below may be older than the `lint` job (the pull request that
+          # adds the job, or one whose event names an older base), and such a gate would not look at it. A matrix's result is success only when every leg's is.
+          if [ "$LINT_PLAN" = all ]; then LINT_EXPECTED=success; else LINT_EXPECTED=skipped; fi
+          if [ "$LINT_RESULT" != "$LINT_EXPECTED" ]; then echo "::error::lint was ${LINT_RESULT:-missing}, not $LINT_EXPECTED (the plan's lint is ${LINT_PLAN:-missing})"; exit 1; fi
           # On a pull request the script is the base branch's copy, never the pull request's own: a change to ci-gate.ts cannot change how its own run is judged (scripts/port-guard.ts also lists it as a guard file).
           # The base branch has the file unless this is the pull request that adds it, which no pull request can fake, so only then does the checkout's copy run. A failed fetch fails the step.
           GATE_SCRIPT=scripts/ci-gate.ts

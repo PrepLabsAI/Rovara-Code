@@ -6,14 +6,17 @@ import { dirname, join, relative, resolve } from "node:path";
 import { ESLint, type Linter } from "eslint";
 import type * as TypeScript from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import YAML from "yaml";
 import {
   DEFAULT_HEAP_MB,
   PROJECT_ENV,
   REST,
   SHARD_DIRECTORIES,
+  SHARD_SECONDS,
   defaultJobs,
   eslintArguments,
   exitCodeFor,
+  groupShards,
   parseOptions,
   planShards,
   runShards,
@@ -193,10 +196,10 @@ describe("the lint shards: one config, one command", () => {
     expect(DEFAULT_HEAP_MB).toBeGreaterThanOrEqual(1024);
   });
 
-  it("run through npm run lint, in CI, as one step", () => {
+  it("run through npm run lint, in CI, as one step of the lint legs", () => {
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
     expect(manifest.scripts.lint).toBe("node scripts/lint-shards.ts");
-    expect(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8").match(/^\s+run: npm run lint$/gm)).toHaveLength(1);
+    expect(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8").match(/^\s+run: npm run lint\b.*$/gm)?.map((line) => line.trim())).toEqual(["run: npm run lint -- --group ${{ matrix.group }}/${{ strategy.job-total }}"]);
   });
 
   it("read their options", () => {
@@ -216,6 +219,50 @@ describe("the lint shards: one config, one command", () => {
     expect(defaultJobs(8 * gib, 2)).toBe(1);
     expect(defaultJobs(64 * gib, 16)).toBe(2);
     expect(defaultJobs(16 * gib, 1)).toBe(1);
+  });
+});
+
+describe("the lint groups (--group i/n): CI's legs", () => {
+  const legs = (YAML.parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")) as { jobs: { lint: { strategy: { matrix: { group: number[] } } } } }).jobs.lint.strategy.matrix.group;
+  const names = (group: readonly Shard[]): string[] => group.map((shard) => shard.name);
+
+  it("hold every shard exactly once for the number of legs in ci.yml, the catch-all included, and for any other number", () => {
+    expect(legs).toEqual(Array.from({ length: legs.length }, (_, index) => index + 1));
+    for (let count = 1; count <= shards.length; count++) {
+      const groups = groupShards(shards, count);
+      expect(groups).toHaveLength(count);
+      expect(groups.flatMap(names).sort(), `${count} groups`).toEqual(names(shards).sort());
+      for (const group of groups) expect(group.length, `${count} groups`).toBeGreaterThan(0);
+    }
+    expect(groupShards(shards, legs.length).flatMap(names).filter((name) => name === REST)).toHaveLength(1);
+  });
+
+  it("are what the real command runs, leg by leg", () => {
+    const listed = legs.flatMap((leg) => {
+      const result = spawnSync(process.execPath, ["scripts/lint-shards.ts", "--group", `${leg}/${legs.length}`, "--list"], { cwd: root, encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim().split("\n").map((line) => line.split(":")[0]!);
+    });
+    expect(listed.sort()).toEqual(names(shards).sort());
+  });
+
+  it("give a new shard with no recorded time a group too", () => {
+    const added: Shard = { name: "brand-new", targets: ["packages/brand-new"], ignore: [], include: ["packages/brand-new/**/*.ts"], exclude: [] };
+    expect(groupShards([...shards, added], legs.length).flatMap(names).filter((name) => name === "brand-new")).toHaveLength(1);
+  });
+
+  it("take about the same time each, by the recorded shard times, which name only shards that exist", () => {
+    expect(Object.keys(SHARD_SECONDS).filter((name) => !names(shards).includes(name))).toEqual([]);
+    const seconds = groupShards(shards, legs.length).map((group) => group.reduce((sum, shard) => sum + (SHARD_SECONDS[shard.name] ?? 0), 0));
+    expect(Math.max(...seconds) / Math.min(...seconds)).toBeLessThan(1.25);
+  });
+
+  it("read --group, and refuse a group that does not exist or one mixed with --only or --files", () => {
+    expect(parseOptions(["--group", "2/3"])).toEqual({ list: false, heapMb: DEFAULT_HEAP_MB, group: { index: 2, count: 3 } });
+    for (const bad of ["0/3", "4/3", "1/0", "3", "1/3/3", "a/b", "", `1/${shards.length + 1}`]) expect(parseOptions(["--group", bad]), bad).toMatch(/--group needs/);
+    expect(parseOptions(["--group"])).toMatch(/--group needs/);
+    expect(parseOptions(["--group", "1/3", "--only", "broker"])).toMatch(/does not go with/);
+    expect(parseOptions(["--files", "changed.txt", "--group", "1/3"])).toMatch(/does not go with/);
   });
 });
 

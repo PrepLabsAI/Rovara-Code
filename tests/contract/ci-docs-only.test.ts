@@ -48,7 +48,10 @@ describe("the docs-only check (CI skips the heavy steps for a Markdown-only pull
     const workflow = YAML.parse(await readFile(".github/workflows/ci.yml", "utf8")) as Workflow;
     // #1262: a merge-queue reuse (byte-identical code the pull request's own run passed) skips it too.
     expect(workflow.jobs.quick!.if).toBe("needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.mode != 'reuse'");
-    for (const job of ["build", "test"]) expect(workflow.jobs[job]!.if, job).toBe("needs.plan.outputs.tests != 'none'");
+    expect(workflow.jobs.test!.if).toBe("needs.plan.outputs.tests != 'none'");
+    // A Markdown-only change plans lint none (and tests none), so the whole lint's legs and the build they share with the shards are skipped too.
+    expect(workflow.jobs.lint!.if).toBe("needs.plan.outputs.lint == 'all'");
+    expect(workflow.jobs.build!.if).toBe("needs.plan.outputs.tests != 'none' || needs.plan.outputs.lint == 'all'");
     expect(workflow.jobs["linux-runtime"]!.if).toBe("needs.plan.outputs.linux == 'true'");
   });
 });

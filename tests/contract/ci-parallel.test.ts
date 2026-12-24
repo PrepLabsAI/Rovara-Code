@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
@@ -10,7 +11,7 @@ interface Job {
   needs?: string | string[];
   if?: string;
   "timeout-minutes"?: number;
-  strategy?: { "fail-fast"?: boolean; matrix?: { shard?: number[] | string } };
+  strategy?: { "fail-fast"?: boolean; matrix?: { shard?: number[] | string; group?: number[] } };
   steps: Array<{ id?: string; name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; "timeout-minutes"?: number }>;
 }
 interface Workflow {
@@ -24,10 +25,11 @@ const workflow = async () => YAML.parse(await readFile(".github/workflows/ci.yml
 describe("CI runs its checks side by side, as the plan says (a Markdown-only change skips them all)", () => {
   it("has the jobs of the plan-driven CI, each waiting only on the plan (and the build, for the tests), and no job left over from before", async () => {
     const { jobs } = await workflow();
-    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck", "worker-image"]);
+    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "lint", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck", "worker-image"]);
     expect(jobs.plan!.needs).toBeUndefined();
     for (const name of ["ci-mode", "quick", "typecheck", "build", "linux-runtime", "device-runtime", "release-check", "worker-image"]) expect(jobs[name]!.needs, name).toBe("plan");
     expect(jobs.test!.needs).toEqual(["plan", "build"]);
+    expect(jobs.lint!.needs).toEqual(["plan", "build"]);
     expect(jobs["port-guard"]!.needs).toBeUndefined();
     expect(jobs["nightly-tests"]!.needs).toBeUndefined();
   });
@@ -57,7 +59,6 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
     expect(parts).toEqual([
       ["checks: npm ci", undefined, 15, "npm ci"],
       ["checks: npm run build", undefined, 15, "npm run build"],
-      ["checks: npm run lint", "needs.plan.outputs.lint == 'all'", 15, "npm run lint"],
       ["checks: lint the changed files", "needs.plan.outputs.lint == 'changed'", 15, expect.stringContaining('node scripts/lint-shards.ts --files "$RUNNER_TEMP/changed.txt"')],
       // #1294: the complexity ratchet, on every run that has checks (it parses only, a few seconds).
       ["checks: complexity ratchet", undefined, 5, "node scripts/complexity.ts check"],
@@ -82,6 +83,46 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
     expect(typecheck.steps.some((step) => (step.uses ?? "").startsWith("actions/cache@"))).toBe(true);
   });
 
+  it("runs the whole lint in legs of its own, each one group of the script's shards, with the matrix's size as the group count, on the build job's output", async () => {
+    const { jobs } = await workflow();
+    const lint = jobs.lint! as Job & { "runs-on"?: string };
+    expect(lint["runs-on"]).toBe("ubuntu-latest");
+    expect(lint.permissions).toBeUndefined();
+    expect(JSON.stringify(lint)).not.toContain("secrets.");
+    // No event in the condition: a pull request, a merge-queue run, a manual run and the nightly run all follow the plan's lint.
+    expect(lint.if).toBe("needs.plan.outputs.lint == 'all'");
+    expect(lint.name).toBe("lint (${{ matrix.group }}/${{ strategy.job-total }})");
+    expect(lint.strategy?.["fail-fast"]).toBe(false);
+    // Groups 1..n with nothing else in the matrix, so job-total is n and every group of n has its leg.
+    expect(Object.keys(lint.strategy!)).toEqual(["fail-fast", "matrix"]);
+    expect(lint.strategy!.matrix).toEqual({ group: [1, 2, 3] });
+    const parts = lint.steps.filter((step) => step.run !== undefined).map((step) => [step.name, step.if, step["timeout-minutes"], step.run] as const);
+    expect(parts).toEqual([
+      ["lint: npm ci", undefined, 15, "npm ci"],
+      ["Unpack the build output", undefined, undefined, 'tar -xzf "$RUNNER_TEMP/build-output/build-output.tgz"'],
+      ["lint: npm run lint", undefined, 15, "npm run lint -- --group ${{ matrix.group }}/${{ strategy.job-total }}"],
+    ]);
+    // A leg that fails must fail the matrix: nothing may continue past an error.
+    expect(JSON.stringify(lint)).not.toContain("continue-on-error");
+    expect(lint.steps.some((step) => (step.uses ?? "").startsWith("actions/download-artifact@"))).toBe(true);
+    expect(jobs.local!.needs).toContain("lint");
+  });
+
+  it("holds the lint legs to the plan in `local` itself, so an older base copy of the gate that does not know them cannot pass without them", async () => {
+    const gate = (await workflow()).jobs.local!.steps.find((step) => step.id === "gate")!;
+    expect(gate.env).toMatchObject({ LINT_PLAN: "${{ needs.plan.outputs.lint }}", LINT_RESULT: "${{ needs.lint.result }}" });
+    const run = gate.run!;
+    const check = run.slice(run.indexOf('if [ "$LINT_PLAN"'), run.indexOf("GATE_SCRIPT="));
+    expect(run.indexOf('if [ "$LINT_PLAN"')).toBeLessThan(run.indexOf('node "$GATE_SCRIPT"'));
+    const passes = (plan: string, result: string) => spawnSync("bash", ["-e", "-c", check], { env: { PATH: process.env.PATH ?? "", LINT_PLAN: plan, LINT_RESULT: result } }).status === 0;
+    expect(passes("all", "success")).toBe(true);
+    for (const result of ["failure", "cancelled", "skipped", ""]) expect(passes("all", result), result).toBe(false);
+    for (const plan of ["changed", "none"]) {
+      expect(passes(plan, "skipped"), plan).toBe(true);
+      for (const result of ["success", "failure", "cancelled", ""]) expect(passes(plan, result), `${plan} ${result}`).toBe(false);
+    }
+  });
+
   it("runs the release check as its own job beside `quick`, when the plan says the release area changed", async () => {
     const release = (await workflow()).jobs["release-check"]! as Job & { "runs-on"?: string };
     expect(release.if).toBe("needs.plan.outputs.release == 'true'");
@@ -101,7 +142,7 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
   it("builds once in its own job and hands the output to the test shards as an artifact, instead of each shard building", async () => {
     const { jobs } = await workflow();
     const build = jobs.build!;
-    expect(build.if).toBe("needs.plan.outputs.tests != 'none'");
+    expect(build.if).toBe("needs.plan.outputs.tests != 'none' || needs.plan.outputs.lint == 'all'");
     expect(build.steps.map((step) => step.run).filter(Boolean)).toContain("npm run build");
     expect(build.steps.some((step) => (step.uses ?? "").startsWith("actions/upload-artifact@"))).toBe(true);
     const test = jobs.test!;
@@ -118,7 +159,8 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
   it("runs no test shard and no build for the shards when the plan says tests none (a pull request's ordinary run), and runs `quick` and the type check regardless", async () => {
     const { jobs } = await workflow();
     expect(jobs.test!.if).toBe("needs.plan.outputs.tests != 'none'");
-    expect(jobs.build!.if).toBe("needs.plan.outputs.tests != 'none'");
+    // The whole lint's legs read the same build, so it also runs for them; an ordinary pull request lints its changed files in `quick`.
+    expect(jobs.build!.if).toBe("needs.plan.outputs.tests != 'none' || needs.plan.outputs.lint == 'all'");
     // The fast checks do not wait for, or depend on, the shards' build: `quick` builds the packages for the lint itself.
     for (const name of ["quick", "typecheck"]) {
       expect(jobs[name]!.needs, name).toBe("plan");
