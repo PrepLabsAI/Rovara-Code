@@ -85,7 +85,7 @@ describe("the approval's limit is the one the card says: the extraction changed 
       expect(got?.raised).toEqual(expected);
       expect(got?.unreadable ?? false).toBe(expected === undefined ? false : cap === "throws" || maximum === "throws");
       // The write is the figure, in micro-dollars and in the plan's own numbers.
-      const ops = await taskLimitFreezeOps(flow)({ task: { runEstimate: { highUsd }, ...(storedMicros === undefined ? {} : { taskLimitMicros: storedMicros }) } as never, before: { stage: "PLAN" } as never, after: { stage: "IMPLEMENT", state: "READY" } as never });
+      const ops = await taskLimitFreezeOps(flow)({ task: { runEstimate: { highUsd }, ...(storedMicros === undefined ? {} : { taskLimitMicros: storedMicros }) }, before: { stage: "PLAN" } as never, after: { stage: "IMPLEMENT", state: "READY" } as never });
       if (expected !== undefined) {
         const set = (name: string) => (ops as unknown as Array<{ path: readonly string[]; value?: unknown }>).find((op) => op.path.length === 1 && op.path[0] === name)?.value;
         expect(set("taskLimitMicros")).toBe(expected.micros);

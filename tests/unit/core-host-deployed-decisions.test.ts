@@ -1279,7 +1279,7 @@ describe("a plan's card says the limit approving sets, only when it goes up (own
 
   it("the chip is whole at the largest figures (the card's evidence value stops at 80 characters)", async () => {
     const t = await limitWorld(10.42);
-    const item = (await t.item())! as { limitRaise?: unknown };
+    const item = (await t.item())!;
     for (const [fromUsd, toUsd, byPlan] of [[1234.56, 9999.99, true], [999.99, 1000, true], [1234.56, 9999.99, false]] as const) {
       const value = projectDecisionCards([{ ...item, limitRaise: { fromUsd, toUsd, byPlan } } as never]).cards[0]!.evidence.find((chip) => chip.label === "Task limit")!.value;
       expect(value.length).toBeLessThanOrEqual(80);
