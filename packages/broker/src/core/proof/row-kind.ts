@@ -60,10 +60,20 @@ export function confirmedKindOf(claim: Pick<PlanClaim, "id" | "kind">, reviewed:
   return tag !== undefined && kinds.length > 0 && kinds.every((kind) => kind === tag) ? tag : undefined;
 }
 
-/** A tagged row some reviewer read as another kind: the stricter rule applies, and the words cannot loosen it either. */
+/**
+ * DEEP-CHECK-PROOF-DROP-1224 F2: the planner tagged the row detail, and every review that answered a kind read it as detail or placement, at least one as placement. Both say the same thing of the row, that it is not behaviour, so this
+ * is no dispute. It is no confirmed kind either: the row reads as an unreviewed detail does (its tag AND its words), so a behaviour row mislabelled this way still decides its parent. Any other kind among the reviews is a dispute, and
+ * so is the reverse pair (a placement tag, read as detail).
+ */
+export const detailReadAsPlacement = (claim: Pick<PlanClaim, "id" | "kind">, reviewed: ReadonlyMap<string, ReviewedKind>): boolean => {
+  const kinds = reviewed.get(claim.id)?.kinds ?? [];
+  return tagOf(claim) === "detail" && kinds.includes("placement") && kinds.every((kind) => kind === "detail" || kind === "placement");
+};
+
+/** A tagged row some reviewer read as another kind: the stricter rule applies, and the words cannot loosen it either. A detail read as a placement is not one (`detailReadAsPlacement`). */
 export const disputedKind = (claim: Pick<PlanClaim, "id" | "kind">, reviewed: ReadonlyMap<string, ReviewedKind>): boolean => {
   const tag = tagOf(claim);
-  return tag !== undefined && (reviewed.get(claim.id)?.kinds ?? []).some((kind) => kind !== tag);
+  return tag !== undefined && !detailReadAsPlacement(claim, reviewed) && (reviewed.get(claim.id)?.kinds ?? []).some((kind) => kind !== tag);
 };
 
 /**

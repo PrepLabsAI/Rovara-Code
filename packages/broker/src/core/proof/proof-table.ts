@@ -9,8 +9,8 @@
 import { ledgerVerdictReasonFor } from "./proof-ledger.js";
 import { checkIdOfProofItem, readinessIdsMatch } from "./readiness-ids.js";
 import type { VisionRowKind, VisionRowOutcome, VisionSignal } from "@agentx/contracts";
-import { confirmedKindOf, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
-import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, type PlacementFileState, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
+import { confirmedKindOf, detailReadAsPlacement, kindReviewKeyFor, looserRuleWithReview, reviewedKindsOf, tagOf, taggedOtherThan, type ReviewedKind } from "./row-kind.js";
+import { SignedInMeasureChecksSchema, signedInMeasureRequirementProofOf, signedInUnitsOf, type SignedInMeasureCheck, type SignedInMeasureRequirementVerdict, type SignedInMeasureUnitRow, LEDGER_VERDICT_LABELS, type CouldntRunReason, type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, REVIEW_RULES_SINCE, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isRunInclusionRequirement, placementPathsOf, type PlacementFileState, placementProofOf, type PlacementInput, type RunInclusionRun, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, pageMeasureProofOf, PageMeasureChecksSchema, PAGE_MEASURE_PROOF_WORDS, type PageMeasureCheck, type PageMeasurePolicy, type PageMeasureProofReason, type PageMeasureProofVerdict, type PageMeasureReviewVerdict, type PageMeasureRun, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel, testRequirementControlRunsOf, controlKeptChecksOf, testReviewKeyForRequirement, testReviewPasses, type UntrustedDoubt } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, namesCodeStructure, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -1445,16 +1445,31 @@ export const pageProvenClaimIdsOf = (verdicts: readonly PageCheckProofVerdict[] 
  * DEEP-CHECK-1220 Issue 2d (owner 12-20): the rows the planner tagged placement AND the independent kind review read as placement (`confirmedKindOf`, owner D3). Only these are judged by the change's file list: a tag the reviewer did
  * not confirm (or disputed) keeps the row's other reading, so a behaviour row tagged placement is never Proven by a file being in the change.
  */
-function confirmedPlacementIdsOf(input: Pick<ProofTableInput, "plan" | "testRules">): ReadonlySet<string> {
+function confirmedPlacementIdsOf(input: Pick<ProofTableInput, "plan" | "testRules" | "docsOnly" | "changeFileStates">): ReadonlySet<string> {
   const reviewed = reviewedKindsOf(input.testRules?.reviews);
-  return new Set(flatClaims(input.plan.claims).filter((claim) => tagOf(claim) === "placement" && confirmedKindOf(claim, reviewed) === "placement").map((claim) => claim.id));
+  const changedFiles = changedFilesOf(input);
+  return new Set(flatClaims(input.plan.claims).filter((claim) => (tagOf(claim) === "placement" && confirmedKindOf(claim, reviewed) === "placement")
+    || (detailReadAsPlacement(claim, reviewed) && isImplementationDetail(claim, input.docsOnly === true) && placementShownAdded(claim, changedFiles))).map((claim) => claim.id));
+}
+/** A whole sentence that says only where code or tests go: a code subject, "is added in" (or like), and one path. Anything more in it (a clause, a second sentence) is not this. */
+const PLACEMENT_ONLY = /^(?:(?:the|a|an|all|its)\s+)?(?:(?!(?:that|which|who|when|while|with|without|and|or|so|if|for|to|must|only)\b)[`\w$.-]+\s+){0,4}(?:functions?|methods?|class(?:es)?|modules?|helpers?|components?|hooks?|constants?|types?|code|implementation|tests?|files?|scripts?)\s+(?:is|are|lives?|goes?|go)(?:\s+(?:added|placed|put|created|defined|located))?\s+(?:in|into|to|at|under)\s+(?:(?:the|a|an)\s+)?(?:new\s+)?(?:(?:test\s+)?(?:file|module)\s+)?`?[\w@./-]+`?\.?$/iu;
+/**
+ * DEEP-CHECK-PROOF-DROP-1224 F2: a detail the reviewer read as a placement is judged by the change's file list only where the list settles it: its words say nothing but a place, and the change ADDS every file they name. Anywhere else (an edited
+ * file, a file not in the change, words that say more) the row keeps the strict reading it had, so the pair never reads Proven because a file was merely touched.
+ */
+function placementShownAdded(claim: PlanClaim, changedFiles: ReadonlyMap<string, PlacementFileState> | undefined): boolean {
+  return PLACEMENT_ONLY.test(claim.text.trim()) && placementProofOf({ claims: [{ claimId: claim.id, text: claim.text }], changedFiles })[0]?.reason === "placement_added";
 }
 /** The placement rule's input (`placementProofOf`): the confirmed placement rows and the change's file list by exact path (undefined when the complete list is not known). Undefined when the plan has no confirmed placement row. */
 function placementInputOf(input: ProofTableInput): PlacementInput | undefined {
   const placed = confirmedPlacementIdsOf(input);
   if (placed.size === 0) return undefined;
   const claims = flatClaims(input.plan.claims).filter((claim) => placed.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text }));
-  if (input.changeFileStates === undefined) return { claims, changedFiles: undefined };
+  return { claims, changedFiles: changedFilesOf(input) };
+}
+/** The change's file list by exact path; undefined when the complete list is not known. */
+function changedFilesOf(input: Pick<ProofTableInput, "changeFileStates">): ReadonlyMap<string, PlacementFileState> | undefined {
+  if (input.changeFileStates === undefined) return undefined;
   const changedFiles = new Map<string, PlacementFileState>();
   // A path two repositories both hold reads as the weaker state (removed, then edited, then added), so it is never better than either.
   const rank: Readonly<Record<PlacementFileState, number>> = { removed: 0, edited: 1, added: 2 };
@@ -1463,7 +1478,7 @@ function placementInputOf(input: ProofTableInput): PlacementInput | undefined {
     const was = changedFiles.get(path);
     if (was === undefined || rank[file.state] < rank[was]) changedFiles.set(path, file.state);
   }
-  return { claims, changedFiles };
+  return changedFiles;
 }
 
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined, keepPlan: PlanDocument = input.plan): TestRequirementInput | undefined {
