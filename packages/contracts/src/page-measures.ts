@@ -101,6 +101,9 @@ export function pageMeasureCheckUsesContainer(check: { steps?: readonly PageMeas
   return [...steps, ...check.expect.flatMap(expectationLocators)].some(isPageMeasureContainerLocator);
 }
 
+/** Whether a measure check (or a signed-in one) measures a distance (`gapAtLeast`, `gapAtMost`). */
+export const pageMeasureCheckUsesGap = (check: { expect: readonly PageMeasureExpectation[] }): boolean => check.expect.some((expectation) => expectation.kind === "layout" && isPageGapTest(expectation.test));
+
 // ---- screen sizes
 
 /** A screen size: one of the policy's names (`phone`, `tablet`, `desktop` by default), or a width a requirement names. A check with none is read at the policy's default. */
@@ -188,15 +191,40 @@ export const PAGE_LAYOUT_EDGES = ["left", "right", "top", "bottom", "centreX", "
 export const PAGE_LAYOUT_SIZES = ["widthAtMost", "widthAtLeast", "heightAtMost", "heightAtLeast"] as const;
 const Px = Finite.min(0).max(10_000);
 
+/** The worker feature that says its executor judges a distance (`gapAtLeast`, `gapAtMost`); listed only while the executor image carries `BROWSER_EVIDENCE_GAPS_IMAGE_LABEL`. */
+export const PAGE_MEASURE_GAPS_FEATURE = "task.browserEvidenceMeasureGaps.v1" as const;
+/** The side of `of` the measured element sits on, for a distance: the words of the four relations with a direction. */
+export const PAGE_GAP_SIDES = ["rightOf", "leftOf", "above", "below"] as const;
+export type PageGapSide = (typeof PAGE_GAP_SIDES)[number];
+export const PAGE_LAYOUT_GAPS = ["gapAtLeast", "gapAtMost"] as const;
+/**
+ * GAP (BV-06, "at least 16 px between the panels"): the distance from the facing edge of `of` to the facing edge of the measured element, which sits on the named `side` of it. It is read edge to edge from the two RENDERED border
+ * boxes, never from CSS text, so a margin, a `gap`, a wrapper's padding or an absolute position all read as the space that is on the screen. What each case reads (`judgeGap`, page-measure-judge.ts):
+ *   - overlapping, or not on that side at all (stacked panels asked for as side by side): the distance is negative, a failure for both ops;
+ *   - on that side but sharing no stretch of the other axis (a diagonal: the next row, one column along): "couldn't check", because no edge faces the other and the number is not a space a person sees;
+ *   - within the policy's band of the asked distance on the failing side (15.5 px for 16): "couldn't check"; a whole band short (15 px) is a failure;
+ *   - the boxes meet the distance but what is drawn does not: "couldn't check". Content that spills out of its box into the space, and for "at most" a box whose edge does not show (padding of a wrapper with no background);
+ *   - a hidden element is not there (a failure, as for any positive), a box with no area is "couldn't check", several matches that disagree are "couldn't check".
+ * An exact distance is the two ops together (at least 16 and at most 16): no tolerance member, so a plan cannot choose its own slack. `gapAtLeast` starts at 1 px: a distance of 0 is what `rightOf` and the others already say.
+ * Sent only to a worker that lists `PAGE_MEASURE_GAPS_FEATURE` (an older worker's strict parse refuses it).
+ */
+const GapTestSchemas = [
+  z.object({ op: z.literal("gapAtLeast"), side: z.enum(PAGE_GAP_SIDES), of: PageMeasureLocatorSchema, px: Finite.min(1).max(10_000) }).strict(),
+  z.object({ op: z.literal("gapAtMost"), side: z.enum(PAGE_GAP_SIDES), of: PageMeasureLocatorSchema, px: Px }).strict(),
+] as const;
+
 const LayoutTestSchema = z.discriminatedUnion("op", [
   z.object({ op: z.enum(PAGE_LAYOUT_RELATIONS), of: PageMeasureLocatorSchema }).strict(),
   z.object({ op: z.literal("alignedWith"), of: PageMeasureLocatorSchema, edge: z.enum(PAGE_LAYOUT_EDGES) }).strict(),
   z.object({ op: z.literal("inViewportHalf"), half: z.enum(["left", "right"]) }).strict(),
   z.object({ op: z.enum(PAGE_LAYOUT_SIZES), px: Px }).strict(),
   z.object({ op: z.literal("notCovered") }).strict(),
+  ...GapTestSchemas,
 ]);
 
 export type PageLayoutTest = z.infer<typeof LayoutTestSchema>;
+export type PageGapTest = Extract<PageLayoutTest, { side: unknown }>;
+export const isPageGapTest = (test: PageLayoutTest): test is PageGapTest => "side" in test;
 
 // ---- state
 
@@ -361,6 +389,8 @@ export const PAGE_MEASURE_COULD_NOT_CHECK = [
   "unparsed_value", "canvas_content",
   // LOC: a container locator's anchor has more than one shown match, or no container surrounds it. Only a container locator gives either.
   "anchor_ambiguous", "no_container",
+  // GAP: a distance within the policy's band of the asked one, or two boxes with no edge facing the other; or the boxes meet the distance and what is drawn does not (content that spills into the space, or an edge that does not show).
+  "gap_near_edge", "gap_not_facing", "gap_content_spills", "gap_edge_not_shown",
 ] as const;
 export type PageMeasureCouldNotCheck = (typeof PAGE_MEASURE_COULD_NOT_CHECK)[number];
 

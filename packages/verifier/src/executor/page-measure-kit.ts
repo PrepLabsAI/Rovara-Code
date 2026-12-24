@@ -26,9 +26,16 @@ export interface KitElementReading {
   layers?: Array<{ background: string; srgb: string; image: boolean }>;
   textColour?: string;
   textSrgb?: string;
+  /** GAP: what is DRAWN of the element, which its box does not say (only when asked for). */
+  drawn?: KitDrawn;
 }
+/**
+ * GAP: the edges of what a person sees of an element, in document coordinates (left, top, width, height). `outer`: its box and everything of its content that spills out of it (a long word, a wide picture, a child pulled out by a negative
+ * margin), cut by whatever clips it. `inner`: its box when the box itself shows (a background, a border, a shadow), else only what shows inside it (padding that does not show is no edge); null when nothing shows.
+ */
+export interface KitDrawn { outer: [number, number, number, number]; inner: [number, number, number, number] | null }
 export type KitRead = { found: false } | { found: true; elements: KitElementReading[] };
-export interface KitReadRequest { by: KitLocator; property?: string; colour?: boolean; stack?: boolean; uncovered: boolean; opacity: boolean }
+export interface KitReadRequest { by: KitLocator; property?: string; colour?: boolean; stack?: boolean; drawn?: boolean; uncovered: boolean; opacity: boolean }
 export type KitAxeCounts = { found: false } | { found: true; shown: number; violations: number; incomplete: number; passes: number } | { found: true; shown: number; noEngine: true };
 
 /** The kit's methods, as the executor calls them (`globalThis.__rovaraMeasureKit` in the isolated world). */
@@ -61,15 +68,17 @@ export interface MeasureKit {
 interface KitRect { left: number; top: number; width: number; height: number }
 interface KitStyle { getPropertyValue(name: string): string; getPropertyPriority(name: string): string; setProperty(name: string, value: string, priority?: string): void; removeProperty(name: string): string; display: string; visibility: string; opacity: string; color: string; backgroundColor: string; backgroundImage: string; cssText: string }
 interface KitParent { children: ArrayLike<KitElement> }
+interface KitNode { nodeType: number; textContent: string | null }
+interface KitRange { selectNodeContents(node: KitNode): void; getClientRects(): ArrayLike<KitRect> }
 interface KitRoot extends KitParent { activeElement: KitElement | null; elementFromPoint?(x: number, y: number): KitElement | null; elementsFromPoint?(x: number, y: number): KitElement[]; host?: KitElement }
 interface KitElement extends KitParent {
   tagName: string; textContent: string | null; innerText?: string; value?: string; type?: string; checked?: boolean; selected?: boolean; disabled?: boolean; open?: boolean; shadowRoot: KitRoot | null; parentElement: KitElement | null; style: KitStyle;
   getBoundingClientRect(): KitRect; getAttribute(name: string): string | null; setAttribute(name: string, value: string): void; contains(other: KitElement | null): boolean; matches(selector: string): boolean; closest(selector: string): KitElement | null;
-  getRootNode(): KitRoot; focus(): void; select?(): void; remove(): void; appendChild(node: KitElement): void; isConnected: boolean;
+  childNodes: ArrayLike<KitNode>; getRootNode(): KitRoot; focus(): void; select?(): void; remove(): void; appendChild(node: KitElement): void; isConnected: boolean;
 }
 interface KitAnimation { effect: { getComputedTiming(): { endTime?: number | string } } | null; finish(): void; cancel(): void }
 interface KitDocument extends KitRoot {
-  documentElement: KitElement & { scrollWidth: number; clientWidth: number }; body: (KitElement & { scrollWidth: number }) | null; createElement(tag: string): KitElement; querySelectorAll(selector: string): Iterable<KitElement>;
+  documentElement: KitElement & { scrollWidth: number; clientWidth: number }; body: (KitElement & { scrollWidth: number }) | null; createElement(tag: string): KitElement; createRange(): KitRange; querySelectorAll(selector: string): Iterable<KitElement>;
   fonts: { ready: Promise<unknown>; status: string }; getAnimations(): KitAnimation[]; elementFromPoint(x: number, y: number): KitElement | null; elementsFromPoint(x: number, y: number): KitElement[];
 }
 interface KitAxe {
@@ -281,13 +290,123 @@ export function installMeasureKit(): void {
     });
   }
 
+  // ---- what is drawn of an element (GAP)
+
+  /** Left, top, right, bottom. */
+  type Edges = readonly [number, number, number, number];
+  const EVERYWHERE: Edges = [-Infinity, -Infinity, Infinity, Infinity];
+  /** Elements that draw themselves: their insides are not walked. */
+  const DRAWS_ITSELF = new Set(["IMG", "SVG", "VIDEO", "CANVAS", "IFRAME", "OBJECT", "EMBED", "INPUT", "TEXTAREA", "SELECT", "PROGRESS", "METER"]);
+  const drawsItself = (element: KitElement): boolean => DRAWS_ITSELF.has(element.tagName.toUpperCase());
+  const edgesOf = (rect: KitRect): Edges => [rect.left, rect.top, rect.left + rect.width, rect.top + rect.height];
+  const cut = (one: Edges, two: Edges): Edges => [Math.max(one[0], two[0]), Math.max(one[1], two[1]), Math.min(one[2], two[2]), Math.min(one[3], two[3])];
+  const around = (one: Edges | undefined, two: Edges): Edges => (one === undefined ? two : [Math.min(one[0], two[0]), Math.min(one[1], two[1]), Math.max(one[2], two[2]), Math.max(one[3], two[3])]);
+  const pixels = (style: KitStyle, name: string): number => Number.parseFloat(style.getPropertyValue(name)) || 0;
+  const SIDES = ["left", "top", "right", "bottom"] as const;
+  /** A box without its borders (`what` "border"), or without its borders and its padding. */
+  function insideOf(edges: Edges, style: KitStyle, what: "border" | "padding"): Edges {
+    const [left, top, right, bottom] = SIDES.map((side) => pixels(style, `border-${side}-width`) + (what === "padding" ? pixels(style, `padding-${side}`) : 0)) as [number, number, number, number];
+    return [edges[0] + left, edges[1] + top, edges[2] - right, edges[3] - bottom];
+  }
+  const alphaOf = (colour: string): number => (colour === "rgba(0, 0, 0, 0)" ? 0 : Number.parseFloat(/([\d.]+)\)$/u.exec(srgbOf(colour))?.[1] ?? "1"));
+  const hasImage = (style: KitStyle): boolean => style.backgroundImage !== "none" && style.backgroundImage !== "";
+  /** Whether a background is the very colour already behind it (a white panel on a white page): its edge does not show. */
+  function sameAsBehind(element: KitElement, style: KitStyle): boolean {
+    const own = srgbOf(style.backgroundColor);
+    for (let item = element.parentElement ?? element.getRootNode().host ?? null; item !== null; item = item.parentElement ?? item.getRootNode().host ?? null) {
+      const behind = styleOf(item);
+      if (hasImage(behind)) return false;
+      if (alphaOf(behind.backgroundColor) > 0) return srgbOf(behind.backgroundColor) === own;
+    }
+    return own === srgbOf("white");
+  }
+  const hasLine = (style: KitStyle): boolean => SIDES.some((side) => pixels(style, `border-${side}-width`) > 0 && alphaOf(style.getPropertyValue(`border-${side}-color`)) > 0) || style.getPropertyValue("box-shadow") !== "none";
+  /** What a box paints of itself: nothing, something that cannot be told from what is behind it, or something that shows. */
+  function boxPaint(element: KitElement, style: KitStyle): "nothing" | "unseen" | "seen" {
+    if (drawsItself(element) || hasImage(style) || hasLine(style)) return "seen";
+    if (alphaOf(style.backgroundColor) === 0) return "nothing";
+    return sameAsBehind(element, style) ? "unseen" : "seen";
+  }
+  /** The part of the page an element's content may be drawn in, by its own `overflow` on each axis. */
+  function clipBy(element: KitElement, style: KitStyle, clip: Edges): Edges {
+    const inside = insideOf(edgesOf(element.getBoundingClientRect()), style, "border");
+    const [x, y] = [style.getPropertyValue("overflow-x") !== "visible", style.getPropertyValue("overflow-y") !== "visible"];
+    return cut(clip, [x ? inside[0] : -Infinity, y ? inside[1] : -Infinity, x ? inside[2] : Infinity, y ? inside[3] : Infinity]);
+  }
+  /** The rects of the text an element holds itself, each no taller than its line (a font's own box is taller than a tight line, and that is not a spill). */
+  function textEdgesOf(element: KitElement, style: KitStyle): Edges[] {
+    const line = Number.parseFloat(style.getPropertyValue("line-height"));
+    return Array.from(element.childNodes).filter((node) => node.nodeType === 3 && folded(node.textContent ?? "") !== "").flatMap((node) => {
+      const range = doc.createRange();
+      range.selectNodeContents(node);
+      return Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0).map((rect): Edges => {
+        const over = Number.isFinite(line) && rect.height > line ? (rect.height - line) / 2 : 0;
+        return [rect.left, rect.top + over, rect.left + rect.width, rect.top + rect.height - over];
+      });
+    });
+  }
+
+  function drawnOf(element: KitElement): KitDrawn {
+    const own = edgesOf(element.getBoundingClientRect());
+    const leftToRight = styleOf(doc.documentElement).getPropertyValue("direction") !== "rtl";
+    let outer: Edges = own;
+    let inner: Edges | undefined;
+    // A rect of one pixel (text kept for screen readers) or one parked off the page is not seen.
+    const seen = (edges: Edges): boolean => {
+      const [width, height] = [edges[2] - edges[0], edges[3] - edges[1]];
+      return width > 0 && height > 0 && (width > 1 || height > 1) && edges[3] + view.scrollY > 0 && (!leftToRight || edges[2] + view.scrollX > 0);
+    };
+    const addOuter = (edges: Edges): void => { if (seen(edges)) outer = around(outer, edges); };
+    const addInner = (edges: Edges): void => { if (seen(edges)) inner = around(inner, edges); };
+    const addBox = (item: KitElement, style: KitStyle, clip: Edges): void => {
+      const paint = boxPaint(item, style);
+      const box = cut(edgesOf(item.getBoundingClientRect()), clip);
+      if (paint !== "nothing") addOuter(box);
+      if (paint === "seen") addInner(box);
+    };
+    const addText = (item: KitElement, style: KitStyle, clip: Edges): void => {
+      const texts = textEdgesOf(item, style);
+      const inside = clipBy(item, style, clip);
+      for (const text of texts) addOuter(cut(text, inside));
+      const words = texts.reduce<Edges | undefined>(around, undefined);
+      if (words === undefined) return;
+      // The element's own text ends where its words end; a text block inside it keeps its column (a paragraph's ragged right side is not space).
+      const room = insideOf(edgesOf(item.getBoundingClientRect()), style, "padding");
+      addInner(cut(item === element ? [words[0], room[1], words[2], room[3]] : room, inside));
+    };
+    const childrenOf = (item: KitElement): KitElement[] => [item.shadowRoot, item].flatMap((root) => Array.from(root?.children ?? [])).filter((child) => !SKIPPED.has(child.tagName));
+    const clipOf = (item: KitElement, position: string, clip: Edges, held: Edges): Edges => (position === "fixed" ? EVERYWHERE : position === "absolute" && item !== element ? held : clip);
+    /** `clip`: what cuts an ordinary child; `held`: what cuts an absolutely placed one (it leaves every clip up to its nearest positioned ancestor). */
+    const visit = (item: KitElement, clip: Edges, held: Edges): void => {
+      const style = styleOf(item);
+      if (style.display === "none" || (Number.parseFloat(style.opacity) || 0) === 0) return;
+      const position = style.getPropertyValue("position");
+      const from = clipOf(item, position, clip, held);
+      if (style.visibility === "visible" && style.display !== "contents") {
+        addBox(item, style, from);
+        if (!drawsItself(item)) addText(item, style, from);
+      }
+      if (drawsItself(item)) return;
+      const next = style.display === "contents" ? from : clipBy(item, style, from);
+      const places = position !== "static" || style.getPropertyValue("transform") !== "none";
+      for (const child of childrenOf(item)) visit(child, next, places ? next : held);
+    };
+    let clip = EVERYWHERE;
+    for (let item = element.parentElement ?? element.getRootNode().host ?? null; item !== null && item !== doc.body && item !== doc.documentElement; item = item.parentElement ?? item.getRootNode().host ?? null) clip = clipBy(item, styleOf(item), clip);
+    visit(element, clip, EVERYWHERE);
+    const asBox = (edges: Edges): [number, number, number, number] => [edges[0] + view.scrollX, edges[1] + view.scrollY, edges[2] - edges[0], edges[3] - edges[1]];
+    return { outer: asBox(outer), inner: inner === undefined ? null : asBox(inner) };
+  }
+
   function readElement(element: KitElement, request: KitReadRequest): KitElementReading {
     const scrolledFrom = [view.scrollX, view.scrollY] as const;
     const first = element.getBoundingClientRect();
     const box: [number, number, number, number] = [first.left + view.scrollX, first.top + view.scrollY, first.width, first.height];
+    const drawn = request.drawn === true ? drawnOf(element) : undefined;
     const rect = centreOnScreen(element);
     const style = styleOf(element);
     const reading: KitElementReading = { box, opacity: opacityOf(element), covered: coveredAt(element, rect), raw: request.property === undefined ? "" : style.getPropertyValue(request.property), state: statesOf(element) };
+    if (drawn !== undefined) reading.drawn = drawn;
     if (request.colour === true) reading.srgb = srgbOf(reading.raw);
     if (request.stack === true) {
       const layers = layersAt(element, rect);
