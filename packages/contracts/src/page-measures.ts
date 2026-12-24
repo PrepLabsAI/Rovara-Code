@@ -2,7 +2,7 @@
 // resolved style is, where an element sits against another or the screen, whether the page fits a screen size without sideways scrolling, what state or focus an element has, what the accessibility tree says, and it can take
 // typed steps (click, press, hover, focus, fill) before it reads.
 //
-// They stay DATA, never code: fixed enums, numbers and one-line texts. A locator is a role and a name, or a text, as in rung 2 (no selector, no script, no CSS); a style property comes from a fixed allow-list; a key from a fixed list.
+// They stay DATA, never code: fixed enums, numbers and one-line texts. A locator is a role and a name, or a text, as in rung 2, or the section around one of those (`containerOf`) (no selector, no script, no CSS); a style property comes from a fixed allow-list; a key from a fixed list.
 // The executor reads numbers from the real browser and sends them back typed (`PageMeasuredValue`: a colour as three numbers and an alpha, a box as four numbers, a state as a boolean); no page text leaves the container.
 //
 // The plan carries them as their own member (`pageMeasures`, ids `pm1`...), apart from `pageChecks`, so an executor that does not know them is never sent them: the planner is asked for them only for a worker that lists
@@ -45,11 +45,61 @@ const Finite = z.number().finite();
  * matched by its text content instead (`pageRoleMatchesByText`, issue 7: `{ role: "alert", name: "Name is required" }` finds `<p role="alert">Name is required</p>`). The executor builds the match from the text itself (an escaped literal); a planner never
  * sends a pattern.
  */
-export const PageMeasureLocatorSchema = z.union([
+/** The two locators of rung 2 (a role and a name, or a text): the anchor a container locator starts from. */
+export const PageMeasureAnchorSchema = z.union([
   z.object({ role: z.enum(PAGE_CHECK_ROLES), name: PagePlainTextSchema, exact: z.literal(true).optional(), caseSensitive: z.literal(true).optional() }).strict(),
   z.object({ text: PagePlainTextSchema, exact: z.literal(true).optional(), caseSensitive: z.literal(true).optional() }).strict(),
 ]);
+export type PageMeasureAnchor = z.infer<typeof PageMeasureAnchorSchema>;
+
+/**
+ * LOC (deep check FX4, issue 4): the container locator, `{ containerOf: <a heading locator> }`. It names the section that heading heads: "the section around the heading Method". An unnamed
+ * `<section>` panel has no role and no name on today's code (a `section` is a `region` only once it is named), so no role-and-name or text locator reaches it; its heading's text does exist on both sides, so the panel can be
+ * measured on the old page and on the change alike. Chosen over an id locator: an id is an implementation detail (often absent or generated), and a locator stays what a person sees, never a selector.
+ *
+ * Deterministic, never a guess (the executor, `page-measure-kit.ts`, repeats this rule and a test pins the two equal):
+ *   - the anchor must have exactly ONE shown match: none reads as "not there" (as any locator), more than one is "couldn't check" (`anchor_ambiguous`);
+ *   - the container is the nearest ancestor (through shadow roots) whose tag is in `PAGE_MEASURE_CONTAINER_TAGS`, or whose own `role` attribute names a role of `PAGE_MEASURE_CONTAINER_ROLES`. A `<header>` or `<footer>` is
+ *     never a container: a panel's heading often sits in one, and the panel is what is meant;
+ *   - and the heading must HEAD it: no other shown heading in it has the anchor's level or a higher one (h1 to h6, or a `role="heading"` with its `aria-level`, 2 when none). Otherwise the nearest container is a wider one (the
+ *     `<main>` or `<article>` around a panel that is a plain `<div>`), which would measure the whole page for the panel: "couldn't check" (`no_container`), as when there is no container at all. Never the next one out.
+ * Sent only to a worker that lists `PAGE_MEASURE_CONTAINERS_FEATURE` (an older worker's strict parse refuses it): the broker drops a check that uses one for any other worker, and that check reads "Couldn't check".
+ */
+export const PageMeasureContainerLocatorSchema = z.object({
+  containerOf: z.object({ role: z.literal("heading"), name: PagePlainTextSchema, exact: z.literal(true).optional(), caseSensitive: z.literal(true).optional() }).strict(),
+}).strict();
+export type PageMeasureContainerLocator = z.infer<typeof PageMeasureContainerLocatorSchema>;
+
+export const PageMeasureLocatorSchema = z.union([...PageMeasureAnchorSchema.options, PageMeasureContainerLocatorSchema]);
 export type PageMeasureLocator = z.infer<typeof PageMeasureLocatorSchema>;
+
+/** The worker feature that says its executor resolves container locators (`{ containerOf }`); listed only while the executor image carries `BROWSER_EVIDENCE_CONTAINERS_IMAGE_LABEL`. */
+export const PAGE_MEASURE_CONTAINERS_FEATURE = "task.browserEvidenceMeasureContainers.v1" as const;
+/** The tags of an element that is a container (lower case). */
+export const PAGE_MEASURE_CONTAINER_TAGS = ["section", "article", "aside", "nav", "main", "form", "fieldset", "dialog", "details"] as const;
+/** The roles an element's own `role` attribute may name to make it a container. */
+export const PAGE_MEASURE_CONTAINER_ROLES = ["region", "article", "complementary", "navigation", "main", "form", "search", "group", "dialog", "alertdialog", "tabpanel"] as const;
+
+export const isPageMeasureContainerLocator = (locator: PageMeasureLocator): locator is PageMeasureContainerLocator => "containerOf" in locator;
+
+/** Every locator an expectation names (its element, the other side of a relation, the elements a `fits` names, a focus trap's two, an axe region). */
+function expectationLocators(expectation: PageMeasureExpectation): PageMeasureLocator[] {
+  switch (expectation.kind) {
+    case "visible": case "hidden": case "text": return [expectation.by];
+    case "style": return expectation.test.op === "colourDiffersFrom" ? [expectation.by, expectation.test.from] : [expectation.by];
+    case "layout": return "of" in expectation.test ? [expectation.by, expectation.test.of] : [expectation.by];
+    case "fits": return [...(expectation.inside ?? [])];
+    case "state": return "by" in expectation.test ? [expectation.test.by] : [];
+    case "accessible": return "by" in expectation.test ? [expectation.test.by] : expectation.test.within === undefined ? [] : [expectation.test.within];
+    case "focusTrap": return [expectation.dialog, expectation.opener];
+  }
+}
+
+/** Whether a measure check (or a signed-in one: the same fields) names a container locator anywhere, in a step or an expectation. */
+export function pageMeasureCheckUsesContainer(check: { steps?: readonly PageMeasureStep[] | undefined; expect: readonly PageMeasureExpectation[] }): boolean {
+  const steps = (check.steps ?? []).flatMap((step) => (step.target === undefined ? [] : [step.target]));
+  return [...steps, ...check.expect.flatMap(expectationLocators)].some(isPageMeasureContainerLocator);
+}
 
 // ---- screen sizes
 
@@ -309,6 +359,8 @@ export type PageMeasuredValue = z.infer<typeof PageMeasuredValueSchema>;
 export const PAGE_MEASURE_COULD_NOT_CHECK = [
   "not_run", "needs_sign_in", "app_not_started", "page_not_painted", "unstable_read", "animation_running", "fonts_not_loaded", "matches_differ", "no_single_colour", "not_opaque", "step_not_actionable", "out_of_time",
   "unparsed_value", "canvas_content",
+  // LOC: a container locator's anchor has more than one shown match, or no container surrounds it. Only a container locator gives either.
+  "anchor_ambiguous", "no_container",
 ] as const;
 export type PageMeasureCouldNotCheck = (typeof PAGE_MEASURE_COULD_NOT_CHECK)[number];
 

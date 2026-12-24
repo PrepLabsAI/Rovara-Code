@@ -4,8 +4,10 @@
 import { DEFAULT_PAGE_MEASURE_POLICY, pageViewportSizeOf, type PageMeasurePolicy } from "./page-measure-policy.js";
 import type { PageMeasureCheck, PageMeasureExpectation, PageMeasureLocator, PageMeasureStep, PageViewportRef } from "./page-measures.js";
 
-/** A locator in words: `button "Export CSV"` or `"SHIPPED"`, with how its text is matched when the check is strict about it. */
+/** A locator in words: `button "Export CSV"` or `"SHIPPED"`, with how its text is matched when the check is strict about it, or the section around one of those. */
 export function pageMeasureLocatorWords(locator: PageMeasureLocator): string {
+  // LOC: the container around an anchor: `the section around heading "Method" (exact text)`.
+  if ("containerOf" in locator) return `the section around ${pageMeasureLocatorWords(locator.containerOf)}`;
   const base = "role" in locator ? `${locator.role} "${locator.name}"` : `"${locator.text}"`;
   return locator.exact === true ? `${base} (exact text)` : locator.caseSensitive === true ? `${base} (letter case counts)` : base;
 }
