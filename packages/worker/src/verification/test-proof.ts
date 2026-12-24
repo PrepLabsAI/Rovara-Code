@@ -1252,6 +1252,9 @@ function sameFile(file: string, path: string): boolean {
   return file === path || file.endsWith(`/${path}`) || file === bare || file.endsWith(`/${bare}`);
 }
 
+/** The one failure message of a JSON case; empty (not known whole) with none or with more than one. */
+const onlyMessageOf = (messages: readonly string[] | undefined): string => (messages?.length === 1 ? messages[0]! : "");
+
 /** vitest --reporter=json and jest --json: { testResults: [{ name, assertionResults: [{ fullName, status, failureMessages }] }] }. A test with more than one failure message keeps none (`wholeMessageOf`: it is not one whole failure). */
 function parseJsonReport(text: string): TestRecord[] {
   try {
@@ -1260,7 +1263,7 @@ function parseJsonReport(text: string): TestRecord[] {
     for (const file of parsed.testResults ?? []) {
       for (const test of file.assertionResults ?? []) {
         const status = test.status === "passed" ? "passed" : test.status === "failed" ? "failed" : "skipped";
-        records.push({ file: file.name, name: test.fullName ?? test.title ?? "", status, message: test.failureMessages?.length === 1 ? test.failureMessages[0]! : "" });
+        records.push({ file: file.name, name: test.fullName ?? test.title ?? "", status, message: onlyMessageOf(test.failureMessages) });
       }
     }
     return records;
