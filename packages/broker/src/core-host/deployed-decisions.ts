@@ -100,12 +100,12 @@ function planCostOf(estimate: { lowUsd?: unknown; updatedAfterPlanning?: unknown
 
 /**
  * The plan card's `limitRaise`: the limit approving sets, by the rule the approval writes with (`limitOnApproval`), said only for a viewer who sees money (`revealMoney`) and only when it goes up. A limit that
- * cannot be read says nothing.
+ * cannot be read (the cap or the maximum failed to read) says nothing.
  */
 async function limitRaiseOf(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd">, task: TaskRecord, estimate: unknown, revealMoney: boolean): Promise<{ limitRaise?: { fromUsd: number; toUsd: number; byPlan: boolean } }> {
   if (!revealMoney || typeof estimate !== "number" || !Number.isFinite(estimate) || estimate < 0) return {};
   const approval = await limitOnApproval(flow, task, { highUsd: estimate }).catch(() => undefined);
-  return approval === undefined || approval.raised.usd <= approval.currentUsd ? {} : { limitRaise: { fromUsd: approval.currentUsd, toUsd: approval.raised.usd, byPlan: approval.byPlan } };
+  return approval === undefined || approval.unreadable || approval.raised.usd <= approval.currentUsd ? {} : { limitRaise: { fromUsd: approval.currentUsd, toUsd: approval.raised.usd, byPlan: approval.byPlan } };
 }
 
 /** What the plan leaves out of the request, for its card; nothing when it covers every ask. */

@@ -1269,7 +1269,22 @@ describe("a plan's card says the limit approving sets, only when it goes up (own
     const unreadable = await limitWorld(10.42);
     unreadable.runtime.flow.deps.taskMaximumUsd = async () => { throw new Error("unreadable"); };
     unreadable.runtime.flow.deps.taskCapUsd = async () => { throw new Error("unreadable"); };
-    expect((await unreadable.item())!.limitRaise).toEqual({ fromUsd: 10, toUsd: 20.84, byPlan: true });
+    expect((await unreadable.item())!.limitRaise).toBeUndefined();
+    expect(await unreadable.limitChip()).toBeUndefined();
+    // Either read failing is enough: the approval still writes its figure (it reads the same way), the card does not name one it could not check.
+    const noMaximum = await limitWorld(10.42);
+    noMaximum.runtime.flow.deps.taskMaximumUsd = async () => { throw new Error("unreadable"); };
+    expect((await noMaximum.item())!.limitRaise).toBeUndefined();
+  });
+
+  it("the chip is whole at the largest figures (the card's evidence value stops at 80 characters)", async () => {
+    const t = await limitWorld(10.42);
+    const item = (await t.item())! as { limitRaise?: unknown };
+    for (const [fromUsd, toUsd, byPlan] of [[1234.56, 9999.99, true], [999.99, 1000, true], [1234.56, 9999.99, false]] as const) {
+      const value = projectDecisionCards([{ ...item, limitRaise: { fromUsd, toUsd, byPlan } } as never]).cards[0]!.evidence.find((chip) => chip.label === "Task limit")!.value;
+      expect(value.length).toBeLessThanOrEqual(80);
+      expect(value).toBe(`Raised from $${fromUsd.toFixed(2)} to $${toUsd.toFixed(2)} on approval (${byPlan ? "2\u00d7 the plan's estimate" : "the most allowed here"})`);
+    }
   });
 
   it("a viewer who does not see money gets no figure", async () => {

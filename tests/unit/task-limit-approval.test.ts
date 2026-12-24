@@ -5,7 +5,7 @@ import { createWorkflowSnapshot, submitWorkflowArtifact, type JsonValue, type Wo
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
-import { taskLimitFreezeOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
+import { limitOnApproval, taskLimitFreezeOps } from "../../packages/broker/src/core/task-flow/task-limit.js";
 
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e7";
 const PLAN = "c".repeat(64);
@@ -60,5 +60,39 @@ describe("the task limit an approved plan sets is written in the approval's own 
     const noEstimate = await decide(undefined, "approve");
     expect(noEstimate.after).toMatchObject({ stage: "IMPLEMENT", state: "READY" });
     expect(noEstimate.taskLimitMicros).toBeUndefined();
+  });
+});
+
+// LIM review (12-23): `limitOnApproval` was cut out of `taskLimitFreezeOps` for the plan card to share. The approval's write must be the old formula exactly (cap, else stored limit, else bootstrap; maximum read the same way), whatever the reads give.
+describe("the approval's limit is the one the card says: the extraction changed nothing", () => {
+  const oldWrite = async (estimate: { highUsd: number }, cap: number | "throws" | undefined, maximum: number | "throws" | undefined, storedMicros: number | undefined) => {
+    const { limitAfterApproval } = await import("../../packages/broker/src/core/cost/estimate.js");
+    const read = async (value: number | "throws" | undefined) => value === "throws" ? (async () => { throw new Error("unreadable"); })().catch(() => undefined) : value;
+    const maxUsd = await read(maximum);
+    const stored = typeof storedMicros === "number" ? storedMicros / 1_000_000 : undefined;
+    const current = (await read(cap)) ?? stored;
+    return limitAfterApproval(estimate, { currentLimitUsd: current, maximumUsd: maxUsd });
+  };
+  it("over a grid of plans, caps, maxima, stored limits and failed reads it gives the figure the old code gave, and says what it is", async () => {
+    const highs = [0, 0.01, 2.98, 4.99, 5, 5.01, 10.42, 24.99, 25, 123.456, 499.99, 500, 999.99, 1500];
+    const values: Array<number | "throws" | undefined> = [undefined, "throws", 1, 10, 15, 20.84, 50, 700, 1000];
+    let seen = 0;
+    for (const highUsd of highs) for (const cap of values) for (const maximum of values) for (const storedMicros of [undefined, 12_500_000]) {
+      const flow = { taskCapUsd: async () => { if (cap === "throws") throw new Error("unreadable"); return cap; }, taskMaximumUsd: async () => { if (maximum === "throws") throw new Error("unreadable"); return maximum; } };
+      const task = { ...(storedMicros === undefined ? {} : { taskLimitMicros: storedMicros }) } as never;
+      const expected = await oldWrite({ highUsd }, cap, maximum, storedMicros);
+      const got = await limitOnApproval(flow, task, { highUsd });
+      expect(got?.raised).toEqual(expected);
+      expect(got?.unreadable ?? false).toBe(expected === undefined ? false : cap === "throws" || maximum === "throws");
+      // The write is the figure, in micro-dollars and in the plan's own numbers.
+      const ops = await taskLimitFreezeOps(flow)({ task: { runEstimate: { highUsd }, ...(storedMicros === undefined ? {} : { taskLimitMicros: storedMicros }) } as never, before: { stage: "PLAN" } as never, after: { stage: "IMPLEMENT", state: "READY" } as never });
+      if (expected !== undefined) {
+        const set = (name: string) => (ops as unknown as Array<{ path: readonly string[]; value?: unknown }>).find((op) => op.path.length === 1 && op.path[0] === name)?.value;
+        expect(set("taskLimitMicros")).toBe(expected.micros);
+        expect((set("runEstimate") as { runLimitUsd: number }).runLimitUsd).toBe(expected.usd);
+        seen += 1;
+      }
+    }
+    expect(seen).toBeGreaterThan(500);
   });
 });

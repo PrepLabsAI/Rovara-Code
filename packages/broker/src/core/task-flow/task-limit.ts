@@ -10,16 +10,18 @@ import type { TaskRecord } from "./records.js";
 /**
  * The limit approving a plan sets, read as the approval reads it: the task's limit now (its cap, else the stored limit, else the bootstrap ceiling) and the limit `limitAfterApproval` gives from the plan's up-to figure under the
  * maximum (a failed read of the cap leaves the stored limit, or the bootstrap, to start from; a failed read of the maximum raises under the hard maximum alone: the spend checks still hold the task to its real cap). `byPlan` is whether
- * the new limit is the plan's own twice-the-up-to figure, not the maximum that held it down. Undefined when the plan carries no usable estimate. The approval writes it (`taskLimitFreezeOps`) and the plan card says it before the
- * approval (`limitRaise`): one rule, read by both.
+ * the new limit is the plan's own twice-the-up-to figure, not the maximum that held it down. `unreadable` is whether either read failed: the approval writes the figure all the same, but the plan card, which only tells a person what
+ * the limit is, says nothing for it. Undefined when the plan carries no usable estimate. The approval writes it (`taskLimitFreezeOps`) and the plan card says it before the approval (`limitRaise`): one rule, read by both.
  */
-export async function limitOnApproval(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd">, task: TaskRecord, estimate: { highUsd: number }): Promise<{ currentUsd: number; raised: { micros: number; usd: number }; byPlan: boolean } | undefined> {
-  const maximum = await flow.taskMaximumUsd?.(task).catch(() => undefined);
+export async function limitOnApproval(flow: Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd">, task: TaskRecord, estimate: { highUsd: number }): Promise<{ currentUsd: number; raised: { micros: number; usd: number }; byPlan: boolean; unreadable: boolean } | undefined> {
+  let unreadable = false;
+  const unread = (): undefined => { unreadable = true; return undefined; };
+  const maximum = await flow.taskMaximumUsd?.(task).catch(unread);
   const stored = typeof task.taskLimitMicros === "number" ? task.taskLimitMicros / 1_000_000 : undefined;
-  const current = await flow.taskCapUsd?.(task).catch(() => undefined) ?? stored;
+  const current = await flow.taskCapUsd?.(task).catch(unread) ?? stored;
   const raised = limitAfterApproval(estimate, { currentLimitUsd: current, maximumUsd: maximum });
   if (raised === undefined) return undefined;
-  return { currentUsd: current ?? TASK_CEILING_BOOTSTRAP_USD, raised, byPlan: raised.usd === cleanUsd(ceilCents(estimate.highUsd * PLAN_CEILING_MULTIPLE)) };
+  return { currentUsd: current ?? TASK_CEILING_BOOTSTRAP_USD, raised, byPlan: raised.usd === cleanUsd(ceilCents(estimate.highUsd * PLAN_CEILING_MULTIPLE)), unreadable };
 }
 
 /**
