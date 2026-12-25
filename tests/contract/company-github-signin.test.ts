@@ -684,6 +684,120 @@ describe("GitHub public workspace creation", () => {
     expect((await w.call("POST", createPath + "/github/connect", access, {})).status).toBe(200);
   });
 
+  // Codes no longer issue `inv1` ids, but companies that already have one keep the capped GitHub rules. Their rows are seeded as an earlier release wrote them.
+  async function existingInvited(w: SharedSignInWorld, invites: CompanyInviteStore, access: string, refresh: string) {
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const made = await w.call("POST", createPath, access, { name: "Earlier team", inviteCode: code.code });
+    const before = made.body.companyId as string, companyId = "org_inv1" + "a".repeat(16);
+    for (const row of w.db.find((item) => JSON.stringify(item).includes(before))) {
+      w.db.delete(row.pk as string, row.sk as string);
+      w.db.set(JSON.parse(JSON.stringify(row).replaceAll(before, companyId)) as typeof row);
+    }
+    const renewed = await w.refresh(refresh);
+    expect(renewed.status).toBe(200);
+    const bindings = new GithubInstallationBindings(w.db, "State", w.now);
+    w.routes.developer.githubConnect = { bindings, log: () => undefined, github: {
+      appSlug: async () => "example-app", oauthClient: async () => ({ clientId: "Iv1.client", clientSecret: SECRET }),
+      installation: async (id) => ({ id, suspendedAt: null, repositorySelection: "selected", account: { id: 987, login: "octo-organization", type: "Organization" } }),
+      userControlledInstallations: async (code) => ({ user: { id: code === "different" ? 2002 : 1001, login: "same-login" },
+        installations: [{ installationId: 333, accountType: "Organization", accountLogin: "octo-organization", suspended: false }] }),
+    } };
+    const call = (suffix: string, body: unknown) => w.call("POST", createPath + "/github/" + suffix, renewed.body.access_token as string, body);
+    const claim = async (user: string) => call("claim", { state: (await call("connect", {})).body.state, code: user, installationId: 333 });
+    const company = w.db.find((row) => row.entityType === "COMPANY" && row.companyId === companyId)[0]!;
+    return { companyId, bindings, call, claim, company };
+  }
+
+  it("an existing org_inv1 company still needs its GitHub owner's own account, and only its creator connects", async () => {
+    const { w, invites, signed } = await signup();
+    const { companyId, bindings, call, claim, company } = await existingInvited(w, invites, signed.access!, signed.refresh!);
+    expect((await claim("different")).status).toBe(403);
+    expect((await bindings.ownersOf([333]))[0]).toBeUndefined();
+    w.db.set({ ...company, selfServedBy: gid(2002) });
+    expect((await call("connect", {})).status).toBe(403);
+    w.db.set(company);
+    await expect(bindings.claimPerson(companyId, { installationId: 333, accountLogin: "octo-organization" }, gid(1001))).rejects.toThrow();
+    expect((await bindings.ownersOf([333]))[0]).toBeUndefined();
+    expect((await claim("same")).status).toBe(200);
+    expect((await bindings.ownersOf([333]))[0]).toBe(companyId);
+  });
+
+  it("an existing org_inv1 company's OIDC creator still connects without GitHub proof, and nobody else does", async () => {
+    const { w, invites } = await signup();
+    const owner = await w.signIn("owner");
+    const { companyId, bindings, call, claim, company } = await existingInvited(w, invites, owner.access!, owner.refresh!);
+    w.db.set({ ...company, selfServedBy: gid(2002) });
+    expect((await call("connect", {})).status).toBe(403);
+    w.db.set(company);
+    expect((await claim("different")).status).toBe(200);
+    expect((await bindings.ownersOf([333]))[0]).toBe(companyId);
+  });
+
+  it("a GitHub person's operator-code company works after renewal with public signup open, and never gains a public one", async () => {
+    const { w, invites, signed, create } = await signup();
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const made = await create({ name: "Code team", inviteCode: code.code });
+    expect(made.body.companyId).toMatch(ORDINARY_COMPANY);
+    expect((await create()).status).not.toBe(200);
+    const access = (await w.refresh(signed.refresh!)).body.access_token as string;
+    const seen = await w.access(access);
+    expect(seen).toMatchObject({ status: 200, body: { companyId: made.body.companyId, companyRole: "owner" } });
+    expect(seen.body.githubSignup).toBeUndefined();
+    expect((await w.call("POST", createPath, access, request)).status).not.toBe(200);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+    // The code cannot be spent again, by its own user or by anyone else.
+    expect((await create({ name: "Again", inviteCode: code.code })).status).not.toBe(200);
+    expect(await invites.selfCreate({ personId: gid(3001), name: "Other", codeHash: code.codeHash })).toEqual({ ok: false, error: "refused" });
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+  });
+
+  it("a person with a public workspace cannot trade it for an ordinary company, and the code stays live", async () => {
+    const { w, invites, signed, create } = await signup();
+    const made = await create();
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const access = (await w.refresh(signed.refresh!)).body.access_token as string;
+    for (const token of [signed.access!, access]) expect((await w.call("POST", createPath, token, { name: "Upgrade", inviteCode: code.code })).status).not.toBe(200);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toMatchObject([{ companyId: made.body.companyId }]);
+    expect(w.db.find((row) => row.entityType === "COMPANY_INVITE_CODE")).toMatchObject([{ status: "live" }]);
+  });
+
+  it.each(["code first", "GitHub first"])("one person racing a code against public signup (%s) gets one company, and the code is spent only if it made it", async (order) => {
+    const { w, invites, create } = await signup();
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const byCode = () => create({ name: "Code team", inviteCode: code.code });
+    const answers = await Promise.all(order === "code first" ? [byCode(), create()] : [create(), byCode()]);
+    expect(answers.filter((answer) => answer.status === 200)).toHaveLength(1);
+    const companies = w.db.find((row) => row.entityType === "COMPANY");
+    expect(companies).toHaveLength(1);
+    const ordinary = ORDINARY_COMPANY.test(companies[0]!.companyId as string);
+    expect(w.db.find((row) => row.entityType === "COMPANY_INVITE_CODE")).toMatchObject([ordinary ? { status: "used", companyId: companies[0]!.companyId } : { status: "live" }]);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(ordinary ? 0 : 1);
+  });
+
+  it("opening public signup while a code is being spent changes nothing: one ordinary company, one spent code", async () => {
+    const { w, invites, create } = await signup("octo-verified", false);
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const send = w.db.send.bind(w.db);
+    let opened = false;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      if (!opened && command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "COMPANY")) {
+        opened = true;
+        await invites.setPublicSignup(true);
+      }
+      return send(command);
+    });
+    expect(await create({ name: "Code team", inviteCode: code.code })).toMatchObject({ status: 200, body: { companyId: expect.stringMatching(ORDINARY_COMPANY) as unknown } });
+    expect(opened).toBe(true);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+    expect(w.db.find((row) => row.entityType === "COMPANY_INVITE_CODE")).toMatchObject([{ status: "used" }]);
+  });
+
   it("simultaneous identical submissions settle on the same company", async () => {
     const { w, create } = await signup();
     const [one, two] = await Promise.all([create(), create()]);
