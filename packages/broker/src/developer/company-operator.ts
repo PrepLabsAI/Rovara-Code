@@ -5,6 +5,7 @@ import { CompanyEmail, CompanyExpiryHours, CompanyPersonId, generateCompanyId, t
 import { emailIndexKey, type DeveloperSignInStore } from "./store.js";
 import { CompanyMemberRefusal, MemberListInput, type CompanyMemberReply } from "./company-member-contract.js";
 import { CompanyIssuerSettings } from "./company-issuer.js";
+import type { SignupChecks } from "./github-signup.js";
 import type { CompanyInviteStore, SelfCreateResult } from "./company-invites.js";
 import { JoinPolicySchema } from "@preplabsai/rovara-code-api";
 import { JoinSignal, type CompanyJoinStore, type JoinReply } from "./company-join.js";
@@ -31,6 +32,10 @@ const request = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("company-invite-list") }).strict(),
   z.object({ kind: z.literal("company-invite-revoke"), codeId: CompanyInviteCodeIdSchema, createdBy: CompanyPersonId.optional() }).strict(),
   z.object({ kind: z.literal("company-self-serve-set"), open: z.boolean(), createdBy: CompanyPersonId.optional() }).strict(),
+  // Only an operator may open or pause the public path. The broker may check or submit only for the authenticated session.
+  z.object({ kind: z.literal("company-public-signup-set"), open: z.boolean() }).strict(),
+  z.object({ kind: z.literal("company-github-check"), personId: CompanyPersonId, sessionId: z.uuid() }).strict(),
+  z.object({ kind: z.literal("company-github-create"), personId: CompanyPersonId, sessionId: z.uuid(), name: CompanySelfServeNameSchema, requestId: z.uuid() }).strict(),
   // DEC 253z: a signed-in person with no company makes their own, with a code. The broker pins the person; the name is checked again here.
   z.object({ kind: z.literal("company-self-create"), personId: CompanyPersonId, name: CompanySelfServeNameSchema, codeHash: CompanyInviteCodeHashSchema }).strict(),
   // #1612: the install's own company: made once (or adopted, when an operator already moved the install into a named company) and read. Idempotent.
@@ -51,8 +56,8 @@ const request = z.discriminatedUnion("kind", [
 ]);
 export type CompanyOperatorRequest = z.infer<typeof request>;
 export type CompanyOperatorResponse = JoinReply | { ok: true; companyId?: string; expiresAt?: number; preapprovals?: Awaited<ReturnType<CompanySignInStore["list"]>>["preapprovals"]; more?: boolean }
-  | CompanyMemberReply | { ok: true; codeId: string } | ({ ok: true } & CompanyInviteList) | SelfCreateResult | ({ ok: true } & EnsureInstallCompanyResult);
-export async function companyOperator(deps: { store: CompanySignInStore; invites?: CompanyInviteStore; join?: CompanyJoinStore | undefined; installCompany?: InstallCompanyStore; clients?: DeveloperSignInStore; now: () => number; log: (entry: Record<string, unknown>) => void; newCompanyId?: () => string }, event: unknown): Promise<CompanyOperatorResponse> {
+  | CompanyMemberReply | { ok: true; codeId: string } | ({ ok: true } & CompanyInviteList) | SelfCreateResult | { ok: true; eligible: boolean } | ({ ok: true } & EnsureInstallCompanyResult);
+export async function companyOperator(deps: { store: CompanySignInStore; invites?: CompanyInviteStore; signup?: SignupChecks; join?: CompanyJoinStore | undefined; installCompany?: InstallCompanyStore; clients?: DeveloperSignInStore; now: () => number; log: (entry: Record<string, unknown>) => void; newCompanyId?: () => string }, event: unknown): Promise<CompanyOperatorResponse> {
   const parsed = request.safeParse(event);
   if (!parsed.success) return { ok: false, error: "invalid_request" };
   try {
@@ -73,6 +78,17 @@ export async function companyOperator(deps: { store: CompanySignInStore; invites
           return { ok: true };
         }
         case "company-self-serve-set": await invites.setSelfServe(input.open, input.createdBy); deps.log({ event: input.kind, open: input.open }); return { ok: true };
+        case "company-public-signup-set":
+          await invites.setPublicSignup(input.open);
+          deps.log({ event: input.kind, open: input.open });
+          return { ok: true };
+        case "company-github-check": case "company-github-create": {
+          if (deps.signup === undefined) return { ok: false, error: "unavailable" };
+          const result = await invites.github(input, deps.signup);
+          if (input.kind === "company-github-create") deps.log({ event: input.kind, personId: input.personId,
+            ...(result.ok ? ("companyId" in result ? { companyId: result.companyId } : {}) : { refused: result.error }) });
+          return result;
+        }
         case "company-self-create": {
           const result = await invites.selfCreate({ personId: input.personId, name: input.name, codeHash: input.codeHash });
           // Only fixed outcomes and opaque ids: never the name or the code's hash.
@@ -149,9 +165,9 @@ async function renameCompany(deps: Pick<Parameters<typeof companyOperator>[0], "
   return { ok: true };
 }
 
-type InviteRequest = Extract<CompanyOperatorRequest, { kind: "company-invite-create" | "company-invite-list" | "company-invite-revoke" | "company-self-serve-set" | "company-self-create" }>;
+type InviteRequest = Extract<CompanyOperatorRequest, { kind: "company-invite-create" | "company-invite-list" | "company-invite-revoke" | "company-self-serve-set" | "company-self-create" | "company-public-signup-set" | "company-github-create" | "company-github-check" }>;
 type InstallRequest = Extract<CompanyOperatorRequest, { kind: "company-install-ensure" | "company-install-read" }>;
-const INVITE_KINDS: ReadonlySet<string> = new Set<InviteRequest["kind"]>(["company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create"]);
+const INVITE_KINDS: ReadonlySet<string> = new Set<InviteRequest["kind"]>(["company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create", "company-public-signup-set", "company-github-create", "company-github-check"]);
 const INSTALL_KINDS: ReadonlySet<string> = new Set<InstallRequest["kind"]>(["company-install-ensure", "company-install-read"]);
 type JoinKind = "company-join-try" | "company-join-request" | "company-join-auto" | "company-join-cancel" | "company-join-decide" | "company-join-policy-set";
 const JOIN_KINDS: ReadonlySet<string> = new Set<JoinKind>(["company-join-try", "company-join-request", "company-join-auto", "company-join-cancel", "company-join-decide", "company-join-policy-set"]);

@@ -1,3 +1,4 @@
+import { withoutPublicSignup } from "../support/public-signup-template.js";
 import { App } from "aws-cdk-lib";
 import { withoutGatewayWorkerEntryRead } from "../support/gateway-worker-entry-template.js";
 import { Template } from "aws-cdk-lib/assertions";
@@ -18,7 +19,7 @@ it("keeps the broker IAM statement tuples byte-identical to the base", () => {
   // #1690 (Rule D): the broker's two gateway worker-entrance reads are asserted and taken out (tests/support/gateway-worker-entry-template.ts), so these bytes stay the base's.
   // SIGNIN-MEMBER-CONDITIONCHECK, DEC 254zzz282 B014-A: assert the exact broker-only member statement and remove it before the existing policy normalizers,
   // preserving every historical IAM tuple byte in the snapshot.
-  const template = withoutBrokerNamesParameter(withoutGatewayWorkerEntryRead(withoutCompanyImportReads(withoutBrokerMemberConditionCheck(Template.fromStack(new ControlPlaneStack(new App(), "L1cControlPlane", { naming: environmentNaming("staging") })).toJSON())), "staging")) as {
+  const template = withoutBrokerNamesParameter(withoutGatewayWorkerEntryRead(withoutCompanyImportReads(withoutBrokerMemberConditionCheck(withoutPublicSignup(Template.fromStack(new ControlPlaneStack(new App(), "L1cControlPlane", { naming: environmentNaming("staging") })).toJSON()))), "staging")) as {
     Resources: Record<string, { Type: string; Properties: Record<string, unknown> }>;
   };
   // DEC 254zzz32/35: Slack company mode's conditional broker policy (the company token family and the install's Slack secret, read-only) is asserted in full by

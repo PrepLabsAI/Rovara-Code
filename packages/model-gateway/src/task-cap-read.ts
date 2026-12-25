@@ -8,6 +8,7 @@
 //   200 exactly {"version":1,"company","project","taskCapMicros": <whole micro-dollars | null>[,"taskDefaultMicros": <whole micro-dollars>]}   null: the company sets no per-task cap; `taskDefaultMicros` (owner decision
 //       2026-12-06) is the company's default task limit and is present ONLY when the company set one, so a reader that does not know it still reads every answer of a company without one
 //
+// Reserved public cohorts additionally require publicFunding: true. Never cache a public decision.
 // The cap is the SAME `CapsSource` the agent route reads on every call, asked for the company and project (the task row's own id is never read), so the answer is what the route's next call is held to.
 // Caps that do not read (the company has no settings row, or an override item that does not read) are NOT an answer: 503, never `null`. Company isolation, rate limiting and fixed answers are the
 // upkeep-cap read's, unchanged: nothing from the request, a token or a store is echoed.
@@ -22,6 +23,7 @@ import { createJwksReader, StaticInstallRegistry, type Install } from "./install
 import { createSignedTokenVerifier } from "./token.js";
 import type { SignedTokenKind } from "./token.js";
 
+import { publicCompany, type PublicFunding } from "./public-funding.js";
 export const TASK_CAP_READ_AUDIENCE = "rovara-model-gateway-task-cap";
 export const TASK_CAP_READ_PATH = /^\/v1\/service\/companies\/(org_[0-9a-z]{20})\/task-cap\/([a-z][a-z0-9-]{0,62})$/u;
 export const TASK_CAP_READ_OPEN = 8;
@@ -43,12 +45,13 @@ export function parseTaskCapReadClaims(value: unknown): TaskCapReadClaims | unde
 export const TASK_CAP_READ_TOKEN_KIND: SignedTokenKind<TaskCapReadClaims> = { typ: SERVICE_TOKEN_TYPE, parse: parseTaskCapReadClaims, maxSeconds: SERVICE_TOKEN_SECONDS };
 
 export interface TaskCapReadHandlerOptions {
+  funding?: PublicFunding | undefined;
   verify: (token: unknown) => Promise<TaskCapReadClaims | undefined>;
   /** The SAME caps source the agent route enforces (process.ts: `caps`). */
   caps: Pick<CapsSource, "capsFor">;
   now?: () => number;
 }
-export interface TaskCapReadAnswer { version: 1; company: string; project: string; taskCapMicros: number | null; taskDefaultMicros?: number }
+export interface TaskCapReadAnswer { publicFunding?: true; version: 1; company: string; project: string; taskCapMicros: number | null; taskDefaultMicros?: number }
 
 const ANSWERS = {
   busy: { status: 429, body: { error: { type: "busy", message: "too many service calls; try again later" } } },
@@ -70,7 +73,9 @@ export async function answerTaskCapRead(options: TaskCapReadHandlerOptions, requ
   try {
     const caps = await options.caps.capsFor({ iss: claims.iss, cid: claims.cid, pid: target[2]!, tid: READ_TASK });
     if (!validCaps(caps)) return ANSWERS.unavailable;
-    const answer: TaskCapReadAnswer = { version: 1, company: claims.cid, project: target[2]!, taskCapMicros: caps.task >= NO_CAP ? null : caps.task, ...(caps.taskDefault === undefined ? {} : { taskDefaultMicros: caps.taskDefault }) };
+    const limited = publicCompany(claims.cid);
+    if (limited && await options.funding?.ready(claims.cid, claims.iss) !== true) return ANSWERS.unavailable;
+    const answer: TaskCapReadAnswer = { ...(limited ? { publicFunding: true } : {}), version: 1, company: claims.cid, project: target[2]!, taskCapMicros: caps.task >= NO_CAP ? null : caps.task, ...(caps.taskDefault === undefined ? {} : { taskDefaultMicros: caps.taskDefault }) };
     return { status: 200, body: answer };
   } catch { return ANSWERS.unavailable; }
 }
@@ -96,7 +101,7 @@ export const companyCapReadHandler = (upkeep: (req: IncomingMessage, res: Server
   (req: IncomingMessage, res: ServerResponse): Promise<void> => (TASK_CAP_READ_PATH.test(req.url ?? "") ? task : upkeep)(req, res);
 
 /** The serving process's task-cap read for its one install: the verifier, the caps, the clock (kept out of the server's own function). */
-export function createInstallTaskCapReadHandler(input: { install: Install; fetch: typeof fetch | undefined; caps: Pick<CapsSource, "capsFor">; now: () => number }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+export function createInstallTaskCapReadHandler(input: { funding?: PublicFunding | undefined; install: Install; fetch: typeof fetch | undefined; caps: Pick<CapsSource, "capsFor">; now: () => number }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const verify = createSignedTokenVerifier({ registry: new StaticInstallRegistry([input.install]), readJwks: createJwksReader(input.fetch ?? fetch), now: input.now }, TASK_CAP_READ_TOKEN_KIND);
-  return createTaskCapReadHandler({ verify, caps: input.caps, now: input.now });
+  return createTaskCapReadHandler({ funding: input.funding, verify, caps: input.caps, now: input.now });
 }

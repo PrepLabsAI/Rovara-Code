@@ -1,3 +1,4 @@
+import { checkPublicProject, checkStartRoom, isPublicCompany, PUBLIC_BACKGROUND, publicStartItems } from "../public-compute.js";
 import { projectIncarnationUpdate } from "../project-incarnation.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // A project's setup check: the owner asks for the project's setup commands and then its test commands to run on a fresh workspace at a revision of the project. No model runs and no budget is asked.
@@ -17,7 +18,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceKey, OPERATION_SK_PREFIX } from "../task-flow/keys.js";
 import { fromDocument, toDocument, type WorkspaceRecord } from "../task-flow/records.js";
 import { iso, log, newId } from "../task-flow/support.js";
-import { releaseAdmission } from "../task-flow/admission.js";
+import { admissionRefusal, releaseAdmission } from "../task-flow/admission.js";
 import { prepareWatchItem } from "../task-flow/prepare-watch.js";
 import { releaseSlots } from "../test-env/saved-env-slots.js";
 import { workspaceProjectIndexAttributes } from "@agentx/contracts";
@@ -130,6 +131,7 @@ export function buildSetupCheck(deps: TaskFlowDeps, input: { project: string; re
   const ownerKey = taskOwnerKey(input.startedBy, workspaceId);
   const workspace: WorkspaceRecord = {
     ...workspaceKey(deps.companyId, workspaceId), sk: "META", entityType: "WORKSPACE", id: workspaceId, companyId: deps.companyId, orgId: deps.companyId, ownerKey, projectName: input.project, projectRevision: input.revision,
+    ...(isPublicCompany(deps.companyId) && !input.candidate ? { publicStart: "setup" as const } : {}),
     status: "PREPARING", activeOperationId: prepareOperationId, fence: 1,
     ...workspaceProjectIndexAttributes({ orgId: deps.companyId, projectName: input.project, createdAt: now }),
     createdAt: now, updatedAt: now,
@@ -177,9 +179,17 @@ export async function startProjectSetupCheck(deps: TaskFlowDeps, input: { projec
     const state = await setupStateOfCheck(deps, seen, latest.definition);
     if (state.status === "checking") throw agentXError("WORKSPACE_BUSY", "A setup check of this project is already running.");
   }
+  if (isPublicCompany(deps.companyId)) {
+    if (input.system === true) throw agentXError("FORBIDDEN", PUBLIC_BACKGROUND);
+    await checkPublicProject(deps.store, deps.companyId, latest.definition);
+    await checkStartRoom(deps.store, deps.companyId, "setup", iso(deps));
+    const decision = await deps.admission.admit({ companyId: deps.companyId, action: "queue.start", projectName: input.project, idempotencyKey: `setup:${input.requestId}` });
+    if (!decision.allowed) throw admissionRefusal(decision);
+  }
   const started = buildSetupCheck(deps, { project: input.project, revision: latest.definition.revision, startedBy: input.startedBy, requestId: input.requestId, candidate: false });
   const result = await deps.store.transact([
     ...started.items,
+    ...publicStartItems(deps.companyId, "setup", started.mark.startedAt),
     { kind: "put", item: { ...requestKey, entityType: "SETUP_CHECK_REQUEST", by: input.startedBy, workspaceId: started.workspaceId, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor((deps.now?.().getTime() ?? Date.now()) / 1000) + 86_400 }, condition: when.absent() },
     seen === undefined
       ? { kind: "update", key: metaKey, ops: [change.set("setupCheck", { ...started.mark })], condition: when.and(identityCondition, when.notExists("setupCheck")) }

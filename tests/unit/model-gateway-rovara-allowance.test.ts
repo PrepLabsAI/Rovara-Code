@@ -142,6 +142,15 @@ describe("admission: which calls carry the allowance", () => {
   const rovara = { source: "rovara_ai" as const, charge: "customer" as const, model: "claude-x" };
   const signal = new AbortController().signal;
 
+  it("public admission requires the exact one-time grant and never accepts an exemption", async () => {
+    const cid = "org_plg1aaaaaaaaaaaaaaaa";
+    for (const amount of [undefined, null, 49_999_999, 50_000_001]) {
+      expect(validCaps(await allowanceCaps(reader(amount), base, rovara, cid, signal))).toBe(false);
+    }
+    expect(validCaps(await allowanceCaps(undefined, base, rovara, cid, signal))).toBe(false);
+    expect(validCaps(await allowanceCaps(reader(50_000_000), base, { ...rovara, charge: "exempt" }, cid, signal))).toBe(false);
+    expect(await allowanceCaps(reader(50_000_000), base, rovara, cid, signal)).toEqual({ ...base, rovaraAllowance: 50_000_000 });
+  });
   it("a call Rovara bills to the company carries the company's allowance", async () => {
     expect(await allowanceCaps(reader(50_000_000), base, rovara, A, signal)).toEqual({ ...base, rovaraAllowance: 50_000_000 });
   });
@@ -191,6 +200,14 @@ describe("fail closed: a company with NO allowance item set up at or after the c
     return { db, reads };
   };
   const held = async (items: Record<string, Record<string, unknown> | undefined>) => new CompanyRovaraAllowance(table(items).db, "companies").allowanceFor(A);
+
+  it("public and code cohorts never inherit an allowance from a settings timestamp", async () => {
+    for (const cid of ["org_plg1aaaaaaaaaaaaaaaa", "org_inv1aaaaaaaaaaaaaaaa"]) {
+      const { db, reads } = table({ SETTINGS: settings({ companyId: cid, createdAt: "2026-12-24T10:00:00.000Z" }) });
+      expect(await new CompanyRovaraAllowance(db, "companies").allowanceFor(cid)).toBeNull();
+      expect(reads).toHaveLength(1);
+    }
+  });
 
   it("Code's create answer lost, then retried as \"already\" (no item; the first lazy save stamped the settings): held to $50, the same as a company that has its item", async () => {
     expect(await held({ SETTINGS: settings({ createdAt: "2026-12-15T10:00:05.000Z", updatedBy: "system:default-limit-backfill" }) })).toBe(50_000_000);

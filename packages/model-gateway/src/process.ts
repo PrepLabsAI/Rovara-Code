@@ -8,6 +8,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import type { AddressInfo } from "node:net";
 import { credentialsFromEnvironment, type CredentialSource } from "./aws.js";
 import type { CapsSource } from "./caps.js";
+import { publicFunding } from "./public-funding.js";
 import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyRovaraAllowance, allowanceSettings, type AllowanceFallback, CompanyLessonsSwitch, CompanyUpkeepLimits, StaticBudgetCaps, type StaticBudgetCapsConfig } from "./company-caps.js";
 import type { UpkeepLimits } from "./upkeep-cap.js";
 import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions, type LessonsSwitch } from "./learning-route.js";
@@ -649,6 +650,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   });
   await runSeedIfEmpty();
   const standalone = config.tables.companies === undefined;
+  const funding = standalone ? undefined : publicFunding(db, config.tables.companies!, config.tables.meter);
   const caps = deps.caps ?? (standalone ? new StaticBudgetCaps(config.defaultCaps!) : new CompanyBudgetCaps(db, config.tables.companies!));
   // The deployed product and learning routes, from the configured tables (deps.product / deps.learning still win: tests).
   const built = deployedRoutes(config, deps, { db, credentials, now, prices, caps, openRouter: openRouterCatalog });
@@ -698,7 +700,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const reachableDenied: { hook?: ModelDenied | undefined } = {};
   const handlerDeps: GatewayDependencies = {
     catalog: catalogLive, modelUse: new DynamoModelUse(db, config.tables.prices, now),
-    ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now), rovaraAllowance: new CompanyRovaraAllowance(db, config.tables.companies!, config.allowanceFallback) }),
+    ...(standalone ? {} : { publicFunding: funding, rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now), rovaraAllowance: new CompanyRovaraAllowance(db, config.tables.companies!, config.allowanceFallback) }),
     // Only the route's admitted, revision-bound source can produce a receipt. Older adapters
     // without that evidence keep legacy provisional settlement; nothing is inferred from a token.
     chargeReceipts: { source: (_claims, _model, resolved) => resolved },
@@ -772,7 +774,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     meter, now,
   });
   // PRICING PR 12 (F2): Code's read of the company's per-task cap (task-cap-read.ts), over the SAME caps the agent route enforces, signed with the task key: the limit Code shows is never above it.
-  const taskCapRead = createInstallTaskCapReadHandler({ install: config.install, fetch: deps.fetch, caps, now });
+  const taskCapRead = createInstallTaskCapReadHandler({ funding, install: config.install, fetch: deps.fetch, caps, now });
   const companyCapRead = companyCapReadHandler(upkeepCapRead, taskCapRead);
   const rateQuote = companyKeys === undefined ? undefined : createRateQuoteHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, RATE_QUOTE_TOKEN_KIND),

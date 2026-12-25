@@ -144,6 +144,8 @@ export interface WorkspaceRecord {
   pk: string;
   sk: "META";
   entityType: "WORKSPACE";
+  /** Set only by an acceptance that charged the public daily counter. */
+  publicStart?: "setup" | "task";
   id: string;
   companyId: string;
   orgId: string;

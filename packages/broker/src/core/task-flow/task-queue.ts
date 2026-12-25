@@ -1,3 +1,4 @@
+import { checkStartRoom, isPublicCompany, publicStartItems } from "../public-compute.js";
 // The person's queue of tasks that could not start yet. A person may hold DEVELOPER_LIMIT open places; a start made when every place is taken is not refused, it waits in line:
 //   - the task is made at once as a QUEUED task (a task record with `queued` set, its index row and its start-request record), with the quote and the limit it will start with fixed now; it holds no workspace, no place and no money,
 //   - when one of the person's places is given back (a task finished, was closed, or its preparation failed) the OLDEST queued task of that person is started, by the same start every task goes through,
@@ -6,7 +7,7 @@
 // The queue applies to the person's own limit and to the install's: a start made while the install is full waits in the person's line too (the sweep starts it when a place frees anywhere, the oldest waiting task of anyone first, so nobody is passed over for ever). A setup run or a wiki build (which are not a person's tasks) is never queued.
 // The same line holds a run resumed after its task waited on a person, when the person is full (`resume-line.ts`): one first-in-first-out line, oldest first.
 import { AgentXError, agentXError, change, when, type Condition, type DocumentKey, type JsonValue, type TransactItem } from "@agentx/contracts";
-import { admissionStopOf, recordAudit, stageAudit } from "./admission.js";
+import { admissionRefusal, admissionStopOf, recordAudit, stageAudit } from "./admission.js";
 import type { TaskFlowDeps, TaskStartCaller } from "./deps.js";
 import { QUEUE_PER_PERSON_MAX, LINE_READ_MAX, developerOfCharge, listQueue, startsOf, queueCountKey, queueEntryKey, queuePersonKey, queuePlaceOf, queuedPeopleWalk, readSweepCursor, writeSweepCursor, QUEUE_SWEEP_PAGES_MAX, type QueueEntry } from "./task-queue-read.js";
 import { releaseFinishedPlacesOf } from "./finished-slots.js";
@@ -110,6 +111,10 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
   const { caller, taskId } = facts;
   const developerId = caller.principal.personId;
   if (startsOf(await listQueue(deps, developerId)).length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
+  if (isPublicCompany(deps.companyId)) {
+    const verdict = await deps.admission.admit({ companyId: deps.companyId, idempotencyKey: `queue:${taskId}`, action: "queue.start", projectName: facts.project });
+    if (!verdict.allowed) throw admissionRefusal(verdict);
+  }
   const comparison = await facts.quote();
   const at = iso(deps);
   const task: TaskRecord = {
@@ -129,6 +134,7 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
   const items: TransactItem[] = [
     { kind: "put", item: entry, condition: when.absent() },
     countUp(deps.companyId, developerId),
+    ...publicStartItems(deps.companyId, facts.setup === undefined ? "task" : "setup", at),
     // The company's list of people with a line, for the sweep that starts what a freed place anywhere makes room for.
     { kind: "put", item: { ...queuePersonKey(deps.companyId, developerId), entityType: "TASK_QUEUE_PERSON", companyId: deps.companyId, developerId } },
     { kind: "put", item: toDocument(task), condition: when.absent() },
@@ -148,6 +154,7 @@ async function enqueue(deps: TaskFlowDeps, facts: QueueFacts) {
     // Lost: another Get ready run of the project queued first (its marker is there), the line filled up meanwhile (another start took the last place), or the count had drifted above the real line. A full line refuses; a count
     // above the line is put right and the start tried once more.
     await refuseIfRunWaiting(facts);
+    await checkStartRoom(deps.store, deps.companyId, facts.setup === undefined ? "task" : "setup", at);
     const waiting = startsOf(await listQueue(deps, developerId));
     if (waiting.length >= QUEUE_PER_PERSON_MAX) return refuseQueueFull(deps, facts);
     await deps.store.transact([{ kind: "update", key: queueCountKey(deps.companyId, developerId), ops: [change.set("count", waiting.length)], condition: when.gte("count", QUEUE_PER_PERSON_MAX) }]);

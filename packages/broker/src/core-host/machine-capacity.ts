@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../core/public-compute.js";
 // The hosted install's machine caps for the task queue (core/machine-queue; TASK-QUEUE-DESIGN.md section 4). Read on every request for a slot and every pass of the pump, so a change takes effect at once.
 //
 // Company: 20 machines running at once. A company's own number is the operator's row for it (`SETTINGS/MACHINE_CAPACITY#<company>`, `{ machines }`), beside the install's row; with none, the company has the default.
@@ -43,11 +44,18 @@ export function hostedMachineCapacity(store: Pick<DocumentStore, "get">, company
     async limits() {
       const [row, company] = await Promise.all([store.get(MACHINE_CAPACITY_KEY), companyMachinesOf(store, companyId)]);
       const released = releaseInstallVcpu(env);
-      if (row === undefined) return { company, ...(released === undefined ? {} : { installVcpu: released }) };
-      const vcpu = row["installVcpu"] ?? released;
-      const drain = row["drain"];
+      const publicWork = isPublicCompany(companyId);
+      if (row === undefined && !publicWork) return { company, ...(released === undefined ? {} : { installVcpu: released }) };
+      const vcpu = row?.["installVcpu"] ?? released;
+      const drain = row?.["drain"];
       if (vcpu !== undefined && (typeof vcpu !== "number" || !Number.isInteger(vcpu) || vcpu < 1 || vcpu > INSTALL_VCPU_MAX)) throw agentXError("CONFIG_INVALID", "the install's machine capacity is not readable");
       if (drain !== undefined && typeof drain !== "boolean") throw agentXError("CONFIG_INVALID", "the install's machine capacity is not readable");
+      // Public work never follows the emergency drain past the caps. Keep
+      // room for at least one default (2 vCPU) pilot machine on the install.
+      if (publicWork) {
+        if (vcpu === undefined || vcpu < 4) throw agentXError("CONFIG_INVALID", "Public workers require separate room for pilots.");
+        return { company: Math.min(company, 1), installVcpu: vcpu - 2 };
+      }
       return { company, ...(vcpu === undefined ? {} : { installVcpu: vcpu }), ...(drain === true ? { drain: true } : {}) };
     },
   };

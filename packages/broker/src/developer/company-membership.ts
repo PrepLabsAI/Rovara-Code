@@ -22,7 +22,13 @@ export const CompanyRecord = z.object({ entityType: z.literal("COMPANY"), compan
   .refine((record) => (record.createdBy === "self-serve") === (record.selfServedBy !== undefined), "a self-serve company names its first owner")
   .refine((record) => (record.createdBy === "import") === (record.importedAt !== undefined), "an imported company names its import time");
 /** A new company id: 128 random bits in base 36, as the operator's create has always made them. */
-export const generateCompanyId = () => `org_${BigInt(`0x${randomBytes(16).toString("hex")}`).toString(36).padStart(20, "0").slice(-20)}`;
+export function generateCompanyId(cohort?: "plg1" | "inv1"): string {
+  for (;;) {
+    const suffix = BigInt(`0x${randomBytes(16).toString("hex")}`).toString(36).padStart(20, "0").slice(-20);
+    if (cohort !== undefined) return `org_${cohort}${suffix.slice(-16)}`;
+    if (!/^(?:plg1|inv1)/u.test(suffix)) return `org_${suffix}`;
+  }
+}
 export const CompanyPreapproval = z.object({
   entityType: z.literal("COMPANY_PREAPPROVAL"), role: z.enum(["admin", "member"]), status: z.enum(["live", "used", "withdrawn"]),
   expiresAt: z.number().int().positive(), createdAt: z.iso.datetime(), createdBy: z.union([z.literal("operator"), CompanyPersonId]),

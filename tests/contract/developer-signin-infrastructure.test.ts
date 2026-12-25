@@ -1,3 +1,4 @@
+import { withoutPublicSignup } from "../support/public-signup-template.js";
 // tests/contract/developer-signin-infrastructure.test.ts
 import { withoutTaskSafetyCap } from "../support/task-safety-cap-template.js";
 import { createHash } from "node:crypto";
@@ -98,7 +99,7 @@ let namedRaw: TemplateJson;
 // PC2 (Rule D): the package cache bucket, its broker-only policy and the broker's packed `pc` name are asserted and taken out of every control-plane template read here too (tests/support/package-cache-template.ts).
 // DESIGN-REVIEW-ON (Rule D, owner 2026-12-11): the broker's packed constant `dr` is asserted and taken out of every template read here, so every pin below holds as recorded (tests/support/core-design-review-template.ts).
 const controlPlane = (app: ReturnType<typeof buildAgentXApp>, name: string) =>
-  ((template: TemplateJson) => (/control-?plane$/iu.test(name) ? withoutPackageCache(template) : template))(withoutCoreDesignReview(Template.fromStack(app.node.children.find((child): child is Stack => Stack.isStack(child) && child.stackName === name)!).toJSON() as TemplateJson));
+  ((template: TemplateJson) => (/control-?plane$/iu.test(name) ? withoutPackageCache(template) : template))(withoutCoreDesignReview(withoutPublicSignup(Template.fromStack(app.node.children.find((child): child is Stack => Stack.isStack(child) && child.stackName === name)!).toJSON() as TemplateJson)));
 const ofType = (template: TemplateJson, type: string) => Object.entries(template.Resources).filter(([, resource]) => resource.Type === type);
 const actionsOf = (statement: Statement) => [statement.Action].flat();
 const statementsIn = (document: unknown) => (document as { Statement: Statement[] }).Statement;

@@ -1,3 +1,4 @@
+import { checkPublicProject, checkStartRoom, isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_ORIGINS, publicStartItems } from "../public-compute.js";
 import { prepareTaskStartShare } from "./share.js";
 import { parsePreviewV2 } from "@agentx/contracts";
 import { captureStartQuote } from "../cost/run-usage.js";
@@ -18,6 +19,7 @@ import {
   StartDeveloperTaskRequestSchema,
   WORKFLOW_PATH_REQUIRED,
   agentXError,
+  isSystemOwnerId,
   startClientName,
   createWorkflowSnapshot,
   workspaceProjectIndexAttributes,
@@ -198,6 +200,9 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   // Refuse before readiness (and its in-use mark); the refusal audit records the access denial without revealing readiness.
   const verdict = await deps.access.checkStart(principal, request.project, run?.setupAgent !== undefined ? "setup_agent" : run?.wikiBuild !== undefined ? "wiki_build" : undefined, origin.data);
   if (!verdict.allowed) return refused(agentXError(verdict.code, verdict.message));
+  const publicWork = isPublicCompany(deps.companyId);
+  const startKind = run?.setupAgent === undefined ? "task" : "setup";
+  if (publicWork && (isSystemOwnerId(principal.personId) || !PUBLIC_ORIGINS.has(origin.data) || caller.scriptToken !== undefined)) return refused(agentXError("FORBIDDEN", PUBLIC_BACKGROUND));
 
   // Hosted signed-price readiness can throw here: no in-use mark, refusal
   // audit, admission or task write may precede it. Ordinary model refusals
@@ -218,6 +223,10 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   if (project === undefined) return refused(agentXError("PROJECT_NOT_FOUND", `project \`${request.project}\` doesn't exist`));
   // An archived project accepts no new work (Cloud's requireNewWorkAllowed).
   if (project.archived === true) return refused(agentXError("PROJECT_ARCHIVED", `project \`${request.project}\` is archived; unarchive it to start new work`));
+  if (publicWork) {
+    await checkPublicProject(deps.store, deps.companyId, project.definition);
+    if (run?.fromQueue === undefined) await checkStartRoom(deps.store, deps.companyId, startKind, iso(deps));
+  }
   const policy = developerTaskPolicy(project.definition);
   if (!policy.enabled) return refused(agentXError("FORBIDDEN", "tasks from AI tools are turned off for this project"));
   let share;
@@ -287,7 +296,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   const extras = deps.startExtras?.({ taskId, workspaceId, project: request.project, title, principal, client, receivedAt, origin: origin.data, ...(run?.setupAgent !== undefined ? { purpose: "setup_agent" as const } : run?.wikiBuild !== undefined ? { purpose: "wiki_build" as const } : {}), ...(caller.ticket === undefined ? {} : { ticket: caller.ticket }) });
   // L4-DR (DEC 254z c): the free drift check. No model runs; the base commit's setup files are compared with the snapshot saved at the setup's approval, and a change starts the project's own setup check by itself (once per
   // commit, under the monthly cap on automatic runs). The task is not held here: only its first coding run waits for the result. A setup run (it IS the fix) is never checked; any fault is logged and the start goes on.
-  const driftItems = run?.setupAgent === undefined ? await setupDriftAtStart(deps, { project: request.project, taskId, definition: project.definition }) : [];
+  const driftItems = !publicWork && run?.setupAgent === undefined ? await setupDriftAtStart(deps, { project: request.project, taskId, definition: project.definition }) : [];
   // The approved test environment the task starts with, pinned in the start's own transaction: a later approval changes the NEXT task, never this one.
   const testEnvironment = asWorkflow ? await deps.testEnvironment?.forStart({ project: request.project, taskId, definition: project.definition }) : undefined;
 
@@ -305,6 +314,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   }
   const workspace: WorkspaceRecord = {
     ...workspaceKey(deps.companyId, workspaceId), sk: "META", entityType: "WORKSPACE", id: workspaceId, companyId: deps.companyId, orgId: deps.companyId, ownerKey,
+    ...(publicWork ? { publicStart: startKind } : {}),
     projectName: project.definition.name, projectRevision: revision, ...(playbookCommit === undefined ? {} : { playbookCommit }), ...(standingPin === undefined ? {} : { standingPin: toDocument(standingPin) }), environmentPin: environment.pins, status: "PREPARING", activeOperationId: prepareOperationId, fence: 1,
     ...workspaceProjectIndexAttributes({ orgId: deps.companyId, projectName: project.definition.name, createdAt: receivedAt }),
     createdAt: receivedAt, updatedAt: receivedAt,
@@ -374,6 +384,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   };
   const steps = (staged: readonly TransactItem[], taskItem: TaskRecord): TransactItem[] => [
     ...chargeItems(charge, limits, taskId, receivedAt),
+    ...(run?.fromQueue === undefined ? publicStartItems(deps.companyId, startKind, receivedAt) : []),
     ...staged,
     ...stageAudit(deps, { eventId: `task.started:${taskId}`, actor: { type: "person", id: developerId }, action: "task.started", subject: { type: "task", id: taskId }, details: { project: request.project, workflow: asWorkflow, ...(asWorkflow ? { path: workflowPath } : {}) } }),
     { kind: "put", item: toDocument(workspace), condition: when.absent() },
@@ -441,6 +452,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     if (lost !== undefined) return lost;
     const concurrent = conflict === "already_charged" || failed.includes(idempotencyIndex(items)) ? await earlier() : undefined;
     if (concurrent !== undefined) return returning(concurrent);
+    if (publicWork && run?.fromQueue === undefined) await checkStartRoom(deps.store, deps.companyId, startKind, receivedAt);
     if (conflict === "member" || conflict === "organization") return queueOrRefuse(deps, queueGate, conflict);
     log(deps, { event: "task_flow.start_retry", attempt, failed: failed.length });
   }

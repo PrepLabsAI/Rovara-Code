@@ -1,3 +1,4 @@
+import { guardedBoot } from "./public-machines.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -66,6 +67,7 @@ export interface SessionStepsDependencies {
   /** The invoke signing key's public key as base64 DER, as KMS GetPublicKey returns it. */
   invokePublicKey: () => Promise<string>;
   bootScript: () => string;
+  guardBoot?: (workspaceId: string, generation: number, script: string, session: WorkspaceSession | undefined) => Promise<string>;
   controlPlaneUrl: string;
   logGroupName: string;
   /** GET on the worker's /ping; resolves to what it reported, rejects when unreachable. */
@@ -163,7 +165,7 @@ export function createSessionStepsHandler(dependencies: SessionStepsDependencies
           ...(dependencies.savedEnvBuilderImage ? { savedEnvBuilderImage: dependencies.savedEnvBuilderImage } : {}),
           ...(dependencies.sandboxEgressGateway === true ? { sandboxEgress: "gateway" as const } : {}),
           logGroupName: dependencies.logGroupName,
-        }, dependencies.bootScript());
+        }, dependencies.guardBoot === undefined ? dependencies.bootScript() : await dependencies.guardBoot(step.workspaceId, step.generation, dependencies.bootScript(), session));
         // Already base64 gzip, the form RunInstances takes (#229).
         return { userData };
       }
@@ -252,6 +254,7 @@ export const handler = createSessionStepsHandler({
     return publicKey;
   },
   // Bundled beside the handler from packages/worker/ec2/boot.sh.
+  guardBoot: (workspaceId, generation, script, session) => guardedBoot({ documentClient: stepsClient, tableName: stepsTable }, workspaceId, generation, script, session),
   bootScript: () => readFileSync(join(process.env.LAMBDA_TASK_ROOT ?? ".", "boot.sh"), "utf8"),
   controlPlaneUrl: process.env.CONTROL_PLANE_URL ?? "",
   logGroupName: process.env.WORKER_LOG_GROUP_NAME ?? "",

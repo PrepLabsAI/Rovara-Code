@@ -1,3 +1,4 @@
+import { checkPublicProject, isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_PAUSED } from "../public-compute.js";
 import { withoutUnsupportedDetectedChecks } from "./detected-checks-feature.js";
 import { validateFeedbackApproval } from "../pr-feedback/fix-context.js";
 import { workspaceKeys } from "./workspace-location.js";
@@ -308,6 +309,15 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     await queue.ack(message.receiptHandle);
     return "dropped";
   }
+  const publicWork = isPublicCompany(deps.companyId);
+  if (publicWork) {
+    if (workspace.publicStart !== "task" && workspace.publicStart !== "setup") return endAndAck("FAILED", PUBLIC_BACKGROUND);
+    if (deps.capacity === undefined || deps.admission.enforcesCost !== true) return endAndAck("FAILED", PUBLIC_PAUSED);
+    const pinned = await deps.projects.revision(workspace.projectName, workspace.projectRevision);
+    if (pinned === undefined) return endAndAck("FAILED", PUBLIC_PAUSED);
+    try { await checkPublicProject(deps.store, deps.companyId, pinned.definition); }
+    catch { return endAndAck("FAILED", PUBLIC_PAUSED); }
+  }
   const approvalRefusal = await feedbackApprovalRefusal(deps, operation);
   if (approvalRefusal !== undefined) return endAndAck("FAILED", approvalRefusal);
   // Standing instructions (the company's rules and the project's How we work): read now, before admission and before any machine is started, since a refusal needs no machine and a code host that is down must
@@ -336,7 +346,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
 
   let reservationId: string | undefined;
   // A machine that does not exist yet is new spend: ask admission once for it (each machine of the workspace has its own key), before it starts.
-  if (workspace.machine === undefined) {
+  if (publicWork || workspace.machine === undefined) {
     const admitted = await admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
     if ("refusal" in admitted) return endAndAck("FAILED", admitted.refusal.message.replace(`${admitted.refusal.code}: `, ""), admissionStopOf(admitted.refusal));
     reservationId = admitted.reservationId;
@@ -348,7 +358,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     startedMachineId = handle.machineId;
     // The adapter gave a different machine than the one the workspace knew (the old one was reaped and the key started a new one): that is a new machine,
     // admitted on its own like any other. Refused, it is stopped again at once.
-    if (workspace.machine !== undefined && handle.machineId !== workspace.machine.machineId) {
+    if (!publicWork && workspace.machine !== undefined && handle.machineId !== workspace.machine.machineId) {
       const replacement = await admit(deps, { idempotencyKey: `machine.start:${workspace.id}:${(workspace.machineGeneration ?? 0) + 1}`, action: "machine.start", projectName: workspace.projectName, subject: { type: "workspace", id: workspace.id } });
       if ("refusal" in replacement) {
         await deps.machines.terminate(handle.machineId);

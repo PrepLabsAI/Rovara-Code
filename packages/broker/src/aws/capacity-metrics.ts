@@ -1,6 +1,6 @@
 // Machine capacity metrics (PLATFORM-SAFETY): the waiting count and the oldest wait of the machine line, and a machine start that failed on quota or capacity. CloudWatch embedded metric format on stdout (no IAM, as
 // connector-metrics.ts), dimensionless, in the metrics namespace the install's alarms read. Counts and seconds only: never a company, a task or a person.
-export type CapacityMetric = "MachineQueueWaiting" | "MachineQueueOldestWaitSeconds" | "MachineStartShortage";
+export type CapacityMetric = "MachineQueueWaiting" | "MachineQueueOldestWaitSeconds" | "MachineStartShortage" | "PublicMachineWarning" | "PublicMachineMeterError";
 type Write = (line: string) => void;
 const stdout: Write = (line) => console.log(line);
 

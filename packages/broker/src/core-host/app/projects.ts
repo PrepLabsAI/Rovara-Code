@@ -1,3 +1,4 @@
+import { publicProjectItems } from "../../core/public-compute.js";
 // Lane L9-wire: registering and listing projects on the document store, by Cloud's keys (`projectRevisionKey`, `orgProjectCatalogKey`), which `createStoreProjectSource` (L6a) reads.
 // A registration that equals the latest revision is a repeat (200); anything else is the next revision (201). Only the owner registers a project (the routes check the principal).
 import { ProjectDefinitionSchema, agentXError, canonicalJson, orgProjectCatalogKey, projectMetaKey, projectPk, when, type DocumentStore, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
@@ -37,6 +38,7 @@ export async function registerProject(store: DocumentStore, companyId: OrgId, va
       { kind: "put", item: revisionRow(companyId, definition), condition: when.absent() },
       { kind: "put", item: { ...orgProjectCatalogKey(companyId, definition.name), entityType: "PROJECT_CATALOG", latestRevision: revision, incarnationRevision: identity["incarnationRevision"]! }, condition: projectMetaSnapshot(catalog) },
       projectIncarnationRegistration(companyId, name, meta, identity),
+      ...publicProjectItems(companyId, definition),
     ]);
     if (written.applied) return { project: definition.name, revision, duplicate: false };
   }

@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../core/public-compute.js";
 import type { PackageCacheObjects } from "../core/package-cache/callback.js";
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
@@ -1480,7 +1481,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         wireModelChoiceOutbox();
         // R1 + L1 6.2: the company's milestones host, for every company that has a handler to register (Linear write-back, chat threads, lessons), whether or not lessons are on.
         const milestones = companyMilestones({ flow, companyId, now: () => now().getTime(), log, anyHandler: (inputs.lessonsPeople !== undefined && switchCovers(lessonsSwitch.value, companyId)) || inputs.linearIntake !== undefined || inputs.chatThreads !== undefined });
-        const lessons = buildCompanyLessons(milestones);
+        const lessons = isPublicCompany(companyId) ? undefined : buildCompanyLessons(milestones);
         registerMilestoneHandlers(milestones);
         if (lessons !== undefined) {
           lessons.attach();
@@ -1514,12 +1515,12 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         // Batch WIKI-AUTO-SWITCH (owner 2026-12-13): the automatic build is per project, on the admin's ask: a project whose own switch is OFF (no row on an existing project) is never built or refreshed by itself.
         const wikiAutoDeps: WikiAutoDeps = {
           ...wikiStatus, log,
-          enabled: (project) => readWikiAutoSwitch(wikiStatus, project),
+          enabled: (project) => isPublicCompany(companyId) ? Promise.resolve(false) : readWikiAutoSwitch(wikiStatus, project),
           repositories: async (project) => (await flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name),
           pages: async (project) => (await createWikiStore({ store: flow.deps.store, companyId, now: () => now().getTime() }).readIndex(project)).length,
           start: (project, input) => wikiRefresh(project, new Date(now().getTime()).toISOString().slice(0, 10), { includeUnwritten: true, auto: input }),
         };
-        wikiAutoByCompany.set(companyId, (project) => runWikiAuto(wikiAutoDeps, project, { force: true }));
+        if (!isPublicCompany(companyId)) wikiAutoByCompany.set(companyId, (project) => runWikiAuto(wikiAutoDeps, project, { force: true }));
         const wikiAlways = createWikiAlways({
           companyId, store: flow.deps.store, now: () => now().getTime(), drift: wikiDrift, log,
           auto: wikiAutoDeps,

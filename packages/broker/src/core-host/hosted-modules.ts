@@ -1,3 +1,5 @@
+import { readPublicPool, publicRoom, STOP_MARGIN } from "../core/public-pool.js";
+import { isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_PAUSED, PUBLIC_POOL } from "../core/public-compute.js";
 // Engine host (lane E2, step 5): the security-list points a deployed install fills for the FIRST staging run, as adapter modules for BOTH roots (the broker's, aws/core-engine-root.ts, and the
 // dispatcher's `extraModules`). None is ever `isDefault` (the registry's NEVER_DEFAULT rule refuses laptop defaults on these points), and none falls back to a laptop rule.
 //
@@ -113,6 +115,7 @@ const taskCapRefusal = (project: boolean, figures: SpendFigures | undefined): Ad
   refuse(project ? "project_task_cap" : "task_cap", withFigureWords(project ? PROJECT_TASK_CAP_REACHED : TASK_CAP_REACHED, figures === undefined ? undefined : spentOfLimitWords(figures.spentMicros, figures.limitMicros)), figures);
 
 export interface HostedAdmissionOptions {
+  publicRuns?: boolean;
   settings: HostedAdmissionSettings;
   /** The store the holds and the day rows live in (the registry's). */
   store: DocumentStore;
@@ -372,10 +375,46 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
   };
 
   const runStopWired = options.runStopWired === true;
+  // Ask BEFORE replaying a live hold, including on a warm machine. A public cap
+  // reader succeeds only on a fresh signed funding decision, even for BYOK.
+  async function publicRefusal(request: AdmissionRequest): Promise<AdmissionDecision | undefined> {
+    const company = request?.companyId;
+    if (!isPublicCompany(company)) return undefined;
+    if (request.action === "automation.run" || request.action === "autofix.base-merged") return refuse("forbidden", PUBLIC_BACKGROUND);
+    const paused = refuse("install_paused", PUBLIC_PAUSED);
+    if (!runStopWired || options.publicRuns !== true || options.projectTaskCap?.hardCap === undefined) return paused;
+    try {
+      const pool = readPublicPool(await store.get(PUBLIC_POOL));
+      const room = publicRoom(pool, company, options.now().getTime());
+      if ((request.action === "task.start" || request.action === "queue.start" || request.action === "machine.start") && room <= STOP_MARGIN && !pool.leases.some((hold) => hold.companyId === company)) {
+        return refuse("machine_time_exceeded", "The daily public machine limit has been reached. Try again after midnight UTC.");
+      }
+    } catch {
+      return paused;
+    }
+    try {
+      const taskId = request.subject?.type === "task" ? request.subject.id : undefined;
+      let project = request.projectName;
+      if (taskId !== undefined && project === undefined) {
+        const task = await readTask({ store }, taskId);
+        if (task?.companyId !== company) return paused;
+        project = task.project;
+      }
+      if (project === undefined || !/^[a-z][a-z0-9-]{0,62}$/u.test(project)) return paused;
+      const proof = request.action === "machine.start" && request.subject?.type === "workspace" ? `workspace:${request.subject.id}` : taskId;
+      const cap = await options.projectTaskCap.hardCap(company, project, proof);
+      if (cap !== undefined && (!Number.isSafeInteger(cap) || cap <= 0)) return paused;
+      return undefined;
+    } catch {
+      return refuse("trial_locked", "Rovara could not confirm funding. Check the workspace AI balance or validate your own key.");
+    }
+  }
   return {
     // A held day cap with usage booking (see the file comment), and a run stopped at its cap: only when the per-run stop is wired.
     enforcesCost: runStopWired,
     async admit(request) {
+      const refusal = await publicRefusal(request);
+      if (refusal !== undefined) return refusal;
       // Work with no one present starts only where a run is also stopped at its cap (until then unattended triggers stay off).
       if (request?.action === "automation.run" && !runStopWired) return refuse("run_stop_not_wired", RUN_STOP_NOT_WIRED);
       // A model run about to be dispatched (the per-run stop's gate): holds nothing, refused where the stop would stop it at once.
@@ -392,6 +431,8 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
       throw new Error("the spend hold could not be taken");
     },
     async stage(request) {
+      const refusal = await publicRefusal(request);
+      if (refusal !== undefined) return { decision: refusal, items: [] };
       if (request?.action === "automation.run" && !runStopWired) return { decision: refuse("run_stop_not_wired", RUN_STOP_NOT_WIRED), items: [] };
       const earlier = await heldBefore(request);
       if (earlier !== undefined) return { decision: earlier, items: [] };
@@ -912,7 +953,7 @@ export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapter
         const store = registry.require("storage");
         const ledger = createHostedLedger({ store, metering: registry.require("metering"), now: context.now });
         const nextCall = inputs.nextCall?.(store, inputs.env);
-        return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }), ...(nextCall === undefined ? {} : { nextCallMicros: nextCall }) });
+        return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, publicRuns: inputs.env["ROVARA_PUBLIC_RUNS"] === "on", ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }), ...(nextCall === undefined ? {} : { nextCallMicros: nextCall }) });
       },
     }),
     coreAdapter({ point: "identity", name: HOSTED_IDENTITY_PROVIDER, owner: OWNER, create: (_context, registry) => createHostedIdentity({ ...inputs.identity, githubLinks: githubLinkReaderOver(registry.require("storage")) }) }),

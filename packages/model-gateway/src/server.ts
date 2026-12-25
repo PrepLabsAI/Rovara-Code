@@ -1,6 +1,7 @@
 import { CUSTOMER_SOURCE_HELD_MESSAGE, CUSTOMER_SOURCE_STOP_MESSAGE } from "./source-stop.js";
 import { customerSourceOverage } from "./charge-settlement.js";
 import { initialCharge, finishCharge, type ChargeSource } from "./charge-producer.js";
+import { publicCompany, PUBLIC_ALLOWANCE, type PublicFunding } from "./public-funding.js";
 import { ROVARA_AI_ALLOWANCE_USED_MESSAGE, ROVARA_AI_PAUSED, type RovaraAllowanceReader } from "./rovara-ai-stop.js";
 import { taskFiguresOf } from "./limits.js";
 import { withPriceRose } from "./price-rose-body.js";
@@ -92,6 +93,7 @@ export interface GatewayDependencies {
    * call's caps as `rovaraAllowance` (the meter's lifetime row, in the same transaction as the other rows); no record: no allowance; a record that does not read, or a failed read: the call is refused before anything is held or sent.
    * Absent (standalone installs, older wiring): no allowance for anyone.
    */
+  publicFunding?: PublicFunding | undefined;
   rovaraAllowance?: RovaraAllowanceReader;
   /** OpenRouter's live model list (openrouter-policy.ts): what an OpenRouter-key call is priced, held and admitted from. Absent: no OpenRouter model is served. */
   openRouter?: OpenRouterRows;
@@ -1006,10 +1008,11 @@ export async function allowanceCaps(reader: RovaraAllowanceReader | undefined, c
   if (caps === null || typeof caps !== "object") return caps;
   const { rovaraAllowance: _dropped, ...rest } = caps;
   void _dropped;
+  if (publicCompany(cid) && line !== undefined && (reader === undefined || line.charge !== "customer")) return ALLOWANCE_UNREADABLE;
   if (reader === undefined || line?.charge !== "customer") return rest;
   let amount: number | null | undefined;
   try { amount = await wait(reader.allowanceFor(cid, signal)); } catch { return ALLOWANCE_UNREADABLE; }
-  if (amount === null) return ALLOWANCE_UNREADABLE;
+  if (amount === null || (publicCompany(cid) && amount !== PUBLIC_ALLOWANCE)) return ALLOWANCE_UNREADABLE;
   return amount === undefined ? rest : { ...rest, rovaraAllowance: amount };
 }
 /** What `allowanceCaps` answers when the allowance does not read: caps `validCaps` refuses, so the call is answered 503 before anything is held. */
@@ -1317,7 +1320,15 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if ((caps as RouteRefusal).ok === false) { const refused = caps as RouteRefusal; await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); return; }
     // AI-ALLOWANCE 1214: the one-time Rovara AI allowance is a cap ONLY on a call Rovara bills to the company. Whatever a caps source said, the field is set here and nowhere else; an allowance that cannot be read
     // answers caps `validCaps` refuses (503, nothing held or sent).
-    caps = await allowanceCaps(deps.rovaraAllowance, caps as Caps, route.line?.(claims, guarded.model), scope.cid, controller.signal, wait);
+    const billing = route.line?.(claims, guarded.model);
+    if (publicCompany(scope.cid)) {
+      const payer = deps.publicFunding === undefined ? undefined : await wait(deps.publicFunding.source(scope.cid, controller.signal));
+      if (payer === undefined || route.payer !== payer || (payer === "rovara") !== (billing?.charge === "customer")) {
+        await respond(503, "unavailable", "Confirm your workspace AI source and trial eligibility before continuing.");
+        return;
+      }
+    }
+    caps = await allowanceCaps(deps.rovaraAllowance, caps as Caps, billing, scope.cid, controller.signal, wait);
     if (!validCaps(caps)) { await respond(503, "unavailable", "model access unavailable"); return; }
     // The task's own limit, signed into its token, can only lower the task row's cap (pricing review PR 12).
     caps = withTaskLimit(caps, claims);

@@ -1,3 +1,4 @@
+import { isPublicCompany } from "../public-compute.js";
 // Saved project images: starting the rebuild job. The registry (`saved-env.ts`) queues a job WITH the commits it is for; this makes the job a PREPARATION on a fresh workspace and hands it to the dispatcher, which
 // adds the lease token once, when it delivers (`leaseForDispatch`, see "what the dispatcher does" below).
 //   - the workspace belongs to `ownerFor` (by default the person who approved the environment revision), is NOT their default workspace and is written WITHOUT the project index attributes, so it is in no list of
@@ -84,7 +85,7 @@ export type RebuildFactsRefusal = "disabled" | "nothing_queued" | "no_project" |
  */
 export async function readRebuildFacts(deps: Omit<RebuildStartDeps, "ownerFor">, ids: { orgId: string; projectId: string }): Promise<{ ok: true; facts: RebuildFacts } | { ok: false; why: RebuildFactsRefusal }> {
   const saved = deps.saved;
-  if (!savedEnvEnabled(deps.env ?? process.env) || !saved.session.config.enabled) return { ok: false, why: "disabled" };
+  if (isPublicCompany(deps.flow.companyId) || !savedEnvEnabled(deps.env ?? process.env) || !saved.session.config.enabled) return { ok: false, why: "disabled" };
   const state = await saved.store.get(ids.orgId, ids.projectId);
   const job = state?.job;
   // Only a queued job that nobody has been given the lease of, and whose lease is live.
