@@ -61,6 +61,8 @@ export interface ReviewedRequirement {
   keepsBehaviour?: true | undefined;
   /** With `keepsBehaviour`: the plan predicted the test would FAIL on the old code (a test of something new), and it passed there; it is read as keeping behaviour only from the requirement's words. The reviewer holds it to the stricter reading. */
   plannedToFailOnOld?: true | undefined;
+  /** B1: a trusted control run shows THIS requirement kept, by the rule's own reading, so its member lines may come from the kept test files. Never set for a requirement that only shares a call with one of those. Not sent to the reviewer. */
+  shownByKeptTests?: true | undefined;
   /** P3 (owner D3): the kind the planner tagged. The reviewer answers its OWN reading of the kind (`kind`); the table uses the tag only where the two agree. Absent: an untagged plan (the reviewer still answers a kind). */
   plannedKind?: RequirementKind | undefined;
   /** P3 (owner D1): the plan check's `cannot_prove` doubt about this check for this requirement, its own words (redacted, one line). The reviewer must answer it (`doubt`); only a pass lifts it, for this requirement only. */
@@ -285,7 +287,7 @@ function conditionEntryOf(entry: unknown): { condition: string; quoted: string }
  */
 export const NAMED_MEMBER_RULES = [
   "   - Named members: a requirement may say its result holds for several named or countable members: any, each, every or all of a set of arguments, fields, roles, routes, endpoints, file types or languages, or an explicit list (\"A, B or C\"). The test must then show the result for EACH member separately: list every member in members, with the line of the test diff that exercises it copied exactly (the case or call that gives that member the bad, restricted or special value; never an import or a test's name), or null when no line does. A table of cases may span lines: quote the row that holds the member. One line may serve several members only when it really holds all of them (a loop over a table of cases, a parametrized test): quote it once per member.",
-  "   - Masked: set masked true when a DIFFERENT rule in the change or in the requirement would already give the same result on that line, so the line would still pass if the rule for THIS member were removed, and another value for this member would give the result by itself (a bad value for one argument that also puts another argument out of its allowed range is masked for the first). Masked means a DIFFERENT rule gives the result: when one rule covers several members (one check that all of them go through), a line for any of them is not masked; when no possible line could show this member alone, a line for it is not masked either. Judge it on the new code only: when the test failed on the old code because the function, route or module did not exist there, every case failed there, and that says nothing about masking. Give each member ONE entry: a line that is not masked when it has one, else a masked one, else null. Without a line that is not masked the test does not show that member and question 1 fails.",
+  "   - Masked: set masked true when a DIFFERENT rule in the change or in the requirement would already give the same result on that line, so the line would still pass if the rule for THIS member were removed, and another value for this member would give the result by itself (a bad value for one argument that also puts another argument out of its allowed range is masked for the first). Masked means a DIFFERENT rule gives the result: members that share one check (one type test that refuses null, undefined and a number) do not mask each other, but a line where a different rule also gives the result is still masked, even when the members share one check. Only when that different rule gives the result for EVERY value of this member, so no possible line could show this member alone, is a line for it not masked. Judge it on the new code only: when the test failed on the old code because the function, route or module did not exist there, every case failed there, and that says nothing about masking. Give each member ONE entry: a line that is not masked when it has one, else a masked one, else null. Without a line that is not masked the test does not show that member and question 1 fails.",
   "   - An open-ended set has no members to list: \"any string\", \"any valid order\" or \"any positive number\" name a whole kind of value, so list nothing for it and do not ask for every value. A requirement with one member lists nothing either, and when unsure whether a set is countable, list nothing. List at most 8 members; when the requirement names more, judge them all and list first those with no line or only masked lines. Cut a long line to one unbroken piece that holds the case (80 characters), never with \"...\"; quote a row of under 6 characters together with the row next to it, one per line.",
 ] as const;
 
@@ -309,24 +311,30 @@ function memberEntryOf(entry: unknown): MemberEntry | undefined {
  * D3 (review 1224): how the member check reads a test as code. The shared reader (`codeLinesOf`, which conditions use and which is unchanged) drops every line that starts like a comment and every line inside triple quotes,
  * so it drops a Rust or PHP attribute that carries a case (`#[case("editor", 403)]`, `#[TestWith([...])]`) and the rows of a table written as a triple-quoted string. For members only:
  * - in a Rust or PHP file (`#[` starts an attribute there; in most other languages it starts a comment) a line that starts `#[` is code;
- * - triple quotes that open after something on the line (`rows = """`, `String t = """`) hold a VALUE: its lines are code. Triple quotes that start a line are a docstring: its text is never code, as before.
+ *   (`#[doc = "..."]` is documentation and stays a comment);
+ * - in a language with triple-quoted strings, triple quotes that open after something on the line (`rows = """`, `String t = """`) hold a VALUE: its lines are code, to its closing quotes or the end of the hunk (what follows in
+ *   another hunk is not known to be inside it). Triple quotes that start a line, or follow a `def` or `class` on it, are a docstring: its text is never code, as before. In any other language they read as before.
  * A comment or a docstring never counts.
  */
 type MemberReadState = "code" | "docstring" | "value";
-const ATTRIBUTE_LINE = /^#!?\[/u;
+const ATTRIBUTE_LINE = /^#!?\[(?!\s*doc\b)/u;
 const ATTRIBUTE_PATH = /\.(?:rs|php)(?:\s|$)/iu;
+const TRIPLE_VALUE_PATH = /\.(?:py|pyi|java|kts?|scala|groovy|swift|cs|exs?|jl)(?:\s|$)/iu;
 const COMMENT_START = /^(?:#|\/\/|\/\*|\*|--|;)/u;
-const DOCSTRING_START = /^[rbuRBU]{0,2}(?:"""|''')/u;
+const DOCSTRING_START = /^[rbuRBU]{0,2}(?:"""|''')|^(?:async\s+)?(?:def|class)\s[^"']*:\s*[rbuRBU]{0,2}(?:"""|''')/u;
+/** What the kind of a file lets the member check read as code. */
+interface MemberFileKind { attributes: boolean; tripleValues: boolean }
+const memberFileKindOf = (path: string): MemberFileKind => ({ attributes: ATTRIBUTE_PATH.test(path), tripleValues: TRIPLE_VALUE_PATH.test(path) });
 
 /** One line (marks taken off, spaces collapsed) read as the member check reads code: its code if it has any, and the state after it. */
-function memberLineOf(line: string, state: MemberReadState, attributes: boolean): { code?: string; state: MemberReadState } {
+function memberLineOf(line: string, state: MemberReadState, kind: MemberFileKind): { code?: string; state: MemberReadState } {
   const odd = (line.match(TRIPLE_QUOTES) ?? []).length % 2 === 1;
   if (state === "docstring") return { state: odd ? "code" : "docstring" };
   const code = asCode(line);
   if (state === "value") return { ...(code === "" ? {} : { code }), state: odd ? "code" : "value" };
   if (DOCSTRING_START.test(line)) return { state: odd ? "docstring" : "code" };
-  if (isCommentLine(code, attributes)) return { state: "code" };
-  return { code, state: odd ? "value" : "code" };
+  if (isCommentLine(code, kind.attributes)) return { state: "code" };
+  return { code, state: odd ? (kind.tripleValues ? "value" : "docstring") : "code" };
 }
 
 /** A line with no code: blank, or one that starts like a comment (but for a Rust or PHP file's attribute, which carries a case). */
@@ -336,15 +344,17 @@ const isCommentLine = (code: string, attributes: boolean): boolean => code === "
 function memberLinesOfDiff(testDiff: string): string[] {
   const lines: string[] = [];
   let state: MemberReadState = "code";
-  let attributes = false;
+  let kind = memberFileKindOf("");
   for (const raw of testDiff.split("\n")) {
     if (/^(?:diff --git |--- |\+\+\+ )/u.test(raw)) {
       if (!raw.startsWith("+++ ")) state = "code";
-      attributes = ATTRIBUTE_PATH.test(raw);
+      kind = memberFileKindOf(raw);
       continue;
     }
+    // A value opened in one hunk is not known to reach the next: read as inside it, that hunk's comments would count.
+    if (raw.startsWith("@@ ") && state === "value") state = "code";
     if (/^(?:index |@@ |-)/u.test(raw)) continue;
-    const read = memberLineOf(raw.replace(/^[+ ]/u, "").replace(/\s+/gu, " ").trim(), state, attributes);
+    const read = memberLineOf(raw.replace(/^[+ ]/u, "").replace(/\s+/gu, " ").trim(), state, kind);
     state = read.state;
     if (read.code !== undefined) lines.push(read.code);
   }
@@ -355,9 +365,9 @@ function memberLinesOfDiff(testDiff: string): string[] {
 function memberLinesOfFile(file: ReviewContextFile): string[] {
   const lines: string[] = [];
   let state: MemberReadState = "code";
-  const attributes = ATTRIBUTE_PATH.test(file.path);
+  const kind = memberFileKindOf(file.path);
   for (const raw of redactText(file.text).split("\n")) {
-    const read = memberLineOf(raw.replace(/\s+/gu, " ").trim(), state, attributes);
+    const read = memberLineOf(raw.replace(/\s+/gu, " ").trim(), state, kind);
     state = read.state;
     if (read.code !== undefined) lines.push(read.code);
   }
@@ -369,7 +379,7 @@ function quotedLinesOf(line: string): string {
   const lines: string[] = [];
   let state: MemberReadState = "code";
   for (const part of line.replaceAll("\u0000", "").split("\n")) {
-    const read = memberLineOf(part.replace(/^\s*[+ ]/u, "").replace(/\s+/gu, " ").trim(), state, true);
+    const read = memberLineOf(part.replace(/^\s*[+ ]/u, "").replace(/\s+/gu, " ").trim(), state, { attributes: true, tripleValues: true });
     state = read.state;
     if (read.code !== undefined) lines.push(read.code);
   }
@@ -552,7 +562,7 @@ export function outcomesOfReply(reply: unknown, requirements: readonly ReviewedR
     if (given === undefined || given.length !== 1) return [requirement.id, { ran: false, failure: NOT_ANSWERED }];
     const { id: _id, doubt, ...answer } = given[0] as Record<string, unknown>; void _id;
     // An answer to a doubt the requirement was not shown is not kept (only the doubt Rovara showed can be answered).
-    return [requirement.id, outcomeOfReply(requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt }, testDiff, requirement.text, codeHasStartup, providedServices, requirement.keepsBehaviour === true ? keptTestFiles : undefined)];
+    return [requirement.id, outcomeOfReply(requirement.doubt === undefined || doubt === undefined ? answer : { ...answer, doubt }, testDiff, requirement.text, codeHasStartup, providedServices, requirement.keepsBehaviour === true && requirement.shownByKeptTests === true ? keptTestFiles : undefined)];
   }));
 }
 

@@ -24,12 +24,12 @@ const OTHER_PATCH = ["@@ -0,0 +1,2 @@", "+export const unrelated = 1;", "+export
 const KEPT_FILE = { path: "test/roles.test.js", text: ["import { access } from '../src/access.js';", "it('editor keeps access', () => { expect(access('editor')).toBe(true); });", "it('viewer keeps access', () => { expect(access('viewer')).toBe(true); });", "it('guest keeps access', () => { expect(access('guest')).toBe(true); });"].join("\n") };
 const KEPT_MEMBERS = [member("editor", "it('editor keeps access', () => { expect(access('editor')).toBe(true); });"), member("viewer", "it('viewer keeps access', () => { expect(access('viewer')).toBe(true); });"), member("guest", "it('guest keeps access', () => { expect(access('guest')).toBe(true); });")];
 
-function review(over: Partial<TestReviewInput> & { requirement?: { id: string; text: string; keepsBehaviour?: true } }, reply: Record<string, unknown>): TestReviewInput & { prompts: string[] } {
+function review(over: Partial<TestReviewInput> & { requirement?: { id: string; text: string; keepsBehaviour?: true; shownByKeptTests?: true } }, reply: Record<string, unknown>): TestReviewInput & { prompts: string[] } {
   const prompts: string[] = [];
   const call: TierReviewCall = async ({ prompt }) => { prompts.push(prompt); return replyForEach(reply)(prompt); };
   const { requirement, ...rest } = over;
   return Object.assign({
-    call, model: MODEL, meter: async () => true as const, requirements: [requirement ?? { id: "1", text: ROLES, keepsBehaviour: true as const }], testDiff: diffOf(OTHER_PATCH, "src/unrelated.js"),
+    call, model: MODEL, meter: async () => true as const, requirements: [requirement ?? { id: "1", text: ROLES, keepsBehaviour: true as const, shownByKeptTests: true as const }], testDiff: diffOf(OTHER_PATCH, "src/unrelated.js"),
     results: { candidate: "passed", original: { verdict: "does_not_prove", reason: "passed_on_old" }, keptTests: ["test/roles.test.js::editor keeps access"] } as const, keptTestFiles: [KEPT_FILE], ...rest,
   } as TestReviewInput, { prompts });
 }
@@ -45,6 +45,15 @@ describe("B1: a requirement to keep may quote a member line from the kept test f
   it("the same reply for a requirement without keepsBehaviour fails: nothing in a kept file counts", async () => {
     const answers = await reviewRovaraTest(review({ requirement: { id: "1", text: ROLES } }, { ...ANSWERS, members: KEPT_MEMBERS }));
     expect(answers["1"]).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "member_not_exercised" } } });
+  });
+
+  // Kills: a requirement that only shares a call with one the kept tests show borrowing that one's evidence (the rule reads it from the change's own tests).
+  it("two requirements in one call: only the one the kept tests show may quote them", async () => {
+    const both = [{ id: "1", text: ROLES, keepsBehaviour: true as const, shownByKeptTests: true as const }, { id: "2", text: ROLES, keepsBehaviour: true as const }];
+    const answers = await reviewRovaraTest(review({ requirements: both }, { ...ANSWERS, members: KEPT_MEMBERS }));
+    expect(answers["1"]).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
+    expect(answers["2"]).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "member_not_exercised" } } });
+    expect(testReviewPrompt(review({ requirements: both }, ANSWERS), "B")).not.toContain("shownByKeptTests");
   });
 
   // Kills: kept files read for a review that was not shown kept tests (the gate is the review's keptTests, not the files).
@@ -108,13 +117,22 @@ describe("D1: when a line is not masked (the words the reviewer is given)", () =
   // Kills: the overlap case left out: one rule that covers several members (one type test for null, undefined and a number) read as masking all of them, so a good test fails for good.
   it("says a line is not masked when one rule covers several members, or when no line could show the member alone", () => {
     expect(rules).toMatch(/Masked means a DIFFERENT rule gives the result/u);
-    expect(rules).toMatch(/one rule covers several members[^.]*not masked/u);
-    expect(rules).toMatch(/no possible line could show this member alone[^.]*not masked/u);
+    expect(rules).toMatch(/members that share one check[^.]*do not mask each other/u);
+    expect(rules).toMatch(/gives the result for EVERY value of this member, so no possible line could show this member alone, is a line for it not masked/u);
   });
   // Kills: the original case no longer masked (a bad max that also puts min above max) once the overlap words are added.
   it("still masks a bad value that another value of the same member would show alone", () => {
     expect(rules).toMatch(/a bad value for one argument that also puts another argument out of its allowed range is masked for the first/u);
     expect(rules).toMatch(/another value for this member would give the result by itself/u);
+  });
+});
+
+describe("D1, review: a shared check never unmasks the original case", () => {
+  // Kills: "a line for any of several members of one check is not masked" said without a limit. The usual fix for the original case is one check over all three arguments ([value, min, max].every(isFinite)), so those words would have
+  // made its masked max line (min above max throws there too) "not masked" again: the false Proven this change is for.
+  it("says a line a different rule also decides stays masked even when the members share one check", () => {
+    expect(NAMED_MEMBER_RULES.join("\n")).toMatch(/a line where a different rule also gives the result is still masked, even when the members share one check/u);
+    expect(NAMED_MEMBER_RULES.join("\n")).not.toMatch(/a line for any of them is not masked/u);
   });
 });
 
@@ -184,5 +202,24 @@ describe("D3: attributes and triple-quoted tables are code for members, nothing 
   it("a plain setup line still creates the condition", () => {
     const plain = diffOf(["@@ -0,0 +1,2 @@", "+monkeypatch.delenv(\"DATABASE_URL\")", "+def test_x(): pass"].join("\n"), "tests/test_offline.py");
     expect(conditionsAnswerOf([{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\")" }], plain)).toEqual({ pass: true });
+  });
+
+  const counts = (path: string, lines: string[], quote: string): boolean => {
+    const diff = diffOf(["@@ -0,0 +1,9 @@", ...lines.map((line) => (/^(?:@@|-)/u.test(line) ? line : `+${line}`))].join("\n"), path);
+    return (membersAnswerOf([member("guest", quote)], diff) as { pass: boolean }).pass;
+  };
+  // Kills: the value state kept into the next hunk, where that file's comments were then read as code.
+  it("a table that a hunk leaves open does not turn the next hunk's comments into code", () => {
+    expect(counts("tests/test_a.py", ["ROWS = \"\"\"", "editor,403", "@@ -90,2 +92,3 @@", "# deny(\"guest\", 403)", "x = 1"], "deny(\"guest\", 403)")).toBe(false);
+  });
+  // Kills: triple quotes inside an ordinary string of a language that has no triple-quoted strings opening a value.
+  it("triple quotes in a JavaScript string open nothing", () => {
+    expect(counts("test/a.test.js", ["const quotes = '\"\"\"';", "// deny('guest', 403)", "run();"], "deny('guest', 403)")).toBe(false);
+  });
+  // Kills: a docstring on the line of its def or class read as a value, and a Rust doc attribute read as a case.
+  it("a docstring on the def's own line and a #[doc] attribute are still documentation", () => {
+    expect(counts("tests/test_a.py", ["def test_roles(): \"\"\"checks", "deny(\"guest\", 403)", "\"\"\""], "deny(\"guest\", 403)")).toBe(false);
+    expect(counts("tests/a.rs", ["#[doc = \"denies guest 403\"]", "fn denies() {}"], "#[doc = \"denies guest 403\"]")).toBe(false);
+    expect(counts("tests/a.rs", ["-#[case(\"guest\", 403)]", "fn denies() {}"], "#[case(\"guest\", 403)]")).toBe(false);
   });
 });
