@@ -22,7 +22,7 @@ describe("visibleFindings, the reviewer's cases", () => {
   // Kills: a string read as ended at an escaped quote.
   it("an escaped quote does not end a finding's text, whole or cut", () => {
     expect(visibleFindings('{"findings": [{"text": "the \\"admin\\" check is skipped", "mustFix": true},]}')).toEqual([{ mustFix: true, text: 'the "admin" check is skipped' }]);
-    expect(visibleFindings('{"findings": [{"mustFix": true, "text": "the \\"admin\\" check is ski')).toEqual([{ mustFix: true, text: 'the "admin" check is\u2026' }]);
+    expect(visibleFindings('{"findings": [{"mustFix": true, "text": "the \\"admin\\" check is ski')).toEqual([{ mustFix: true, text: undefined }]);
   });
   // Kills: an object that stands in a finding with no key of its own read as the finding's own fields.
   it("an object inside a finding with no key says nothing for the finding", () => {

@@ -266,7 +266,10 @@ export interface GrownReviewResult {
 /** The words of one review's must-fix findings as they are kept: one plain line each (secrets redacted, control characters and runs of space made one space), cut at the bound; at most `GROWTH_FINDINGS_ITEMS_MAX`. */
 export function mustFixItemsOf(role: GrownReviewRole, findings: ReadonlyArray<{ text: string; mustFix: boolean }>): Array<{ role: GrownReviewRole; text: string }> {
   return findings.filter((finding) => finding.mustFix).flatMap((finding) => {
-    const flat = redactText(finding.text).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
+    // A secret split by a control or zero-width character (written, or escaped in the answer) is not redacted as it stands: where the text has any, the words are refused when the text without them holds anything to redact. The finding still counts.
+    const joined = finding.text.replace(/[\p{Cc}\p{Cf}]/gu, "");
+    const split = joined !== finding.text && redactText(joined) !== joined;
+    const flat = split ? "" : redactText(finding.text).replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim();
     const chars = [...flat];
     return flat === "" ? [] : [{ role, text: chars.length <= GROWTH_FINDING_TEXT_MAX ? flat : `${chars.slice(0, GROWTH_FINDING_TEXT_MAX - 1).join("").trimEnd()}\u2026` }];
   }).slice(0, GROWTH_FINDINGS_ITEMS_MAX);

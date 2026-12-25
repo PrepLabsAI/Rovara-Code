@@ -18,7 +18,7 @@ const round = (model: CheckingModel, answers: Partial<Record<string, string>>, e
 
 describe("what an answer plainly says (visibleFindings)", () => {
   it("reads each finding from the answer's own list: a cut answer keeps the findings before the cut", () => {
-    expect(visibleFindings(CUT)).toEqual([{ mustFix: true, text: "the loop skips the last item" }, { mustFix: false, text: "a second note that is cut off\u2026" }]);
+    expect(visibleFindings(CUT)).toEqual([{ mustFix: true, text: "the loop skips the last item" }, { mustFix: false, text: undefined }]);
   });
   it("a finding's own mustFix only: text that QUOTES one, a nested object, or a value cut off midway says nothing", () => {
     const quoted = "{\"findings\": [{\"text\": \"the reply says {\\\"mustFix\\\": true} but nothing is wrong\", \"mustFix\": false}, {\"text\": \"x\", \"extra\": {\"mustFix\": true}, \"mustFix\": fal";
@@ -38,10 +38,10 @@ describe("what an answer plainly says (visibleFindings)", () => {
     expect(visibleFindings("{\"findings\": []}")).toEqual([]);
     expect(visibleFindings("\"{\\\"findings\\\": [{\\\"text\\\": \\\"x\\\", \\\"mustFix\\\": true}]}\"")).toEqual([]);
   });
-  it("a string cut off loses its last, possibly partial, word: a secret cut in half is not shown, and no whole word means no words", () => {
-    expect(visibleFindings("{\"findings\": [{\"text\": \"a key is logged AKIAIOSFODNN7EXA")[0]).toEqual({ mustFix: false, text: "a key is logged\u2026" });
+  it("a string cut off gives no words at all (its end is not certain: a secret may be cut in half), and the finding still counts", () => {
+    expect(visibleFindings("{\"findings\": [{\"text\": \"a key is logged AKIAIOSFODNN7EXA")[0]).toEqual({ mustFix: false, text: undefined });
     expect(visibleFindings("{\"findings\": [{\"text\": \"AKIAIOSFODNN7EXA")[0]).toEqual({ mustFix: false, text: undefined });
-    expect(visibleFindings("{\"findings\": [{\"mustFix\": true, \"text\": \"half escape \\u00")[0]).toEqual({ mustFix: true, text: "half escape\u2026" });
+    expect(visibleFindings("{\"findings\": [{\"mustFix\": true, \"text\": \"half escape \\u00")[0]).toEqual({ mustFix: true, text: undefined });
   });
 });
 
