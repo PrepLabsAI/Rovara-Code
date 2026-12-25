@@ -7,7 +7,8 @@ import { createJourneyWorld, MAYA, type JourneyWorld } from "./harness/hosted-co
 import { buildUntilPullRequest, hostReady, planUntilCard, startTask } from "./harness/task.js";
 import { uncheckedCount, type MergeProofStanding } from "../../packages/contracts/src/index.js";
 /** The merge tick for what the merge view showed (Couldn't check and Not proven need one tick, owner 2026-12-13): the count, or nothing when it asked none. */
-const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
+// The tick as the website sends it: the count and what it is for (the readiness answer's `tickBasis`, OP-TICK 1225).
+const tickOf = (view: { proof?: MergeProofStanding; tickBasis?: string }): { acceptUnchecked?: number; acceptedBasis?: string } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof), ...(view.tickBasis === undefined ? {} : { acceptedBasis: view.tickBasis }) });
 
 
 let world: JourneyWorld | undefined;

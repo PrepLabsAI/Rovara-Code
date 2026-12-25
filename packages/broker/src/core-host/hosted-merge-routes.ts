@@ -29,7 +29,7 @@ import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { MERGE_FAILED_REASON_MAX, mergePendingWordsOf, type MergeProofStanding } from "@agentx/contracts";
+import { MERGE_FAILED_REASON_MAX, mergePendingWordsOf, tickBasisOf, uncheckedCount, type MergeProofStanding } from "@agentx/contracts";
 import { routeNotServed, errorBody,
   AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, notAllowedWords, when,
   type AuditEvent, type AuditSink, type DocumentKey, type OrgId, type OrgRole, type Principal,
@@ -151,6 +151,8 @@ const MergeBodySchema = z.object({
   acceptUnchecked: z.number().int().min(0).max(100_000).optional(),
   /** Why it is OK to merge with a failed requirement (required, at least `MERGE_FAILED_REASON_MIN` characters, while the proof has one that failed). */
   failedReason: z.string().max(MERGE_FAILED_REASON_MAX).optional(),
+  /** What the tick was for (`tickBasisOf`, the `tickBasis` the readiness answer and the task view gave): sent beside the count by a client that knows it. Absent: the count alone (an older client). */
+  acceptedBasis: z.string().min(1).max(64).optional(),
 }).strict();
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
@@ -193,7 +195,7 @@ function depsOf(wiring: HostedMergeWiring, audit: AuditSink): MergeDependencies 
 }
 
 /** The merge core's view for this person, from what tracking last read (nothing is read from GitHub here), with the scope hold the press also checks. */
-type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }>; /** ONE-PLAN 1210 merge rules: how many requirements read "Couldn't check", "Not proven" and "Failed" now (additive; absent where the install reads no proof). */ proof?: MergeProofStanding };
+type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }>; /** ONE-PLAN 1210 merge rules: how many requirements read "Couldn't check", "Not proven" and "Failed" now (additive; absent where the install reads no proof). */ proof?: MergeProofStanding; /** OP-TICK 1225: what the tick is for (`tickBasisOf`), present only while the proof asks a tick: a client sends it back as `acceptedBasis` beside the count. */ tickBasis?: string };
 async function readinessView(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord): Promise<Readiness> {
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return { ready: false, message: M.changing };
@@ -220,7 +222,7 @@ async function readinessView(input: HostedMergeInput, deps: MergeDependencies, r
 function readinessAnswerOf(input: { view: { ready: boolean; message?: string | undefined }; code: ReadinessCode | undefined; approvalWaived: typeof SOLO_OWNER_BASIS | undefined; shown: Pick<Readiness, "risk" | "heads">; proof: MergeProofStanding | undefined }): Readiness {
   const { view, code, approvalWaived, shown, proof } = input;
   if ((proof?.reviewPending ?? 0) > 0) return { ready: false, message: mergePendingWordsOf(proof!), ...shown };
-  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown, ...(proof === undefined ? {} : { proof }) } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(code === undefined ? {} : { reason: code }), ...shown };
+  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown, ...(proof === undefined ? {} : { proof }), ...(proof === undefined || uncheckedCount(proof) === 0 ? {} : { tickBasis: tickBasisOf(proof) }) } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(code === undefined ? {} : { reason: code }), ...shown };
 }
 
 /** `approval` and `approvalNote` of a ready answer: only when the second approval was waived. */
@@ -238,7 +240,7 @@ const DoneSchema = z.object({ personId: z.string(), status: z.literal("MERGED"),
 async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string, basis: Basis, body: unknown = bodyOf(input.request)): Promise<BrokerResponse> {
   const parsed = MergeBodySchema.safeParse(body);
   if (!parsed.success) throw agentXError("CONFIG_INVALID", HOSTED_MERGE_WORDS.body);
-  const { requestId, expectedHeads, risk, acceptUnchecked, failedReason } = parsed.data;
+  const { requestId, expectedHeads, risk, acceptUnchecked, failedReason, acceptedBasis } = parsed.data;
   const { companyId, principal, flow } = input;
   const personId = principal.personId;
   // The same request again: the stored answer, without asking GitHub. Another person's request id: refused.
@@ -272,7 +274,7 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
   let waived: typeof SOLO_OWNER_BASIS | undefined;
   try {
     // The task is read again inside the core, after the lock: every gate runs on the task as it is now.
-    const pressed = await pressMergeAsPerson(deps, { taskId, requestId, presserPersonId: personId, presser: principal, expectedHeads, risk, acceptUnchecked, failedReason });
+    const pressed = await pressMergeAsPerson(deps, { taskId, requestId, presserPersonId: personId, presser: principal, expectedHeads, risk, acceptUnchecked, failedReason, acceptBasis: acceptedBasis });
     merged = pressed.pullRequests;
     waived = pressed.approvalWaived;
   } catch (error) {
@@ -528,7 +530,7 @@ export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerR
 export const hostedMergeStanding = standingOf;
 export const hostedMergeReadiness = readinessView;
 export { openPullRequestsOf as hostedMergeOpenPullRequests };
-export async function hostedMergePressAsPerson(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string, basis: Basis, body: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high"; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<void> {
+export async function hostedMergePressAsPerson(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string, basis: Basis, body: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high"; acceptUnchecked?: number | undefined; failedReason?: string | undefined; acceptedBasis?: string | undefined }): Promise<void> {
   const answer = await press(input, wiring, taskId, basis, body);
   void answer;
 }

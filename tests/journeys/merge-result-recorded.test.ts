@@ -18,7 +18,8 @@ type Workflow = { stage: string; state: string; outcome?: string; revision: numb
 const eventsSaying = (journey: JourneyWorld, action: string) => journey.harness.db.find((row) => row["entityType"] === "OUTBOX" && row["queue"] === EVENTS_AUDIT_QUEUE).map((row) => row["body"] as AuditEventV2).filter((event) => event.action === action);
 
 /** The merge tick for what the merge view showed (Couldn't check and Not proven need one tick, owner 2026-12-13): the count, or nothing when it asked none. */
-const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
+// The tick as the website sends it: the count and what it is for (the readiness answer's `tickBasis`, OP-TICK 1225).
+const tickOf = (view: { proof?: MergeProofStanding; tickBasis?: string }): { acceptUnchecked?: number; acceptedBasis?: string } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof), ...(view.tickBasis === undefined ? {} : { acceptedBasis: view.tickBasis }) });
 
 describe("G1205-249: the merge press records the merge at once", () => {
   it("a merge then an immediate read says merged, and a webhook's wake and the sweep after it add nothing", async () => {

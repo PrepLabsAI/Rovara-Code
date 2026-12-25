@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { GROWTH_WORDS, uncheckedCount, type MergeProofStanding, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
 /** The merge tick for what the merge view showed (Couldn't check and Not proven need one tick, owner 2026-12-13): the count, or nothing when it asked none. */
-const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
+// The tick as the website sends it: the count and what it is for (the readiness answer's `tickBasis`, OP-TICK 1225).
+const tickOf = (view: { proof?: MergeProofStanding; tickBasis?: string }): { acceptUnchecked?: number; acceptedBasis?: string } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof), ...(view.tickBasis === undefined ? {} : { acceptedBasis: view.tickBasis }) });
 
 import { SESSION_FULL_REFRESH_MS } from "../../packages/broker/src/core/sessions/sweep.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";

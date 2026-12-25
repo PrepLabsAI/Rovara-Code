@@ -66,6 +66,20 @@ export const NO_PROOF_RECORD_STANDING: MergeProofStanding = Object.freeze({ coul
 export const uncheckedCount = (standing: MergeProofStanding): number =>
   standing.couldNotCheck + (standing.notProvenCount ?? 0) + (standing.uncheckedChecks?.length ?? 0) + (standing.noRequirements === true ? 1 : 0) + (standing.noResultChecks ?? 0) + (standing.noProofRecord === true ? 1 : 0);
 
+/**
+ * What the tick was FOR (OP-TICK 1225): the parts of `uncheckedCount` named one by one, as a short fixed string. The tick's own value is the sum, so "2 couldn't be checked" and "2 are not proven" tick the same number; a review that lands between the
+ * look and the press turns the first into the second, and the number alone would still merge. A client that sends this string back with the number (`MergeProofAnswer.acceptBasis`) is judged against the parts it was shown. Pure, no read: it is a
+ * function of the standing (the counts, never a requirement's words), so it cannot carry a secret.
+ */
+export const tickBasisOf = (standing: MergeProofStanding): string =>
+  `u${String(standing.couldNotCheck)}.n${String(standing.notProvenCount ?? 0)}.k${String(standing.uncheckedChecks?.length ?? 0)}.r${standing.noRequirements === true ? 1 : 0}.x${String(standing.noResultChecks ?? 0)}.p${standing.noProofRecord === true ? 1 : 0}`;
+
+/**
+ * Whether a bare number (an older client that sends only the count) says what it was shown: only a tick made of requirements that couldn't be checked, checks and gaps. Where a requirement reads "Not proven" the same number could have been "couldn't
+ * be checked" when the person looked (a late review turns the one into the other), so a bare number is not taken and the person looks again. It is never looser than before: a bare number that was refused before is refused now.
+ */
+export const bareTickSaysWhatWasShown = (standing: MergeProofStanding): boolean => (standing.notProvenCount ?? 0) === 0;
+
 /** The gaps the tick accepts beside the counts (`MergeProofStanding.noRequirements`, `noResultChecks`, `noProofRecord`), as the words' own input. */
 export type MergeAcceptGaps = { noRequirements?: boolean | undefined; noResultChecks?: number | undefined; noProofRecord?: boolean | undefined };
 const gapsOf = (standing: MergeProofStanding): MergeAcceptGaps => ({ noRequirements: standing.noRequirements === true, noResultChecks: standing.noResultChecks ?? 0, noProofRecord: standing.noProofRecord === true });
@@ -136,7 +150,12 @@ export function mergeProofInputsOf(standing: MergeProofStanding | undefined): Pl
 }
 
 /** What a press carries of the person's answer to those inputs. */
-export type MergeProofAnswer = { acceptUnchecked?: number | undefined; failedReason?: string | undefined };
+export type MergeProofAnswer = {
+  acceptUnchecked?: number | undefined;
+  failedReason?: string | undefined;
+  /** `tickBasisOf` of the standing the person was shown (absent: an older client sent the number alone, `bareTickSaysWhatWasShown`). */
+  acceptBasis?: string | undefined;
+};
 
 /** BV9W: what a pending review can be waiting on, in the words a person reads (in this order). */
 export const MERGE_PENDING_KINDS = ["tests", "screenshots", "browser checks"] as const;
@@ -177,10 +196,19 @@ export function mergeProofRefusal(standing: MergeProofStanding | undefined, answ
   const unchecked = uncheckedCount(standing);
   if (unchecked === 0 && answer.acceptUnchecked !== undefined && answer.acceptUnchecked !== 0) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
   if (unchecked > 0) {
-    if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck, standing.uncheckedChecks?.length ?? 0, standing.notProvenCount ?? 0, gapsOf(standing)) };
-    if (answer.acceptUnchecked !== unchecked) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
+    const refusal = tickRefusal(standing, answer, unchecked);
+    if (refusal !== undefined) return refusal;
   }
   return standing.failed > 0 ? failedReasonRefusal(answer.failedReason) : undefined;
+}
+
+/** The tick's own refusal (a missing tick, a count that is not the count now, or parts that are not the parts the person was shown); undefined when the tick stands. */
+function tickRefusal(standing: MergeProofStanding, answer: MergeProofAnswer, unchecked: number): { kind: "needs_input" | "changed"; words: string } | undefined {
+  if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck, standing.uncheckedChecks?.length ?? 0, standing.notProvenCount ?? 0, gapsOf(standing)) };
+  if (answer.acceptUnchecked !== unchecked) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
+  // The number is the sum of parts: what the person was shown must be what stands now, part by part (OP-TICK 1225). A bare number is taken only where it cannot have been another part when they looked.
+  const sameParts = answer.acceptBasis === undefined ? bareTickSaysWhatWasShown(standing) : answer.acceptBasis === tickBasisOf(standing);
+  return sameParts ? undefined : { kind: "changed", words: MERGE_PROOF_WORDS.changed };
 }
 
 /** The refusal for a missing, short or over-long reason for merging with a failed requirement or check; undefined when the reason is fine. */
