@@ -10,8 +10,8 @@
 //    the laptop's allow-all admission or sole-owner people by accident.
 //  - An optional `storage` wrapper is applied before anything else sees the store (a deployment's retention rule, if it keeps one).
 //  - The registry is sealed before it is handed out: after that only channel adapters may change (Code's rule).
-import type { AdapterOf, AdapterRegistry, DocumentStore, PluginPoint } from "@agentx/contracts";
-import { memoizingStore } from "../core/request-read-memo.js";
+import type { AdapterOf, AdapterRegistry, DocumentStore, ObjectStorage, PluginPoint } from "@agentx/contracts";
+import { memoizingObjects, memoizingStore } from "../core/request-read-memo.js";
 import { createAdapterRegistry } from "../ports/adapter-registry.js";
 import type { CoreArea } from "./flags.js";
 
@@ -94,6 +94,8 @@ export async function buildCoreRegistry(options: BuildRegistryOptions): Promise<
   for (const module of options.modules) {
     let adapter: unknown = await module.create(options.context, registry);
     if (module.point === "storage") adapter = storeWithMemo(adapter as DocumentStore, options.wrapStorage);
+    // ONE-PLAN 1225: the objects a row's proof reads (an evidence pack, a plan document) are read from the bucket once for a request (core/request-read-memo.ts); a write through it empties the memo.
+    if (module.point === "object-storage") adapter = memoizingObjects(adapter as ObjectStorage);
     registry.register(module.point, module.name, adapter as never, module.isDefault === true ? { isDefault: true } : {});
     // A configured adapter replaces a default of the point; the point then no longer counts as defaulted.
     if (module.isDefault === true) { if (!registry.names(module.point).some((name) => name !== module.name)) defaults.add(module.point); } else defaults.delete(module.point);

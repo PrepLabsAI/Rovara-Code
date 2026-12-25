@@ -15,6 +15,8 @@ const UPDATE = process.env["UPDATE_GOLDEN"] === "1";
 
 /** What mainline (43d10e116, before the memo reached lists and objects) read for the same page: the front door's own query, and the query with the cost left in. Measured by this test on that tree. */
 const BASELINE = { frontDoor: 154, withMoney: 437 };
+/** What it reads now: the repeats of a task's merge tracking, its proof's objects (the evidence pack, the plan document), its artifact rows, the merge standing's head records and a person's queue are gone; the rest is not a repeat (see the table). */
+const NOW = { frontDoor: 138, withMoney: 421 };
 
 let built: MixedRows;
 // The clock stands still (the Date only: timers run), so every time the page holds is one this test chose and a run is the same as the last.
@@ -83,21 +85,34 @@ describe("the detailed task list's reads for a mixed page of 20 rows", () => {
   });
 
   it("the front door's page (money=0) reads each record and object once, except the reads listed here", async () => {
-    const { reads } = await list(FRONT_DOOR);
+    const { reads } = await list(process.env["QUERY"] ?? FRONT_DOOR);
     const table = readTable(reads, built.rows);
-    const repeated = table.filter((entry) => entry.repeatsInRow + entry.repeatsAcrossRows > 0).map((entry) => `${entry.shape} x${String(entry.reads)} over ${String(entry.keys)}`);
-    // What is still read more than once for the request, and why each stays a real read:
-    //  - the sign-in table's rows (the caller's company membership, their developer record, the web client): read before the list has a request memo to put them in (the sign-in check), and asked again by the company check; they belong to the
-    //    request, not to any row, and the sign-in check is not the list's.
-    expect(repeated, JSON.stringify(table.slice(0, 12), null, 1)).toEqual(expect.arrayContaining([]));
     if (process.env["READ_TABLE_OUT"] !== undefined) writeFileSync(process.env["READ_TABLE_OUT"], table.map((entry) => `${String(entry.reads).padStart(4)} ${String(entry.keys).padStart(4)} ${String(entry.repeatsInRow).padStart(4)} ${String(entry.repeatsAcrossRows).padStart(4)}  ${entry.shape}`).join("\n"));
+    if (process.env["QUERY"] !== undefined) return;
+    const repeated = table.filter((entry) => entry.repeatsInRow + entry.repeatsAcrossRows > 0);
+    // What is still read more than once for the request, and why each stays a real read:
+    //  - the sign-in table's rows (the caller's company membership, their developer record, the web client): read by the sign-in and company checks BEFORE the list opens its request memo; they are the request's, not any row's, and the checks that
+    //    read them decide whether the request may run at all.
+    //  - a task's money total (`readTaskMoney`): the total is read, the entries are read, and the total is read AGAIN and compared, to see whether the figure moved while the entries were read: that re-read must be a real one. (Only a row
+    //    that waits for a place reads money here: the front door asks `money=0`.)
+    expect(repeated.map((entry) => entry.shape).sort(), JSON.stringify(table, null, 1)).toEqual([
+      "signin Get COMPANY_MEMBER#H | COMPANY", "signin Get DEVELOPER#H | META", "signin Get SIGNIN_CLIENTS | CLIENT#web-app", "state GetItem ORG#ORG#COST## | TOTAL",
+    ].sort());
+    expect(repeated.filter((entry) => entry.shape.startsWith("signin")).every((entry) => entry.repeatsInRow === 0 && entry.reads <= 3)).toBe(true);
+    expect(repeated.filter((entry) => entry.shape.includes("COST##")).map((entry) => [entry.reads, entry.keys])).toEqual([[3, 1]]);
+    // A task's merge tracking, its proof's objects, its operations, artifact and pull request rows and its queue are read once for the page, not once for each check of each row.
+    for (const entry of table.filter((candidate) => /MERGE_TRACKING|evidence-pack|plan-documents|OPERATION#|ARTIFACT#|PULL_REQUEST#|TASK_QUEUE|ROVARA_CHECK/u.test(candidate.shape))) expect(entry.reads, entry.shape).toBe(entry.keys);
   });
 
-  it("reads at most what mainline read", async () => {
+  it("reads the page's repeats once: fewer reads than mainline's, and no more than it reads now", async () => {
     const front = await list(FRONT_DOOR);
     const money = await list(WITH_MONEY);
-    expect(front.reads.length, "front door").toBeLessThanOrEqual(BASELINE.frontDoor);
-    expect(money.reads.length, "with money").toBeLessThanOrEqual(BASELINE.withMoney);
+    expect(front.reads.length, "front door").toBeLessThanOrEqual(NOW.frontDoor);
+    expect(money.reads.length, "with money").toBeLessThanOrEqual(NOW.withMoney);
+    expect(NOW.frontDoor).toBeLessThan(BASELINE.frontDoor);
+    expect(NOW.withMoney).toBeLessThan(BASELINE.withMoney);
+    // the bucket: the evidence pack and the plan documents are read once each (mainline read 8 + 4 + 3 objects for 6 distinct ones)
+    expect(front.reads.filter((read) => read.door === "bucket")).toHaveLength(new Set(front.reads.filter((read) => read.door === "bucket").map((read) => read.key)).size);
     if (process.env["READ_TABLE_OUT"] !== undefined) writeFileSync(`${process.env["READ_TABLE_OUT"]}.counts`, `front door ${String(front.reads.length)} (mainline ${String(BASELINE.frontDoor)})\nwith money ${String(money.reads.length)} (mainline ${String(BASELINE.withMoney)})\n`);
   });
 

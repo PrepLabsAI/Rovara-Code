@@ -64,7 +64,7 @@ export async function buildMixedRows(): Promise<MixedRows> {
   templates.ready = freeze(world, original);
   // The task the stretches were driven on is not a row of the page.
   // (through the table's own client: the fake's own `delete` leaves the core's wire copy of the row standing)
-  for (const item of db.find((row: Json) => isIndexRow(row) && String(row["sk"]).endsWith(`#${original}`)) as Json[]) await world.harness.db.send(new DeleteCommand({ TableName: "state", Key: { pk: item["pk"], sk: item["sk"] } }) as never);
+  for (const item of db.find((row: Json) => isIndexRow(row) && String(row["sk"]).endsWith(`#${original}`)) as Json[]) await world.harness.db.send(new DeleteCommand({ TableName: "state", Key: { pk: item["pk"], sk: item["sk"] } }));
   // The person may list the "billing" project too; they hold no grant for "ledger".
   db.set({ pk: `ORG#${company}#MEMBER#${MAYA.developerId}`, sk: "PROJECT#billing", entityType: "MEMBERSHIP", ownerKey: MAYA.developerId, projectName: "billing", grantId: randomUUID(), role: "developer", companyId: company });
   const base = Date.now() - 3 * DAY;
@@ -115,7 +115,7 @@ export async function recordingReads<T>(world: JourneyWorld, run: () => Promise<
     const from = (new Error().stack ?? "").split("\n").filter((line) => /packages\/(broker|aws-adapters)\/src/u.test(line) && !/request-read-memo/u.test(line)).slice(0, 4).map((line) => line.replace(/^.*packages\//u, "").replace(/\)$/u, "")).join(" < ");
     const input = (command as { input?: { TableName?: string; Key?: Record<string, unknown> | string; ExpressionAttributeValues?: Record<string, unknown>; KeyConditionExpression?: string; IndexName?: string; RequestItems?: Record<string, { Keys: Array<Record<string, unknown>> }> } }).input ?? {};
     if (/^(Put|Update|Delete|TransactWrite)/u.test(name)) { writes.push(name); return; }
-    if (door === "bucket") { reads.push({ door, command: name, table: "bucket", key: String(input.Key), from }); return; }
+    if (door === "bucket") { reads.push({ door, command: name, table: "bucket", key: typeof input.Key === "string" ? input.Key : "?", from }); return; }
     const table = input.TableName ?? "?";
     if (/^BatchGet/u.test(name)) { for (const [named, request] of Object.entries(input.RequestItems ?? {})) for (const key of request.Keys) reads.push({ door, command: name, table: named, key: `${text(key["pk"])} | ${text(key["sk"])}`, from }); return; }
     const key = typeof input.Key === "object" ? `${text(input.Key["pk"])} | ${text(input.Key["sk"])}` : `${input.IndexName ?? "-"} ${input.KeyConditionExpression ?? ""} ${JSON.stringify(Object.fromEntries(Object.entries(input.ExpressionAttributeValues ?? {}).map(([name, value]) => [name, text(value)])))}`;
