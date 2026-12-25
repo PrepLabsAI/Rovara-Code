@@ -369,7 +369,7 @@ describe("Batch TR: a review that needs more time than a late look has, under a 
     const store = new MemoryDocumentStore();
     const ids = Array.from({ length: 41 }, (_, n) => `${String(n + 10).padStart(4, "0")}aaaa-0000-4000-8000-000000000000`);
     const x11 = ids[x11At]!;
-    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] });
     const durations = new Map(ids.map((id, n) => [id, id === x11 ? x11Ms : normalReview(n).ms]));
     const registry = createAdapterRegistry();
     registry.register("code-host", "fake", { kind: "fake", getChangeRequest: async () => ({ state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: pullRequest.url } }), changedFiles: async () => ({ files: [] }), updateChangeRequest: async () => undefined } as never);

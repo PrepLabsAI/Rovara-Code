@@ -321,7 +321,7 @@ describe("the reviewers' answers (P3 verdict shape)", () => {
     const prompt = testReviewPrompt({ requirements: [{ id: "1", text: "x", plannedKind: "keep", doubt: "never sets two items" }], testDiff: "+a", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
     expect(prompt).toContain("\"plannedKind\":\"keep\"");
     expect(prompt).toContain("never sets two items");
-    const reply = { answers: [{ id: "1", ...{ checks: answer(true), failsForRightReason: answer(true), real: answer(true) }, kind: "keep", doubt: answer(true), conditions: [] }, { id: "2", checks: answer(true), failsForRightReason: answer(true), real: answer(true), doubt: answer(true), conditions: [] }] };
+    const reply = { answers: [{ id: "1", ...{ checks: answer(true), failsForRightReason: answer(true), real: answer(true) }, kind: "keep", doubt: answer(true), members: [], conditions: [] }, { id: "2", checks: answer(true), failsForRightReason: answer(true), real: answer(true), doubt: answer(true), members: [], conditions: [] }] };
     const outcomes = outcomesOfReply(reply, [{ id: "1", text: "x", doubt: "d" }, { id: "2", text: "y" }], "+a");
     expect(outcomes["1"]?.ran === true && outcomes["1"].verdict.doubt?.pass).toBe(true);
     expect(outcomes["2"]?.ran === true && outcomes["2"].verdict.doubt).toBeUndefined();

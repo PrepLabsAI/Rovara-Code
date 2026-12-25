@@ -65,7 +65,7 @@ const FILES = { files: [{ repository: REPO, path: "src/notes.js", added: 12, rem
 const PATCHED = [{ path: "src/notes.js", status: "modified", patch: "@@ -17,4 +19,15 @@\n+async function recordNote(clients, id, text, queueUrl) {\n+  await saveNote(clients, id, text);\n+}" }, { path: "test/notes.test.js", status: "modified", patch: TEST_PATCH }];
 // The reviewer's answer in the shape the offline probe of the smoke reproduced: one condition about the resources being initialised, quoted with the test's own setup call (a line that is not an observation, and not a "start").
 const CONDITION = { condition: "the bucket, table and queue are initialised before the tests", line: SETUP_LINE };
-const reply = (conditions: unknown[] = [CONDITION]) => JSON.stringify({ checks: { pass: true, reason: "reads each place back" }, failsForRightReason: { pass: true, reason: "recordNote is missing on the old code" }, real: { pass: true, reason: "real SDK calls" }, conditions });
+const reply = (conditions: unknown[] = [CONDITION]) => JSON.stringify({ checks: { pass: true, reason: "reads each place back" }, failsForRightReason: { pass: true, reason: "recordNote is missing on the old code" }, real: { pass: true, reason: "real SDK calls" }, members: [], conditions });
 
 // What the broker pinned for the run (its dispatched plan) and what the worker reported (its cumulative usage record, saved after every round).
 const emulated = (service: string, name: string) => ({

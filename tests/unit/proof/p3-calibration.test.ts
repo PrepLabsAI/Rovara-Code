@@ -93,7 +93,7 @@ function workflowOf(): WorkflowSnapshot {
 async function worldOf(proof: unknown, requirements: number) {
   const store = new MemoryDocumentStore();
   const objects = new Map<string, Uint8Array>();
-  const reply = JSON.stringify({ checks: { pass: true, reason: "asserts each result" }, failsForRightReason: { pass: true, reason: "fails on the old code for the feature" }, real: { pass: true, reason: "real calls" }, conditions: [] });
+  const reply = JSON.stringify({ checks: { pass: true, reason: "asserts each result" }, failsForRightReason: { pass: true, reason: "fails on the old code for the feature" }, real: { pass: true, reason: "real calls" }, members: [], conditions: [] });
   const prompts: string[] = [];
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined, artifacts: { get: async (key: string) => objects.get(key) },

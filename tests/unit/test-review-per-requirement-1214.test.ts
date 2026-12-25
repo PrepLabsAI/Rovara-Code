@@ -46,7 +46,7 @@ function workflowOf(): WorkflowSnapshot {
 const proofOf = (plan: PlanDocument): ProofContext => ({ plan, planOnly: true, testProof: stampedProof, checkBaseRuns: { "proposed-1": "failed" } });
 
 const yes = (reason: string) => ({ pass: true, reason });
-const PASSED = { checks: yes("asserts it"), failsForRightReason: yes("the function is new and the test asserts its result"), real: yes("real calls"), conditions: [] };
+const PASSED = { checks: yes("asserts it"), failsForRightReason: yes("the function is new and the test asserts its result"), real: yes("real calls"), members: [], conditions: [] };
 /** A reviewer that judges each requirement on its own: a requirement the test does not assert (an order of steps, an implementation detail) fails question 1; every other passes. */
 const IMPLEMENTATION_DETAIL = /\b(?:one after another|in order|__all__|sorted\(\) copy|strings\.Fields|seen set)\b/u;
 const judgeEach = (requirement: { id: string; text: string }): Record<string, unknown> =>
