@@ -1,0 +1,3419 @@
+{
+ "frontDoor": {
+  "tasks": [
+   {
+    "taskId": "id1",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "FAILED",
+    "shared": false,
+    "createdAt": "t1",
+    "updatedAt": "t1",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "BLOCKED",
+     "revision": 9,
+     "path": "QUICK",
+     "blockReason": "A check still fails after the last fix."
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "needs",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the task is blocked",
+     "next": "Retry it, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id1",
+     "version": 9,
+     "stage": "build",
+     "status": "stopped",
+     "headline": "Stopped. A check still fails after the last fix.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "step.retry",
+      "label": "Retry coding",
+      "allowed": true,
+      "binding": {
+       "revision": 9
+      }
+     },
+     "secondary": [
+      {
+       "id": "work.send-back",
+       "label": "Send back with instructions",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true,
+       "opensBox": true
+      },
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true
+      }
+     ],
+     "stop": {
+      "code": "PLATFORM_ERROR",
+      "params": {},
+      "cause": "A check still fails after the last fix.",
+      "fixer": "rovara",
+      "action": {
+       "id": "step.retry",
+       "label": "Retry coding",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       }
+      },
+      "incidentRef": "INC-1"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id2",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t2",
+    "updatedAt": "t2",
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id2",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id3",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t3",
+    "updatedAt": "t3",
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id3",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id4",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t4",
+    "updatedAt": "t4",
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id4",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id5",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t5",
+    "updatedAt": "t5",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "RUNNING",
+     "revision": 9,
+     "path": "QUICK"
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "doing",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "working",
+      "words": "Rovara is working",
+      "tone": "running",
+      "icon": "arc"
+     }
+    },
+    "statusView": {
+     "state": "building",
+     "next": "Checks and a pull request follow."
+    },
+    "view": {
+     "id": "id5",
+     "version": 9,
+     "stage": "build",
+     "status": "working",
+     "headline": "Rovara is working: Building.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id6",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t6",
+    "updatedAt": "t7",
+    "workflow": {
+     "stage": "MERGED",
+     "state": "COMPLETE",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "MERGED"
+     }
+    ],
+    "outcome": "MERGED",
+    "standing": {
+     "pill": {
+      "key": "merged",
+      "words": "Merged",
+      "tone": "ok",
+      "icon": "tick"
+     }
+    },
+    "statusView": {
+     "state": "merged",
+     "next": "Nothing; this task is complete."
+    },
+    "view": {
+     "id": "id6",
+     "version": 15,
+     "stage": "done",
+     "status": "done",
+     "outcome": "merged",
+     "headline": "Merged. This task is complete.",
+     "move": {
+      "who": "nobody"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id7",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t8",
+    "updatedAt": "t8",
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "Review before merging",
+     "next": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id7",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "needs_you",
+     "headline": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "task.merge",
+      "label": "Merge",
+      "allowed": true,
+      "binding": {
+       "revision": 15
+      },
+      "needsDialog": true,
+      "kind": "secondary"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "mergeAsk": {
+      "state": "none",
+      "ask": "Review before merging",
+      "oneTap": false,
+      "openLabel": "Review and merge"
+     },
+     "wait": {
+      "code": "READY_TO_MERGE"
+     },
+     "firstStepStarted": true,
+     "rowProof": {
+      "level": "not_proven",
+      "counts": {
+       "total": 2,
+       "proven": 0,
+       "notProven": 2,
+       "couldNotCheck": 0,
+       "failed": 0
+      }
+     }
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id8",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "STARTING",
+    "shared": false,
+    "createdAt": "t9",
+    "updatedAt": "t9",
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "standing": {
+     "pill": {
+      "key": "waiting",
+      "words": "Waiting",
+      "tone": "running",
+      "icon": "clock"
+     }
+    },
+    "statusView": {
+     "state": "queued",
+     "reason": "1st in line. Starts when a place frees up.",
+     "next": "Nothing to do: it starts by itself. You can cancel it any time.",
+     "nextOthers": "Waiting for a place to free up for the task owner."
+    },
+    "view": {
+     "id": "id8",
+     "version": 7,
+     "stage": "plan",
+     "status": "queued",
+     "headline": "Queued. 1st in line. Starts when a place frees up.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [],
+     "wait": {
+      "code": "QUEUED_CAPACITY",
+      "role": "Rovara"
+     },
+     "firstStepStarted": false,
+     "queue": {
+      "place": 1,
+      "words": "1st in line. Starts when a place frees up."
+     }
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id9",
+    "title": "Task number one",
+    "project": "billing",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t10",
+    "updatedAt": "t10",
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id9",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id10",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t11",
+    "updatedAt": "t11",
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id10",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id11",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "CLOSED",
+    "shared": false,
+    "createdAt": "t12",
+    "updatedAt": "t12",
+    "view": {
+     "id": "id11",
+     "version": 7,
+     "stage": "done",
+     "status": "done",
+     "outcome": "closed",
+     "headline": "Closed. Nothing more is needed.",
+     "move": {
+      "who": "nobody"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    }
+   },
+   {
+    "taskId": "id12",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t13",
+    "updatedAt": "t13",
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id12",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id13",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "FAILED",
+    "shared": false,
+    "createdAt": "t14",
+    "updatedAt": "t14",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "BLOCKED",
+     "revision": 9,
+     "path": "QUICK",
+     "blockReason": "A check still fails after the last fix."
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "needs",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the task is blocked",
+     "next": "Retry it, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id13",
+     "version": 9,
+     "stage": "build",
+     "status": "stopped",
+     "headline": "Stopped. A check still fails after the last fix.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "step.retry",
+      "label": "Retry coding",
+      "allowed": true,
+      "binding": {
+       "revision": 9
+      }
+     },
+     "secondary": [
+      {
+       "id": "work.send-back",
+       "label": "Send back with instructions",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true,
+       "opensBox": true
+      },
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true
+      }
+     ],
+     "stop": {
+      "code": "PLATFORM_ERROR",
+      "params": {},
+      "cause": "A check still fails after the last fix.",
+      "fixer": "rovara",
+      "action": {
+       "id": "step.retry",
+       "label": "Retry coding",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       }
+      },
+      "incidentRef": "INC-2"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id14",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t15",
+    "updatedAt": "t16",
+    "workflow": {
+     "stage": "MERGED",
+     "state": "COMPLETE",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "MERGED"
+     }
+    ],
+    "outcome": "MERGED",
+    "standing": {
+     "pill": {
+      "key": "merged",
+      "words": "Merged",
+      "tone": "ok",
+      "icon": "tick"
+     }
+    },
+    "statusView": {
+     "state": "merged",
+     "next": "Nothing; this task is complete."
+    },
+    "view": {
+     "id": "id14",
+     "version": 15,
+     "stage": "done",
+     "status": "done",
+     "outcome": "merged",
+     "headline": "Merged. This task is complete.",
+     "move": {
+      "who": "nobody"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id15",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t17",
+    "updatedAt": "t17",
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id15",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id16",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t18",
+    "updatedAt": "t18",
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "Review before merging",
+     "next": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id16",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "needs_you",
+     "headline": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "task.merge",
+      "label": "Merge",
+      "allowed": true,
+      "binding": {
+       "revision": 15
+      },
+      "needsDialog": true,
+      "kind": "secondary"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "mergeAsk": {
+      "state": "none",
+      "ask": "Review before merging",
+      "oneTap": false,
+      "openLabel": "Review and merge"
+     },
+     "wait": {
+      "code": "READY_TO_MERGE"
+     },
+     "firstStepStarted": true,
+     "rowProof": {
+      "level": "not_proven",
+      "counts": {
+       "total": 2,
+       "proven": 0,
+       "notProven": 2,
+       "couldNotCheck": 0,
+       "failed": 0
+      }
+     }
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id17",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t19",
+    "updatedAt": "t19",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "RUNNING",
+     "revision": 9,
+     "path": "QUICK"
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "doing",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "working",
+      "words": "Rovara is working",
+      "tone": "running",
+      "icon": "arc"
+     }
+    },
+    "statusView": {
+     "state": "building",
+     "next": "Checks and a pull request follow."
+    },
+    "view": {
+     "id": "id17",
+     "version": 9,
+     "stage": "build",
+     "status": "working",
+     "headline": "Rovara is working: Building.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id18",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t20",
+    "updatedAt": "t20",
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id18",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   }
+  ],
+  "requestId": "id19"
+ },
+ "withMoney": {
+  "tasks": [
+   {
+    "taskId": "id1",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "FAILED",
+    "shared": false,
+    "createdAt": "t1",
+    "updatedAt": "t1",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "BLOCKED",
+     "revision": 9,
+     "path": "QUICK",
+     "blockReason": "A check still fails after the last fix."
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "needs",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the task is blocked",
+     "next": "Retry it, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id1",
+     "version": 9,
+     "stage": "build",
+     "status": "stopped",
+     "headline": "Stopped. A check still fails after the last fix.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "step.retry",
+      "label": "Retry coding",
+      "allowed": true,
+      "binding": {
+       "revision": 9
+      }
+     },
+     "secondary": [
+      {
+       "id": "work.send-back",
+       "label": "Send back with instructions",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true,
+       "opensBox": true
+      },
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true
+      }
+     ],
+     "stop": {
+      "code": "PLATFORM_ERROR",
+      "params": {},
+      "cause": "A check still fails after the last fix.",
+      "fixer": "rovara",
+      "action": {
+       "id": "step.retry",
+       "label": "Retry coding",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       }
+      },
+      "incidentRef": "INC-1"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id2",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t2",
+    "updatedAt": "t2",
+    "money": {
+     "version": 1,
+     "taskId": "id2",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t2",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id2",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id3",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t3",
+    "updatedAt": "t3",
+    "money": {
+     "version": 1,
+     "taskId": "id3",
+     "currency": "USD",
+     "revision": 3,
+     "asOf": "t3",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 3,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 10000000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "costUsd": 0.100824,
+    "runLimitUsd": 10,
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id3",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id4",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t4",
+    "updatedAt": "t4",
+    "money": {
+     "version": 1,
+     "taskId": "id4",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t4",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id4",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id5",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t5",
+    "updatedAt": "t5",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "RUNNING",
+     "revision": 9,
+     "path": "QUICK"
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "doing",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "working",
+      "words": "Rovara is working",
+      "tone": "running",
+      "icon": "arc"
+     }
+    },
+    "statusView": {
+     "state": "building",
+     "next": "Checks and a pull request follow."
+    },
+    "view": {
+     "id": "id5",
+     "version": 9,
+     "stage": "build",
+     "status": "working",
+     "headline": "Rovara is working: Building.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id6",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t6",
+    "updatedAt": "t7",
+    "money": {
+     "version": 1,
+     "taskId": "id6",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t6",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": true,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "MERGED",
+     "state": "COMPLETE",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "MERGED"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "MERGED",
+    "standing": {
+     "pill": {
+      "key": "merged",
+      "words": "Merged",
+      "tone": "ok",
+      "icon": "tick"
+     }
+    },
+    "statusView": {
+     "state": "merged",
+     "next": "Nothing; this task is complete."
+    },
+    "view": {
+     "id": "id6",
+     "version": 15,
+     "stage": "done",
+     "status": "done",
+     "outcome": "merged",
+     "headline": "Merged. This task is complete.",
+     "move": {
+      "who": "nobody"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id7",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t8",
+    "updatedAt": "t8",
+    "money": {
+     "version": 1,
+     "taskId": "id7",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t8",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "Review before merging",
+     "next": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id7",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "needs_you",
+     "headline": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "task.merge",
+      "label": "Merge",
+      "allowed": true,
+      "binding": {
+       "revision": 15
+      },
+      "needsDialog": true,
+      "kind": "secondary"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "mergeAsk": {
+      "state": "none",
+      "ask": "Review before merging",
+      "oneTap": false,
+      "openLabel": "Review and merge"
+     },
+     "wait": {
+      "code": "READY_TO_MERGE"
+     },
+     "firstStepStarted": true,
+     "rowProof": {
+      "level": "not_proven",
+      "counts": {
+       "total": 2,
+       "proven": 0,
+       "notProven": 2,
+       "couldNotCheck": 0,
+       "failed": 0
+      }
+     }
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id8",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "STARTING",
+    "shared": false,
+    "createdAt": "t9",
+    "updatedAt": "t9",
+    "money": {
+     "version": 1,
+     "taskId": "id8",
+     "currency": "USD",
+     "revision": 3,
+     "asOf": "t9",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 3,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 10000000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "costUsd": 0.100824,
+    "runLimitUsd": 10,
+    "standing": {
+     "pill": {
+      "key": "waiting",
+      "words": "Waiting",
+      "tone": "running",
+      "icon": "clock"
+     }
+    },
+    "statusView": {
+     "state": "queued",
+     "reason": "1st in line. Starts when a place frees up.",
+     "next": "Nothing to do: it starts by itself. You can cancel it any time.",
+     "nextOthers": "Waiting for a place to free up for the task owner."
+    },
+    "view": {
+     "id": "id8",
+     "version": 7,
+     "stage": "plan",
+     "status": "queued",
+     "headline": "Queued. 1st in line. Starts when a place frees up.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [],
+     "wait": {
+      "code": "QUEUED_CAPACITY",
+      "role": "Rovara"
+     },
+     "firstStepStarted": false,
+     "queue": {
+      "place": 1,
+      "words": "1st in line. Starts when a place frees up."
+     }
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id9",
+    "title": "Task number one",
+    "project": "billing",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t10",
+    "updatedAt": "t10",
+    "money": {
+     "version": 1,
+     "taskId": "id9",
+     "currency": "USD",
+     "revision": 3,
+     "asOf": "t10",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 3,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 10000000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "costUsd": 0.100824,
+    "runLimitUsd": 10,
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id9",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id10",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t11",
+    "updatedAt": "t11",
+    "money": {
+     "version": 1,
+     "taskId": "id10",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t11",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id10",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id11",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "CLOSED",
+    "shared": false,
+    "createdAt": "t12",
+    "updatedAt": "t12",
+    "view": {
+     "id": "id11",
+     "version": 7,
+     "stage": "done",
+     "status": "done",
+     "outcome": "closed",
+     "headline": "Closed. Nothing more is needed.",
+     "move": {
+      "who": "nobody"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    }
+   },
+   {
+    "taskId": "id12",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t13",
+    "updatedAt": "t13",
+    "money": {
+     "version": 1,
+     "taskId": "id12",
+     "currency": "USD",
+     "revision": 3,
+     "asOf": "t13",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 3,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 10000000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "costUsd": 0.100824,
+    "runLimitUsd": 10,
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id12",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id13",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "FAILED",
+    "shared": false,
+    "createdAt": "t14",
+    "updatedAt": "t14",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "BLOCKED",
+     "revision": 9,
+     "path": "QUICK",
+     "blockReason": "A check still fails after the last fix."
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "needs",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the task is blocked",
+     "next": "Retry it, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id13",
+     "version": 9,
+     "stage": "build",
+     "status": "stopped",
+     "headline": "Stopped. A check still fails after the last fix.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "step.retry",
+      "label": "Retry coding",
+      "allowed": true,
+      "binding": {
+       "revision": 9
+      }
+     },
+     "secondary": [
+      {
+       "id": "work.send-back",
+       "label": "Send back with instructions",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true,
+       "opensBox": true
+      },
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       },
+       "needsDialog": true
+      }
+     ],
+     "stop": {
+      "code": "PLATFORM_ERROR",
+      "params": {},
+      "cause": "A check still fails after the last fix.",
+      "fixer": "rovara",
+      "action": {
+       "id": "step.retry",
+       "label": "Retry coding",
+       "allowed": true,
+       "binding": {
+        "revision": 9
+       }
+      },
+      "incidentRef": "INC-2"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id14",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t15",
+    "updatedAt": "t16",
+    "money": {
+     "version": 1,
+     "taskId": "id14",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t15",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": true,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "MERGED",
+     "state": "COMPLETE",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "MERGED"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "MERGED",
+    "standing": {
+     "pill": {
+      "key": "merged",
+      "words": "Merged",
+      "tone": "ok",
+      "icon": "tick"
+     }
+    },
+    "statusView": {
+     "state": "merged",
+     "next": "Nothing; this task is complete."
+    },
+    "view": {
+     "id": "id14",
+     "version": 15,
+     "stage": "done",
+     "status": "done",
+     "outcome": "merged",
+     "headline": "Merged. This task is complete.",
+     "move": {
+      "who": "nobody"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id15",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t17",
+    "updatedAt": "t17",
+    "money": {
+     "version": 1,
+     "taskId": "id15",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t17",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "checking",
+     "reason": "Rovara is checking whether this repository has CI to wait for",
+     "next": "Nothing to do: it looks for a few minutes after its push, then says what is left.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id15",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "working",
+     "headline": "Draft pull request open · checking whether this repository has CI to wait for.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "firstStepStarted": true,
+     "pullRequestOpen": "draft"
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id16",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t18",
+    "updatedAt": "t18",
+    "money": {
+     "version": 1,
+     "taskId": "id16",
+     "currency": "USD",
+     "revision": 7,
+     "asOf": "t18",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 337842
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 7,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 18700000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "WAIT_FOR_MERGE",
+     "state": "WAITING",
+     "revision": 15,
+     "path": "QUICK"
+    },
+    "pullRequests": [
+     {
+      "repository": "demo",
+      "number": 1,
+      "url": "https://host.example.test/example/demo/pull/1",
+      "state": "OPEN"
+     }
+    ],
+    "costUsd": 0.337842,
+    "runLimitUsd": 18.7,
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "deliver",
+      "words": "Deliver"
+     },
+     "step": {
+      "key": "pull_request",
+      "title": "Open the pull request",
+      "state": "done",
+      "phase": "deliver"
+     },
+     "pill": {
+      "key": "in_review",
+      "words": "In review",
+      "tone": "ok",
+      "icon": "ring"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "Review before merging",
+     "next": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "nextOthers": "The pull request is in review."
+    },
+    "view": {
+     "id": "id16",
+     "version": 15,
+     "stage": "pull_request",
+     "status": "needs_you",
+     "headline": "Review needed: 0 of 2 requirements proven. Read the proof, then merge, ask for changes, or close.",
+     "move": {
+      "who": "you"
+     },
+     "action": {
+      "id": "task.merge",
+      "label": "Merge",
+      "allowed": true,
+      "binding": {
+       "revision": 15
+      },
+      "needsDialog": true,
+      "kind": "secondary"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 15
+       },
+       "needsDialog": true
+      }
+     ],
+     "mergeAsk": {
+      "state": "none",
+      "ask": "Review before merging",
+      "oneTap": false,
+      "openLabel": "Review and merge"
+     },
+     "wait": {
+      "code": "READY_TO_MERGE"
+     },
+     "firstStepStarted": true,
+     "rowProof": {
+      "level": "not_proven",
+      "counts": {
+       "total": 2,
+       "proven": 0,
+       "notProven": 2,
+       "couldNotCheck": 0,
+       "failed": 0
+      }
+     }
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id17",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t19",
+    "updatedAt": "t19",
+    "workflow": {
+     "stage": "IMPLEMENT",
+     "state": "RUNNING",
+     "revision": 9,
+     "path": "QUICK"
+    },
+    "outcome": "PASSED",
+    "standing": {
+     "phase": {
+      "key": "build",
+      "words": "Build"
+     },
+     "step": {
+      "key": "build",
+      "title": "Build",
+      "state": "doing",
+      "phase": "build"
+     },
+     "pill": {
+      "key": "working",
+      "words": "Rovara is working",
+      "tone": "running",
+      "icon": "arc"
+     }
+    },
+    "statusView": {
+     "state": "building",
+     "next": "Checks and a pull request follow."
+    },
+    "view": {
+     "id": "id17",
+     "version": 9,
+     "stage": "build",
+     "status": "working",
+     "headline": "Rovara is working: Building.",
+     "move": {
+      "who": "rovara"
+     },
+     "secondary": [],
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   },
+   {
+    "taskId": "id18",
+    "title": "Task number one",
+    "project": "payments",
+    "status": "SUCCEEDED",
+    "shared": false,
+    "createdAt": "t20",
+    "updatedAt": "t20",
+    "money": {
+     "version": 1,
+     "taskId": "id18",
+     "currency": "USD",
+     "revision": 3,
+     "asOf": "t20",
+     "state": "partial",
+     "spentMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "finalMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "estimatedMicros": {
+      "state": "available",
+      "value": 100824
+     },
+     "heldMicros": {
+      "state": "unavailable",
+      "reason": "not_measured"
+     },
+     "unpricedCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageCalls": {
+      "state": "available",
+      "value": 0
+     },
+     "awaitingUsageMicros": {
+      "state": "available",
+      "value": 0
+     },
+     "payer": {
+      "state": "available",
+      "value": {
+       "kind": "member",
+       "id": "sha1",
+       "name": "Maya Chen"
+      }
+     },
+     "allocations": [],
+     "coverage": {
+      "expectedCalls": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "finalCalls": 0,
+      "estimatedCalls": 3,
+      "awaitingUsageCalls": 0,
+      "incompatibleCurrencyCalls": 0
+     },
+     "stop": {
+      "taskMaximumMicros": {
+       "state": "available",
+       "value": 10000000
+      },
+      "nextCallAvailableMicros": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      },
+      "limits": [],
+      "coverage": "partial",
+      "bindingScope": {
+       "state": "unavailable",
+       "reason": "not_measured"
+      }
+     },
+     "terminal": false,
+     "finality": "provisional"
+    },
+    "workflow": {
+     "stage": "PLAN_REVIEW",
+     "state": "WAITING",
+     "revision": 7,
+     "path": "QUICK"
+    },
+    "costUsd": 0.100824,
+    "runLimitUsd": 10,
+    "standing": {
+     "phase": {
+      "key": "spec",
+      "words": "Spec"
+     },
+     "step": {
+      "key": "approve_spec",
+      "title": "Approve the spec",
+      "state": "needs",
+      "phase": "spec"
+     },
+     "pill": {
+      "key": "needs_you",
+      "words": "Needs you",
+      "tone": "attention",
+      "icon": "alert"
+     }
+    },
+    "statusView": {
+     "state": "needs_you",
+     "reason": "the plan is waiting for approval",
+     "next": "Review it and approve, or ask for changes.",
+     "nextOthers": "Waiting for the task owner."
+    },
+    "view": {
+     "id": "id18",
+     "version": 7,
+     "stage": "plan",
+     "status": "needs_you",
+     "headline": "Plan to approve. Review it and approve, or ask for changes.",
+     "move": {
+      "who": "you"
+     },
+     "secondary": [
+      {
+       "id": "task.close",
+       "label": "Close task",
+       "allowed": true,
+       "binding": {
+        "revision": 7
+       },
+       "needsDialog": true
+      }
+     ],
+     "wait": {
+      "code": "PLAN_APPROVAL"
+     },
+     "firstStepStarted": true
+    },
+    "startedFrom": "a signed-in app"
+   }
+  ],
+  "requestId": "id19"
+ }
+}
