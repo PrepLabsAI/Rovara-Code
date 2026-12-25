@@ -10,7 +10,7 @@
 //          detail, which is asked no text question); `failsForRightReason` and `real` are not asked and read as passes. Only `row-kind.ts` and `proof-table.ts` `textReviewPassed` read these keys; the test rule never does.
 // SAFETY   A kind can only let the planner's tag pick a looser rule that measurement then still has to meet (a detail never proves anything; a file-text row still needs a reader that failed on the unchanged code). A refusal, a limit,
 //          a timeout or an answer that does not read is "not reviewed": no confirmation, the stricter rule. Metered and capped exactly as the test review (`kind-review-run.ts`).
-import { oneLineReason, redactText, requirementKindOf, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
+import { oneLineReason, redactText, requirementKindOf, type PlanClaim, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { NOT_ANSWERED, SENT_UNANSWERED, requirementChunksOf, type TestReviewAnswers } from "./test-review.js";
@@ -26,6 +26,14 @@ export interface KindReviewedRequirement {
   plannedKind: RequirementKind;
   /** The words of the requirement this one is a part of, for context (a detail reads against its parent). */
   parentText?: string | undefined;
+}
+
+/** The requirements a plan owes a kind review: those tagged detail, file-text or placement, each with the words of the requirement it is part of. (Here, a pure function, so the readers of the proof and the asker (`kind-review-run.ts`) share it with no import cycle.) */
+export function kindReviewRequirementsOf(claims: readonly PlanClaim[], parentText?: string): KindReviewedRequirement[] {
+  return claims.flatMap((claim) => [
+    ...(claim.kind !== undefined && KIND_REVIEWED_TAGS.has(claim.kind) && claim.text.trim() !== "" ? [{ id: claim.id, text: claim.text, plannedKind: claim.kind, ...(parentText === undefined ? {} : { parentText }) }] : []),
+    ...kindReviewRequirementsOf(claim.children ?? [], claim.text),
+  ]);
 }
 
 export interface KindReviewInput {

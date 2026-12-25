@@ -103,6 +103,8 @@ export interface ProofRow {
    * `decidingParts`, not proven and not failed). The merge gate reads this flag, never the note's words (`mergeDecidingCounts`, proof-words.ts). Absent: the row decides as any other.
    */
   implementationDetail?: true;
+  /** OP-HOLD 1225: the row is held as "being reviewed" because a requirement BELOW it still owes a review (`review-owed.ts`), not its own: the asker's own list of held rows (`testReviewHeldOf`) leaves it out. Absent: not held for a part. */
+  reviewOwedBelow?: true;
   /** BV9: the picture check's read of this row (`vision-lower.ts`), when one was kept: shown beside the pictures; it can only flag or lower the row, never raise it. Absent: no read. */
   vision?: { outcome: VisionRowOutcome; signal: VisionSignal; kind: VisionRowKind; words: string };
 }
