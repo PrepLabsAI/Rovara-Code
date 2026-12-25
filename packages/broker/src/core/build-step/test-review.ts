@@ -326,15 +326,21 @@ const DOCSTRING_START = /^[rbuRBU]{0,2}(?:"""|''')|^(?:async\s+)?(?:def|class)\s
 interface MemberFileKind { attributes: boolean; tripleValues: boolean }
 const memberFileKindOf = (path: string): MemberFileKind => ({ attributes: ATTRIBUTE_PATH.test(path), tripleValues: TRIPLE_VALUE_PATH.test(path) });
 
+/** The state after a line: an odd number of triple quotes closes what is open, or opens `opens`; an even number changes nothing. */
+function stateAfterLine(line: string, state: MemberReadState, opens: MemberReadState): MemberReadState {
+  const odd = (line.match(TRIPLE_QUOTES) ?? []).length % 2 === 1;
+  if (!odd) return state;
+  return state === "code" ? opens : "code";
+}
+
 /** One line (marks taken off, spaces collapsed) read as the member check reads code: its code if it has any, and the state after it. */
 function memberLineOf(line: string, state: MemberReadState, kind: MemberFileKind): { code?: string; state: MemberReadState } {
-  const odd = (line.match(TRIPLE_QUOTES) ?? []).length % 2 === 1;
-  if (state === "docstring") return { state: odd ? "code" : "docstring" };
+  if (state === "docstring") return { state: stateAfterLine(line, state, "docstring") };
   const code = asCode(line);
-  if (state === "value") return { ...(code === "" ? {} : { code }), state: odd ? "code" : "value" };
-  if (DOCSTRING_START.test(line)) return { state: odd ? "docstring" : "code" };
+  if (state === "value") return { ...(code === "" ? {} : { code }), state: stateAfterLine(line, state, "value") };
+  if (DOCSTRING_START.test(line)) return { state: stateAfterLine(line, state, "docstring") };
   if (isCommentLine(code, kind.attributes)) return { state: "code" };
-  return { code, state: odd ? (kind.tripleValues ? "value" : "docstring") : "code" };
+  return { code, state: stateAfterLine(line, state, kind.tripleValues ? "value" : "docstring") };
 }
 
 /** A line with no code: blank, or one that starts like a comment (but for a Rust or PHP file's attribute, which carries a case). */
