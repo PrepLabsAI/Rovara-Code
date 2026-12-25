@@ -35,7 +35,7 @@ describe("DEFECT 5 (rule 1): code verified later than the bound counted from its
     await w.pass();
     expect((await askNow(w))?.primary).toBe(false);
   });
-  it.fails("past the bound: never Ready before the answer that takes it away", async () => {
+  it("past the bound: never Ready before the answer that takes it away", async () => {
     const w = await pageProved(asBehaviour, { noVerifiedRow: true });
     await keepTask(w);
     w.advance(TEST_REVIEW_HOLD_MS);
@@ -45,7 +45,7 @@ describe("DEFECT 5 (rule 1): code verified later than the bound counted from its
     expect((await askNow(w))?.primary, "the review is asked after all, and its answer is read").toBe(false);
     expect(before).toBe(false);
   });
-  it.fails("past the bound, the answer good: Ready is not taken back for the verify", async () => {
+  it("past the bound, the answer good: Ready is not taken back for the verify", async () => {
     const w = await pageProved(answersFine, { noVerifiedRow: true });
     await keepTask(w);
     w.advance(TEST_REVIEW_HOLD_MS);
@@ -80,7 +80,7 @@ describe("DEFECT 6: a read that fails once while the description is rewritten", 
   }
   const owes = /being reviewed|still checking/iu;
   it("with every read answered the text says the settled result", async () => { expect(await textAfter(0)).not.toMatch(owes); });
-  it.fails("one failed read: the text does not go on saying a review is owed when none is", async () => { expect(await textAfter(1)).not.toMatch(owes); });
+  it("one failed read: the text does not go on saying a review is owed when none is", async () => { expect(await textAfter(1)).not.toMatch(owes); });
 });
 
 describe("guards no other test reaches", () => {

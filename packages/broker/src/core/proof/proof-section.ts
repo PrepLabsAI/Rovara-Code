@@ -75,6 +75,13 @@ export interface ProofContext {
   testReviewOwed?: readonly string[] | undefined;
   /** OP-HOLD 1225 (hole 5): the task has ended (merged, closed, released: `review-owed.ts` `taskHasEnded`), so a test review never asked will never be: it reads "Couldn't check", never "being reviewed" (`withEndedReviews`). Set on every read; absent: not ended. */
   taskEnded?: true | undefined;
+  /**
+   * OP-HOLD 1225 (second review, rule A): the requirements whose review was never answered when the hold's bound ended with the code still unverified (the pull request exists, the verify never took): they read "Couldn't check" (the
+   * existing fixed words) and so does every proven row above one, never "being reviewed" and never Proven. A later verify starts the review as usual and the reading may improve. Set on every read; absent: none.
+   */
+  testReviewNeverAsked?: readonly string[] | undefined;
+  /** OP-HOLD 1225 (second review, rule B): a read of the proof's own records failed, so this context holds every requirement for the moment: it says nothing about what is owed, and no description is written from it. Set on every read; absent: none failed. */
+  readsFailed?: true | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */
@@ -378,7 +385,7 @@ function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefine
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
-  }), proof?.visionReads, plan, proof?.visionOwed), plan, proof?.testReviewOwed), proof?.taskEnded === true || taskHasEnded({}, workflow));
+  }), proof?.visionReads, plan, proof?.visionOwed), plan, proof?.testReviewOwed ?? proof?.testReviewNeverAsked), proof?.taskEnded === true || proof?.testReviewNeverAsked !== undefined || taskHasEnded({}, workflow));
 }
 
 const requirementMaxOf = (level: number): number => (level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300);
