@@ -13,6 +13,15 @@ async function statuses(text: string, cut = false): Promise<string[]> {
   return (await reviewPageChecks({ call, model: { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false }, inputs, meter: async () => true })).map((verdict) => verdict.status);
 }
 
+describe("the call", () => {
+  it("names the check that asks (F5): a page check's cut answer is logged as the page check's, not a test review's", async () => {
+    const seen: unknown[] = [];
+    const call = async (input: { cutIsFailure?: unknown }): Promise<string> => { seen.push(input.cutIsFailure); return J({ answers: [answer("1", true), answer("2", true)] }); };
+    await reviewPageChecks({ call: call as never, model: { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false }, inputs, meter: async () => true });
+    expect(seen).toEqual(["page_check"]);
+  });
+});
+
 describe("an answer under an id that was not asked", () => {
   it.each(["requirement 1", "1 ", "#1", "ID1", "01"])("%j: requirement 1 is final and 2, answered, is read", async (id) => {
     expect(await statuses(J({ answers: [answer(id, false, "requirement 1 is wrong"), answer("2", true)] }))).toEqual(["gave_up", "reviewed"]);

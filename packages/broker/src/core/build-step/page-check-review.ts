@@ -169,7 +169,7 @@ async function reviewChunk(input: PageCheckReviewInput & { call: TierReviewCall 
   const each = (status: "not_asked" | "gave_up"): PageMeasureReviewVerdict[] => ids.map((claimId) => ({ status, claimId }));
   let text: string;
   try {
-    text = await callWithDeadline(input.call, { model: input.model.model, prompt: pageCheckReviewPrompt(chunk), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
+    text = await callWithDeadline(input.call, { model: input.model.model, prompt: pageCheckReviewPrompt(chunk), purpose: "code_review", cutIsFailure: "page_check" }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     if (!(error instanceof TierReviewAnswerCut)) return each("not_asked");
     if (!ReplySchema.safeParse(jsonIn(error.text)).success) {
