@@ -30,7 +30,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -572,7 +572,7 @@ async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: Swee
     const { state } = read;
     // W9: an owed review always ends. Its looks used up, or its time past (a review that keeps waiting, a diff that cannot be read), every review still owed is kept as a final "couldn't check", once.
     // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and the end is tried for it once too.
-    if (tries >= TEST_REVIEW_SWEEPS_MAX || pastReviewTime(deps, kept)) return await endOwedTestReviews(deps, task, input, state);
+    if (tries >= TEST_REVIEW_SWEEPS_MAX || pastReviewTime(deps, input)) return await endOwedTestReviews(deps, task, input, state);
     // Past `TEST_REVIEW_PRIORITY_WAITS_MAX` waits the caller is no longer told: the row goes back to its normal place in the due order, so a row that waits on every pass cannot starve the others.
     const prioritised = waits < TEST_REVIEW_PRIORITY_WAITS_MAX;
     const outcome = await askOwedTestReviews(deps, task, prioritised ? input : { ...input, pass: { ...input.pass, onReviewWaiting: undefined } });
@@ -653,10 +653,11 @@ function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecor
   return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry));
 }
 
-/** Whether the code was verified at least `TEST_REVIEW_GIVE_UP_MS` ago (a row with no time of its own never is: it is bounded by its looks). */
-function pastReviewTime(deps: Pick<TaskFlowDeps, "now">, kept: Record<string, unknown>): boolean {
-  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
-  return !Number.isNaN(verifiedAt) && (deps.now?.() ?? new Date()).getTime() - verifiedAt >= TEST_REVIEW_GIVE_UP_MS;
+/** Whether the reviews of the code have been counted `TEST_REVIEW_GIVE_UP_MS` (from the later of its verify and its checks: `reviewClockOf`; a row with no time of its own never is: it is bounded by its looks). */
+function pastReviewTime(deps: Pick<TaskFlowDeps, "now">, input: Pick<SweepReviewInput, "workflow" | "candidate" | "kept">): boolean {
+  const verifiedAt = typeof input.kept["verifiedAt"] === "string" ? Date.parse(input.kept["verifiedAt"]) : Number.NaN;
+  const from = reviewClockOf(input.workflow, input.candidate.digest, verifiedAt);
+  return !Number.isNaN(from) && (deps.now?.() ?? new Date()).getTime() - from >= TEST_REVIEW_GIVE_UP_MS;
 }
 
 /**

@@ -319,13 +319,27 @@ export async function reviewsOwedState(deps: Pick<TaskFlowDeps, "store" | "compa
 }
 
 /**
+ * OP-REPOS 1225: the time the reviews of this code are counted from, for the hold and for the asker's own limit alike (`changed-files.ts` `pastReviewTime`): the LATER of the code's verify (`verifiedAt`) and the time its checks were
+ * recorded (`workflow.verification.recordedAt`), the latter only when that record is for THIS code. The reviews are of the tests the checks report, so checks recorded after the verify (a base merge, then checks rerun more than the
+ * limit later) start the clock; counting from the verify alone ended them before they were reported, and they were never asked. A verify with no time of its own (an older row) has none: it is bounded by its looks, as before (NaN).
+ */
+export function reviewClockOf(workflow: Partial<Pick<WorkflowSnapshot, "verification">>, digest: string, verifiedAt: number): number {
+  if (Number.isNaN(verifiedAt)) return Number.NaN;
+  const recorded = workflow.verification?.candidateDigest === digest ? Date.parse(workflow.verification.recordedAt) : Number.NaN;
+  return Number.isNaN(recorded) ? verifiedAt : Math.max(verifiedAt, recorded);
+}
+
+/**
  * Where the hold on the reviews of this code stands, by a time that already exists: `ended` (the sweep ended the code's reviews, `testReviewGaveUp`, or the sweep's own end plus the longest ask is past, `TEST_REVIEW_HOLD_MS`, from the
  * verify; or no checks were recorded for this code, so there is nothing honest to count from); `held` (before the bound); `unasked` (no verify took within the bound of the checks recorded for this code, whether its pull request was
  * never opened, never took the push or the host never answered: the reviews were never asked, so they read "Couldn't check" and never Proven or Ready, until a later verify starts them as usual). A verified row with NO time of its own (an older row) is bounded as the asker is, by its looks (`testReviewGaveUp`).
  */
 function holdOf(deps: { now?: TaskFlowDeps["now"] | undefined }, workflow: Partial<WorkflowSnapshot>, digest: string, look: VerifiedLook): "held" | "ended" | "unasked" {
   const nowMs = (deps.now?.() ?? new Date()).getTime();
-  if (look.state === "found") return look.row.gaveUp === true || (look.row.verifiedAt !== undefined && nowMs - look.row.verifiedAt >= TEST_REVIEW_HOLD_MS) ? "ended" : "held";
+  if (look.state === "found") {
+    const from = reviewClockOf(workflow, digest, look.row.verifiedAt ?? Number.NaN);
+    return look.row.gaveUp === true || (!Number.isNaN(from) && nowMs - from >= TEST_REVIEW_HOLD_MS) ? "ended" : "held";
+  }
   const checked = workflow.verification?.candidateDigest === digest ? Date.parse(workflow.verification.recordedAt) : Number.NaN;
   if (Number.isNaN(checked)) return "ended";
   return nowMs - checked < TEST_REVIEW_HOLD_MS ? "held" : "unasked";
