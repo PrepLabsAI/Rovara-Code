@@ -195,19 +195,35 @@ function outcomeOfAnswer(text: string, shown: readonly VisionShownPicture[], unr
   return no === undefined ? { ran: false, failure: unread ?? read.failure } : { ran: true, reads: [no] };
 }
 
-/** The first `"verdict":"looks_wrong"` in the text that is a no for a new picture, as the read the table keeps (its reason when it is a reason of a no, else the generic one). */
+/** Where the object that holds the text at `at` starts (the nearest `{` that is not closed before `at`), or -1. */
+function objectStartBefore(text: string, at: number): number {
+  let depth = 0;
+  for (let start = at - 1; start >= 0; start -= 1) {
+    if (text[start] === "{" && depth === 0) return start;
+    depth += text[start] === "}" ? 1 : text[start] === "{" ? -1 : 0;
+  }
+  return -1;
+}
+
+/** The no that the `"verdict":"looks_wrong"` at `at` is, as a read: for the picture its entry names, or the first new one when that cannot be known; none for an old picture. Its reason is the entry's when it is a reason of a no. */
+function noReadAt(text: string, at: number, shown: readonly VisionShownPicture[]): VisionPictureRead | undefined {
+  const start = objectStartBefore(text, at);
+  const entry = start < 0 ? undefined : scanEntry(text, start);
+  const picture = shown.find((one) => one.id === entry?.id) ?? shown.find((one) => one.side === "new");
+  if (picture?.side !== "new") return undefined;
+  const stated = entry === undefined ? undefined : /"reason"\s*:\s*"([a-z_]+)"/u.exec(text.slice(start, entry.end + 1))?.[1];
+  for (const reason of [stated, "other_defect"]) {
+    const read = parseVisionAnswer(JSON.stringify({ pictures: [{ id: picture.id, verdict: "looks_wrong", reason }] }), [picture]);
+    if (read.ok) return read.reads[0];
+  }
+  return undefined;
+}
+
+/** The first `"verdict":"looks_wrong"` in the text that is a no for a new picture, as the read the table keeps. */
 function visibleNoOf(text: string, shown: readonly VisionShownPicture[]): VisionPictureRead | undefined {
   for (const match of text.matchAll(/"verdict"\s*:\s*"looks_wrong"/gu)) {
-    let start = match.index - 1, depth = 0;
-    for (; start >= 0 && !(text[start] === "{" && depth === 0); start -= 1) depth += text[start] === "}" ? 1 : text[start] === "{" ? -1 : 0;
-    const entry = start < 0 ? undefined : scanEntry(text, start);
-    const picture = shown.find((one) => one.id === entry?.id) ?? shown.find((one) => one.side === "new");
-    if (picture === undefined || picture.side !== "new") continue;
-    const stated = start < 0 ? undefined : /"reason"\s*:\s*"([a-z_]+)"/u.exec(text.slice(start, (entry?.end ?? start) + 1))?.[1];
-    for (const reason of [stated, "other_defect"]) {
-      const read = parseVisionAnswer(JSON.stringify({ pictures: [{ id: picture.id, verdict: "looks_wrong", reason }] }), [picture]);
-      if (read.ok) return read.reads[0];
-    }
+    const read = noReadAt(text, match.index, shown);
+    if (read !== undefined) return read;
   }
   return undefined;
 }

@@ -66,23 +66,27 @@ const LIST_END = /^\]\s*(?:\}\s*(?:`{0,3}\s*)?)?$/u;
 /** The entries of the answers list, each as far as it is visible. Undefined when the text is not the format. */
 function entriesOf(text: string, from: number): Entry[] | undefined {
   const entries: Entry[] = [];
-  let at = from, comma = false;
+  let at = from, expectEntry = true;
   while (at < text.length) {
     const c = text[at]!;
-    const expectEntry = entries.length === 0 || comma;
     if (c === "{" && expectEntry) {
       const found = entryAt(text, at);
       entries.push(found.entry);
-      comma = false;
+      expectEntry = false;
       at = found.next;
       continue;
     }
-    if (c === "," && !expectEntry) comma = true;
-    else if (c === "]") return comma || !LIST_END.test(text.slice(at)) ? undefined : entries;
+    if (c === "," && !expectEntry) expectEntry = true;
+    else if (c === "]") return (expectEntry && entries.length > 0) || !LIST_END.test(text.slice(at)) ? undefined : entries;
     else if (!/\s/u.test(c)) return undefined;
     at += 1;
   }
   return entries;
+}
+
+/** The entries, or undefined when the text is not the format or an entry that closed does not parse. */
+function entriesOrUndefined(text: string, from: number): Entry[] | undefined {
+  try { return entriesOf(text, from); } catch { return undefined; }
 }
 
 /** An entry that never closes swallows the ones after it: its raw text holds more than one `"id":`, or names another asked id as a key or as an id value. What it hides cannot be told from what is not begun. */
@@ -94,21 +98,30 @@ function swallows(raw: string, own: unknown, askedIds: readonly string[]): boole
   });
 }
 
+/** Whether the ids of the entries break the format: an id nobody asked, not a string, or twice, or an entry that never closes and swallows the next (`swallows`). */
+function idsBreakFormat(entries: readonly Entry[], askedIds: readonly string[]): boolean {
+  const seen = new Set<unknown>();
+  for (const { id, raw } of entries) {
+    if (raw !== undefined && swallows(raw, id, askedIds)) return true;
+    if (id !== undefined && (typeof id !== "string" || !askedIds.includes(id) || seen.has(id))) return true;
+    seen.add(id);
+  }
+  return false;
+}
+
 /** Per asked id, whether the cut answer may be asked again for it (`readEntry`: the normal reader's whole reading of one complete entry says it would count). */
 export function cutAskOf(text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean): Record<string, CutAsk> {
   const all = (ask: CutAsk): Record<string, CutAsk> => Object.fromEntries(askedIds.map((id) => [id, ask]));
   const from = entriesStart(text);
   if (from === "partial") return all("ask_again");
-  const scanned = from === undefined ? undefined : (() => { try { return entriesOf(text, from); } catch { return undefined; } })();
-  if (scanned === undefined) return all("stopped");
-  const asked = new Set(askedIds), seen = new Set<string>(), out = all("ask_again");
-  let anonymous = false;
-  for (const { value, id, raw } of scanned) {
-    if (raw !== undefined && swallows(raw, id, askedIds)) return all("stopped");
-    if (id === undefined) { anonymous = true; continue; }
-    if (typeof id !== "string" || !asked.has(id) || seen.has(id)) return all("stopped");
-    seen.add(id);
+  const scanned = from === undefined ? undefined : entriesOrUndefined(text, from);
+  if (scanned === undefined || idsBreakFormat(scanned, askedIds)) return all("stopped");
+  const out = all("ask_again"), given = new Set<string>();
+  for (const { value, id } of scanned) {
+    if (typeof id !== "string") continue;
+    given.add(id);
     out[id] = value !== undefined && readEntry(id, value) ? "ask_again" : "stopped";
   }
-  return anonymous ? Object.fromEntries(askedIds.map((id): [string, CutAsk] => [id, seen.has(id) ? out[id]! : "stopped"])) : out;
+  // An entry cut before its id is visible could be any requirement without a complete entry.
+  return scanned.some((entry) => entry.id === undefined) ? Object.fromEntries(askedIds.map((id): [string, CutAsk] => [id, given.has(id) ? out[id]! : "stopped"])) : out;
 }
