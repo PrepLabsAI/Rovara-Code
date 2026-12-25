@@ -179,8 +179,8 @@ describe("the release data the control plane deploy carries", () => {
     expect(pick(parameterWasNowLines("beta", () => ""))).toEqual(["  CoreAgentModel: was (not set), now claude-sonnet-5-5", "  TestServiceImages: was (not set), now mirrored"]);
     expect(parameterWasNowLines("beta", () => undefined)).toHaveLength(count);
     expect(parameterWasNowLines("beta", (name) => CONTROL_PLANE_RELEASE_PARAMETERS.beta[name]).every((line) => line.includes(": same ("))).toBe(true);
-    // The flag audit's one production change: SDK tracing false -> true is printed for the owner to read.
-    expect(parameterWasNowLines("production", (name) => (name === "BrokerSdkTracing" ? "false" : CONTROL_PLANE_RELEASE_PARAMETERS.production[name]))).toContain("  BrokerSdkTracing: was false, now true");
+    // A switch a release changes in production is printed for the owner to read.
+    expect(parameterWasNowLines("production", (name) => (name === "BrokerSdkTracing" ? "true" : CONTROL_PLANE_RELEASE_PARAMETERS.production[name]))).toContain("  BrokerSdkTracing: was true, now false");
   });
 
   it("the production release script puts both into the control plane deploy and prints the was/now lines before it deploys", () => {
