@@ -147,7 +147,7 @@ describe("the read: only a new picture clearly reading looks_wrong lowers, never
     const cases: Array<{ name: string; make: () => Promise<Awaited<ReturnType<typeof world>>> }> = [
       { name: "the call throws", make: () => world(async () => { throw new Error("gateway down"); }) },
       { name: "a malformed answer", make: () => world(async () => "looks wrong, I think") },
-      { name: "an answer for a picture that was not shown", make: () => world(async () => answerFor(["looks_wrong", "looks_wrong"])) },
+      { name: "an answer for a picture that was not shown, that shows no no", make: () => world(async () => answerFor(["looks_right", "looks_right"])) },
       { name: "no meter", make: () => world(async () => answerFor(["looks_wrong"]), { meter: false }) },
       { name: "the picture cannot be read", make: () => world(async () => answerFor(["looks_wrong"]), { pictures: false }) },
     ];
@@ -160,6 +160,17 @@ describe("the read: only a new picture clearly reading looks_wrong lowers, never
       expect(kept?.["1"]?.ran, entry.name).toBe(false);
       expect(withVisionRead(provenRow(), held?.visionReads ?? {}, plan("change") as never).result, entry.name).toBe("proven");
     }
+  });
+
+  // OP-CUT 1225 round 5 (F1): the picture check can only lower, so a no that is visible in an answer that does not read (here an entry for a picture that was not shown) is kept for the picture that WAS shown, and lowers the row.
+  it("an answer that does not read but shows a no for the new picture lowers the row, kept at once", async () => {
+    const w = await world(async () => answerFor(["looks_wrong", "looks_wrong"]));
+    const proof = proofOf("change", NEW_ONLY);
+    await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof });
+    const held = await proofWithVisionAt(w.store, w.workspace, DIGEST, proof);
+    const kept = (await w.store.get(visionReviewsKey(w.workspace, DIGEST)))?.["reads"] as Record<string, { ran: boolean }> | undefined;
+    expect(kept?.["1"]?.ran).toBe(true);
+    expect(withVisionRead(provenRow(), held?.visionReads ?? {}, plan("change") as never).result).toBe("passed");
   });
 
   // Kills: the reason lost from the log (the beta check reads it to count how often each kind of row is asked alone).

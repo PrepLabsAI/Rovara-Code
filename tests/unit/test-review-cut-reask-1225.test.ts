@@ -49,7 +49,7 @@ const yes = (reason: string) => ({ pass: true, reason });
 const PASSED = { checks: yes("asserts it"), failsForRightReason: yes("the function is new and the test asserts its result"), real: yes("real calls"), members: [], conditions: [] };
 type Reviewer = (prompt: string, call: number) => string;
 const answerAll: Reviewer = (prompt) => JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, ...PASSED })) });
-const CUT = (): string => { throw new TierReviewAnswerCut('{"answers":[{"id":"1","checks":{"pass":true,"reason":"asserts'); };
+const CUT = (): string => { throw new TierReviewAnswerCut('{"answers":['); };
 const OUTAGE = (): string => { throw new TierReviewCapError(); };
 
 function world(reviewer: Reviewer) {

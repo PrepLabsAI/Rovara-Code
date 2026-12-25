@@ -268,14 +268,14 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
   };
 
   /**
-   * A picture check's answer, or a test review's (`cutIsFailure`), that stopped at its limit is thrown as one, with one log line: the limit and the counts (how much of it was thinking, where the provider says), never the answer. Any
+   * A picture check's answer, or a test review's or a page check's (`cutIsFailure`, which names the check: its log line is its own), that stopped at its limit is thrown as one, with one log line: the limit and the counts (how much of it was thinking, where the provider says), never the answer. Any
    * other review's is returned as it is.
    */
-  const refuseCutAnswer = (purpose: TierReviewPurpose, cutIsFailure: true | undefined, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string): void => {
+  const refuseCutAnswer = (purpose: TierReviewPurpose, cutIsFailure: true | "page_check" | undefined, taskId: string, body: { stop_reason?: unknown; usage?: Record<string, unknown> } | undefined, text: string): void => {
     const vision = purpose === "vision_review";
-    if (!(vision || (purpose === "code_review" && cutIsFailure === true)) || body?.stop_reason !== "max_tokens") return;
+    if (!(vision || (purpose === "code_review" && cutIsFailure !== undefined)) || body?.stop_reason !== "max_tokens") return;
     const thinking = (body.usage?.["output_tokens_details"] as { thinking_tokens?: unknown } | null | undefined)?.thinking_tokens;
-    note({ event: vision ? "vision_review.answer_cut" : "test_review.answer_cut", taskId, maxTokens: maxOutputOf(purpose), outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
+    note({ event: vision ? "vision_review.answer_cut" : cutIsFailure === "page_check" ? "page_check.answer_cut" : "test_review.answer_cut", taskId, maxTokens: maxOutputOf(purpose), outputTokens: numberOf(body.usage?.["output_tokens"]), ...(typeof thinking === "number" ? { thinkingTokens: thinking } : {}) });
     throw new TierReviewAnswerCut(text);
   };
 

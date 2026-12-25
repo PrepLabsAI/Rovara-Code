@@ -66,7 +66,7 @@ const answered = (text: string, stop: string, tokens: { output: number; thinking
 });
 type Purpose = "code_review" | "security_review" | "questions" | "vision_review";
 const claimsOf = (token: string) => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { reviewer?: { ceilingUsd: number } };
-const callAs = (w: ReturnType<typeof world>, input: { purpose: Purpose; cutIsFailure?: true }) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call({ model: undefined, prompt: PROMPT, signal: new AbortController().signal, ...input }));
+const callAs = (w: ReturnType<typeof world>, input: { purpose: Purpose; cutIsFailure?: true | "page_check" }) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call({ model: undefined, prompt: PROMPT, signal: new AbortController().signal, ...input }));
 const sentLimit = (w: ReturnType<typeof world>): number => (JSON.parse(w.posts[0]!.body) as { max_tokens: number }).max_tokens;
 const ceilingOf = (w: ReturnType<typeof world>): number => claimsOf(w.posts[0]!.headers.get("x-api-key")!).reviewer!.ceilingUsd;
 
@@ -81,6 +81,16 @@ describe("the hosted call and a cut test review answer", () => {
     const input = { taskId: "t1", purpose: "code_review" as const, model: undefined, promptChars: PROMPT.length, prompt: PROMPT };
     const between = world({ room: ceilingOf(plain) * 1.0001 });
     expect(await between.built.meter(input)).toBe(true);
+  });
+
+  // Kills (OP-CUT round 5, F5): a page check's cut answer logged as a test review's (the line names the check), or not thrown as a cut answer.
+  it("a page check's cut answer is thrown the same, and its log line names the page check, not the test review", async () => {
+    const partial = '{"answers":[{"id":"1","agrees":false,"reason":"the badge';
+    const w = world({ reply: answered(partial, "max_tokens", { output: 4_096 }) });
+    const error: unknown = await callWithDeadline((input) => tierReviewTask.run({ taskId: "t1" }, () => w.built.call(input)), { model: undefined, prompt: PROMPT, purpose: "code_review", cutIsFailure: "page_check" }, 10_000).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(TierReviewAnswerCut);
+    expect(w.logs).toHaveLength(1);
+    expect(w.logs[0]).toMatchObject({ event: "page_check.answer_cut", taskId: "t1", maxTokens: 4_096, outputTokens: 4_096 });
   });
 
   // Kills: a cut answer returned as if whole (the strict reader would read half a reply), booked twice or never, logged with the answer's text, or logged as a failed call.
