@@ -16,7 +16,7 @@
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
 import { createHash, randomUUID } from "node:crypto";
-import { DEFAULT_PAGE_MEASURE_POLICY, change, isTestPath, untrustedDoubtsOf, keepShownByControl, ruleReadsAsKeep, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { DEFAULT_PAGE_MEASURE_POLICY, REVIEW_NOT_SET_UP_FAILURES, change, isTestPath, untrustedDoubtsOf, keepShownByControl, ruleReadsAsKeep, testRequirementControlRunsOf, type PlanClaim, type TestRequirementControlRun, linkedTestItemsOf, PROOF_RULES_VERSION, readTestReviewVerdict, TEST_REVIEW_RULES_VERSION, testReviewKeyForRequirement, TestProofSchema, when, type ChangedTestSource, type TestRequirementItem, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { runPackOfTask, withRunPack } from "./run-pack.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -31,7 +31,8 @@ import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
-import { NOT_ANSWERED, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
+import { ANSWER_CUT, ANSWER_CUT_AGAIN, NOT_ANSWERED, REQUIREMENTS_PER_CALL_MAX, REQUIREMENTS_PER_CALL_MAX_CHARS, REQUIREMENTS_PER_CALL_SMALL, requirementChunksOf, reviewCallPromptBytes, reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type ReviewedRequirement, type TestReviewAnswers, type TestReviewInput, type TestReviewResults } from "./test-review.js";
+import { kindReviewRequirementsOf } from "./kind-review.js";
 import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
 import { REVIEW_CONTEXT_FILE_MAX_CHARS, REVIEW_CONTEXT_FILES_MAX, REVIEW_CONTEXT_MAX_CHARS, reviewContextOf, type HeadFileReader, type ReviewContext, type ReviewContextFile } from "./test-review-context.js";
 import { proofWithVisionAt } from "./vision-review.js";
@@ -56,10 +57,33 @@ export const TEST_REVIEW_ATTEMPTS_MAX = 3;
 // Built on first use, not at load: test-review.ts reaches this module through an import cycle (tier-review-calls -> step-model -> changed-files), so at this module's load its constants can still be undefined, and a set
 // built then held `undefined` in place of `sent_unanswered` and `not_answered` (a paid answer was then asked again; seen in a shared-module test run).
 let finalFailures: ReadonlySet<string> | undefined;
-const finalFailuresOf = (): ReadonlySet<string> => (finalFailures ??= new Set(["malformed", "empty", "too_large", SENT_UNANSWERED, STARTUP_UNCLEAR, NOT_ANSWERED, TEST_REVIEW_GAVE_UP]));
+const finalFailuresOf = (): ReadonlySet<string> => (finalFailures ??= new Set(["malformed", "empty", "too_large", SENT_UNANSWERED, STARTUP_UNCLEAR, NOT_ANSWERED, TEST_REVIEW_GAVE_UP, ANSWER_CUT_AGAIN]));
 
-/** A kept review that is never asked again: a review that ran, a paid failure, or any failure that has been asked `TEST_REVIEW_ATTEMPTS_MAX` times. */
-export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || finalFailuresOf().has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;
+/**
+ * A kept review that is never asked again: a review that ran, a paid failure, or any failure that has been asked `TEST_REVIEW_ATTEMPTS_MAX` times. OP-FIVE: a cut answer (`ANSWER_CUT`) is asked once more whatever outages came before it, so
+ * the attempts do not settle it before one more; it ends by being cut again (`ANSWER_CUT_AGAIN`, final) or by the attempts one past the most (an outage after the cut keeps it a cut, so it cannot be asked for ever).
+ */
+export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || finalFailuresOf().has(outcome.failure) || attempts >= (outcome.failure === ANSWER_CUT ? TEST_REVIEW_ATTEMPTS_MAX + 1 : TEST_REVIEW_ATTEMPTS_MAX);
+
+/**
+ * OP-FIVE: what is kept for a requirement whose review gave `outcome`, after `earlier` (what was kept before). A cut answer after a cut answer is final (`ANSWER_CUT_AGAIN`); an outage after a cut stays the cut (the one re-ask is
+ * not used up by an outage, and a later cut is then the second); anything else is as it came.
+ */
+export function outcomeAfterCut(earlier: TestReviewOutcome | undefined, outcome: TestReviewOutcome): TestReviewOutcome {
+  if (earlier === undefined || earlier.ran || earlier.failure !== ANSWER_CUT || outcome.ran) return outcome;
+  if (outcome.failure === ANSWER_CUT) return { ran: false, failure: ANSWER_CUT_AGAIN };
+  return finalFailuresOf().has(outcome.failure) || REVIEW_NOT_SET_UP_FAILURES.has(outcome.failure) ? outcome : earlier;
+}
+
+/**
+ * OP-FIVE: how many requirements one test review call shows for this code, chosen ONCE for the code from everything its first ask needs: each check's grouped review at `REQUIREMENTS_PER_CALL_SMALL`, plus the kind review's calls (they
+ * share the per-head call count and keep their own size). 5 while that stays within half the per-head count (the rest is left for a retry, a re-ask after a cut and a later pass); else 10, exactly as before, so no plan loses what it
+ * has. `groups` is every review's requirements and `kind` every requirement the kind review is owed, whatever is settled: a later pass that asks only what is left must not choose again.
+ */
+export function callSizeOf(groups: ReadonlyArray<ReadonlyArray<{ text: string }>>, kind: ReadonlyArray<{ text: string }>): number {
+  const calls = groups.reduce((total, group) => total + requirementChunksOf(group, REQUIREMENTS_PER_CALL_MAX_CHARS, REQUIREMENTS_PER_CALL_SMALL).length, 0) + requirementChunksOf(kind).length;
+  return calls <= REVIEWER_CALLS_PER_HEAD_MAX / 2 ? REQUIREMENTS_PER_CALL_SMALL : REQUIREMENTS_PER_CALL_MAX;
+}
 
 type KeptRules = NonNullable<ProofContext["testRules"]>;
 /**
@@ -520,6 +544,8 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   if (proof === undefined) return done;
   const owed = owedTestChecks(proof, workflow, parts, kept);
   if (owed.size === 0) return done;
+  // OP-FIVE: the call size comes from the code's whole list (nothing settled left out), so a pass that asks what is left keeps the size the first one had.
+  const perCall = callSizeOf([...owedTestChecks(proof, workflow, parts, undefined).values()].map((review) => review.requirements), kindReviewRequirementsOf(proof.plan?.claims ?? []));
   const location = await workspaceKeys(deps, task.workspaceId);
   // What a review writes goes to the store the pass is built on (`paidStore`): a paid answer is kept, and its claim given back, even when the call outlasted the pass.
   const paying: TaskFlowDeps = input.paidStore === undefined ? deps : { ...deps, store: input.paidStore };
@@ -528,7 +554,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
   // Read once for every review of this pass, and only when one is owed.
   const context = await reviewContextOf(input.files.filter((file) => isTestPath(file.path) && file.status !== "removed"), input.readHeadFile);
-  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, read: input.readHeadFile, repository: input.files[0]?.repository, testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  const ask: OneReviewInput = { perCall, proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, read: input.readHeadFile, repository: input.files[0]?.repository, testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
   // A stale row is cleared before the owed keys are noted (its answers, counts and owed keys judged another measurement and none of them is read): cleared after, in `keepReview`, it would drop the keys this pass just noted,
   // and a pass that stopped part-way would leave a row that reads "settled" with a requirement never answered.
   if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
@@ -546,7 +572,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   return done;
 }
 
-interface OneReviewInput { giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
+interface OneReviewInput { /** OP-FIVE: requirements a call shows (`callSizeOf`). */ perCall: number; giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
 
 /** Why a review cannot be asked now, or undefined when it can: given up on (D2, W9) first, then no reviewer, no meter, no model. */
 const reviewStopOf = (deps: Pick<TaskFlowDeps, "tierReviewMeter">, input: Pick<OneReviewInput, "giveUp" | "call" | "checking">): TestReviewOutcome | undefined =>
@@ -565,12 +591,12 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     // Only the requirements still owed an answer are asked (another asker may have kept some meanwhile).
     const requirements = owedReview.requirements.filter((requirement) => fresh === undefined || !isSettledIn(fresh, testReviewKeyForRequirement(checkId, requirement.id)));
     if (requirements.length === 0) return "settled";
-    const answers = await answersOf(deps, task, input, owedReview, requirements, endsAt);
+    const answers = await answersOf(deps, task, input, owedReview, requirements, endsAt, cutBeforeOf(fresh, checkId, requirements));
     if (answers === undefined) return "late";
     // Kept by the ids this review was given and nothing else: an answer for any other id never reaches the row.
     const kept = requirements.map((requirement) => {
       const outcomeKey = testReviewKeyForRequirement(checkId, requirement.id);
-      return { key: outcomeKey, outcome: answers[requirement.id] ?? { ran: false, failure: NOT_ANSWERED }, attempts: (fresh?.attempts[outcomeKey] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
+      return { key: outcomeKey, outcome: outcomeAfterCut(fresh?.rules.reviews[outcomeKey], answers[requirement.id] ?? { ran: false, failure: NOT_ANSWERED }), attempts: (fresh?.attempts[outcomeKey] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
     });
     await keepReview(deps, workspace, digest, { answers: kept, testSources: input.testSources, ...(fresh?.stale === true ? { stale: true } : {}) });
     return "asked";
@@ -579,11 +605,15 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
   }
 }
 
+/** OP-FIVE: the ids among `requirements` whose kept answer on this check is a cut one: they are asked in calls of at most `REQUIREMENTS_PER_CALL_SMALL`. */
+const cutBeforeOf = (fresh: KeptRow | undefined, checkId: string, requirements: readonly ReviewedRequirement[]): ReadonlySet<string> =>
+  new Set(requirements.filter((requirement) => { const earlier = fresh?.rules.reviews[testReviewKeyForRequirement(checkId, requirement.id)]; return earlier?.ran === false && earlier.failure === ANSWER_CUT; }).map((requirement) => requirement.id));
+
 /**
  * One review's answers: asked of the reviewer, or, when anything stops the review, the reason for every requirement asked (`askOneReview`). The call is given the pass's remaining time less `TEST_REVIEW_COMMIT_MARGIN_MS` (L4):
  * a call that cannot finish by then is cancelled and kept as `cut_short` (asked again, counted in the requirement's attempts), and one that has under `TEST_REVIEW_CALL_MIN_MS` is not made at all (undefined: nothing is kept).
  */
-async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, owedReview: OwedReview, requirements: readonly ReviewedRequirement[], endsAt: number | undefined): Promise<TestReviewAnswers | undefined> {
+async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, owedReview: OwedReview, requirements: readonly ReviewedRequirement[], endsAt: number | undefined, afterCut: ReadonlySet<string>): Promise<TestReviewAnswers | undefined> {
   const { proof, workflow, digest, checking, call, testDiff, context } = input;
   const { checkId } = owedReview;
   // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such for every requirement asked: each says why in words, and the task never waits on it. A test review is never made unmetered.
@@ -595,7 +625,7 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   const callMs = endsAt === undefined ? undefined : Math.min(REVIEW_TIMEOUT_MS, endsAt - nowMs - TEST_REVIEW_COMMIT_MARGIN_MS);
   if (stopped === undefined && callMs !== undefined && callMs < TEST_REVIEW_CALL_MIN_MS) return undefined;
   if (stopped !== undefined || call === undefined || checking === undefined) return Object.fromEntries(requirements.map((requirement) => [requirement.id, stopped ?? { ran: false, failure: "no_reviewer" }]));
-  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
+  const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, perCall: input.perCall, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
   // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
   if (!callFitsPass(review, endsAt, nowMs)) return undefined;
   return await reviewRovaraTest({ ...review, call, meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0)) })

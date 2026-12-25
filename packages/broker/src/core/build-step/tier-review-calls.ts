@@ -23,7 +23,7 @@ export interface TierReviewImage { mediaType: "image/jpeg"; data: string; width:
  * The install's call to a model for the lighter flow's reviewers: `prompt` is the whole text to give the model as the user's message (no system text), `model` the model the checking stage's rule chose (undefined: the
  * install's one model). It answers the model's text, or throws when the model cannot answer.
  */
-export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal; /** BV9: the pictures of a `vision_review` call, sent before the prompt. */ images?: readonly TierReviewImage[] }) => Promise<string>;
+export type TierReviewCall = (input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; signal: AbortSignal; /** BV9: the pictures of a `vision_review` call, sent before the prompt. */ images?: readonly TierReviewImage[]; /** OP-FIVE: only the test review (`code_review`) sets it: an answer that stops at the review's length limit is thrown as `TierReviewAnswerCut`, not returned. Every other call leaves it unset and is returned its text as before. */ cutIsFailure?: true }) => Promise<string>;
 
 /**
  * Asked before every reviewer call, so the call is counted against the task's spend (Cloud's S3 wiring meters it like any model call of the task). `false`: the task may not spend more, and the call is not made
@@ -66,8 +66,8 @@ export class TierReviewNoRetry extends Error {
 }
 
 /**
- * A picture check's answer that stopped at its length limit (`stop_reason: "max_tokens"`): paid for and booked, and not whole. `text` is what was written, for the strict reader only (it is an answer only when it reads whole);
- * it is never logged or shown. Thrown for `vision_review` calls alone.
+ * An answer that stopped at its length limit (`stop_reason: "max_tokens"`): paid for and booked, and not whole. `text` is what was written, for the strict reader only (it is an answer only when it reads whole);
+ * it is never logged or shown. Thrown for `vision_review` calls and for a call that says a cut answer is a failure (`cutIsFailure`: the test review's) alone.
  */
 export class TierReviewAnswerCut extends TierReviewNoRetry {
   constructor(readonly text: string) { super("the review's answer was cut off at its length limit"); this.name = "TierReviewAnswerCut"; }
@@ -91,7 +91,7 @@ export const TIER_REVIEW_RETRY_MS = 1_000;
  * One reviewer call with its own deadline: the call is given an abort signal that fires at the deadline (a hung call is cancelled, not left running and billing), and a call that FAILED (threw before the deadline)
  * is tried once more after a short wait. A timeout is not retried. A retry can never lose a yes: only a call that gave no answer at all is repeated.
  */
-export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[] }, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<string> {
+export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose; images?: readonly TierReviewImage[]; cutIsFailure?: true }, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<string> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new TierReviewTimeout()); }, timeoutMs); });

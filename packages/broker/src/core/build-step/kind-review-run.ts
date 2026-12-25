@@ -6,7 +6,7 @@
 //         no review.
 // ONCE    Under a claim (`claimReview`) keyed by the code and the pseudo check id, the row read again after the claim is taken, the owed keys noted before the call (`noteOwed`), and every answer written by its own key (`keepReview`).
 //         A paid answer (or a failure that is final) is never asked again; an unpaid one is asked on a later pass, at most `TEST_REVIEW_ATTEMPTS_MAX` times. Never throws.
-import { isTestPath, type PlanClaim } from "@agentx/contracts";
+import { isTestPath } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -14,7 +14,7 @@ import { log } from "../task-flow/support.js";
 import { KIND_REVIEW_CHECK_ID, kindReviewKeyFor } from "../proof/row-kind.js";
 import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask } from "./tier-review-calls.js";
-import { KIND_REVIEWED_TAGS, kindReviewPromptBytes, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
+import { kindReviewPromptBytes, kindReviewRequirementsOf, reviewKinds, type KindReviewedRequirement } from "./kind-review.js";
 import type { TestReviewAnswers } from "./test-review.js";
 import {
   TEST_REVIEW_GAVE_UP, TEST_REVIEW_START_MIN_MS, addedTextOf, claimReview, reviewCallEstimateMs, reviewCallFits, claimTextsOf, clearStaleRow, isSettledIn, keepReview, meterOf, noteOwed, proofRulesOf, readKeptRow, releaseClaim, requirementTextDigest, testReviewClaimKey, testSourcesOf,
@@ -24,13 +24,7 @@ import {
 /** The most characters of one file's added text shown to the kind reviewer. All of them together are bounded by `REVIEW_PATCH_MAX_CHARS`. */
 const ADDED_FILE_MAX_CHARS = 20_000;
 
-/** The requirements a plan owes a kind review: those tagged detail, file-text or placement, each with the words of the requirement it is part of. */
-export function kindReviewRequirementsOf(claims: readonly PlanClaim[], parentText?: string): KindReviewedRequirement[] {
-  return claims.flatMap((claim) => [
-    ...(claim.kind !== undefined && KIND_REVIEWED_TAGS.has(claim.kind) && claim.text.trim() !== "" ? [{ id: claim.id, text: claim.text, plannedKind: claim.kind, ...(parentText === undefined ? {} : { parentText }) }] : []),
-    ...kindReviewRequirementsOf(claim.children ?? [], claim.text),
-  ]);
-}
+export { kindReviewRequirementsOf } from "./kind-review.js";
 
 /** The lines the change added to its non-test files, each headed `--- <path>`, bounded (a file's text is cut, never left out silently: the cut shows as the end of its text). */
 export function addedNonTestTextOf(files: TestReviewRunInput["files"]): string {

@@ -36,6 +36,8 @@ const PLAN: PlanDocument = {
   ],
   checks: { proposed: [SUITE, LINT], proves: { "proposed-1": ["1", "2"] }, expectOnBase: { "proposed-1": "fail" } },
 };
+/** OP-FIVE (1225): the six requirements of this plan are asked in a call of 5 and a call of 1 (it was one call of 6): the calls one review makes. */
+const CALLS_A_REVIEW = 2;
 const ALL = ["1", "1.1", "1.1.1", "2", "2.1", "2.1.1"];
 const TEST_PATCH = ["@@ -0,0 +1,7 @@", "+from fastapi.testclient import TestClient", "+from app.main import app", "+def test_version():", "+    response = TestClient(app).get(\"/version\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"version\": \"1\"}"].join("\n");
 const patched = [{ path: "tests/test_version.py", status: "added", patch: TEST_PATCH }, { path: "app/main.py", status: "modified", patch: "@@ -1 +1,3 @@\n+@app.get(\"/version\")\n+def version(): return {\"version\": \"1\"}" }];
@@ -159,28 +161,28 @@ describe("runTestReviews asks ONE review per test, answered per row: each answer
   it("one metered review for the one test check; all six rows read Proven from their own answers", async () => {
     const w = world();
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("reviewed");
-    expect(w.prompts).toHaveLength(1);
-    expect(w.metered).toEqual([{ taskId, purpose: "code_review" }]);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
+    expect(w.metered).toEqual(Array.from({ length: CALLS_A_REVIEW }, () => ({ taskId, purpose: "code_review" })));
     // The reviewer is shown every requirement the test covers, parts included, and the test's measurement on the original code.
-    for (const text of ["The response status is 200", "The body is", "The test asserts the version value"]) expect(w.prompts[0]).toContain(text);
-    expect(w.prompts[0]).toContain("assertion_failed_on_old");
+    for (const text of ["The response status is 200", "The body is", "The test asserts the version value"]) expect(w.prompts.join("\n")).toContain(text);
+    expect(w.prompts.join("\n")).toContain("assertion_failed_on_old");
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
     expect(Object.keys(kept!.reviews).sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => [row.claimId, row.result])).toEqual(ALL.map((id) => [id, "proven"]));
     // Settled: asked again, nothing is sent.
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
   });
 
-  // Kills: the cap counting rows: a test that covers 20 requirements must cost a call per 10 requirements (REVIEW PER REQUIREMENT 1214: split, never cut), not 20 (and never run into the 16-call cap).
-  it("a test that covers 20 rows runs two calls of 10 (every requirement shown whole) and proves all 20", async () => {
+  // Kills: the cap counting rows: a test that covers 20 requirements must cost a call per 5 requirements (REVIEW PER REQUIREMENT 1214: split, never cut; OP-FIVE 1225: 5 a call while the first ask is within half the head's count), not 20 (and never run into the 16-call cap).
+  it("a test that covers 20 rows runs four calls of 5 (every requirement shown whole) and proves all 20", async () => {
     const claims = Array.from({ length: 20 }, (_, index) => ({ id: String(index + 1), text: `GET /version answers case ${String(index + 1)}` }));
     const wide: PlanDocument = { ...PLAN, claims, checks: { ...PLAN.checks!, proves: { "proposed-1": claims.map((claim) => claim.id) } } };
     const context: ProofContext = { ...proof, plan: wide };
     const w = world();
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof: context, read: files, files: patched })).toBe("reviewed");
-    expect(w.prompts).toHaveLength(2);
-    expect(w.metered).toHaveLength(2);
+    expect(w.prompts).toHaveLength(4);
+    expect(w.metered).toHaveLength(4);
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
     const rows = proofParts(workflowOf(), { ...context, testRules: kept }, files)!.table.rows;
     expect(rows).toHaveLength(20);
@@ -213,7 +215,7 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     const workspace = await published(w);
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     expect(await verifyPublishedChanges(w.deps, taskOf(w))).toBe("already");
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
     expect(w.metered.every((entry) => entry.taskId === taskId && entry.purpose === "code_review")).toBe(true);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
     expect((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["candidateDigest"]).toBe(CODE.digest);
@@ -221,7 +223,7 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
     // Settled: the next sweep asks nothing again (no second charge).
     await verifyPublishedChanges(w.deps, taskOf(w));
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
   });
 
   // Kills: a sweep racing the publication's own ask (two charges for one review).
@@ -290,8 +292,8 @@ describe("one asker per test review: a claim written before the call", () => {
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("waiting");
     open();
     expect(await first).toBe("reviewed");
-    expect(w.prompts).toHaveLength(1);
-    expect(w.metered).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
+    expect(w.metered).toHaveLength(CALLS_A_REVIEW);
     const workspace = (await workspaceKeys(w.deps, "ws-1")).workspaceKey;
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
     // The claim is given back once the answer is kept.
@@ -308,7 +310,7 @@ describe("one asker per test review: a claim written before the call", () => {
     expect(w.prompts).toHaveLength(0);
     w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("reviewed");
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
   });
 
   // Kills: an asker that took the claim after another kept the review (read before the claim) asking and paying again.
@@ -388,13 +390,13 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     const { deps, spent } = spentByTheCall(w);
     expect(await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store })).toBe("already");
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
     expect(rowsOf({ ...proof, testRules: await readKeptTestRules(w.deps, workspace, CODE.digest) }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
     expect(await claimsOf(w, workspace)).toEqual([]);
     spent.value = false;
     await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store });
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
   });
 
   // N7 (beta 1214, W4): eight sweep passes each spent by the reviewer's call counted a call and kept nothing, so the head's cap of 16 was used up (`call_limit` at 01:56:43Z) and the review could never land.
@@ -410,8 +412,8 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
       spent.value = false;
       await verifyPublishedChanges(deps, taskOf(w), undefined, { paidStore: w.store });
     }
-    expect(w.prompts).toHaveLength(1);
-    expect(await headCount()).toBe(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
+    expect(await headCount()).toBe(CALLS_A_REVIEW);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
     const kept = await readKeptTestRules(w.deps, workspace, CODE.digest);
     expect(Object.values(kept!.reviews).some((outcome) => outcome?.ran !== true)).toBe(false);
@@ -428,10 +430,11 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
       spent.value = false;
       await verifyPublishedChanges(deps, taskOf(w));
     }
-    expect(w.prompts).toHaveLength(8);
-    expect((await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"]).toBe(8);
-    // W4's 12 requirements took two calls a pass (ten requirements a call), so its eight aborted passes reached the head's cap exactly.
-    expect(await headCountAfter(w)).toBeLessThan(REVIEWER_CALLS_PER_HEAD_MAX);
+    expect(w.prompts).toHaveLength(8 * CALLS_A_REVIEW);
+    expect((await w.store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"]).toBe(8 * CALLS_A_REVIEW);
+    // W4's 12 requirements took two calls a pass (ten requirements a call), so its eight aborted passes reached the head's cap exactly. OP-FIVE (1225): these six take two calls a pass too (5 and 1, one call of 6 before), so the same
+    // eight aborted passes now use the whole count (it was 8 of 16) and a ninth pass is stopped by it; the count is never passed.
+    expect(await headCountAfter(w)).toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX);
     expect(await readKeptTestRules(w.deps, workspace, CODE.digest).then((rules) => Object.keys(rules?.reviews ?? {}))).toEqual([]);
   });
 
@@ -444,7 +447,7 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
     let waited = 0;
     await verifyPublishedChanges(deps, taskOf(w), undefined, { onReviewWaiting: () => { waited += 1; } });
     spent.value = false;
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
     expect(waited).toBe(1);
     // The owed keys were noted before the ask: the row reads "unsettled", so the sweep asks again (and the try was not counted).
     expect(Object.keys((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["owed"] as object).sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
@@ -466,7 +469,7 @@ describe("a pass that runs out keeps what it paid for (beta 1214, W4)", () => {
     expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBeUndefined();
     // Batch TR: the time to ask it is the call's estimate from its prompt (at most TEST_REVIEW_CALL_ESTIMATE_MAX_MS) plus the commit margin, no longer TEST_REVIEW_START_MIN_MS alone.
     await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + TEST_REVIEW_COMMIT_MARGIN_MS + TEST_REVIEW_CALL_ESTIMATE_MAX_MS });
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
   });
 });
@@ -536,7 +539,7 @@ describe("a review that waits on every pass, and owed keys of an older plan (bet
     expect(w.prompts).toHaveLength(0);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
     await verifyPublishedChanges(w.deps, taskOf(w), undefined, { endsAt: QUIET_AT + TEST_REVIEW_COMMIT_MARGIN_MS + TEST_REVIEW_CALL_ESTIMATE_MAX_MS });
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
   });
 
@@ -550,7 +553,7 @@ describe("a review that waits on every pass, and owed keys of an older plan (bet
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     await verifyPublishedChanges(w.deps, taskOf(w));
-    expect(w.prompts).toHaveLength(1);
+    expect(w.prompts).toHaveLength(CALLS_A_REVIEW);
     const owed = Object.keys((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["owed"] as object);
     expect(owed).not.toContain(gone);
     expect(owed.sort()).toEqual(ALL.map((id) => testReviewKeyForRequirement("proposed-1", id)).sort());
