@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { mergeProofRefusal, mergeProofStandingOf, reviewPendingCount, tickBasisOf, TEST_REQUIREMENT_WORDS } from "@agentx/contracts";
 import { TEST_REVIEW_GAVE_UP, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_HOLD_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { taskHasEnded } from "../../packages/broker/src/core/proof/review-owed.js";
-import { answersFine, keyOf, P, world, type Shape, type Surfaces, type World } from "../support/review-owed-world-1225.js";
+import { answersFine, CODE, keyOf, P, world, type Shape, type Surfaces, type World } from "../support/review-owed-world-1225.js";
+import { verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { keepTask, standing, storedProof } from "../support/review-owed-stored-1225.js";
 import { twoRepos, type PullRequestState } from "../support/review-owed-repos-1225.js";
 
@@ -20,9 +21,9 @@ const ran = (kind: "behaviour" | "detail", pass = true) => ({ ran: true as const
 const MINUTE = 60_000;
 
 /** A world of two pull requests, one in each repository, in these states. */
-async function severalWorld(states: readonly [PullRequestState, PullRequestState]) {
+async function severalWorld(states: readonly [PullRequestState, PullRequestState], initialText = "") {
   const w = await world(answersFine, { shape: TWO });
-  const repos = await twoRepos(w, states);
+  const repos = await twoRepos(w, states, initialText);
   await keepTask(w);
   return { w, ...repos };
 }
@@ -70,7 +71,8 @@ describe("one pull request ended and one open, the test review never asked", () 
     for (let minute = 0; minute < 3; minute += 1) { await w.minute(); w.advance(MINUTE); }
     expect(readingOf(await w.surfaces())).toEqual(first);
     expect(w.calls).toEqual({ review: 0, kind: 0 });
-    expect(writes).toEqual([]);
+    // Only the open pull request's text is written, once (the end's reading of it: the second test below); nothing else.
+    expect(writes).toEqual([states[0] === "OPEN" ? "fx-web" : "fx-api"]);
   });
 
   // Kills: a requirement whose checks were only partly asked (one answered, the other never) reading "being reviewed" on a mixed task; the settled answer keeps its own words.
@@ -172,6 +174,52 @@ describe("the rewrite an end the table makes asks for, with several pull request
       expect(w.calls).toEqual({ review: 0, kind: 0 });
     });
   }
+});
+
+describe("the open pull request's text of a task whose other pull request ended", () => {
+  const WAS = "Rovara wrote this while the test was being reviewed (Rovara's test is being reviewed).";
+  // Kills: the open pull request's text left saying "being reviewed" for good after the other one merged (the merge job never verifies such a task again), the text of the merged or closed one written, a text a person
+  // edited written over, the rewrite repeated on every tick, and anything asked or verified for the task.
+  for (const [label, states] of [["the first merged", ["MERGED", "OPEN"]], ["the last merged", ["OPEN", "MERGED"]], ["the first closed", ["CLOSED", "OPEN"]], ["the last closed", ["OPEN", "CLOSED"]]] as const) {
+    for (const edited of [false, true]) {
+      it(`${label}${edited ? ", a person edited the open text" : ""}: the open text is rewritten once; the ended one and a person's edit are left alone`, async () => {
+        const { w, writes, bodies } = await severalWorld(["OPEN", "OPEN"], WAS);
+        const open = states[0] === "OPEN" ? "fx-web" : "fx-api";
+        const ended = open === "fx-web" ? "fx-api" : "fx-web";
+        // The other pull request ends (merged or closed) while the texts say a review is owed.
+        const workflow = w.task.workflow as unknown as { pullRequests: Array<{ repositoryId: string; state: string }> };
+        workflow.pullRequests.forEach((entry, index) => { entry.state = states[index]!; });
+        await keepTask(w);
+        if (edited) bodies.set(open, "A person wrote this.");
+        const rows = async () => (await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))!;
+        let due = 0;
+        for (let tick = 0; tick < 10; tick += 1) { due += await w.mergeJob(); w.advance(MINUTE); }
+        expect(writes, "one write, for the open pull request only (none where a person edited it)").toEqual(edited ? [] : [open]);
+        expect(bodies.get(ended)).toBe(WAS);
+        if (edited) expect(bodies.get(open)).toBe("A person wrote this."); else {
+          expect(bodies.get(open)).not.toMatch(/being reviewed/iu);
+          expect(bodies.get(open)).toContain("couldn't check");
+        }
+        expect((await rows())["descriptionEndMarked"]).toBe(true);
+        expect((await rows())["descriptionPending"] ?? []).toEqual([]);
+        // Nothing was asked and nothing was put on the review pass's list: only the text is retried.
+        expect(due).toBe(0);
+        expect(w.calls).toEqual({ review: 0, kind: 0 });
+      });
+    }
+  }
+
+  // Kills: a rewrite for a task whose reviews were all answered (nothing is left unasked, so its text is already the settled one), and a task with no verified row (nothing to mark).
+  it("a task whose reviews were all answered is marked and written nothing", async () => {
+    const { w, writes } = await severalWorld(["OPEN", "OPEN"], WAS);
+    await w.pass();
+    const before = writes.length;
+    const workflow = w.task.workflow as unknown as { pullRequests: Array<{ state: string }> };
+    workflow.pullRequests[0]!.state = "MERGED";
+    await keepTask(w);
+    for (let tick = 0; tick < 4; tick += 1) { await w.mergeJob(); w.advance(MINUTE); }
+    expect(writes.length).toBe(before);
+  });
 });
 
 describe("what counts as an ended task", () => {

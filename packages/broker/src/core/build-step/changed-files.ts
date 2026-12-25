@@ -20,6 +20,7 @@ import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-f
 import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
 import { pullRequestEnded } from "../proof/review-owed.js";
+import { proofParts } from "../proof/proof-section.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
 import { overrideContext, readOverrideLines } from "../task-flow/overrides.js";
 import { workflowPullRequestBody } from "../proof/workflow-pull-request-body.js";
@@ -230,7 +231,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const candidate = workflow?.candidate;
   if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined || deps.codeHosts === undefined || task.closedAt !== undefined) return "not_applicable";
   const pullRequests = workflow.pullRequests ?? [];
-  if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== candidate.digest || pullRequestEnded(entry))) return "not_applicable";
+  const notOpen = await unlessAllOpen(deps, task, { workflow, candidate: { digest: candidate.digest }, beforeRequest });
+  if (notOpen !== undefined) return notOpen;
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
@@ -514,7 +516,7 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
   try {
     const project = await deps.projects.revision(task.project, task.startingRevision);
     const hosts: DescriptionTarget[] = [];
-    for (const pullRequest of (workflow.pullRequests ?? []).filter((entry) => pending.includes(entry.number))) {
+    for (const pullRequest of (workflow.pullRequests ?? []).filter((entry) => pending.includes(entry.number) && !pullRequestEnded(entry))) {
       const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
       if (definition !== undefined) hosts.push({ host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
     }
@@ -526,6 +528,50 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.description_retry_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
+}
+
+/**
+ * Whether every pull request is open and holds the checked code, as the verify needs: `undefined` then. Otherwise the outcome ("not_applicable"). A task with some pull requests ended and some open is never verified again (the code
+ * host's files are for open pull requests only), but the texts of the open ones are still owed the end's reading (`rewriteTextsOfMixedTask`).
+ */
+async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; beforeRequest?: (() => void) | undefined }): Promise<VerifyOutcome | undefined> {
+  const pullRequests = input.workflow.pullRequests ?? [];
+  if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== input.candidate.digest)) return "not_applicable";
+  return pullRequests.some(pullRequestEnded) ? await rewriteTextsOfMixedTask(deps, task, input) : undefined;
+}
+
+/**
+ * OP-REPOS 1225: a task with a pull request merged or closed and another still open reads its unasked reviews as "Couldn't check" (`taskHasEnded`), but the open pull request's text was written while they read "being reviewed", and the
+ * merge job never verifies such a task again. Once (the row's `descriptionEndMarked`), when the proof now reads a review that was never asked, the texts of the OPEN pull requests are marked owed on the verified row and written by the
+ * existing bounded retry (`retryDescriptions`, `DESCRIPTION_TRIES_MAX`); a merged or closed one is never written, and a text a person edited is theirs (`updateDescriptions`). It asks no review, reads no file list and verifies nothing.
+ * Never throws but for a code host's rate limit; always "not_applicable" (the task is not verified).
+ */
+async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; beforeRequest?: (() => void) | undefined }): Promise<VerifyOutcome> {
+  const { workflow, candidate, beforeRequest } = input;
+  const open = (workflow.pullRequests ?? []).filter((entry) => !pullRequestEnded(entry));
+  if (open.length === 0 || deps.codeHosts === undefined) return "not_applicable";
+  try {
+    const location = await workspaceKeys(deps, task.workspaceId);
+    const key = verifiedFilesKey(location.workspaceKey, candidate.digest);
+    const row = await deps.store.get(key);
+    if (row === undefined) return "not_applicable";
+    const kept = row["descriptionEndMarked"] === true ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number) });
+    if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+  } catch (error) {
+    if (hostRateLimitRetryAt(error) !== undefined) throw error;
+    log(deps, { event: "build_step.mixed_text_rewrite_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
+  return "not_applicable";
+}
+
+/** The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept. */
+async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[] }): Promise<Record<string, unknown> | undefined> {
+  const { workflow, candidate, row, key, numbers } = input;
+  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row));
+  const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => entry.ruleVerdict?.kind === "test" && entry.ruleVerdict.reason === "review_not_checked") === true;
+  const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
+  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
+  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true } : undefined;
 }
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
