@@ -10,7 +10,7 @@
 //               the project's and the day's limits, and counted in the per-head and per-task caps of reviewer calls (`tier-review-budget.ts`). It is sent as the purpose `code_review` (it IS a code review, of the
 //               test), so the install meters and routes it as it does that one. A refusal, a limit, a timeout or an answer that does not read is "not checked", never a pass, and a call that may have been paid for is
 //               never repeated (`callWithDeadline`).
-import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
+import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, TEST_REVIEW_REASON_MAX, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { startupCoverageOf } from "./startup-coverage.js";
@@ -285,11 +285,11 @@ function conditionEntryOf(entry: unknown): { condition: string; quoted: string }
  */
 export const NAMED_MEMBER_RULES = [
   "   - Named members: a requirement may say its result holds for several named or countable members: any, each, every or all of a set of arguments, fields, roles, routes, endpoints, file types or languages, or an explicit list (\"A, B or C\"). The test must then show the result for EACH member separately: list every member in members, with the line of the test diff that exercises it copied exactly (the case or call that gives that member the bad, restricted or special value; never an import or a test's name), or null when no line does. A table of cases may span lines: quote the row that holds the member. One line may serve several members only when it really holds all of them (a loop over a table of cases, a parametrized test): quote it once per member.",
-  "   - Masked: set masked true when another rule in the change or in the requirement would already give the same result on that line, so the line would still pass if the rule for THIS member were removed (a bad value for one argument that also puts another argument out of its allowed range is masked for the first). List every line you find for a member. A member needs one line that is not masked: with none, the test does not show it and question 1 fails.",
-  "   - An open-ended set has no members to list: \"any string\", \"any valid order\" or \"any positive number\" name a whole kind of value, so list nothing for it and do not ask for every value. A requirement with one member lists nothing either, and when unsure whether a set is countable, list nothing. List at most 8 members, each line cut to the part that holds the case (80 characters).",
+  "   - Masked: set masked true when another rule in the change or in the requirement would already give the same result on that line, so the line would still pass if the rule for THIS member were removed (a bad value for one argument that also puts another argument out of its allowed range is masked for the first). Judge it on the new code only: when the test failed on the old code because the function, route or module did not exist there, every case failed there, and that says nothing about masking. Give each member ONE entry: a line that is not masked when it has one, else a masked one, else null. Without a line that is not masked the test does not show that member and question 1 fails.",
+  "   - An open-ended set has no members to list: \"any string\", \"any valid order\" or \"any positive number\" name a whole kind of value, so list nothing for it and do not ask for every value. A requirement with one member lists nothing either, and when unsure whether a set is countable, list nothing. List at most 8 members; when the requirement names more, judge them all and list first those with no line or only masked lines. Cut a long line to one unbroken piece that holds the case (80 characters), never with \"...\"; quote a row of under 6 characters together with the row next to it, one per line.",
 ] as const;
 
-/** The most entries a reply may list for one requirement (a member with several lines has several entries), the shortest quoted line that can be matched, and the longest member name shown in a reason. */
+/** The most entries a reply may list for one requirement (one a member is asked for; several for one member are read too), and the longest member name shown in a reason. */
 const MEMBER_ENTRIES_MAX = 16;
 const MEMBER_NAME_MAX_CHARS = 50;
 
@@ -313,11 +313,36 @@ function quotedLinesOf(line: string): string {
 /** Whether the quoted lines are in the test: long enough to be a line and not a few characters that match anything, and found as it is in the code lines of the test diff (consecutive lines for a quote of several). */
 const quoteIsInTest = (quoted: string, joinedLines: string): boolean => quoted.replace(/\s/gu, "").length >= CONDITION_LINE_MIN_CHARS && joinedLines.includes(quoted);
 
+type MemberGap = "member_masked" | "member_not_exercised";
+const MEMBER_GAP_REASONS: Readonly<Record<MemberGap, string>> = {
+  member_masked: ": the only lines for it are decided by another rule too, so the test does not show it",
+  member_not_exercised: ": no line in the test exercises it",
+};
+
+/** The kept reason for the members a test does not show: every one named, grouped by what is wrong (the first member's gap first). Names that do not fit in the reason's length are counted ("and 3 more"), so the words that say what is wrong always stay. */
+function unshownReasonOf(unshown: ReadonlyArray<{ name: string; gap: MemberGap }>): string {
+  const gaps = [...new Set(unshown.map((entry) => entry.gap))];
+  const words = gaps.reduce((total, gap) => total + MEMBER_GAP_REASONS[gap].length, 2 * (gaps.length - 1));
+  const room = Math.floor((TEST_REVIEW_REASON_MAX - words) / gaps.length);
+  return gaps.map((gap) => `${namesWithin(unshown.filter((entry) => entry.gap === gap).map((entry) => entry.name), room)}${MEMBER_GAP_REASONS[gap]}`).join("; ");
+}
+
+/** The names joined by commas in at most `room` characters: as many whole names as fit (the first is cut when even it does not), then how many are left out. */
+function namesWithin(names: readonly string[], room: number): string {
+  for (let shown = names.length; shown > 0; shown -= 1) {
+    const more = shown === names.length ? "" : ` and ${String(names.length - shown)} more`;
+    const joined = names.slice(0, shown).join(", ");
+    if (joined.length + more.length <= room) return `${joined}${more}`;
+    if (shown === 1) return `${joined.slice(0, Math.max(1, room - more.length))}${more}`;
+  }
+  return "";
+}
+
 /**
  * Reads the reviewer's `members` and folds them into question 1. Undefined when they do not read (missing, not a list, too many entries, an entry of the wrong shape): the whole answer is then malformed, "not checked", never a pass.
  * An empty list is a real answer: a requirement with no countable members (an open-ended "any", or a single member) lists nothing, and nothing is asked of it. Entries are grouped by member (the same name, case and spacing
- * aside); a member holds when at least one of its entries quotes a line that is in the test diff's code lines and is not masked. The first member that does not fails question 1: "member_masked" when it has lines in the test but
- * every one is masked, "member_not_exercised" when it has none (null, too short, a line the test does not hold, a comment).
+ * aside); a member holds when at least one of its entries quotes a line that is in the test diff's code lines and is not masked. A member that does not fails question 1: "member_masked" when it has lines in the test but
+ * every one is masked, "member_not_exercised" when it has none (null, too short, a line the test does not hold, a comment). The gap is the first such member's; the reason names them all (the builder has one round to add them).
  */
 export function membersAnswerOf(members: unknown, testDiff: string): MembersAnswer | undefined {
   if (!Array.isArray(members) || members.length > MEMBER_ENTRIES_MAX) return undefined;
@@ -326,14 +351,12 @@ export function membersAnswerOf(members: unknown, testDiff: string): MembersAnsw
   const joined = codeLinesOf(testDiff).join("\n");
   const byMember = new Map<string, MemberEntry[]>();
   for (const entry of entries as MemberEntry[]) byMember.set(entry.key, [...(byMember.get(entry.key) ?? []), entry]);
-  for (const group of byMember.values()) {
+  const unshown = [...byMember.values()].flatMap((group): Array<{ name: string; gap: MemberGap }> => {
     const found = group.filter((entry) => quoteIsInTest(entry.quoted, joined));
-    if (found.some((entry) => !entry.masked)) continue;
-    const name = group[0]!.member.slice(0, MEMBER_NAME_MAX_CHARS);
-    return found.length > 0
-      ? { pass: false, reason: `${name}: the only lines for it are decided by another rule too, so the test does not show it`, gap: "member_masked" }
-      : { pass: false, reason: `${name}: no line in the test exercises it`, gap: "member_not_exercised" };
-  }
+    if (found.some((entry) => !entry.masked)) return [];
+    return [{ name: group[0]!.member.slice(0, MEMBER_NAME_MAX_CHARS), gap: found.length > 0 ? "member_masked" : "member_not_exercised" }];
+  });
+  if (unshown.length > 0) return { pass: false, reason: unshownReasonOf(unshown), gap: unshown[0]!.gap };
   return { pass: true };
 }
 
@@ -482,6 +505,8 @@ export function outcomeOfReply(reply: unknown, testDiff: string, requirement = "
   if (found === undefined) return { ran: true, verdict };
   // Rovara's own finding is kept as a code (`gap`) so a page can say why in fixed words. A reviewer that already failed question 1 keeps its own reason on the record.
   const checks = verdict.checks.pass ? { pass: false, reason: oneLineReason(found.reason), gap: found.gap } : { ...verdict.checks, gap: found.gap };
+  // An unclear startup was "not checked" and kept no kind; a member finding over it keeps none either. A kept kind can confirm the planner's looser tag (`row-kind.ts`), and a stricter answer must never loosen a rule.
+  if (stated.pass === "unclear") { const { kind: _kind, ...unconfirmed } = verdict; void _kind; return { ran: true, verdict: { ...unconfirmed, checks } }; }
   return { ran: true, verdict: { ...verdict, checks } };
 }
 
