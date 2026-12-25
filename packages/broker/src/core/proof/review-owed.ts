@@ -50,14 +50,17 @@ export function withReviewsOwed(table: ProofTable, plan: Pick<PlanDocument, "cla
   return changed ? { ...table, rows } : table;
 }
 
+/** Whether one pull request has ended: merged or closed. The ONE meaning every reader of a task's pull requests shares (the hold, the reading of a review never asked, the review pass): the states are OPEN, UNKNOWN, MERGED and CLOSED, so a pull request is ended or it is not. */
+export const pullRequestEnded = (entry: { state: string }): boolean => entry.state === "MERGED" || entry.state === "CLOSED";
+
 /**
- * OP-HOLD 1225 (hole 5): whether the task has ended: merged, closed or released (its stage, its record, or every pull request it holds merged or closed). Nothing is asked for an ended task (`reviewsCanBeAsked`), so a test review it
- * never had asked, or had still owed when it ended, will never land: pure, no read.
+ * OP-HOLD 1225 (hole 5), OP-REPOS 1225: whether the task has ended FOR ITS TEST REVIEWS: merged, closed or released (its stage, its record), or ANY pull request it holds merged or closed. The review pass asks only for a task whose
+ * pull requests are all open (`changed-files.ts` `publishedAndOpen`), and reads the code of each from the host, which a merged pull request no longer answers for: so one merged or closed pull request means a review not yet asked will never
+ * be, for the open ones too. Reading "every pull request" here (while the hold read "no pull request") left a task with one of each in neither state: "being reviewed" for good. Pure, no read.
  */
 export function taskHasEnded(task: { closedAt?: string | undefined; releasedAt?: string | undefined }, workflow: Partial<Pick<WorkflowSnapshot, "stage" | "pullRequests">>): boolean {
   if (workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined || task.releasedAt !== undefined) return true;
-  const pullRequests = workflow.pullRequests ?? [];
-  return pullRequests.length > 0 && pullRequests.every((entry) => entry.state === "MERGED" || entry.state === "CLOSED");
+  return (workflow.pullRequests ?? []).some(pullRequestEnded);
 }
 
 /**

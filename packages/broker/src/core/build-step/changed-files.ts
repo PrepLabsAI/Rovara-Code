@@ -19,6 +19,7 @@ import { recordGrowth, recordTier, tierFromDiff, type DocumentFacts, type HeadFa
 import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-files.js";
 import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
+import { pullRequestEnded } from "../proof/review-owed.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
 import { overrideContext, readOverrideLines } from "../task-flow/overrides.js";
 import { workflowPullRequestBody } from "../proof/workflow-pull-request-body.js";
@@ -229,7 +230,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const candidate = workflow?.candidate;
   if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined || deps.codeHosts === undefined || task.closedAt !== undefined) return "not_applicable";
   const pullRequests = workflow.pullRequests ?? [];
-  if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== candidate.digest || (entry.state !== "OPEN" && entry.state !== "UNKNOWN"))) return "not_applicable";
+  if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== candidate.digest || pullRequestEnded(entry))) return "not_applicable";
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
@@ -649,7 +650,7 @@ function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecor
   const workflow = task.workflow;
   const pullRequests = workflow?.pullRequests ?? [];
   if (workflow?.definitionVersion !== "1.1.0" || deps.codeHosts === undefined || task.closedAt !== undefined || pullRequests.length === 0) return false;
-  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && (entry.state === "OPEN" || entry.state === "UNKNOWN"));
+  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry));
 }
 
 /** Whether the code was verified at least `TEST_REVIEW_GIVE_UP_MS` ago (a row with no time of its own never is: it is bounded by its looks). */

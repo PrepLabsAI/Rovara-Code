@@ -237,8 +237,7 @@ export function withTestRules(proof: ProofContext | undefined, rules: KeptRules 
  * review is certain to be asked once the pull request holds this code and the files are verified, and until then the card must not read Ready. A BLOCKED task is asked all the same (the pass is not gated by the task's state).
  */
 function reviewsCanBeAskedLater(task: AskedTask, workflow: Partial<WorkflowSnapshot>): boolean {
-  if (workflow.definitionVersion !== "1.1.0" || workflow.stage === "MERGED" || workflow.stage === "CLOSED" || task.closedAt !== undefined || task.releasedAt !== undefined) return false;
-  return (workflow.pullRequests ?? []).every((entry) => entry.state === "OPEN" || entry.state === "UNKNOWN");
+  return workflow.definitionVersion === "1.1.0" && !taskHasEnded(task, workflow);
 }
 
 /** The task fields the set of owed reviews reads beyond the ones every reader has. */
