@@ -29,7 +29,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -45,8 +45,8 @@ export const RISK_UNVERIFIED_REASON = "Rovara has not yet checked which files ch
 
 /** The row a worker's artifact is recorded under (`callbacks.ts` writes it; the key is the flow's own scheme). */
 export const artifactRowKey = (workspace: { pk: string }, operationId: string, name: string) => ({ pk: workspace.pk, sk: `ARTIFACT#${operationId}#${name}` });
-/** Where the list read from the code host is kept, for the code with this digest. */
-export const verifiedFilesKey = (workspace: { pk: string }, candidateDigest: string) => ({ pk: workspace.pk, sk: `VERIFIED_FILES#${candidateDigest}` });
+export { verifiedFilesKey, verifiedChangedFiles } from "./verified-files.js";
+import { verifiedFilesKey } from "./verified-files.js";
 
 /** Where the diff of ONE pull request is kept at the moment it was published (`recordPublishedDiff`), for the code with this digest. */
 export const publishedDiffKey = (workspace: { pk: string }, candidateDigest: string, repositoryId: string) => ({ pk: workspace.pk, sk: `PUBLISHED_DIFF#${candidateDigest}#${repositoryId}` });
@@ -525,11 +525,8 @@ export const TEST_REVIEW_SWEEPS_MAX = 5;
  * and its wait: a row that waits on every pass would otherwise take the first slot of every pass, ahead of every other row. A wait is still never a try (`TEST_REVIEW_SWEEPS_MAX`): the review stays owed and is asked when a pass has the time.
  */
 export const TEST_REVIEW_PRIORITY_WAITS_MAX = 12;
-/**
- * E2E-C W9: the longest an owed review of Rovara's own test stays unsettled after the code was verified. Past it (or past `TEST_REVIEW_SWEEPS_MAX` looks) the sweep ends every review still owed with a final "couldn't check"
- * (`TEST_REVIEW_GAVE_UP`), so a requirement never reads "being reviewed" for good. Shorter than the Check's own limit (`ROVARA_CHECK_STALE_MS`, four hours), so the card says which requirements could not be checked.
- */
-export const TEST_REVIEW_GIVE_UP_MS = 2 * 3_600_000;
+/** E2E-C W9: the longest an owed review stays unsettled after the code was verified (`test-review-run.ts` defines it, so the proof readers end a hold at the same time with no import cycle). */
+export { TEST_REVIEW_GIVE_UP_MS };
 /** How long after the publication verified the code a sweep leaves the review to it: the publication asks right after it keeps the files, and a sweep in that time would ask (and pay) twice. */
 export const TEST_REVIEW_QUIET_MS = 2 * 120_000;
 
@@ -886,13 +883,6 @@ export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFi
   };
 }
 
-/** The list read from the code host for the task's current code, when one was. */
-export async function verifiedChangedFiles(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string, candidateDigest: string | undefined): Promise<ChangedFilesRead | undefined> {
-  if (candidateDigest === undefined) return undefined;
-  const row = await deps.store.get(verifiedFilesKey((await workspaceKeys(deps, workspaceId)).workspaceKey, candidateDigest));
-  if (row === undefined || !Array.isArray(row["files"])) return undefined;
-  return { files: row["files"] as unknown as ChangedFilesRead["files"][number][], complete: row["complete"] === true };
-}
 
 /**
  * The Linear issue the task's session follows (the ticket intake started it from): the pull request's description then says `Fixes <KEY>`, which Linear's own GitHub integration closes the issue on when it merges.

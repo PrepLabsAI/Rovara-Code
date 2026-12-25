@@ -83,9 +83,16 @@ export const anyReviewOwed = (proof: ProofContext | undefined): boolean => OWED_
 /**
  * Issue 5: the requirements the table holds on the review of Rovara's own test: the test rule reads `review_not_asked` (the merge gate's "tests" hold, `proof-summary.ts` `pendingOf`). Read from the table every surface reads
  * (`proofParts` over the proof with the kept answers and the verified file list), so a key the kept row never asked or noted is seen.
+ * OP-HOLD 1225: also every requirement the proof says is still owed a review (`ProofContext.testReviewOwed`, the asker's own reading): its row can read another reason (a review that ran and failed on another check hides a check never asked),
+ * and the scheduler must still see that something is owed, or the hold would be one nobody ends. A row held only because a requirement BELOW it owes a review (`reviewOwedBelow`) is none of them: no review is asked or ended for it,
+ * and the review below it is in the list on its own.
  */
-export const testReviewHeldOf = (workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): string[] =>
-  (proofParts(workflow, proof, read)?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked").map((row) => row.claimId);
+export const testReviewHeldOf = (workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): string[] => {
+  const owed = new Set(proof?.testReviewOwed ?? []);
+  return (proofParts(workflow, proof, read)?.table.rows ?? [])
+    .filter((row) => row.reviewOwedBelow !== true && (owed.has(row.claimId) || (row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked")))
+    .map((row) => row.claimId);
+};
 
 /** Whether the table holds any row on an owed review of any kind: a test review (`testReviewHeldOf`), a measure review or a picture check (`anyReviewOwed`). */
 export const anyReviewHeld = (workflow: WorkflowSnapshot, proof: ProofContext | undefined, read: ChangedFilesRead): boolean => anyReviewOwed(proof) || testReviewHeldOf(workflow, proof, read).length > 0;

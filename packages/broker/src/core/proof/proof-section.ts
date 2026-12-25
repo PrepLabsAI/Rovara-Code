@@ -10,6 +10,7 @@ import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import { withVisionReads } from "./vision-lower.js";
+import { withReviewsOwed } from "./review-owed.js";
 import type { ProofStatePicture } from "./proof-pictures.js";
 import type { EvidencePack, VisionReads } from "@agentx/contracts";
 import type { ChangedFilesRead } from "./pull-request-body.js";
@@ -67,6 +68,11 @@ export interface ProofContext {
   visionReads?: VisionReads | undefined;
   /** BV9P: the requirements with pictures whose picture check is still owed (no settled read yet): a proven one is held as "being checked" until the reviews pass ends it (`vision-lower.ts`). Absent: none owed. */
   visionOwed?: readonly string[] | undefined;
+  /**
+   * OP-HOLD 1225: the requirements whose test review or kind review will still be asked for this code (`test-review-run.ts` `reviewsStillOwed`, the asker's own reading): each, and every requirement above one that reads Proven, is held as
+   * "being reviewed" (`review-owed.ts`). Set on EVERY read of the proof (also to none), so a proof object kept from an earlier read never carries a stale set. Absent: none.
+   */
+  testReviewOwed?: readonly string[] | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */
@@ -365,12 +371,12 @@ function changeFileStatesOf(changedFiles: ChangedFilesRead | undefined): Pick<Pr
 /** The proof table of an approved plan: the one read of the workflow's checks, scenarios and kept evidence that the description's section and the drawers both use. */
 function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined, plan: PlanDocument, designLinks: ProofTableInput["designLinks"]): ProofTable {
   // BV9: the picture check flags rows and may lower a proven one (or hold it while the check is owed), never raises one; every surface reads this one table.
-  return withVisionReads(buildProofTable({
+  return withReviewsOwed(withVisionReads(buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), doubts: untrustedDoubtsOf(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun, couldntRunReasonsOf(proof?.ledger ?? [])), ...pageMeasureInputOf(plan, { run: proof?.pageMeasureRun, reviews: proof?.pageMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY, browserNotRun: proof?.browserNotRun }, couldntRunReasonsOf(proof?.ledger ?? [])), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows, couldntRunReasonsOf(proof?.ledger ?? [])), ...signedInMeasureInputOf(plan, { rows: proof?.signedInMeasureRows, reviews: proof?.signedInMeasureReviews, notReviewers: proof?.pageMeasureNotReviewers ?? [], policy: DEFAULT_PAGE_MEASURE_POLICY }, couldntRunReasonsOf(proof?.ledger ?? [])), ...promptCheckInputOf(plan, proof?.promptChecks, couldntRunReasonsOf(proof?.ledger ?? [])),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
-  }), proof?.visionReads, plan, proof?.visionOwed);
+  }), proof?.visionReads, plan, proof?.visionOwed), plan, proof?.testReviewOwed);
 }
 
 const requirementMaxOf = (level: number): number => (level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300);
