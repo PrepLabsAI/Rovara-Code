@@ -132,6 +132,24 @@ describe("the earlier review's defects, against this hold", () => {
     expect((await w.surfaces()).parent).not.toBe("proven");
     expect((await askNow(w))?.primary).toBe(false);
   });
+  // Kills: a hold on the direct parent only.
+  it("a review owed two levels down holds the parent and the grandparent", async () => {
+    const w = await pageProved(answersFine);
+    const root = w.plan.claims[0]!;
+    const middle = root.children![0]!;
+    middle.children = [...(middle.children ?? []), root.children!.pop()!];
+    const s = await w.surfaces();
+    expect(s.proof?.testReviewOwed).toEqual(["1.2"]);
+    expect([s.results["1"], s.results["1.1"]]).not.toContain("proven");
+  });
+  // Kills: a reader that lets go for a pull request whose state is not read yet, which the asker still asks about.
+  it("a pull request in state UNKNOWN is still asked, so it still holds", async () => {
+    const w = await pageProved(answersFine);
+    (w.task.workflow.pullRequests as Array<{ state: string }>)[0]!.state = "UNKNOWN";
+    expect((await askNow(w))?.state).toBe("checking");
+    await w.pass();
+    expect(w.calls.kind).toBeGreaterThan(0);
+  });
   it("a cut answer, a pass with no meter, a cut answer: final, never a third paid ask", () => {
     const kept = ["answer_cut", "no_meter", "answer_cut"].reduce<ReturnType<typeof outcomeAfterCut> | undefined>((earlier, failure) => outcomeAfterCut(earlier, down(failure)), undefined)!;
     expect(reviewIsSettled(kept, 3)).toBe(true);
