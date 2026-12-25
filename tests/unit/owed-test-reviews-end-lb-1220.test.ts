@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { mergeProofStandingOf, PROOF_RULES_VERSION, reviewPendingCount, testReviewKeyForRequirement, type PlanDocument } from "@agentx/contracts";
 import { replyForEach } from "../support/test-review-replies.js";
+import { loseTheEnd } from "../support/lose-the-end-1225.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
@@ -136,34 +137,6 @@ async function seed(w: World, state: HeldState): Promise<void> {
   await kept(w, ASKED, { ran: false, failure: "malformed" });
   if (state === "noted") await noteOwed(w.deps, w.workspace, CODE.digest, [], HELD.map(keyOf));
   if (state === "ended") await w.store.update({ key: verifiedFilesKey(w.workspace, CODE.digest), ops: [{ op: "set", path: ["testReviewGaveUp"], value: true }] as never });
-}
-
-type Ops = Array<{ path?: unknown; value?: unknown }>;
-/**
- * The asker's first write of `gave_up` answers loses its answer ops (the rest of the write lands): as one `update` and, since the asker's final write is one transaction that also checks its claim (OP-REASK M1), inside that
- * transaction too. `lost()` says whether the write was lost.
- */
-function loseTheEnd(w: { store: unknown }): { lost: () => boolean } {
-  const store = w.store as { update: (input: { key: { sk: string }; ops: Ops }) => Promise<unknown>; transact: (items: Array<{ kind: string; key: { sk: string }; ops?: Ops }>) => Promise<unknown> };
-  const real = store.update.bind(store), realTransact = store.transact.bind(store);
-  let blind = true;
-  const isEnd = (key: { sk: string }, ops: Ops): boolean => {
-    const answers = ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
-    return blind && key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP);
-  };
-  const blinded = (ops: Ops): Ops => ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string)));
-  store.update = async (input) => {
-    if (!isEnd(input.key, input.ops)) return real(input);
-    blind = false;
-    return real({ ...input, ops: blinded(input.ops) });
-  };
-  store.transact = async (items) => {
-    const at = items.findIndex((item) => item.kind === "update" && isEnd(item.key, item.ops ?? []));
-    if (at < 0) return realTransact(items);
-    blind = false;
-    return realTransact(items.map((item, index) => (index === at ? { ...item, ops: blinded(item.ops ?? []) } : item)));
-  };
-  return { lost: () => !blind };
 }
 
 describe("Issue 5: a row held on a test review always has its task due, and every hold ends", () => {

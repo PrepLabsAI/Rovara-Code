@@ -4,11 +4,12 @@
 // meaning, `pullRequestEnded`: a task with any pull request merged or closed is one the pass will never ask for, so a review it never had reads "Couldn't check", which a person can accept (an open pull request is never blocked for good).
 import { describe, expect, it } from "vitest";
 import { mergeProofRefusal, mergeProofStandingOf, reviewPendingCount, tickBasisOf, TEST_REQUIREMENT_WORDS } from "@agentx/contracts";
-import { TEST_REVIEW_GAVE_UP, TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_HOLD_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { TEST_REVIEW_GIVE_UP_MS, TEST_REVIEW_HOLD_MS } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { taskHasEnded } from "../../packages/broker/src/core/proof/review-owed.js";
 import { answersFine, CODE, keyOf, P, world, type Shape, type Surfaces, type World } from "../support/review-owed-world-1225.js";
 import { verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { keepTask, standing, storedProof } from "../support/review-owed-stored-1225.js";
+import { loseTheEnd } from "../support/lose-the-end-1225.js";
 import { twoRepos, type PullRequestState } from "../support/review-owed-repos-1225.js";
 
 const TWO: Shape = { checks: 2, tree: "flat", tag: "detail", page: false };
@@ -150,16 +151,8 @@ describe("the rewrite an end the table makes asks for, with several pull request
     it(`${edited ? "a text a person edited meanwhile is left alone, the others are rewritten once" : "every pull request's text is rewritten once, and no more on later passes"}`, async () => {
       const { w, writes, bodies } = await severalWorld(["OPEN", "OPEN"]);
       w.advance(TEST_REVIEW_GIVE_UP_MS + MINUTE);
-      const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
-      const real = store.update.bind(store);
-      let blind = true;
-      store.update = async (input) => {
-        // The asker's own end is the write that is lost, so the table's end is the one that settles the rows.
-        const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
-        if (!blind || !input.key.sk.startsWith("TEST_REVIEWS#") || answers.length === 0 || !answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) return real(input);
-        blind = false;
-        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
-      };
+      // The asker's own end is the write that is lost, so the table's end is the one that settles the rows.
+      loseTheEnd(w);
       await w.mergeJob();
       expect(await w.pass()).toBe("ended");
       // The asker's own rewrite, made while the rows were still held: every pull request's text, once, and it says so.
