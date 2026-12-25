@@ -1,6 +1,6 @@
 # Operating public compute
 
-The broker applies these controls to new public companies with a server-issued `org_plg1` or `org_inv1` prefix followed by 16 lowercase letters or digits. Existing companies keep their existing controls. A customer's own AI key does not exempt their machines.
+The broker applies these controls to companies with a server-issued `org_plg1` or `org_inv1` prefix followed by 16 lowercase letters or digits. Public GitHub signup issues `org_plg1`; `org_inv1` is no longer issued, and any company that has one keeps these controls. Existing companies keep their existing controls. A customer's own AI key does not exempt their machines.
 
 ## Before opening a cohort
 
