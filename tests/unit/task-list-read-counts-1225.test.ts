@@ -51,11 +51,15 @@ export function readTable(reads: readonly Read[], rows: MixedRows["rows"]): Arra
   return [...byShape].map(([shape, entry]) => ({ shape, ...entry })).sort((left, right) => right.reads - left.reads);
 }
 
-/** The page's answer with every id and every time named by the order it first appears in, so two runs of the same page compare equal, and a change in any word, field or order does not. */
+/** The page's answer with every id, every time and every row's spend named by the order it first appears in, so two runs of the same page compare equal, and a change in any word, field or order does not. */
 function named(body: unknown): string {
-  const ids = new Map<string, string>(), times = new Map<string, string>(), digests = new Map<string, string>(), refs = new Map<string, string>();
+  const ids = new Map<string, string>(), times = new Map<string, string>(), digests = new Map<string, string>(), refs = new Map<string, string>(), money = new Map<string, string>();
   const pick = (map: Map<string, string>, text: string, label: string): string => { if (!map.has(text)) map.set(text, `${label}${String(map.size + 1)}`); return map.get(text)!; };
+  // What a row has spent follows the length of the agent's prompts, which hold this machine's temporary folder: named by order, in micros, so the same spend has the same name in every field and a row given another row's spend shows.
+  const spent = (micros: number): string => pick(money, String(Math.round(micros)), "spent");
   const walk = (value: unknown, field?: string): unknown => {
+    if (field === "costUsd" && typeof value === "number" && value > 0) return spent(value * 1_000_000);
+    if ((field === "spentMicros" || field === "estimatedMicros") && value !== null && typeof value === "object" && "value" in value && typeof value.value === "number" && value.value > 0) return { ...value, value: spent(value.value) };
     if (typeof value === "string") {
       if (field === "nextCursor") return walk(Buffer.from(value, "base64url").toString("utf8"));
       return value.replace(ID, (id) => pick(ids, id, "id")).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/gu, (time) => pick(times, time, "t")).replace(/[0-9a-f]{64}/gu, (digest) => pick(digests, digest, "sha")).replace(/INC-[0-9A-F]{8}/gu, (ref) => pick(refs, ref, "INC-"));

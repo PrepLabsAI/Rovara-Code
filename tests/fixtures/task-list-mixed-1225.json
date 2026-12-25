@@ -1336,7 +1336,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -1344,7 +1344,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -1414,7 +1414,7 @@
       "state": "OPEN"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "PASSED",
     "standing": {
@@ -1483,7 +1483,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "finalMicros": {
       "state": "available",
@@ -1491,7 +1491,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -1553,7 +1553,7 @@
      "revision": 7,
      "path": "QUICK"
     },
-    "costUsd": 0.100824,
+    "costUsd": "spent2",
     "runLimitUsd": 10,
     "standing": {
      "phase": {
@@ -1623,7 +1623,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -1631,7 +1631,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -1701,7 +1701,7 @@
       "state": "OPEN"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "PASSED",
     "standing": {
@@ -1821,7 +1821,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -1829,7 +1829,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -1899,7 +1899,7 @@
       "state": "MERGED"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "MERGED",
     "standing": {
@@ -1946,7 +1946,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -1954,7 +1954,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2024,7 +2024,7 @@
       "state": "OPEN"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "PASSED",
     "standing": {
@@ -2121,7 +2121,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "finalMicros": {
       "state": "available",
@@ -2129,7 +2129,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2191,7 +2191,7 @@
      "revision": 7,
      "path": "QUICK"
     },
-    "costUsd": 0.100824,
+    "costUsd": "spent2",
     "runLimitUsd": 10,
     "standing": {
      "pill": {
@@ -2246,7 +2246,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "finalMicros": {
       "state": "available",
@@ -2254,7 +2254,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2316,7 +2316,7 @@
      "revision": 7,
      "path": "QUICK"
     },
-    "costUsd": 0.100824,
+    "costUsd": "spent2",
     "runLimitUsd": 10,
     "standing": {
      "phase": {
@@ -2386,7 +2386,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -2394,7 +2394,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2464,7 +2464,7 @@
       "state": "OPEN"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "PASSED",
     "standing": {
@@ -2555,7 +2555,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "finalMicros": {
       "state": "available",
@@ -2563,7 +2563,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2625,7 +2625,7 @@
      "revision": 7,
      "path": "QUICK"
     },
-    "costUsd": 0.100824,
+    "costUsd": "spent2",
     "runLimitUsd": 10,
     "standing": {
      "phase": {
@@ -2792,7 +2792,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -2800,7 +2800,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2870,7 +2870,7 @@
       "state": "MERGED"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "MERGED",
     "standing": {
@@ -2917,7 +2917,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -2925,7 +2925,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -2995,7 +2995,7 @@
       "state": "OPEN"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "PASSED",
     "standing": {
@@ -3064,7 +3064,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "finalMicros": {
       "state": "available",
@@ -3072,7 +3072,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 337842
+      "value": "spent1"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -3142,7 +3142,7 @@
       "state": "OPEN"
      }
     ],
-    "costUsd": 0.337842,
+    "costUsd": "spent1",
     "runLimitUsd": 18.7,
     "outcome": "PASSED",
     "standing": {
@@ -3290,7 +3290,7 @@
      "state": "partial",
      "spentMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "finalMicros": {
       "state": "available",
@@ -3298,7 +3298,7 @@
      },
      "estimatedMicros": {
       "state": "available",
-      "value": 100824
+      "value": "spent2"
      },
      "heldMicros": {
       "state": "unavailable",
@@ -3360,7 +3360,7 @@
      "revision": 7,
      "path": "QUICK"
     },
-    "costUsd": 0.100824,
+    "costUsd": "spent2",
     "runLimitUsd": 10,
     "standing": {
      "phase": {
