@@ -3,7 +3,7 @@
 import { agentXError, type WorkspaceSession } from "@agentx/contracts";
 import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { isPublicCompany, PUBLIC_PAUSED, PUBLIC_POOL } from "../core/public-compute.js";
-import { publicDeadline, publicWarning, readPublicPool, reconcilePublicPool, reservePublicMachine, STOP_MARGIN, type PublicLease, type PublicPool } from "../core/public-pool.js";
+import { publicDeadline, publicWarning, readPublicPool, reconcilePublicPool, reservePublicMachine, STOP_GRACE, STOP_MARGIN, type PublicLease, type PublicPool } from "../core/public-pool.js";
 import { MACHINE_VCPUS, slotMarkerKey } from "../core/machine-queue/ledger.js";
 import { workspaceKey } from "../core/task-flow/keys.js";
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
@@ -49,13 +49,36 @@ export async function checkPublicMachine(db: Table, machine: PublicMachine, now:
   return publicDeadline(readPublicPool(await read(db)), machine, now);
 }
 
+// A workspace's record says whose it is. An ordinary company's boot is never refused here: a record that is missing, unreadable, without a company or naming two ordinary companies boots as it did before public runs.
+async function workspaceMeta(db: Table, workspaceId: string) {
+  try { return await readWorkspaceMeta(db.documentClient, db.tableName, workspaceId); } catch { return undefined; }
+}
+// A record we cannot read does not hide a public workspace: its accepted generation holds a lease in the pool (the accept transaction writes both). Read leniently; a row that is absent or unreadable names nobody.
+async function holdsLease(db: Table, workspaceId: string): Promise<boolean> {
+  const row: { leases?: unknown } | undefined = await read(db);
+  const leases = row?.leases;
+  return Array.isArray(leases) && leases.some((entry) => (entry as { workspaceId?: unknown } | null)?.workspaceId === workspaceId);
+}
+
+const publicId = (value: unknown): value is string => typeof value === "string" && isPublicCompany(value);
+// The public company a workspace belongs to, or undefined for an ordinary one. A record that names a public company inconsistently refuses.
+async function publicCompanyOf(db: Table, workspaceId: string, meta: Awaited<ReturnType<typeof workspaceMeta>>): Promise<string | undefined> {
+  const companyId = meta?.item["companyId"];
+  const orgId = meta?.item["orgId"];
+  if (!publicId(companyId) && !publicId(orgId)) {
+    if (meta === undefined && await holdsLease(db, workspaceId)) throw paused();
+    return undefined;
+  }
+  if (!publicId(companyId) || (orgId !== undefined && orgId !== companyId)) throw paused();
+  return companyId;
+}
+
 // Repeat the generation check immediately before issuing EC2 user data. The
 // boot host arms its own watchdog even when the control plane is unreachable.
 export async function guardedBoot(db: Table, workspaceId: string, generation: number, script: string, session: WorkspaceSession | undefined): Promise<string> {
-  const meta = await readWorkspaceMeta(db.documentClient, db.tableName, workspaceId);
-  const companyId = meta?.item["companyId"];
-  if (typeof companyId !== "string" || (meta?.item["orgId"] !== undefined && meta.item["orgId"] !== companyId)) throw paused();
-  if (!isPublicCompany(companyId)) return script;
+  const meta = await workspaceMeta(db, workspaceId);
+  const companyId = await publicCompanyOf(db, workspaceId, meta);
+  if (companyId === undefined) return script;
   if (session?.state !== "PROVISIONING" || session.executionArn === undefined || session.generation !== generation || session.workspaceId !== workspaceId ||
       (meta?.item["publicStart"] !== "task" && meta?.item["publicStart"] !== "setup") || typeof meta.item["activeOperationId"] !== "string") throw paused();
   const until = await checkPublicMachine(db, { companyId, workspaceId, generation }, Date.now());
@@ -79,6 +102,8 @@ export interface SweepInput {
   gone: (lease: PublicLease) => Promise<boolean>;
   stop: (session: WorkspaceSession) => Promise<void>;
   warn: () => void;
+  // A machine is still stopping after the end of its hold (inside the grace period, the pool stays open).
+  slow: () => void;
   abandoned: (lease: PublicLease) => Promise<void>;
 }
 
@@ -92,7 +117,7 @@ async function checkProvisioning(input: SweepInput, session: WorkspaceSession, l
   if (session.executionArn === undefined && input.now >= lease.from + 5 * 60_000) await input.abandoned(lease);
 }
 
-async function finishedLease(input: SweepInput, lease: PublicLease, enabled: boolean): Promise<boolean> {
+async function finishedLease(input: SweepInput, lease: PublicLease, enabled: boolean, ending: Set<string>): Promise<boolean> {
   const session = await input.session(lease.workspaceId);
   if (session?.workspaceId !== lease.workspaceId || session.generation !== lease.generation) throw paused();
   switch (session.state) {
@@ -108,28 +133,43 @@ async function finishedLease(input: SweepInput, lease: PublicLease, enabled: boo
       break;
     case "STOPPING":
     case "DELETING":
-      break; // The existing lifecycle owns termination. Keep the reservation.
+      ending.add(lease.workspaceId); // The existing lifecycle owns termination. Keep the reservation.
+      break;
     default:
       throw paused();
   }
   return false;
 }
 
+// One failed read is retried once at once. Two in a row are a fault and page.
+async function readPool(db: Table): Promise<Awaited<ReturnType<typeof read>>> {
+  try { return await read(db); } catch { return read(db); }
+}
+
+// Past its end a hold is a fault, except a machine the lifecycle is already stopping: that one alarms and gets the grace period before the pool pauses.
+function overdueFault(input: SweepInput, next: PublicPool, ending: ReadonlySet<string>): boolean {
+  const overdue = next.leases.filter((entry) => input.now >= entry.until);
+  const slow = overdue.filter((entry) => ending.has(entry.workspaceId) && input.now < entry.until + STOP_GRACE);
+  if (slow.length > 0) input.slow();
+  return overdue.length > slow.length;
+}
+
 export async function sweepPublicMachines(db: Table, input: SweepInput): Promise<void> {
-  const raw = await read(db);
+  const raw = await readPool(db);
   if (raw === undefined && process.env["ROVARA_PUBLIC_RUNS"] !== "on") return;
   const row = readPublicPool(raw);
   const finished = new Set<string>();
+  const ending = new Set<string>();
   if (publicWarning(row, input.now)) input.warn();
   const enabled = row.enabled && process.env["ROVARA_PUBLIC_RUNS"] === "on";
   let failed = false;
   for (const lease of row.leases) {
     try {
-      if (await finishedLease(input, lease, enabled)) finished.add(lease.workspaceId);
+      if (await finishedLease(input, lease, enabled, ending)) finished.add(lease.workspaceId);
     } catch { failed = true; }
   }
   let next = reconcilePublicPool(row, finished, input.confirmedAt?.() ?? input.now);
-  if (next.leases.some((entry) => input.now >= entry.until)) failed = true;
+  if (overdueFault(input, next, ending)) failed = true;
   if (failed && row.enabled) next = { ...next, enabled: false, revision: row.revision + 1 };
   if (next !== row) await db.documentClient.send(new TransactWriteCommand({ TransactItems: [replace(db, row, next)] }));
   if (failed) throw paused();

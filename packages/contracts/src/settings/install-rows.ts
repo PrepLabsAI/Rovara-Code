@@ -1040,6 +1040,20 @@ export const INSTALL_ROWS = [
     class: "answer", declaredIn: "named",
     carriedBy: ["answers"],
   }),
+  installRow({
+    part: "control-plane", parameter: "PublicRuns",
+    type: { kind: "choice", values: ["off", "on"] }, default: "off",
+    words: "on: public workspaces may start machines, inside the fixed pool and time limits; off: they may not",
+    class: "operator", declaredIn: "both",
+    carriedBy: ["none"],
+  }),
+  installRow({
+    part: "control-plane", parameter: "RovaraPublicSignup",
+    type: { kind: "choice", values: ["off", "on"] }, default: "off",
+    words: "on: GitHub sign-in may create a workspace, only when the operator has also opened public signup; off: it may not",
+    class: "operator", declaredIn: "both",
+    carriedBy: ["none"],
+  }),
   // Not a parameter: the literal the legacy install's broker carries (#1149), so the broker derives only what its own layout names.
   installRow({
     key: "install.layout", part: "control-plane",

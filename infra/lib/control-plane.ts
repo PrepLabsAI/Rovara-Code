@@ -1632,10 +1632,15 @@ function publicRunSwitch(scope: Construct, functions: lambda.Function[]): void {
 }
 
 function publicMachineAlarms(scope: Construct, naming: AgentXNaming, notifyOperator: cloudwatchActions.SnsAction): void {
-  for (const metric of ["PublicMachineWarning", "PublicMachineMeterError"]) {
+  const descriptions: Record<string, string> = {
+    PublicMachineWarning: "A workspace or the public pool used at least 80% of its UTC machine budget.",
+    PublicMachineMeterError: "Check public machine holds immediately. Pause public runs until reconciliation succeeds.",
+    PublicMachineStopSlow: "A public machine is still stopping after the end of its hold. Public starts wait; the pool pauses by itself if it is still there after the grace period. Check the instance and its session.",
+  };
+  for (const metric of Object.keys(descriptions)) {
     new cloudwatch.Alarm(scope, `${metric}Alarm`, {
       alarmName: naming.alarmName(metric),
-      alarmDescription: metric === "PublicMachineWarning" ? "A workspace or the public pool used at least 80% of its UTC machine budget." : "Check public machine holds immediately. Pause public runs until reconciliation succeeds.",
+      alarmDescription: descriptions[metric]!,
       metric: new cloudwatch.Metric({ namespace: naming.metricsNamespace, metricName: metric, statistic: "Sum", period: Duration.minutes(1) }), threshold: 1, evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,

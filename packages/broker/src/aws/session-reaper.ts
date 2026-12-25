@@ -212,6 +212,7 @@ export async function handler(): Promise<ReaperReport> {
   const publicPass = sweepPublicMachines({ documentClient, tableName }, {
     now: Date.now(), confirmedAt: Date.now, session: (id) => sessions.get(id),
     warn: () => emitCapacityMetric("PublicMachineWarning", 1, "Count"),
+    slow: () => emitCapacityMetric("PublicMachineStopSlow", 1, "Count"),
     async stop(session) {
       if (session.state === "READY" && !await sessions.claimPublicCutoff(session)) return;
       await ec2.send(new TerminateInstancesCommand({ InstanceIds: [session.instanceId!] }));

@@ -81,7 +81,7 @@ describe("public worker lifecycle", () => {
     db.set(row);
     await expect(guardedBoot(dbInput, workspaceId, 1, "prepare", await sessions.get(workspaceId))).rejects.toThrow();
     const sweep = { now: startedAt + 6 * 60_000, confirmedAt: () => startedAt + 372_000, session: () => sessions.get(workspaceId),
-      stop: vi.fn(), warn: vi.fn(), abandoned: () => sessions.abandonPublicStart(identity), gone: async () => true };
+      stop: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: () => sessions.abandonPublicStart(identity), gone: async () => true };
     await sweepPublicMachines(dbInput, sweep);
     expect((await sessions.get(workspaceId))?.state).toBe("FAILED");
     expect(read().leases).toHaveLength(1);
@@ -92,5 +92,62 @@ describe("public worker lifecycle", () => {
   it("refuses an explicit null install limit even with a valid release default", async () => {
     const capacity = hostedMachineCapacity({ get: async (key) => key.sk === "MACHINE_CAPACITY" ? { ...key, installVcpu: null } : undefined }, companyId, { ROVARA_MACHINE_INSTALL_VCPU: "8" });
     await expect(capacity.limits()).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+
+  it("keeps today's fallback for an ordinary company: a null install limit means the release value, and none at all means no cap", async () => {
+    const row = { get: async (key: { sk: string }) => key.sk === "MACHINE_CAPACITY" ? { ...key, installVcpu: null } : undefined };
+    for (const id of ["org_aaaaaaaaaaaaaaaaaaaa", undefined]) {
+      expect(await hostedMachineCapacity(row as never, id, { ROVARA_MACHINE_INSTALL_VCPU: "8" }).limits()).toEqual({ company: 20, installVcpu: 8 });
+      expect(await hostedMachineCapacity(row as never, id, {}).limits()).toEqual({ company: 20 });
+    }
+    await expect(hostedMachineCapacity({ get: async (key) => key.sk === "MACHINE_CAPACITY" ? { ...key, installVcpu: "8" } : undefined }, "org_aaaaaaaaaaaaaaaaaaaa", {}).limits()).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+});
+
+describe("the boot guard never refuses an ordinary company", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+  const ordinary = "org_aaaaaaaaaaaaaaaaaaaa";
+  const ordinaryB = "org_bbbbbbbbbbbbbbbbbbbb";
+  const meta = (workspaceId: string) => ({ pk: `WORKSPACE#${workspaceId}`, sk: "META" });
+  const boot = (t: ReturnType<typeof setup>) => guardedBoot(t.dbInput, t.workspaceId, 1, "#!/bin/bash\nprepare", undefined);
+  const withoutMeta = () => { const t = setup(); t.db.delete(`WORKSPACE#${t.workspaceId}`, "META"); return t; };
+
+  it("boots an ordinary workspace whose record is missing, has no company, names two companies or has a broken pointer", async () => {
+    const missing = withoutMeta();
+    expect(await boot(missing)).toBe("#!/bin/bash\nprepare");
+    const none = withoutMeta();
+    none.db.set({ ...meta(none.workspaceId), id: none.workspaceId });
+    expect(await boot(none)).toBe("#!/bin/bash\nprepare");
+    const split = withoutMeta();
+    split.db.set({ ...meta(split.workspaceId), id: split.workspaceId, companyId: ordinary, orgId: ordinaryB });
+    expect(await boot(split)).toBe("#!/bin/bash\nprepare");
+    const broken = withoutMeta();
+    broken.db.set({ ...meta(broken.workspaceId), entityType: "WORKSPACE_COMPANY_POINTER", companyId: ordinary });
+    expect(await boot(broken)).toBe("#!/bin/bash\nprepare");
+  });
+  it("boots an ordinary workspace on an install that has never had a public row, and when the record read fails once", async () => {
+    const fresh = withoutMeta();
+    fresh.db.delete(PUBLIC_POOL.pk, PUBLIC_POOL.sk);
+    expect(await boot(fresh)).toBe("#!/bin/bash\nprepare");
+    const blip = setup();
+    blip.db.set({ ...meta(blip.workspaceId), id: blip.workspaceId, companyId: ordinary, orgId: ordinary });
+    blip.db.injectFault({ command: "GetCommand", error: { name: "InternalServerError" } });
+    expect(await boot(blip)).toBe("#!/bin/bash\nprepare");
+  });
+  it("still refuses a public workspace it can tell is public, whatever state its record is in", async () => {
+    const lost = setup();
+    lost.db.set(reservePublicMachine(lost.read(), { companyId, workspaceId: lost.workspaceId, generation: 1 }, startedAt));
+    vi.spyOn(Date, "now").mockReturnValue(startedAt);
+    lost.db.delete(`WORKSPACE#${lost.workspaceId}`, "META");
+    await expect(boot(lost)).rejects.toThrow();
+    const unreadable = setup();
+    unreadable.db.set(reservePublicMachine(unreadable.read(), { companyId, workspaceId: unreadable.workspaceId, generation: 1 }, startedAt));
+    unreadable.db.injectFault({ command: "GetCommand", error: { name: "InternalServerError" } });
+    await expect(boot(unreadable)).rejects.toThrow();
+    for (const names of [{ companyId, orgId: ordinary }, { companyId: ordinary, orgId: companyId }]) {
+      const mixed = withoutMeta();
+      mixed.db.set({ ...meta(mixed.workspaceId), id: mixed.workspaceId, ...names });
+      await expect(boot(mixed)).rejects.toThrow();
+    }
   });
 });

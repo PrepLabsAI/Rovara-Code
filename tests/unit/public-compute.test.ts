@@ -16,7 +16,7 @@ import { SessionManager } from "../../packages/broker/src/aws/sessions.js";
 import { guardedBoot, sweepPublicMachines } from "../../packages/broker/src/aws/public-machines.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { PUBLIC_POOL, publicProjectItems, publicStartItems, publicStartKey } from "../../packages/broker/src/core/public-compute.js";
-import { publicDeadline, publicRoom, publicWarning, readPublicPool, reconcilePublicPool, reservePublicMachine } from "../../packages/broker/src/core/public-pool.js";
+import { publicDeadline, publicRoom, publicWarning, readPublicPool, reconcilePublicPool, reservePublicMachine, STOP_GRACE } from "../../packages/broker/src/core/public-pool.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { slotMarkerKey, releaseItems, takeItems, type SlotMarker } from "../../packages/broker/src/core/machine-queue/ledger.js";
 
@@ -218,9 +218,9 @@ describe("public machine holds", () => {
   it("accounts for partial use, whole-day holds, 80%, midnight, missing data and stale generations", () => {
     const m = machine();
     const row = reservePublicMachine(initial(), m, now);
-    expect(publicDeadline(row, m, now)).toBe(now + 58 * minute);
+    expect(publicDeadline(row, m, now)).toBe(now + 55 * minute);
     expect(() => publicDeadline(row, { ...m, generation: 2 }, now)).toThrow();
-    expect(() => publicDeadline(row, m, now + 58 * minute)).toThrow();
+    expect(() => publicDeadline(row, m, now + 55 * minute)).toThrow();
     expect(publicWarning(row, now + 47 * minute)).toBe(false);
     expect(publicWarning(row, now + 48 * minute)).toBe(true);
     expect(() => reservePublicMachine(row, machine(), now)).toThrow();
@@ -234,14 +234,85 @@ describe("public machine holds", () => {
     expect(() => readPublicPool({ ...ended, spentMs: { ...used, [companyId]: 1 } })).toThrow();
     expect(() => readPublicPool({ ...row, leases: [...row.leases, ...row.leases] })).toThrow();
     const nearMidnight = Date.parse("2026-11-09T23:50:00Z");
-    expect(publicDeadline(reservePublicMachine(initial(), m, nearMidnight), m, nearMidnight)).toBe(nearMidnight + 8 * minute);
+    expect(publicDeadline(reservePublicMachine(initial(), m, nearMidnight), m, nearMidnight)).toBe(nearMidnight + 5 * minute);
+  });
+
+  it("starts the stop five minutes before the end of a hold", () => {
+    const m = machine();
+    const row = reservePublicMachine(initial(), m, now);
+    expect(row.leases[0]!.until - publicDeadline(row, m, now)).toBe(5 * minute);
+  });
+
+  describe("a slow machine stop", () => {
+    const hold = () => {
+      vi.stubEnv("ROVARA_PUBLIC_RUNS", "on");
+      const client = new FakeDynamoDb();
+      const m = machine();
+      const row = reservePublicMachine(initial(), m, now);
+      client.set(row);
+      const pool = () => readPublicPool(client.get(PUBLIC_POOL.pk, PUBLIC_POOL.sk));
+      const sweepAt = (at: number, state: "READY" | "STOPPING" | "DELETING" | "STOPPED", gone = false) => {
+        const input = { now: at, session: async () => ({ workspaceId: m.workspaceId, generation: 1, state }), stop: vi.fn(), gone: async () => gone, warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
+        return { input, run: () => sweepPublicMachines({ documentClient: client, tableName: "state" }, input) };
+      };
+      return { m, until: row.leases[0]!.until, pool, sweepAt };
+    };
+    it("alarms and keeps the pool open while the session is stopping, then pauses after the grace period", async () => {
+      const { until, pool, sweepAt } = hold();
+      const before = pool().revision;
+      const early = sweepAt(until - 4 * minute, "STOPPING");
+      await early.run();
+      expect(early.input.slow).not.toHaveBeenCalled();
+      for (const state of ["STOPPING", "DELETING"] as const) {
+        const late = sweepAt(until + minute, state);
+        await late.run();
+        expect(late.input.slow).toHaveBeenCalledTimes(1);
+        expect(pool()).toMatchObject({ enabled: true, revision: before });
+        expect(pool().leases).toHaveLength(1);
+      }
+      const stuck = sweepAt(until + STOP_GRACE + minute, "STOPPING");
+      await expect(stuck.run()).rejects.toThrow();
+      expect(pool()).toMatchObject({ enabled: false });
+      expect(pool().leases).toHaveLength(1);
+    });
+    it("still pauses at once when the overdue session is not stopping, and keeps counting a machine that is still there", async () => {
+      for (const state of ["READY", "STOPPED"] as const) {
+        const { until, pool, sweepAt } = hold();
+        const overdue = sweepAt(until + minute, state);
+        await expect(overdue.run()).rejects.toThrow();
+        expect(pool()).toMatchObject({ enabled: false });
+        expect(pool().leases).toHaveLength(1);
+        expect(overdue.input.slow).not.toHaveBeenCalled();
+      }
+    });
+    it("charges only the hold and frees it once the machine is confirmed gone; public starts stay refused while it is overdue", async () => {
+      const { m, until, pool, sweepAt } = hold();
+      expect(() => reservePublicMachine(pool(), machine(company(7)), until + minute)).toThrow();
+      const done = sweepAt(until + 2 * minute, "STOPPED", true);
+      await done.run();
+      expect(done.input.slow).not.toHaveBeenCalled();
+      expect(pool().leases).toHaveLength(0);
+      expect(pool().spentMs[m.companyId]).toBe(until - now);
+    });
+  });
+
+  describe("one failed read of the public row", () => {
+    it("does not page when it succeeds the second time, and pages when the read keeps failing", async () => {
+      const client = new FakeDynamoDb();
+      const db = { documentClient: client, tableName: "state" };
+      const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
+      client.injectFault({ command: "GetCommand", error: { name: "InternalServerError" } });
+      await expect(sweepPublicMachines(db, sweep)).resolves.toBeUndefined();
+      client.injectFault({ command: "GetCommand", error: { name: "InternalServerError" }, times: 2 });
+      await expect(sweepPublicMachines(db, sweep)).rejects.toThrow();
+    });
   });
 
   it("pauses new work and retains the full hold on uncertain recovery", async () => {
     vi.stubEnv("ROVARA_PUBLIC_RUNS", "on");
     const client = new FakeDynamoDb();
     const db = { documentClient: client, tableName: "state" };
-    const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), abandoned: vi.fn() };
+    const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
     await expect(sweepPublicMachines(db, sweep)).rejects.toThrow();
     const row = reservePublicMachine(initial(), machine(), now);
     client.set(row);
@@ -275,7 +346,7 @@ describe("public machine holds", () => {
     expect(await guardedBoot(db, workspaceId, 1, "#!/bin/bash\nprepare", await sessions.get(workspaceId))).toContain("systemd-run");
     await expect(guardedBoot(db, workspaceId, 2, "prepare", await sessions.get(workspaceId))).rejects.toThrow();
     const stop = vi.fn(async () => undefined);
-    const sweep = { now: now + 4 * minute, session: async () => ({ workspaceId, generation: 1, state: "READY" as const }), stop, gone: async () => false, warn: vi.fn(), abandoned: vi.fn() };
+    const sweep = { now: now + 4 * minute, session: async () => ({ workspaceId, generation: 1, state: "READY" as const }), stop, gone: async () => false, warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
     vi.stubEnv("ROVARA_PUBLIC_RUNS", "off");
     await sweepPublicMachines(db, sweep);
     expect(stop).toHaveBeenCalledTimes(1);

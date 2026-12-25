@@ -49,6 +49,7 @@ export function withoutPublicSignup<T>(input: T): T {
   for (const [metric, description] of [
     ["PublicMachineWarning", "A workspace or the public pool used at least 80% of its UTC machine budget."],
     ["PublicMachineMeterError", "Check public machine holds immediately. Pause public runs until reconciliation succeeds."],
+    ["PublicMachineStopSlow", "A public machine is still stopping after the end of its hold. Public starts wait; the pool pauses by itself if it is still there after the grace period. Check the instance and its session."],
   ] as const) {
     const alarms = entries.filter(([id]) => new RegExp(`^${metric}Alarm[0-9A-F]{8}$`, "u").test(id));
     expect(alarms).toHaveLength(1);

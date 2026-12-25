@@ -8,8 +8,10 @@ import { PUBLIC_COMPANY, PUBLIC_PAUSED, PUBLIC_POOL, PUBLIC_WORKERS } from "./pu
 const MINUTE = 60_000;
 const COMPANY_MS = 60 * MINUTE;
 const POOL_MS = 600 * MINUTE;
-// Leave time for the minute reaper and an orderly host shutdown.
-export const STOP_MARGIN = 2 * MINUTE;
+// Leave time for the minute reaper, an orderly host shutdown and a slow termination: the stop starts this long before the end of a hold.
+export const STOP_MARGIN = 5 * MINUTE;
+// A machine already stopping when its hold ends is given this long past the end before the pool is paused (an alarm sounds meanwhile).
+export const STOP_GRACE = 10 * MINUTE;
 const number = z.number().int().nonnegative().safe();
 const lease = z.object({
   companyId: z.string().regex(PUBLIC_COMPANY), workspaceId: z.string().uuid(), generation: number.positive(),

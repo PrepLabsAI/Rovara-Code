@@ -45,7 +45,9 @@ export function hostedMachineCapacity(store: Pick<DocumentStore, "get">, company
       const [row, company] = await Promise.all([store.get(MACHINE_CAPACITY_KEY), companyMachinesOf(store, companyId)]);
       const released = releaseInstallVcpu(env);
       const publicWork = isPublicCompany(companyId);
-      const vcpu = row?.["installVcpu"] === undefined ? released : row["installVcpu"];
+      // An ordinary company keeps what it always had: a row's null limit reads as "not set", so the release value (or none) applies. Public work reads null as unreadable and refuses.
+      const stored = row?.["installVcpu"];
+      const vcpu = publicWork ? (stored === undefined ? released : stored) : (stored ?? released);
       const drain = row?.["drain"];
       if (vcpu !== undefined && (typeof vcpu !== "number" || !Number.isInteger(vcpu) || vcpu < 1 || vcpu > INSTALL_VCPU_MAX)) throw agentXError("CONFIG_INVALID", "the install's machine capacity is not readable");
       if (drain !== undefined && typeof drain !== "boolean") throw agentXError("CONFIG_INVALID", "the install's machine capacity is not readable");
