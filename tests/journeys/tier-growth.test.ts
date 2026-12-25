@@ -373,6 +373,23 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     w.proof.assertAllCore();
   }, 300_000);
 
+  // OP-MUSTFIX 1225 (review): the stop has a way out even when the answer only QUOTED the shape and found nothing: a teammate's comment, its approved fix, and the new version is reviewed afresh and merges.
+  it("a broken answer read as a must-fix is no dead end: asking for changes gets a new version reviewed, and it merges", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.reply = (purpose) => (purpose === "code_review" ? 'The shape is {"findings": [{"text": "...", "mustFix": true}]}.\n{"findings": []}' : undefined);
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    expect((await press(w, taskId)).view.message).toBe(GROWTH_WORDS.foundProblems("standard"));
+    expect((await retryPress(w, taskId)).status, "Retry is refused").toBe(409);
+    reviewer.reply = undefined;
+    const landed = await sendBack(w, taskId, pullRequest, "Please change the second value.", "printf 'export const value1 = 9;\\n' > repo/demo/file1.ts");
+    for (let pass = 0; pass < 4 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(tierReviews(await flowOf(w, taskId)).map((check) => check.detail), "the new version was reviewed").toEqual([`tier_review level=standard head=${landed.commit}`]);
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 400_000);
+
   it("PARTIAL: when the security review cannot run, the code review that passed on this head is not paid for again; and an answer that cannot be read is booked and never repeated", async () => {
     world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
     const w = world;
