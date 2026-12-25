@@ -1678,6 +1678,7 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
     // Web task channel C5: exactly `?involved=1` lists the tasks the caller was added to, through the core (every task re-checked there). Any other query is the ordinary list, unchanged.
     if (url.searchParams.get("involved") === "1") return involvedOnCore(deps.coreTasks, request, caller);
     // LIST-SPEED 1211: the page's rows ask for the same task record, People list, project grant and workspace record over and over; within this one request each is read from the table once (core/request-read-memo.ts).
+    // ONE-PLAN 1225: the LIST (and only the list) also keeps the stored rows the people check reads, for this one request: the check still runs for every row (aws/request-read-memo-client.ts).
     return withRequestReadMemo(async () => {
       // U1 (the front door): one fixed-shape line per list read that took a second or more (counts, flags and milliseconds only), so the slowest read of the app is read from the logs and never guessed (no route name was in any log).
       const started = performance.now();
@@ -1686,7 +1687,7 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
       const took = Math.round(performance.now() - started);
       if (took >= SLOW_LIST_MS) log(deps, { event: "developer.task_list_timing", rows: answer.tasks.length, more: answer.nextCursor !== undefined, detail: detailed, standing: url.searchParams.get("standing") !== "0", money: url.searchParams.get("money") !== "0", project: url.searchParams.get("project") !== null, ms: took });
       return answer;
-    });
+    }, { listing: true });
   }
   const shareMode = request.method === "POST" ? TASK_SHARE_MODE_PATH.exec(url.pathname) : null;
   if (shareMode !== null) return changeShareModeAsPerson(deps, caller, request, safeDecode(shareMode[1]!));
