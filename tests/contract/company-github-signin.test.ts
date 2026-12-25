@@ -619,6 +619,33 @@ describe("GitHub public workspace creation", () => {
     expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
   });
 
+  it("two sessions of one GitHub user creating at once with different requests make one workspace and one grant claim", async () => {
+    const { w, create } = await signup();
+    const other = await githubSignIn(w, "octo-verified");
+    const [one, two] = await Promise.all([create(), w.call("POST", createPath, other.access, { ...request, requestId: "33333333-3333-4333-8333-333333333333", name: "Second team" })]);
+    expect([one.status, two.status].filter((status) => status === 200)).toHaveLength(1);
+    for (const entityType of ["COMPANY", "PUBLIC_SIGNUP_CLAIM", "COMPANY_MEMBER_VIEW"]) expect(w.db.find((row) => row.entityType === entityType)).toHaveLength(1);
+  });
+
+  it("one request id sent at once with two names makes one workspace and refuses the other name", async () => {
+    const { w, create } = await signup();
+    const [one, two] = await Promise.all([create(), create({ ...request, name: "Second team" })]);
+    expect([one.status, two.status].sort()).toEqual([200, 409]);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(1);
+  });
+
+  it.each([["live", undefined], ["removed", "revoked"]])("a person who already joined a company (%s membership) gets no workspace, claim or offer", async (_case, revoked) => {
+    const { w, signed, create } = await signup();
+    const id = gid(1001);
+    const at = new Date(w.now()).toISOString();
+    w.db.set({ ...membershipKey(id), entityType: "COMPANY_MEMBERSHIP", personId: id, role: "member", companyId: X, joinedAt: at, ...(revoked === undefined ? {} : { revokedAt: at }) });
+    expect((await w.access(signed.access)).body.githubSignup).toBeUndefined();
+    expect((await create()).status).not.toBe(200);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+    expect(w.db.find((row) => row.entityType === "COMPANY" && row.selfServedBy === id)).toHaveLength(0);
+  });
+
   it.each(["pause", "developer", "member", "session", "client", "link"])("fences a concurrent %s change inside the owner transaction", async (change) => {
     const { w, create } = await signup();
     const id = gid(1001);
