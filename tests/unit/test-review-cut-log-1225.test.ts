@@ -2,13 +2,15 @@
 // answer: none).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TierReviewAnswerCut } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
-import { passAll, taskId, world } from "../support/cut-world-1225.js";
+import { PASSED, passAll, taskId, world } from "../support/cut-world-1225.js";
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
 afterEach(() => { vi.useRealTimers(); });
 
-const GOOD_START = '{"answers":[{"id":"1","checks":{"pass":true,"reason":"asserts';
-const WITH_NO = '{"answers":[{"id":"1","checks":{"pass":false,"reason":"does not assert';
+const ENTRY_1 = JSON.stringify({ id: "1", ...PASSED });
+// One entry whole, the next cut in the middle, the third not begun: stopped 1 (the cut one), asked again 2.
+const GOOD_START = `{"answers":[${ENTRY_1},{"id":"2","checks":{"pass":true,"reason":"asserts`;
+const WITH_NO = `{"answers":[${JSON.stringify({ id: "1", ...PASSED, checks: { pass: false, reason: "does not assert" } })},`;
 const cutLines = (logs: object[]) => logs.filter((entry) => (entry as { event?: unknown }).event === "test_review.cut") as Array<Record<string, unknown>>;
 async function pass(w: ReturnType<typeof world>): Promise<void> { const done = w.review(); await vi.advanceTimersByTimeAsync(500); await done; w.advance(61_000); }
 
@@ -20,14 +22,13 @@ describe("the line a first cut writes", () => {
     await pass(w);
     const lines = cutLines(logs);
     expect(lines).toHaveLength(1);
-    // The 3 requirements: 1 has a good start (asked again), 2 and 3 have no entry yet (asked again).
-    expect(lines[0]).toMatchObject({ event: "test_review.cut", taskId, stopped: 0, askAgain: 3 });
+    expect(lines[0]).toMatchObject({ event: "test_review.cut", taskId, stopped: 1, askAgain: 2 });
     expect(Object.keys(lines[0]!).filter((key) => !["component", "company", "companyId", "at", "level", "ts", "time"].includes(key)).sort()).toEqual(["askAgain", "event", "stopped", "taskId"]);
     expect(JSON.stringify(logs)).not.toContain("asserts");
   });
 
   // Kills: counting a stopped requirement as asked again (and the other way).
-  it("a visible no stops the requirement it shows and the rest are asked again", async () => {
+  it("a visible no in a complete entry stops the requirement it shows and the rest are asked again", async () => {
     const logs: object[] = [];
     const w = world((prompt, call) => { if (call === 0) throw new TierReviewAnswerCut(WITH_NO); return passAll(prompt); }, 3, 1, logs);
     await pass(w);
@@ -41,7 +42,7 @@ describe("the line a first cut writes", () => {
     const w = world(() => { throw new TierReviewAnswerCut(GOOD_START); }, 3, 1, logs);
     await pass(w); await pass(w); await pass(w);
     expect(cutLines(logs)).toHaveLength(1);
-    expect(cutLines(logs)[0]).toMatchObject({ stopped: 0, askAgain: 3 });
+    expect(cutLines(logs)[0]).toMatchObject({ stopped: 1, askAgain: 2 });
   });
 
   // Kills: a whole answer writing a line.

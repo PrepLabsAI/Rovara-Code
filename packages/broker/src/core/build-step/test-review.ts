@@ -10,9 +10,10 @@
 //               the project's and the day's limits, and counted in the per-head and per-task caps of reviewer calls (`tier-review-budget.ts`). It is sent as the purpose `code_review` (it IS a code review, of the
 //               test), so the install meters and routes it as it does that one. A refusal, a limit, a timeout or an answer that does not read is "not checked", never a pass, and a call that may have been paid for is
 //               never repeated (`callWithDeadline`).
-import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, testReviewPasses, TEST_REVIEW_REASON_MAX, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
+import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, testReviewKeyForRequirement, testReviewPasses, TEST_REVIEW_REASON_MAX, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
+import { disputedKind, reviewedKindsOf } from "../proof/row-kind.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
@@ -574,21 +575,17 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
 }
 
 /**
- * OP-CUT 1225: what a CUT answer keeps for each requirement of the call: `ANSWER_CUT` (asked once more) only when what is visible for it is, by structure, a correct start of a passing answer (`cutAskOf`), otherwise `ANSWER_CUT_AGAIN`,
- * the final "couldn't check". Read with the normal reader's own validators, never with words, and never as a verdict.
+ * OP-CUT 1225: what a CUT answer keeps for each requirement of the call: `ANSWER_CUT` (asked once more) only for a requirement whose complete entry the normal reader reads, whole, as one that would count (`cutAskOf`), or that has
+ * no entry yet; otherwise `ANSWER_CUT_AGAIN`, the final "couldn't check". Never a verdict, and never read by words.
  */
 function cutOutcomesOf(text: string, requirements: readonly ReviewedRequirement[], input: TestReviewInput): TestReviewAnswers {
   const keptFiles = (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles;
-  const of = (id: string): ReviewedRequirement => requirements.find((requirement) => requirement.id === id)!;
-  const filesOf = (id: string): readonly ReviewContextFile[] | undefined => (of(id).keepsBehaviour === true && of(id).shownByKeptTests === true ? keptFiles : undefined);
-  const startup = input.codeHasStartup === true;
-  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), {
-    entry: (id, entry) => {
-      const outcome = outcomesOfReply({ answers: [{ id, ...entry }] }, [of(id)], input.testDiff, startup, input.providedServices, keptFiles)[id];
-      return outcome?.ran === true && testReviewPasses(outcome.verdict) && (of(id).doubt === undefined || outcome.verdict.doubt?.pass === true);
-    },
-    conditions: (id, items) => conditionsAnswerOf(items, input.testDiff, of(id).text, startup, input.providedServices)?.pass === true,
-    members: (id, items) => membersAnswerOf(items, input.testDiff, filesOf(id))?.pass === true,
+  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), (id, entry) => {
+    const requirement = requirements.find((candidate) => candidate.id === id)!;
+    const outcome = outcomesOfReply({ answers: [entry] }, [requirement], input.testDiff, input.codeHasStartup === true, input.providedServices, keptFiles)[id];
+    // What a whole reply holding this entry would do for the row: the three questions and the doubt it was shown, and a kind the planner's tag is not disputed by (`row-kind.ts`).
+    return outcome?.ran === true && testReviewPasses(outcome.verdict) && (requirement.doubt === undefined || outcome.verdict.doubt?.pass === true)
+      && !disputedKind({ id, kind: requirement.plannedKind }, reviewedKindsOf(Object.fromEntries([[testReviewKeyForRequirement("check", id), outcome]])));
   });
   return Object.fromEntries(requirements.map((requirement): [string, TestReviewOutcome] => [requirement.id, { ran: false, failure: ask[requirement.id] === "ask_again" ? ANSWER_CUT : ANSWER_CUT_AGAIN }]));
 }

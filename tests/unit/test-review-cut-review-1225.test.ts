@@ -94,7 +94,7 @@ async function both(visible: string, rest: string, requirement: Partial<TestRevi
 const QUESTIONS = J({ checks: yes("a"), failsForRightReason: yes("b"), real: yes("c") }).slice(1, -1);
 const START = `{"answers":[{"id":"1",${QUESTIONS}`;
 
-// OPEN on 9bf3bf2f8 (`it.fails`: each passes once the rule is fixed; take the `.fails` off then). The visible text already decides against the requirement in a whole reply, and the cut answer is asked again.
+// The visible text already decides against the requirement in a whole reply, and the cut answer is asked again.
 describe("a visible start the whole reading would not have passed", () => {
   it("the whole readings these rest on", async () => {
     const dependency = await both(`${START},"conditions":[],"members":[`, "]}]}", { text: "Notes are stored even when the queue is unreachable" });
@@ -102,16 +102,16 @@ describe("a visible start the whole reading would not have passed", () => {
     const kind = await both(`${START},"kind":"behaviour","conditions":[`, `],"members":[]}]}`, { plannedKind: "keep" });
     expect(kind.whole).toMatchObject({ ran: true, verdict: { kind: "behaviour" } });
   });
-  it.fails("a CLOSED empty list of conditions, on a requirement that states a dependency", async () => {
+  it("a CLOSED empty list of conditions, on a requirement that states a dependency", async () => {
     expect((await both(`${START},"conditions":[],"members":[`, "]}]}", { text: "Notes are stored even when the queue is unreachable" })).cut).toBe("answer_cut_again");
   });
-  it.fails("a kind that disputes the planner's `keep`, in the entry that was cut", async () => {
+  it("a kind that disputes the planner's `keep`, in the entry that was cut", async () => {
     expect((await both(`${START},"kind":"behaviour","conditions":[`, `],"members":[]}]}`, { plannedKind: "keep" })).cut).toBe("answer_cut_again");
   });
-  it.fails("a kind that disputes the planner's `keep`, in a complete entry", async () => {
+  it("a kind that disputes the planner's `keep`, in a complete entry", async () => {
     expect((await both(`${START},"kind":"behaviour","conditions":[],"members":[]}`, "]}", { plannedKind: "keep" })).cut).toBe("answer_cut_again");
   });
-  it.fails("a closed question with no `pass`", async () => {
+  it("a closed question with no `pass`", async () => {
     expect((await both(`{"answers":[{"id":"1","checks":{},`, `"failsForRightReason":{"pass":true,"reason":"b"},"real":{"pass":true,"reason":"c"},"conditions":[],"members":[]}]}`, {})).cut).toBe("answer_cut_again");
   });
 });

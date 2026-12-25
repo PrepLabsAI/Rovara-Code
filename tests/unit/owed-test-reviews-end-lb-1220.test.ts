@@ -138,6 +138,34 @@ async function seed(w: World, state: HeldState): Promise<void> {
   if (state === "ended") await w.store.update({ key: verifiedFilesKey(w.workspace, CODE.digest), ops: [{ op: "set", path: ["testReviewGaveUp"], value: true }] as never });
 }
 
+type Ops = Array<{ path?: unknown; value?: unknown }>;
+/**
+ * The asker's first write of `gave_up` answers loses its answer ops (the rest of the write lands): as one `update` and, since the asker's final write is one transaction that also checks its claim (OP-REASK M1), inside that
+ * transaction too. `lost()` says whether the write was lost.
+ */
+function loseTheEnd(w: { store: unknown }): { lost: () => boolean } {
+  const store = w.store as { update: (input: { key: { sk: string }; ops: Ops }) => Promise<unknown>; transact: (items: Array<{ kind: string; key: { sk: string }; ops?: Ops }>) => Promise<unknown> };
+  const real = store.update.bind(store), realTransact = store.transact.bind(store);
+  let blind = true;
+  const isEnd = (key: { sk: string }, ops: Ops): boolean => {
+    const answers = ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
+    return blind && key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP);
+  };
+  const blinded = (ops: Ops): Ops => ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string)));
+  store.update = async (input) => {
+    if (!isEnd(input.key, input.ops)) return real(input);
+    blind = false;
+    return real({ ...input, ops: blinded(input.ops) });
+  };
+  store.transact = async (items) => {
+    const at = items.findIndex((item) => item.kind === "update" && isEnd(item.key, item.ops ?? []));
+    if (at < 0) return realTransact(items);
+    blind = false;
+    return realTransact(items.map((item, index) => (index === at ? { ...item, ops: blinded(item.ops ?? []) } : item)));
+  };
+  return { lost: () => !blind };
+}
+
 describe("Issue 5: a row held on a test review always has its task due, and every hold ends", () => {
   for (const reply of ["passes", "malformed", "host_down"] as const) {
     it(`test reviewer: ${reply}`, async () => {
@@ -221,33 +249,14 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
     await seed(w, "unasked");
     w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
     // The asker's end (its first write of `gave_up` answers) is lost to the table: its answer ops are dropped, the rest of the write lands.
-    const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown>; transact: (items: Array<{ kind: string; key: { sk: string }; ops?: Array<{ path?: unknown; value?: unknown }> }>) => Promise<unknown> };
-    const real = store.update.bind(store);
-    const realTransact = store.transact.bind(store);
-    let blind = true;
-    const isEnd = (key: { sk: string }, ops: Array<{ path?: unknown; value?: unknown }>) => {
-      const answers = ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
-      return blind && key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP);
-    };
-    const blinded = (ops: Array<{ path?: unknown; value?: unknown }>) => ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string)));
-    store.update = async (input) => {
-      if (isEnd(input.key, input.ops)) { blind = false; return real({ ...input, ops: blinded(input.ops) }); }
-      return real(input);
-    };
-    // OP-REASK (M1): the asker's final write is one transaction (the answers, and a check that the claim is still its own): the same loss is applied to its answers there.
-    store.transact = async (items) => {
-      const at = items.findIndex((item) => item.kind === "update" && isEnd(item.key, item.ops ?? []));
-      if (at < 0) return realTransact(items);
-      blind = false;
-      return realTransact(items.map((item, index) => (index === at ? { ...item, ops: blinded(item.ops ?? []) } : item)));
-    };
+    const end = loseTheEnd(w);
     expect(await w.mergeJob()).toBe(1);
     expect(await w.pass()).toBe("ended");
-    expect(blind, "the asker's end was the write lost").toBe(false);
+    expect(end.lost(), "the asker's end was the write lost").toBe(true);
     expect(w.calls.review).toBe(0);
-    const end = await w.surfaces();
-    expect(end.held).toBe(0);
-    expect(HELD.map((id) => end.reasons[id])).toEqual(HELD.map(() => "review_not_checked"));
+    const seen = await w.surfaces();
+    expect(seen.held).toBe(0);
+    expect(HELD.map((id) => seen.reasons[id])).toEqual(HELD.map(() => "review_not_checked"));
     const row = await readKeptRow(w.deps, w.workspace, CODE.digest);
     expect(HELD.map((id) => row!.rules.reviews[keyOf(id)])).toEqual(HELD.map(() => ({ ran: false, failure: TEST_REVIEW_GAVE_UP })));
     // The 5 final answers are kept as they were.
@@ -263,20 +272,10 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
     await seed(w, "unasked");
     await w.store.put({ item: { pk: w.workspace.pk, sk: "PULL_REQUEST#fx-web#0000000001", entityType: "PULL_REQUEST", body: "", repositoryId: "fx-web", number: 1 } });
     w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
-    const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
-    const real = store.update.bind(store);
-    let blind = true;
-    store.update = async (input) => {
-      const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
-      if (blind && input.key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) {
-        blind = false;
-        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
-      }
-      return real(input);
-    };
+    const end = loseTheEnd(w);
     expect(await w.mergeJob()).toBe(1);
     expect(await w.pass()).toBe("ended");
-    expect(blind, "the asker's end was the write lost").toBe(false);
+    expect(end.lost(), "the asker's end was the write lost").toBe(true);
     expect((await w.surfaces()).held).toBe(0);
     // The text the asker's own rewrite wrote (the rows were still held) is what the host holds now, or the end left the description for the retry: one more minute of the merge job's retry writes it, and it never says a review is owed.
     const writtenBeforeRetry = w.text.writes.length;
@@ -296,16 +295,8 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
       await seed(w, "unasked");
       await w.store.put({ item: { pk: w.workspace.pk, sk: "PULL_REQUEST#fx-web#0000000001", entityType: "PULL_REQUEST", body: "", repositoryId: "fx-web", number: 1 } });
       w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
-      const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
-      const real = store.update.bind(store);
-      let blind = true;
-      store.update = async (input) => {
-        // The asker's own end is the write that is lost, so the table's end is the one that settles the rows.
-        const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
-        if (!blind || !input.key.sk.startsWith("TEST_REVIEWS#") || answers.length === 0 || !answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) return real(input);
-        blind = false;
-        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
-      };
+      // The asker's own end is the write that is lost, so the table's end is the one that settles the rows.
+      loseTheEnd(w);
       await w.mergeJob();
       expect(await w.pass()).toBe("ended");
       expect(w.text.writes.length, "the asker's own rewrite, made while the rows were still held").toBe(1);
