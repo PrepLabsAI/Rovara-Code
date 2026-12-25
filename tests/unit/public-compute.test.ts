@@ -245,7 +245,6 @@ describe("public machine holds", () => {
 
   describe("a slow machine stop", () => {
     const hold = () => {
-      vi.stubEnv("ROVARA_PUBLIC_RUNS", "on");
       const client = new FakeDynamoDb();
       const m = machine();
       const row = reservePublicMachine(initial(), m, now);
@@ -253,7 +252,7 @@ describe("public machine holds", () => {
       const pool = () => readPublicPool(client.get(PUBLIC_POOL.pk, PUBLIC_POOL.sk));
       const sweepAt = (at: number, state: "PROVISIONING" | "READY" | "STOPPING" | "DELETING" | "STOPPED" | "FAILED", gone = false) => {
         const provisioning = state === "PROVISIONING" ? { executionArn: "arn", instanceId: "i-0123456789abcdef0" } : {};
-        const input = { now: at, session: async () => ({ workspaceId: m.workspaceId, generation: 1, state, ...provisioning }), stop: vi.fn(), gone: async () => gone, warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
+        const input = { now: at, session: async () => ({ workspaceId: m.workspaceId, generation: 1, state, ...provisioning }), stop: vi.fn(), gone: async () => gone, warn: vi.fn(), publicRuns: true, slow: vi.fn(), abandoned: vi.fn() };
         return { input, run: () => sweepPublicMachines({ documentClient: client, tableName: "state" }, input) };
       };
       return { m, until: row.leases[0]!.until, pool, sweepAt };
@@ -324,7 +323,7 @@ describe("public machine holds", () => {
     it("does not page when it succeeds the second time, and pages when the read keeps failing", async () => {
       const client = new FakeDynamoDb();
       const db = { documentClient: client, tableName: "state" };
-      const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
+      const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), publicRuns: false, slow: vi.fn(), abandoned: vi.fn() };
       client.injectFault({ command: "GetCommand", error: { name: "InternalServerError" } });
       await expect(sweepPublicMachines(db, sweep)).resolves.toBeUndefined();
       client.injectFault({ command: "GetCommand", error: { name: "InternalServerError" }, times: 2 });
@@ -333,10 +332,9 @@ describe("public machine holds", () => {
   });
 
   it("pauses new work and retains the full hold on uncertain recovery", async () => {
-    vi.stubEnv("ROVARA_PUBLIC_RUNS", "on");
     const client = new FakeDynamoDb();
     const db = { documentClient: client, tableName: "state" };
-    const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
+    const sweep = { now, session: async () => undefined, stop: vi.fn(), gone: vi.fn(), warn: vi.fn(), publicRuns: true, slow: vi.fn(), abandoned: vi.fn() };
     await expect(sweepPublicMachines(db, sweep)).rejects.toThrow();
     const row = reservePublicMachine(initial(), machine(), now);
     client.set(row);
@@ -346,12 +344,11 @@ describe("public machine holds", () => {
   });
 
   it("commits a single hold with the session, refuses legacy retries and keeps it until confirmed gone", async () => {
-    vi.stubEnv("ROVARA_PUBLIC_RUNS", "on");
     vi.useFakeTimers({ now });
     const client = new FakeDynamoDb();
     const db = { documentClient: client, tableName: "state" };
     const start = vi.fn(async () => "arn:aws:states:us-east-1:111122223333:execution:provision:test");
-    const sessions = new SessionManager({ ...db, executions: { provisionerArn: "provision", deleterArn: "delete", start }, pickMachine: standardPicker });
+    const sessions = new SessionManager({ ...db, publicRuns: true, executions: { provisionerArn: "provision", deleterArn: "delete", start }, pickMachine: standardPicker });
     const { workspaceId } = machine();
     const item = { ...workspaceKey(companyId, workspaceId), id: workspaceId, companyId, orgId: companyId, projectName: "web", publicStart: "setup", activeOperationId: randomUUID() };
     client.set(initial());
@@ -367,11 +364,10 @@ describe("public machine holds", () => {
     expect(start).toHaveBeenCalledTimes(1);
     const pool = () => readPublicPool(client.get(PUBLIC_POOL.pk, PUBLIC_POOL.sk));
     expect(pool().leases).toHaveLength(1);
-    expect(await guardedBoot(db, workspaceId, 1, "#!/bin/bash\nprepare", await sessions.get(workspaceId))).toContain("systemd-run");
-    await expect(guardedBoot(db, workspaceId, 2, "prepare", await sessions.get(workspaceId))).rejects.toThrow();
+    expect(await guardedBoot(db, workspaceId, 1, "#!/bin/bash\nprepare", await sessions.get(workspaceId), true)).toContain("systemd-run");
+    await expect(guardedBoot(db, workspaceId, 2, "prepare", await sessions.get(workspaceId), true)).rejects.toThrow();
     const stop = vi.fn(async () => undefined);
-    const sweep = { now: now + 4 * minute, session: async () => ({ workspaceId, generation: 1, state: "READY" as const }), stop, gone: async () => false, warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
-    vi.stubEnv("ROVARA_PUBLIC_RUNS", "off");
+    const sweep = { now: now + 4 * minute, session: async () => ({ workspaceId, generation: 1, state: "READY" as const }), stop, gone: async () => false, warn: vi.fn(), publicRuns: false, slow: vi.fn(), abandoned: vi.fn() };
     await sweepPublicMachines(db, sweep);
     expect(stop).toHaveBeenCalledTimes(1);
     await sessions.markFailed(workspaceId, 1, "did not start");

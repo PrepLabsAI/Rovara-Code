@@ -52,7 +52,7 @@ import { addSourcesPollSchedule, guardJiraBellRoute, JIRA_BELL_ROUTE } from "./s
 import { SavedEnvImages } from "./saved-env-images.js";
 import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.js";
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
-import { declareBrokerOperatorSettings } from "./broker-operator-settings.js";
+import { declareBrokerOperatorSettings, declareRowParameter } from "./broker-operator-settings.js";
 import { declarePublicApiUrl, publicApiBase, publicApiUrl, rawApiEndpoint } from "./public-api-url.js";
 import { addPackageCache } from "./package-cache.js";
 import { addBrokerDeadLetterQueues, addBrokerName, addBrokerSetting, addDerivedBrokerVariable, brokerEnvironmentName, brokerNamesParameterArn } from "./broker-names.js";
@@ -1396,7 +1396,7 @@ export class ControlPlaneStack extends Stack {
     // M6a: the verification results switch, from the release's context (verification-results.ts); no variable at all when off.
     addVerificationResults(props?.verificationResults, broker, dispatcher);
     addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
-    publicRunSwitch(this, [broker, dispatcher, sessions.steps, sessions.reaper]);
+    publicRunSwitch(this, naming, broker, [dispatcher, sessions.steps, sessions.reaper]);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     // BV9 calibration: the beta broker's one empty secret and its PutSecretValue on it (vision-cal-secret.ts); production and a self-hosted deploy get none of it.
     addVisionCalSecret(this, { releaseEnvironment: props?.releaseEnvironment, broker, naming });
@@ -1626,9 +1626,12 @@ export function packagedFunction(
 }
 
 
-function publicRunSwitch(scope: Construct, functions: lambda.Function[]): void {
-  const publicRuns = new CfnParameter(scope, "PublicRuns", { type: "String", allowedValues: ["off", "on"], default: "off" });
-  for (const fn of functions) fn.addEnvironment("ROVARA_PUBLIC_RUNS", publicRuns.valueAsString);
+// ROVARA_PUBLIC_RUNS (row install.control-plane.PublicRuns, packed `pr` for the broker): the broker reads it from its packed AGENTX_SETTINGS (named and legacy installs alike); the dispatcher and the two session functions get the
+// same variable whole, as the other switches that reach them do (addMachineInstallVcpu). Absent, empty or anything but "on" is off wherever it is read (publicRunsOn).
+function publicRunSwitch(scope: Stack, naming: AgentXNaming, broker: lambda.Function, others: lambda.Function[]): void {
+  const publicRuns = declareRowParameter(scope, "PublicRuns");
+  addBrokerSetting(broker, naming, "publicRuns", publicRuns.valueAsString);
+  for (const fn of others) fn.addEnvironment("ROVARA_PUBLIC_RUNS", publicRuns.valueAsString);
 }
 
 function publicMachineAlarms(scope: Construct, naming: AgentXNaming, notifyOperator: cloudwatchActions.SnsAction): void {

@@ -83,6 +83,8 @@ export interface SessionManagerDependencies {
   chooseSubnet?: (subnets: Ec2RuntimeBinding["subnets"]) => Ec2RuntimeBinding["subnets"][number];
   /** MEASURE: the size the workspace's next worker launches as (machine-size-pick.ts), asked once per provisioning. Always present; a fault in it gives the default size. */
   pickMachine: (workspaceId: string) => Promise<MachinePick>;
+  /** The PublicRuns switch (publicRunsOn of the function's environment). Absent is off: a public generation or lease check is then refused. */
+  publicRuns?: boolean;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -129,7 +131,7 @@ export class SessionManager {
   }
 
   async assertPublicLease(machine: PublicMachine): Promise<void> {
-    await checkPublicMachine(this.dependencies, machine, Date.parse(this.now()));
+    await checkPublicMachine(this.dependencies, machine, Date.parse(this.now()), this.dependencies.publicRuns === true);
   }
 
   /**
@@ -568,7 +570,7 @@ export class SessionManager {
     if (publicCompany === undefined) {
       if (!(await this.writeWithOutbox(sessionWrite, waitingOutboxId))) return undefined;
     } else {
-      const items = await publicGenerationItems(this.dependencies, { companyId: publicCompany, workspaceId, generation }, Date.parse(this.now()));
+      const items = await publicGenerationItems(this.dependencies, { companyId: publicCompany, workspaceId, generation }, Date.parse(this.now()), this.dependencies.publicRuns === true);
       if (!await this.conditional({ transaction: [sessionWrite(false), ...items] })) return undefined;
     }
     const started = await this.get(workspaceId);

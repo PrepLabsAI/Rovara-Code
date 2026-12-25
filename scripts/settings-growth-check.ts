@@ -1,7 +1,8 @@
 // E1-0, check 2 (arch rules 1 and 2): the stack parameters and the settings may not GROW. A ratchet that names every row.
 //
 // Counted, each by NAME, so that the one that grew is the one the failure names:
-//   stackParameters    `new CfnParameter(` (CDK core, not an SSM parameter) in infra/: one entry per declaring file and parameter id, with how many times it is declared there;
+//   stackParameters    `new CfnParameter(` (CDK core, not an SSM parameter) in infra/, and each `declareRowParameter(stack, "Name")` call (the helper that builds a parameter from its install row): one entry per declaring file and parameter id,
+//                      with how many times it is declared there; a helper call whose name is not a string literal always fails;
 //   brokerSettings     the keys of BROKER_SETTINGS (packages/contracts/src/broker-environment.ts): the settings packed into the broker's one variable;
 //   configKeys         the keys of CONFIG_KEYS (packages/cli/src/config/keys.ts): what `agentx config set` accepts;
 //   operatorParameters OPERATOR_PARAMETERS (packages/cli/src/deploy/parameters.ts), as "<part>:<parameter>": the parameters an upgrade keeps.
@@ -59,12 +60,26 @@ function sourceFiles(root: string, directory: string): string[] {
   return found.sort();
 }
 
+/**
+ * `declareRowParameter(stack, "Name")` (infra/lib/broker-operator-settings.ts): the one helper that builds a stack parameter from its install row. It hides the `new CfnParameter(` from the scan above, so each CALL is
+ * counted here, by the literal name, as if the parameter were declared at the call. A call whose name is not a string literal cannot be named, so it is counted under NON_LITERAL and always fails (it is never baselined).
+ */
+const HELPER_CALL = /(?<!function\s)\bdeclareRowParameter\(/gu;
+const HELPER_DEFINITION = /export function declareRowParameter\([\s\S]*?\n\}\n/u;
+export const NON_LITERAL = "NON_LITERAL";
+
 /** The stack parameters one source text declares, by id, with how many times. */
 export function stackParametersIn(text: string): Record<string, number> {
   const counts: Record<string, number> = {};
-  for (const match of text.matchAll(DECLARATION)) {
-    const id = (match[1] ?? "").replace(/^["'`]|["'`]$/gu, "");
-    counts[id] = (counts[id] ?? 0) + 1;
+  const add = (id: string): void => { counts[id] = (counts[id] ?? 0) + 1; };
+  // The helper's own `new CfnParameter(` is its definition, not a declaration: each call is counted instead.
+  const source = text.replace(HELPER_DEFINITION, "");
+  for (const match of source.matchAll(DECLARATION)) add((match[1] ?? "").replace(/^["'`]|["'`]$/gu, ""));
+  for (const match of source.matchAll(HELPER_CALL)) {
+    const afterCall = source.slice((match.index ?? 0) + match[0].length);
+    const afterStack = afterCall.slice(afterCall.indexOf(",") + 1);
+    const literal = /^\s*"([A-Za-z0-9]+)"\s*[,)]/u.exec(afterCall.includes(",") ? afterStack : "");
+    add(literal?.[1] ?? `${NON_LITERAL}(${afterStack.split(/[\n;]/u)[0]?.trim().slice(0, 60) ?? ""})`);
   }
   return counts;
 }
@@ -97,7 +112,8 @@ function compareStackParameters(now: SettingsCounts, baseline: SettingsCounts): 
   for (const name of new Set([...Object.keys(now.stackParameters), ...Object.keys(baseline.stackParameters)])) {
     const count = now.stackParameters[name] ?? 0;
     const before = baseline.stackParameters[name] ?? 0;
-    if (count > before) raised.push(`stackParameters: ${name} is declared ${count} time(s) (baseline ${before}): ${ADVICE.stackParameters}`);
+    if (name.includes(`::${NON_LITERAL}(`)) raised.push(`stackParameters: ${name} is a declareRowParameter call whose name is not a string literal, so the growth check cannot name it: write the name as a literal`);
+    else if (count > before) raised.push(`stackParameters: ${name} is declared ${count} time(s) (baseline ${before}): ${ADVICE.stackParameters}`);
     else if (count < before) lowered.push(`stackParameters: ${name} is down`);
   }
   return { raised, lowered };

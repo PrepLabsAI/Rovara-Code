@@ -1,4 +1,4 @@
-import { sweepPublicMachines } from "./public-machines.js";
+import { sweepPublicMachines } from "./public-machines.js"; import { publicRunsOn } from "../core/public-compute.js";
 import { emitCapacityMetric } from "./capacity-metrics.js";
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
 import { DescribeInstancesCommand, DescribeVolumesCommand, EC2Client, TerminateInstancesCommand } from "@aws-sdk/client-ec2";
@@ -143,7 +143,7 @@ async function terminate(dependencies: ReaperDependencies, session: WorkspaceSes
   }
 }
 
-const awsClientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
+const environment = process.env; const awsClientConfiguration = environment.AWS_REGION === undefined ? {} : { region: environment.AWS_REGION };
 const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(awsClientConfiguration));
 const ec2 = new EC2Client(awsClientConfiguration);
 const sfn = new SFNClient(awsClientConfiguration);
@@ -210,7 +210,7 @@ const reapIdle = createReaperHandler({
 // queue slot before EC2 confirms termination. Keep billing until that proof.
 export async function handler(): Promise<ReaperReport> {
   const publicPass = sweepPublicMachines({ documentClient, tableName }, {
-    now: Date.now(), confirmedAt: Date.now, session: (id) => sessions.get(id),
+    now: Date.now(), publicRuns: publicRunsOn(environment), confirmedAt: Date.now, session: (id) => sessions.get(id),
     warn: () => emitCapacityMetric("PublicMachineWarning", 1, "Count"),
     slow: () => emitCapacityMetric("PublicMachineStopSlow", 1, "Count"),
     async stop(session) {

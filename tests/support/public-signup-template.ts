@@ -1,6 +1,8 @@
 // Historical template comparisons keep their original snapshots. Check the exact signup changes
 // on the synthesized control plane before reconstructing its former sign-in permissions.
 import { expect } from "vitest";
+import { INSTALL_ROWS } from "@agentx/contracts";
+import { packedPiecesOf, removePackedPieces } from "./broker-environment-template.js";
 
 type Statement = { Action: string; Effect: string; Resource: unknown; Condition?: { "ForAllValues:StringLike"?: { "dynamodb:LeadingKeys"?: string[] } } };
 type Resource = { Type: string; Properties: { Environment?: { Variables?: Record<string, unknown> }; PolicyDocument?: { Statement: Statement[] }; Roles?: unknown[] } };
@@ -36,14 +38,21 @@ export function withoutPublicSignup<T>(input: T): T {
   check("dynamodb:Query", "DeveloperSignInFunctionServiceRole", ["ORG#org_????????????????????#MEMBERS", "ORG#org_????????????????????#PREAPPROVAL", "COMPANY_INVITE_CODES", "SIGNIN_LINKS#*", "PERSON_SECURITY#*"], ["JOIN_REQUEST_BY_PERSON#*"]);
   check("dynamodb:ConditionCheckItem", "BrokerServiceRole", ["COMPANY_MEMBER#*"], ["SESSION#*", "ORG#org_plg1????????????????#COMPANY", "ORG#org_inv1????????????????#COMPANY"]);
   // Public compute is opt-in, and the budget alarms must cover the same deployment as its existing capacity alarm.
-  expect(Parameters.PublicRuns).toStrictEqual({ Type: "String", Default: "off", AllowedValues: ["off", "on"] });
+  const publicRunsRow = INSTALL_ROWS.find((row) => row.install.part === "control-plane" && row.install.parameter === "PublicRuns")!;
+  expect(Parameters.PublicRuns).toStrictEqual({ Type: "String", Default: "off", AllowedValues: ["off", "on"], Description: publicRunsRow.words });
+  // The broker carries the switch only inside its packed settings (`pr`); the dispatcher and the two session functions carry it whole.
   const runFlags = functions.filter(([, resource]) => resource.Properties.Environment?.Variables?.ROVARA_PUBLIC_RUNS !== undefined);
-  expect(runFlags.map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["Broker", "Dispatcher", "SessionsReaper", "SessionsSteps"]);
+  expect(runFlags.map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["Dispatcher", "SessionsReaper", "SessionsSteps"]);
   for (const [, resource] of runFlags) {
     const variables = resource.Properties.Environment!.Variables!;
     expect(variables.ROVARA_PUBLIC_RUNS).toStrictEqual({ Ref: "PublicRuns" });
     delete variables.ROVARA_PUBLIC_RUNS;
   }
+  const brokers = functions.filter(([id]) => /^Broker[0-9A-F]{8}$/u.test(id));
+  expect(brokers).toHaveLength(1);
+  const brokerVariables = brokers[0]![1].Properties.Environment!.Variables!;
+  expect(packedPiecesOf(brokerVariables.AGENTX_SETTINGS).get("pr")).toStrictEqual({ Ref: "PublicRuns" });
+  removePackedPieces(brokerVariables, "AGENTX_SETTINGS", ["pr"]);
   delete Parameters.PublicRuns;
   const baseline = entries.find(([id]) => /^MachineStartShortageAlarm[0-9A-F]{8}$/u.test(id))![1].Properties as Record<string, unknown>;
   for (const [metric, description] of [

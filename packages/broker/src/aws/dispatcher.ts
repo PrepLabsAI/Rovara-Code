@@ -1,4 +1,4 @@
-import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import "./broker-environment-init.js"; import { publicRunsOn } from "../core/public-compute.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { dispatcherHelperReaders, dispatcherSecurityModules } from "./dispatcher-security-modules.js";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -324,18 +324,18 @@ export async function workerPingFeatures(url: string, fetchPing: typeof fetch = 
   return Array.isArray(features) ? features.filter((feature): feature is string => typeof feature === "string") : [];
 }
 
-const dispatcherSessions = new SessionManager({
+const dispatcherSessions = new SessionManager(((environment) => ({
   documentClient,
   tableName: tableName ?? "",
   executions: {
-    provisionerArn: process.env.PROVISIONER_ARN ?? "",
-    deleterArn: process.env.DELETER_ARN ?? "",
+    provisionerArn: environment.PROVISIONER_ARN ?? "",
+    deleterArn: environment.DELETER_ARN ?? "",
     async start(input) {
       return (await sfn.send(new StartExecutionCommand(input))).executionArn!;
     },
   },
-  pickMachine: machineSizePicker({ documentClient, tableName: tableName ?? "" }),
-});
+  pickMachine: machineSizePicker({ documentClient, tableName: tableName ?? "" }), publicRuns: publicRunsOn(environment),
+}))(process.env));
 
 /** KMS Sign with the invoke signing key, which only this function's role may use. */
 async function signWithInvokeKey(message: Uint8Array): Promise<Uint8Array> {

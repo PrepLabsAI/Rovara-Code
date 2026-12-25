@@ -27,8 +27,8 @@ export type PublicMachine = Pick<PublicLease, "companyId" | "workspaceId" | "gen
 
 // The SESSION condition and these items are ONE transaction. A lost reply or
 // race cannot install a hold for a generation that was never accepted.
-export async function publicGenerationItems(db: Table, machine: PublicMachine, now: number) {
-  if (process.env["ROVARA_PUBLIC_RUNS"] !== "on" || !isPublicCompany(machine.companyId)) throw paused();
+export async function publicGenerationItems(db: Table, machine: PublicMachine, now: number, publicRuns: boolean) {
+  if (!publicRuns || !isPublicCompany(machine.companyId)) throw paused();
   const row = readPublicPool(await read(db));
   const next = reservePublicMachine(row, machine, now);
   return [
@@ -44,8 +44,8 @@ export async function publicGenerationItems(db: Table, machine: PublicMachine, n
   ];
 }
 
-export async function checkPublicMachine(db: Table, machine: PublicMachine, now: number): Promise<number> {
-  if (process.env["ROVARA_PUBLIC_RUNS"] !== "on") throw paused();
+export async function checkPublicMachine(db: Table, machine: PublicMachine, now: number, publicRuns: boolean): Promise<number> {
+  if (!publicRuns) throw paused();
   return publicDeadline(readPublicPool(await read(db)), machine, now);
 }
 
@@ -75,13 +75,13 @@ async function publicCompanyOf(db: Table, workspaceId: string, meta: Awaited<Ret
 
 // Repeat the generation check immediately before issuing EC2 user data. The
 // boot host arms its own watchdog even when the control plane is unreachable.
-export async function guardedBoot(db: Table, workspaceId: string, generation: number, script: string, session: WorkspaceSession | undefined): Promise<string> {
+export async function guardedBoot(db: Table, workspaceId: string, generation: number, script: string, session: WorkspaceSession | undefined, publicRuns: boolean): Promise<string> {
   const meta = await workspaceMeta(db, workspaceId);
   const companyId = await publicCompanyOf(db, workspaceId, meta);
   if (companyId === undefined) return script;
   if (session?.state !== "PROVISIONING" || session.executionArn === undefined || session.generation !== generation || session.workspaceId !== workspaceId ||
       (meta?.item["publicStart"] !== "task" && meta?.item["publicStart"] !== "setup") || typeof meta.item["activeOperationId"] !== "string") throw paused();
-  const until = await checkPublicMachine(db, { companyId, workspaceId, generation }, Date.now());
+  const until = await checkPublicMachine(db, { companyId, workspaceId, generation }, Date.now(), publicRuns);
   return [
     "#!/bin/bash",
     `remaining=$((${Math.floor(until / 1000)} - $(date -u +%s)))`,
@@ -95,6 +95,8 @@ export async function guardedBoot(db: Table, workspaceId: string, generation: nu
 
 export interface SweepInput {
   now: number;
+  // The PublicRuns switch, read once by the function that calls the sweep (publicRunsOn).
+  publicRuns: boolean;
   confirmedAt?: () => number;
   session: (id: string) => Promise<WorkspaceSession | undefined>;
   // Confirm that no EC2 instance remains for the generation. A FAILED
@@ -161,12 +163,12 @@ function overdueFault(input: SweepInput, next: PublicPool, ending: ReadonlySet<s
 
 export async function sweepPublicMachines(db: Table, input: SweepInput): Promise<void> {
   const raw = await readPool(db);
-  if (raw === undefined && process.env["ROVARA_PUBLIC_RUNS"] !== "on") return;
+  if (raw === undefined && !input.publicRuns) return;
   const row = readPublicPool(raw);
   const finished = new Set<string>();
   const ending = new Set<string>();
   if (publicWarning(row, input.now)) input.warn();
-  const enabled = row.enabled && process.env["ROVARA_PUBLIC_RUNS"] === "on";
+  const enabled = row.enabled && input.publicRuns;
   let failed = false;
   for (const lease of row.leases) {
     try {

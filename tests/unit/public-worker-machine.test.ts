@@ -11,9 +11,8 @@ import { hostedMachineCapacity } from "../../packages/broker/src/core-host/machi
 
 const companyId: OrgId = "org_inv10000000000000001";
 const startedAt = Date.parse("2026-12-01T04:00:00Z");
-function setup() {
-  vi.stubEnv("ROVARA_PUBLIC_RUNS", "on");
-  const world = createSessionMachinesWorld({ startedAt });
+function setup(publicRuns = true) {
+  const world = createSessionMachinesWorld({ startedAt, publicRuns });
   const { db, sessions } = world;
   const workspaceId = randomUUID();
   const activeOperationId = randomUUID();
@@ -47,6 +46,13 @@ describe("public worker lifecycle", () => {
     expect(world.executions).toHaveLength(1);
   });
 
+  it("starts nothing for a public company while the switch is off, in the session manager as in the boot guard", async () => {
+    const { world, workspaceId, dbInput, sessions, start } = setup(false);
+    await expect(start()).rejects.toThrow();
+    expect(world.executions).toHaveLength(0);
+    await expect(guardedBoot(dbInput, workspaceId, 1, "prepare", await sessions.get(workspaceId), false)).rejects.toThrow();
+  });
+
   it("does not wake an inactive workspace on a retry", async () => {
     const { db, world, workspaceId, start } = setup();
     await start();
@@ -76,12 +82,12 @@ describe("public worker lifecycle", () => {
     const row = { ...workspaceSessionKey(workspaceId), workspaceId, generation, state: "PROVISIONING", availabilityZone: "us-west-2a", subnetId: "subnet-0aaaaaaaaaaaaaaaa" };
     db.set({ ...row, executionArn: "arn:aws:states:us-east-1:111122223333:execution:provision:test" });
     await sessions.abandonPublicStart(identity);
-    expect(await guardedBoot(dbInput, workspaceId, 1, "prepare", await sessions.get(workspaceId))).toContain("systemd-run");
+    expect(await guardedBoot(dbInput, workspaceId, 1, "prepare", await sessions.get(workspaceId), true)).toContain("systemd-run");
 
     db.set(row);
-    await expect(guardedBoot(dbInput, workspaceId, 1, "prepare", await sessions.get(workspaceId))).rejects.toThrow();
+    await expect(guardedBoot(dbInput, workspaceId, 1, "prepare", await sessions.get(workspaceId), true)).rejects.toThrow();
     const sweep = { now: startedAt + 6 * 60_000, confirmedAt: () => startedAt + 372_000, session: () => sessions.get(workspaceId),
-      stop: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: () => sessions.abandonPublicStart(identity), gone: async () => true };
+      publicRuns: true, stop: vi.fn(), warn: vi.fn(), slow: vi.fn(), abandoned: () => sessions.abandonPublicStart(identity), gone: async () => true };
     await sweepPublicMachines(dbInput, sweep);
     expect((await sessions.get(workspaceId))?.state).toBe("FAILED");
     expect(read().leases).toHaveLength(1);
@@ -109,7 +115,7 @@ describe("the boot guard never refuses an ordinary company", () => {
   const ordinary = "org_aaaaaaaaaaaaaaaaaaaa";
   const ordinaryB = "org_bbbbbbbbbbbbbbbbbbbb";
   const meta = (workspaceId: string) => ({ pk: `WORKSPACE#${workspaceId}`, sk: "META" });
-  const boot = (t: ReturnType<typeof setup>) => guardedBoot(t.dbInput, t.workspaceId, 1, "#!/bin/bash\nprepare", undefined);
+  const boot = (t: ReturnType<typeof setup>) => guardedBoot(t.dbInput, t.workspaceId, 1, "#!/bin/bash\nprepare", undefined, true);
   const withoutMeta = () => { const t = setup(); t.db.delete(`WORKSPACE#${t.workspaceId}`, "META"); return t; };
 
   it("boots an ordinary workspace whose record is missing, has no company, names two companies or has a broken pointer", async () => {

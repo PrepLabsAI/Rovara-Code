@@ -143,6 +143,10 @@ describe("check 2: the stack parameters and the settings may not grow", () => {
   // brokerSettings visionCalTokenSecret = "owner choice (c) 2026-12-22 (BV9 calibration): the ARN of the one secret the BETA broker writes its calibration gateway token into (POST /v1/admin/vision-cal/token), so the picture-check
   // calibration needs no manual AWS write; who asked: the owner; why not a default in code: the ARN is created by the beta stack and exists in no other; kind: a template-written reference (infra/lib/vision-cal-secret.ts packs it
   // in the beta release only, so it is absent from production and a self-hosted install), never an operator choice, so it is not a parameter and has no config key; removal: with the calibration route" (lane op-vc-1222).
+  // stackParameters infra/lib/control-plane.ts::PublicRuns and infra/lib/developer-signin.ts::RovaraPublicSignup, and brokerSettings publicRuns (the same PublicRuns switch, packed `pr` for the broker) = "owner decision
+  // 2026-12-25: public sign-up gives strangers Rovara's money and machines, so it needs an off switch; who asked: the owner; why not a default in code: the switch must stay off until the operator opens public runs and
+  // public sign-up, and be turned off again at once; kind: two operator parameters, default off, each an install row (install.control-plane.PublicRuns and install.control-plane.RovaraPublicSignup), declared through
+  // declareRowParameter (infra/lib/broker-operator-settings.ts) and counted here by name; anything but on means off; removal: with public sign-up".
   // operatorParameters, 19 names (control-plane: DeveloperGithubClientId, DeveloperGithubSince, DeveloperOidcClientId, DeveloperOidcDisplayName, DeveloperOidcIssuer, DeveloperOidcRequiredClaim, DeveloperOidcRequiredValues,
   // DeveloperOidcSince, DeveloperSignInGithub, DeveloperSignInSlack, DeveloperSignInSlackSince, OpenRouterSecretArn, SlackTeamId; runtime: OpenRouterSecretArn; slack: ChannelEventQueueUrl, ChannelRequestQueueUrl,
   // OpenRouterSecretArn, SlackAdapterCommandsUrl, SlackAdapterSecretName) = "F1 L1a-1 kept-on-upgrade set (+19: existing parameters an upgrade used to reset), Opus PASS ac76bd063" (owner DEC 254zzz507 beta snapshot).
@@ -189,6 +193,46 @@ describe("check 2: the stack parameters and the settings may not grow", () => {
     const planted1 = raised.filter((line) => line.includes("infra/lib/new-thing.ts::BrandNewSwitch"));
     expect(planted1).toHaveLength(1);
     expect(planted1[0]).toContain("rule 2");
+  });
+
+  it("counts each declareRowParameter call by its literal name, and leaves the helper's own definition out", () => {
+    const text = [
+      'export function declareRowParameter(stack: Stack, parameter: string): CfnParameter {',
+      '  return new CfnParameter(stack, parameter, { type: "String" });',
+      '}',
+      'const a = declareRowParameter(stack, "Alpha");',
+      'const b = declareRowParameter(scope, "Alpha");',
+      'const c = declareRowParameter(this, "Beta");',
+    ].join("\n");
+    expect(growth.stackParametersIn(text)).toEqual({ Alpha: 2, Beta: 1 });
+  });
+
+  it("sees the four parameters the helper declares under their own files", () => {
+    for (const name of [
+      "infra/lib/broker-operator-settings.ts::BrokerMemoryMb", "infra/lib/broker-operator-settings.ts::BrokerSdkTracing",
+      "infra/lib/control-plane.ts::PublicRuns", "infra/lib/developer-signin.ts::RovaraPublicSignup",
+    ]) expect(now.stackParameters[name], name).toBe(1);
+    expect(Object.keys(now.stackParameters).filter((name) => name.includes(growth.NON_LITERAL))).toEqual([]);
+  });
+
+  it("fails a new name declared through the helper, and names it", () => {
+    const tree = plant({ "infra/lib/new-thing.ts": 'const p = declareRowParameter(this, "BrandNewSwitch");\n' });
+    const planted = { ...now, stackParameters: { ...now.stackParameters, ...growth.scanStackParameters(tree) } };
+    const { raised } = growth.compareToBaseline(planted, baseline);
+    expect(raised).toHaveLength(already.raised.length + 1);
+    expect(raised.filter((line) => line.includes("infra/lib/new-thing.ts::BrandNewSwitch"))).toHaveLength(1);
+  });
+
+  it("fails a helper call whose name is not a string literal, even when the baseline holds that text", () => {
+    const tree = plant({ "infra/lib/dynamic.ts": "const p = declareRowParameter(this, nameOf(row));\nconst q = declareRowParameter(this, NAME);\n" });
+    const found = growth.scanStackParameters(tree);
+    expect(Object.keys(found)).toHaveLength(2);
+    for (const name of Object.keys(found)) expect(name).toContain(`infra/lib/dynamic.ts::${growth.NON_LITERAL}(`);
+    const planted = { ...now, stackParameters: { ...now.stackParameters, ...found } };
+    const baselined = { ...baseline, stackParameters: { ...baseline.stackParameters, ...found } };
+    const { raised } = growth.compareToBaseline(planted, baselined);
+    expect(raised.filter((line) => line.includes("string literal"))).toHaveLength(2);
+    for (const name of Object.keys(found)) expect(raised.join("\n"), name).toContain(name);
   });
 
   it("fails a second declaration of a parameter the baseline holds once", () => {

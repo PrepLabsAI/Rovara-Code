@@ -80,7 +80,7 @@ export function invocationFor(workspaceId: string, operationId: string = randomU
   });
 }
 
-export function createSessionMachinesWorld(options: { startedAt?: number } = {}): SessionMachinesWorld {
+export function createSessionMachinesWorld(options: { startedAt?: number; publicRuns?: boolean } = {}): SessionMachinesWorld {
   const db = new FakeDynamoDb();
   const executions: Execution[] = [];
   const instances = new Map<string, Instance>();
@@ -97,6 +97,7 @@ export function createSessionMachinesWorld(options: { startedAt?: number } = {})
     now: () => new Date(clock),
     chooseSubnet: (subnets) => subnets[0]!,
     pickMachine: standardPicker,
+    ...(options.publicRuns === true ? { publicRuns: true } : {}),
     executions: {
       provisionerArn: PROVISIONER_ARN,
       deleterArn: DELETER_ARN,

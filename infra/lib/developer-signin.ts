@@ -12,6 +12,7 @@ import { packagedFunction } from "./control-plane.js";
 import type { CompanySignInGrants } from "./company-signin.js";
 import { canaryParametersWhere, canarySessionWhere, tokenSigners, type CanarySessionParameters } from "./canary-session.js";
 import { signInEnvLabelVariables } from "./signin-env-label.js";
+import { declareRowParameter } from "./broker-operator-settings.js";
 
 const SIGN_IN_ROUTE_KEY = "ANY /v1/auth/{proxy+}";
 const DEV_ROUTE_KEY = "ANY /v1/dev/{proxy+}";
@@ -323,8 +324,7 @@ export class DeveloperSignIn extends Construct {
       if (p.github === undefined) throw new Error("a deployment with developer tasks declares the GitHub sign-in parameters");
       // DEC 254h: GitHub sign-in. The client secret is read by reference (its name) by this function only; the grant names that one secret.
       const githubSecretName = `agentx/${props.env}/developer-github`;
-      const publicSignup = new CfnParameter(stack, "RovaraPublicSignup", { type: "String", allowedValues: ["off", "on"], default: "off",
-        description: "Enable GitHub workspace creation only when the operator has also opened public signup" });
+      const publicSignup = declareRowParameter(stack, "RovaraPublicSignup");
       fn.addEnvironment("ROVARA_PUBLIC_SIGNUP", publicSignup.valueAsString);
       fn.addEnvironment("DEVELOPER_SIGNIN_GITHUB", p.github.enabled.valueAsString);
       fn.addEnvironment("DEVELOPER_GITHUB_CLIENT_ID", p.github.clientId.valueAsString);

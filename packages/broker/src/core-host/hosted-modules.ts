@@ -1,5 +1,5 @@
 import { readPublicPool, publicRoom, STOP_MARGIN } from "../core/public-pool.js";
-import { isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_PAUSED, PUBLIC_POOL } from "../core/public-compute.js";
+import { isPublicCompany, PUBLIC_BACKGROUND, PUBLIC_PAUSED, PUBLIC_POOL, publicRunsOn } from "../core/public-compute.js";
 // Engine host (lane E2, step 5): the security-list points a deployed install fills for the FIRST staging run, as adapter modules for BOTH roots (the broker's, aws/core-engine-root.ts, and the
 // dispatcher's `extraModules`). None is ever `isDefault` (the registry's NEVER_DEFAULT rule refuses laptop defaults on these points), and none falls back to a laptop rule.
 //
@@ -966,7 +966,7 @@ export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapter
         const store = registry.require("storage");
         const ledger = createHostedLedger({ store, metering: registry.require("metering"), now: context.now });
         const nextCall = inputs.nextCall?.(store, inputs.env);
-        return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, publicRuns: inputs.env["ROVARA_PUBLIC_RUNS"] === "on", ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }), ...(nextCall === undefined ? {} : { nextCallMicros: nextCall }) });
+        return createHostedAdmission({ settings: read.settings, store, ledger, now: context.now, publicRuns: publicRunsOn(inputs.env), ...(inputs.runStopWired === true ? { runStopWired: true } : {}), ...(inputs.projectTaskCap === undefined ? {} : { projectTaskCap: inputs.projectTaskCap }), ...(nextCall === undefined ? {} : { nextCallMicros: nextCall }) });
       },
     }),
     coreAdapter({ point: "identity", name: HOSTED_IDENTITY_PROVIDER, owner: OWNER, create: (_context, registry) => createHostedIdentity({ ...inputs.identity, githubLinks: githubLinkReaderOver(registry.require("storage")) }) }),

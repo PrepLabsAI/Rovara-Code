@@ -4,6 +4,8 @@ import { agentXError, change, companyScoped, when, type DocumentStore, type Proj
 
 export const PUBLIC_COMPANY = /^org_(?:plg1|inv1)[a-z0-9]{16}$/u;
 export const isPublicCompany = (company: string | undefined): boolean => typeof company === "string" && PUBLIC_COMPANY.test(company);
+/** Whether public runs are switched on in an environment (the packed row PublicRuns, ROVARA_PUBLIC_RUNS): only the exact value "on". Missing, empty, unknown or unreadable means off, in every function that reads it. */
+export const publicRunsOn = (env: Readonly<Record<string, string | undefined>>): boolean => env["ROVARA_PUBLIC_RUNS"] === "on";
 export const PUBLIC_POOL = { pk: "SETTINGS", sk: "PUBLIC_RUNS" } as const;
 export const PUBLIC_WORKERS = 5;
 export const PUBLIC_PAUSED = "Public runs are paused or unavailable. Your work is saved. Try again later.";

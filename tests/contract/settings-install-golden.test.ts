@@ -68,13 +68,14 @@ const DELETED_PARAMETERS = {
  *    like `core.outboxStreamRelay`): a constant the template writes (infra/lib/core-engine.ts), not a stack parameter.
  *  - BV9 calibration (owner choice (c), 2026-12-22): the broker also gets `visionCalTokenSecret` as the packed `vc`, read as VISION_CAL_TOKEN_SECRET_ARN, after `dr`. Its row is `core.visionCalTokenSecret` (declaredIn neither,
  *    like `core.designReview`): the ARN of the beta stack's own secret, written by the template (infra/lib/vision-cal-secret.ts) in the beta release only, not a stack parameter.
+ *  - PUBLIC-RUNS: the broker also gets the existing PublicRuns switch (row `install.control-plane.PublicRuns`, default off) as the packed `pr`, read as ROVARA_PUBLIC_RUNS, after `vc`; the other functions keep it as a plain variable.
  */
 const ON_CODE_NEXT_SINCE_BASE = {
   keptAdded: { foundation: ["PublicApiUrl"], "control-plane": ["PublicApiUrl", "BrokerMemoryMb", "BrokerSdkTracing"] } as Record<string, string[]>,
   deletedFromKept: { "control-plane": ["TaskPersonProofEnabled", "CompanySignIn", "CompanySelfServe", "SlackCompanyWorkspaces", "CoreAgentModelChoice"], slack: ["CompanySignIn", "SlackCompanyWorkspacesState"] } as Record<string, string[]>,
   /** Packed settings deleted since the base (#1614 and CoreAgentModelChoice removal), by key. */
   packedRemoved: ["companySignIn", "slackCompanyWorkspaces", "coreAgentModelChoice"],
-  packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }, { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING" }, { key: "webAppOrigin", code: "wo", variable: "WEB_APP_ORIGIN", httpsOrigin: true }, { key: "coreDesignReview", code: "dr", variable: "DESIGN_REVIEW_ENABLED" }, { key: "visionCalTokenSecret", code: "vc", variable: "VISION_CAL_TOKEN_SECRET_ARN" }] as Golden["brokerSettings"],
+  packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }, { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING" }, { key: "webAppOrigin", code: "wo", variable: "WEB_APP_ORIGIN", httpsOrigin: true }, { key: "coreDesignReview", code: "dr", variable: "DESIGN_REVIEW_ENABLED" }, { key: "visionCalTokenSecret", code: "vc", variable: "VISION_CAL_TOKEN_SECRET_ARN" }, { key: "publicRuns", code: "pr", variable: "ROVARA_PUBLIC_RUNS" }] as Golden["brokerSettings"],
   /** Packed settings that sit in the middle of the list: inserted right after the named key. */
   packedInserted: [{ after: "coreSystemRuns", entry: { key: "coreOutboxStreamRelay", code: "rl", variable: "ROVARA_CORE_OUTBOX_STREAM_RELAY" } }] as Array<{ after: string; entry: Golden["brokerSettings"][number] }>,
 };

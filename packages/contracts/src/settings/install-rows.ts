@@ -1043,14 +1043,15 @@ export const INSTALL_ROWS = [
   installRow({
     part: "control-plane", parameter: "PublicRuns",
     type: { kind: "choice", values: ["off", "on"] }, default: "off",
-    words: "on: public workspaces may start machines, inside the fixed pool and time limits; off: they may not",
+    words: "on: public workspaces may start machines, inside the fixed pool and time limits; off (the default): they may not. Anything but on, in any function that reads it, means off",
     class: "operator", declaredIn: "both",
+    packed: { key: "publicRuns", code: "pr", variable: "ROVARA_PUBLIC_RUNS", order: 37 },
     carriedBy: ["none"],
   }),
   installRow({
     part: "control-plane", parameter: "RovaraPublicSignup",
     type: { kind: "choice", values: ["off", "on"] }, default: "off",
-    words: "on: GitHub sign-in may create a workspace, only when the operator has also opened public signup; off: it may not",
+    words: "Enable GitHub workspace creation only when the operator has also opened public signup",
     class: "operator", declaredIn: "both",
     carriedBy: ["none"],
   }),

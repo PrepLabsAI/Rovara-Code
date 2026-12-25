@@ -1,4 +1,4 @@
-import "./broker-environment-init.js"; import { isPublicCompany, publicProjectClaim, PUBLIC_PROJECT_LIMIT } from "../core/public-compute.js";
+import "./broker-environment-init.js"; import { isPublicCompany, publicProjectClaim, PUBLIC_PROJECT_LIMIT, publicRunsOn } from "../core/public-compute.js";
 import { sourceWiring } from "./source-wiring.js";
 import { companyMembershipFromDynamo, resolveCompany } from "./company-check.js"; // ENV-ROOM: the init first (broker-environment-init.ts; kept first by tests/contract/broker-environment-first.test.ts)
 import { coreKeepPullRequests } from "./slack-core-feedback.js";
@@ -7209,18 +7209,18 @@ const readParametersByName = async (names: readonly string[]): Promise<ReadonlyM
   return new Map((response.Parameters ?? []).flatMap((parameter) => parameter.Name && parameter.Value && names.includes(parameter.Name) ? [[parameter.Name, parameter.Value] as const] : []));
 };
 // The broker only deletes ec2-ebs sessions when a workspace closes (#84).
-const ec2Sessions = new SessionManager({
+const ec2Sessions = new SessionManager(((environment) => ({
   documentClient,
-  tableName: process.env.STATE_TABLE_NAME ?? "",
+  tableName: environment.STATE_TABLE_NAME ?? "",
   executions: {
-    provisionerArn: process.env.PROVISIONER_ARN ?? "",
-    deleterArn: process.env.DELETER_ARN ?? "",
+    provisionerArn: environment.PROVISIONER_ARN ?? "",
+    deleterArn: environment.DELETER_ARN ?? "",
     async start(input) {
       return (await stepFunctions.send(new StartExecutionCommand(input))).executionArn!;
     },
   },
-  pickMachine: machineSizePicker({ documentClient, tableName: process.env.STATE_TABLE_NAME ?? "" }),
-});
+  pickMachine: machineSizePicker({ documentClient, tableName: environment.STATE_TABLE_NAME ?? "" }), publicRuns: publicRunsOn(environment),
+}))(process.env));
 const github = createGitHubAppCredentials(secretsManager, brokerLogLine);
 /** Guided onboarding PR 4: Add to Slack (slack-company-install.ts). Slack's side (the app's client secret, the code exchange, the token store's
  * writer) runs in DeveloperIdentity (slack-install-identity.ts), which this broker already invokes; the broker never reads the Slack app secret. */
