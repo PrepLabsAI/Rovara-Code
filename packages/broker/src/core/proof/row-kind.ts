@@ -77,6 +77,12 @@ export const disputedKind = (claim: Pick<PlanClaim, "id" | "kind">, reviewed: Re
 };
 
 /**
+ * OP-CUT 1225: whether a row can count as Proven on what ONE review said of its kind: the tag is not disputed, and a tag of `keep` is read as keep by the reviewer. An unconfirmed keep is Proven only where the words' reading
+ * proves it too (`ruleVerdictsOf`), which one entry cannot tell, so it does not count. One function for the whole reply's reading and a cut answer's complete entry (`test-review.ts` `reviewCountsFor`).
+ */
+export const kindLetsRowCount = (claim: Pick<PlanClaim, "id" | "kind">, reviewed: ReadonlyMap<string, ReviewedKind>): boolean => !disputedKind(claim, reviewed) && (tagOf(claim) !== "keep" || confirmedKindOf(claim, reviewed) === "keep");
+
+/**
  * Whether a row's looser rule applies, with the reviewer's word first (P3, owner D3): a confirmed kind decides alone; a disputed row never takes a looser rule; an unconfirmed row reads as before (`looserRuleApplies`: tag AND words,
  * or the words alone with no tag).
  */

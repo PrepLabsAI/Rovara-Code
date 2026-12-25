@@ -230,8 +230,11 @@ const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_trac
  * standing that could not be read. They were dropped from the deployed logs, so NC2 (record success, GitHub neutral) could not be proven from them. Each names the task, the pull request and the head.
  */
 const STANDING_LOG_EVENTS = ["merge_standing.stored", "merge_standing.unread", "merge_standing.demoted", "merge_standing.moved_on", "merge_standing.record_conflict", "merge_standing.record_refused", "summary_check.written", "summary_check.drift_repaired", "summary_check.left_unread", "summary_check.no_permission", "summary_check.failed", "summary_check.stop_failed"] as const;
-/** Batch MR (E2E-C r6): the test reviews pass's own line per pass (how many tasks were due, looked at, reviewed, left waiting, left for the next pass) and a look that threw. They were dropped, so a load run could only infer the pass's due list. */
-const TEST_REVIEW_PASS_LOG_EVENTS = ["test_review.pass", "test_review.look_failed"] as const;
+/**
+ * Batch MR (E2E-C r6): the test reviews pass's own line per pass (how many tasks were due, looked at, reviewed, left waiting, left for the next pass) and a look that threw. They were dropped, so a load run could only infer the pass's due list.
+ * OP-CUT (1225): and the line of a cut review answer: how many requirements were stopped and how many are asked again (the rate is read from it).
+ */
+const TEST_REVIEW_PASS_LOG_EVENTS = ["test_review.pass", "test_review.look_failed", "test_review.cut"] as const;
 /** The most one change-triggered refresh of a session's summary (a merge job's end) may take. */
 const SUMMARY_REFRESH_MAX_MS = 8_000;
 /** C2: one line per merge job, with its costs per phase (the E2E checker reads it: "merge job cost"), and the one-time enrolment of a company's old rows in its due index. */
@@ -241,7 +244,9 @@ const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pa
   "repositoryId", "headSha", "state", "conclusion", "wantStatus", "wantConclusion", "sawStatus", "sawConclusion", "storeReads", "keptReads", "storeBytes", "ready", "confirmed", "saved", "applied",
   "githubRequests", "capHit", "faulted", "operations", "items", "bytes", "changed", "due", "looked", "reviewed", "waiting", "needTime", "left",
   // Batch GH: a paced pass says how many jobs a minute the requests left pay for, how many were left and what a job measured.
-  "pacedPerMinute", "requestsLeft", "perJob"] as const;
+  "pacedPerMinute", "requestsLeft", "perJob",
+  // OP-CUT: a cut test review answer: requirements stopped, requirements asked again.
+  "stopped", "askAgain"] as const;
 /** A job's costs per phase, kept only as numbers under fixed phase names (`MERGE_JOB_PHASES`). */
 function phasesOf(value: unknown): Record<string, { operations: number; items: number; bytes: number }> | undefined {
   if (value === null || typeof value !== "object") return undefined;

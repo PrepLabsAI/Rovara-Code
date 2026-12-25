@@ -10,10 +10,12 @@
 //               the project's and the day's limits, and counted in the per-head and per-task caps of reviewer calls (`tier-review-budget.ts`). It is sent as the purpose `code_review` (it IS a code review, of the
 //               test), so the install meters and routes it as it does that one. A refusal, a limit, a timeout or an answer that does not read is "not checked", never a pass, and a call that may have been paid for is
 //               never repeated (`callWithDeadline`).
-import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, TEST_REVIEW_REASON_MAX, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
+import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, testReviewKeyForRequirement, testReviewPasses, TEST_REVIEW_REASON_MAX, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
+import { kindLetsRowCount, reviewedKindsOf } from "../proof/row-kind.js";
 import { startupCoverageOf } from "./startup-coverage.js";
+import { cutAskOf } from "./test-review-cut-start.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
 import { TierReviewAnswerCut, TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
@@ -563,12 +565,36 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
     text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt({ ...input, requirements }), purpose: "code_review", cutIsFailure: true }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again; but one the pass cut short for its own end (`cutByPassEnd`) is asked again by the next pass. Anything that failed before a request went out is an outage, asked again.
+    if (error instanceof TierReviewAnswerCut) return cutOutcomesOf(error.text, requirements, input);
     return allOf(requirements, { ran: false, failure: callFailureOf(error, error instanceof TierReviewTimeout && input.cutByPassEnd === true) });
   }
   // A quoted condition line, and the startup coverage, are read from the test DIFF only (as before fix 4): never a line of the whole test file outside the hunks, which may be another, older test's setup (review of #2184: a
   // `delenv` in an existing test would read as the setup of a new test that never unsets anything), and never a line of a file the test only reads.
   // B1: a member line of a requirement to keep may come from the kept test files the reviewer was shown, and only in a review that was shown kept tests.
   return outcomesOfReply(jsonIn(text), requirements, input.testDiff, input.codeHasStartup === true, input.providedServices, (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles);
+}
+
+/**
+ * OP-CUT 1225: whether a review of one requirement would let it count as Proven: it ran, its three questions pass, the doubt it was shown is answered yes, and the kind it read does not dispute the planner's tag (and reads a planned
+ * keep as keep: `kindLetsRowCount`). The ONE reading, used for a complete entry of a cut answer here and by the tests that hold it to the whole reply.
+ */
+export function reviewCountsFor(requirement: ReviewedRequirement, outcome: TestReviewOutcome | undefined): boolean {
+  if (outcome?.ran !== true || !testReviewPasses(outcome.verdict) || (requirement.doubt !== undefined && outcome.verdict.doubt?.pass !== true)) return false;
+  return kindLetsRowCount({ id: requirement.id, kind: requirement.plannedKind }, reviewedKindsOf(Object.fromEntries([[testReviewKeyForRequirement("check", requirement.id), outcome]])));
+}
+
+/**
+ * OP-CUT 1225: what a CUT answer keeps for each requirement of the call: `ANSWER_CUT` (asked once more) only for a requirement whose complete entry the normal reader reads, whole, as one that would count (`cutAskOf`), or that has
+ * no entry yet; otherwise `ANSWER_CUT_AGAIN`, the final "couldn't check". Never a verdict, and never read by words.
+ */
+function cutOutcomesOf(text: string, requirements: readonly ReviewedRequirement[], input: TestReviewInput): TestReviewAnswers {
+  const keptFiles = (input.results.keptTests ?? []).length === 0 ? undefined : input.keptTestFiles;
+  const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), (id, entry) => {
+    const requirement = requirements.find((candidate) => candidate.id === id)!;
+    const outcome = outcomesOfReply({ answers: [entry] }, [requirement], input.testDiff, input.codeHasStartup === true, input.providedServices, keptFiles)[id];
+    return reviewCountsFor(requirement, outcome);
+  });
+  return Object.fromEntries(requirements.map((requirement): [string, TestReviewOutcome] => [requirement.id, { ran: false, failure: ask[requirement.id] === "ask_again" ? ANSWER_CUT : ANSWER_CUT_AGAIN }]));
 }
 
 /**
