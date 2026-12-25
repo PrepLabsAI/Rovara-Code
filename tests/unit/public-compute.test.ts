@@ -251,8 +251,9 @@ describe("public machine holds", () => {
       const row = reservePublicMachine(initial(), m, now);
       client.set(row);
       const pool = () => readPublicPool(client.get(PUBLIC_POOL.pk, PUBLIC_POOL.sk));
-      const sweepAt = (at: number, state: "READY" | "STOPPING" | "DELETING" | "STOPPED", gone = false) => {
-        const input = { now: at, session: async () => ({ workspaceId: m.workspaceId, generation: 1, state }), stop: vi.fn(), gone: async () => gone, warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
+      const sweepAt = (at: number, state: "PROVISIONING" | "READY" | "STOPPING" | "DELETING" | "STOPPED" | "FAILED", gone = false) => {
+        const provisioning = state === "PROVISIONING" ? { executionArn: "arn", instanceId: "i-0123456789abcdef0" } : {};
+        const input = { now: at, session: async () => ({ workspaceId: m.workspaceId, generation: 1, state, ...provisioning }), stop: vi.fn(), gone: async () => gone, warn: vi.fn(), slow: vi.fn(), abandoned: vi.fn() };
         return { input, run: () => sweepPublicMachines({ documentClient: client, tableName: "state" }, input) };
       };
       return { m, until: row.leases[0]!.until, pool, sweepAt };
@@ -276,7 +277,7 @@ describe("public machine holds", () => {
       expect(pool().leases).toHaveLength(1);
     });
     it("still pauses at once when the overdue session is not stopping, and keeps counting a machine that is still there", async () => {
-      for (const state of ["READY", "STOPPED"] as const) {
+      for (const state of ["READY"] as const) {
         const { until, pool, sweepAt } = hold();
         const overdue = sweepAt(until + minute, state);
         await expect(overdue.run()).rejects.toThrow();
@@ -284,6 +285,29 @@ describe("public machine holds", () => {
         expect(pool().leases).toHaveLength(1);
         expect(overdue.input.slow).not.toHaveBeenCalled();
       }
+    });
+    it.each(["PROVISIONING", "STOPPED", "FAILED"] as const)("gives a %s session whose machine is ending the same grace, never more", async (state) => {
+      const { until, pool, sweepAt } = hold();
+      const late = sweepAt(until + minute, state);
+      await late.run();
+      expect(late.input.slow).toHaveBeenCalledTimes(1);
+      if (state === "PROVISIONING") expect(late.input.stop).toHaveBeenCalledTimes(1);
+      expect(pool()).toMatchObject({ enabled: true });
+      expect(pool().leases).toHaveLength(1);
+      await expect(sweepAt(until + STOP_GRACE, state).run()).rejects.toThrow();
+      expect(pool()).toMatchObject({ enabled: false });
+      expect(pool().leases).toHaveLength(1);
+    });
+    it("one overdue machine holds new public starts, never another company's running machine", () => {
+      const first = machine();
+      const second = machine(company(7));
+      const row = reservePublicMachine(reservePublicMachine(initial(), first, now), second, now + 20 * minute);
+      const late = now + 61 * minute;
+      expect(publicDeadline(row, second, late)).toBe(now + 75 * minute);
+      expect(() => publicDeadline(row, first, late)).toThrow();
+      expect(() => publicDeadline({ ...row, enabled: false }, second, late)).toThrow();
+      expect(() => reservePublicMachine(row, machine(company(8)), late)).toThrow();
+      expect(() => reservePublicMachine(row, second, late)).toThrow();
     });
     it("charges only the hold and frees it once the machine is confirmed gone; public starts stay refused while it is overdue", async () => {
       const { m, until, pool, sweepAt } = hold();

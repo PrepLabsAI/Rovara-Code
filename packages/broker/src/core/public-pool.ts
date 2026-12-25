@@ -48,7 +48,9 @@ export function readPublicPool(value: unknown): PublicPool {
 
 export function publicRoom(row: PublicPool, companyId: string, now: number): number {
   const day = utcDay(now);
-  if (!row.enabled || row.day > day || row.leases.some((entry) => now >= entry.until || now < entry.from)) throw stop();
+  // An overdue machine holds new starts. It never ends a company whose own hold is still running.
+  const holding = row.leases.some((entry) => entry.companyId === companyId && now < entry.until);
+  if (!row.enabled || row.day > day || row.leases.some((entry) => (now >= entry.until && !holding) || now < entry.from)) throw stop();
   const used = row.day === day ? row.spentMs[companyId] ?? 0 : 0;
   return Math.min(COMPANY_MS - used, POOL_MS - (row.day === day ? committed(row) : 0), Date.parse(day) + 86_400_000 - now);
 }

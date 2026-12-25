@@ -140,6 +140,10 @@ describe("the boot guard never refuses an ordinary company", () => {
     vi.spyOn(Date, "now").mockReturnValue(startedAt);
     lost.db.delete(`WORKSPACE#${lost.workspaceId}`, "META");
     await expect(boot(lost)).rejects.toThrow();
+    const nameless = setup();
+    nameless.db.set(reservePublicMachine(nameless.read(), { companyId, workspaceId: nameless.workspaceId, generation: 1 }, startedAt));
+    nameless.db.set({ ...meta(nameless.workspaceId), id: nameless.workspaceId });
+    await expect(boot(nameless)).rejects.toThrow();
     const unreadable = setup();
     unreadable.db.set(reservePublicMachine(unreadable.read(), { companyId, workspaceId: unreadable.workspaceId, generation: 1 }, startedAt));
     unreadable.db.injectFault({ command: "GetCommand", error: { name: "InternalServerError" } });

@@ -53,7 +53,7 @@ export async function checkPublicMachine(db: Table, machine: PublicMachine, now:
 async function workspaceMeta(db: Table, workspaceId: string) {
   try { return await readWorkspaceMeta(db.documentClient, db.tableName, workspaceId); } catch { return undefined; }
 }
-// A record we cannot read does not hide a public workspace: its accepted generation holds a lease in the pool (the accept transaction writes both). Read leniently; a row that is absent or unreadable names nobody.
+// A record we cannot read, or one that names no company, does not hide a public workspace: its accepted generation holds a lease in the pool (the accept transaction writes both). Read leniently; a row that is absent or unreadable names nobody.
 async function holdsLease(db: Table, workspaceId: string): Promise<boolean> {
   const row: { leases?: unknown } | undefined = await read(db);
   const leases = row?.leases;
@@ -66,7 +66,7 @@ async function publicCompanyOf(db: Table, workspaceId: string, meta: Awaited<Ret
   const companyId = meta?.item["companyId"];
   const orgId = meta?.item["orgId"];
   if (!publicId(companyId) && !publicId(orgId)) {
-    if (meta === undefined && await holdsLease(db, workspaceId)) throw paused();
+    if (typeof companyId !== "string" && await holdsLease(db, workspaceId)) throw paused();
     return undefined;
   }
   if (!publicId(companyId) || (orgId !== undefined && orgId !== companyId)) throw paused();
@@ -123,10 +123,15 @@ async function finishedLease(input: SweepInput, lease: PublicLease, enabled: boo
   switch (session.state) {
     case "FAILED":
     case "STOPPED":
-    case "DELETED":
-      return input.gone(lease);
+    case "DELETED": {
+      // `gone` ends an instance that is still there. Until EC2 says it is, the machine is ending, not lost: the host's own cutoff often ends the session before the sweep does.
+      const gone = await input.gone(lease);
+      if (!gone) ending.add(lease.workspaceId);
+      return gone;
+    }
     case "PROVISIONING":
       await checkProvisioning(input, session, lease, !enabled || input.now >= lease.until - STOP_MARGIN);
+      ending.add(lease.workspaceId); // Past its cutoff the machine was ended just above (or ends itself at boot); the provisioner needs up to its ten-minute probe window to say so.
       break;
     case "READY":
       if (!enabled || input.now >= lease.until - STOP_MARGIN) await input.stop(session);
@@ -146,7 +151,7 @@ async function readPool(db: Table): Promise<Awaited<ReturnType<typeof read>>> {
   try { return await read(db); } catch { return read(db); }
 }
 
-// Past its end a hold is a fault, except a machine the lifecycle is already stopping: that one alarms and gets the grace period before the pool pauses.
+// Past its end a hold is a fault, except a machine that is already ending: that one alarms and gets the grace period before the pool pauses.
 function overdueFault(input: SweepInput, next: PublicPool, ending: ReadonlySet<string>): boolean {
   const overdue = next.leases.filter((entry) => input.now >= entry.until);
   const slow = overdue.filter((entry) => ending.has(entry.workspaceId) && input.now < entry.until + STOP_GRACE);
