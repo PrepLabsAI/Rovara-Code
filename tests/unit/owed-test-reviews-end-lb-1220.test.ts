@@ -279,4 +279,33 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
     const row = await w.store.get(verifiedFilesKey(w.workspace, CODE.digest));
     expect(row?.["descriptionPending"] ?? []).toEqual([]);
   });
+
+  // OP-TICK 1225: the rewrite an end asks for is the ordinary bounded one: at most one more text for the same end, never again on later passes, and a text a person edited in between is theirs.
+  for (const edited of [false, true]) {
+    it(`the rewrite after an end the table makes: ${edited ? "a text a person edited meanwhile is left alone" : "one more text, and no more on later passes"}`, async () => {
+      const w = await world("passes");
+      await seed(w, "unasked");
+      await w.store.put({ item: { pk: w.workspace.pk, sk: "PULL_REQUEST#fx-web#0000000001", entityType: "PULL_REQUEST", body: "", repositoryId: "fx-web", number: 1 } });
+      w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
+      const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
+      const real = store.update.bind(store);
+      let blind = true;
+      store.update = async (input) => {
+        // The asker's own end is the write that is lost, so the table's end is the one that settles the rows.
+        const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
+        if (!blind || !input.key.sk.startsWith("TEST_REVIEWS#") || answers.length === 0 || !answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) return real(input);
+        blind = false;
+        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
+      };
+      await w.mergeJob();
+      expect(await w.pass()).toBe("ended");
+      expect(w.text.writes.length, "the asker's own rewrite, made while the rows were still held").toBe(1);
+      expect(w.text.body).toMatch(/being reviewed/iu);
+      if (edited) w.text.body = "A person wrote this.";
+      for (let tick = 0; tick < 8; tick += 1) { await w.mergeJob(); w.advance(60_000); await w.pass(); }
+      expect(w.text.writes.length).toBe(edited ? 1 : 2);
+      if (edited) expect(w.text.body).toBe("A person wrote this."); else expect(w.text.body).not.toMatch(/being reviewed/iu);
+      expect(w.calls.review).toBe(0);
+    });
+  }
 });
