@@ -48,6 +48,24 @@ export function addedNonTestTextOf(files: TestReviewRunInput["files"]): string {
   return parts.join("\n");
 }
 
+/**
+ * OP-FIVE: whether the kind review still owes this code an answer: a tagged requirement with no settled kind answer under its key for its current words. The pass reads it to hold a re-ask after a cut test-review answer while another review
+ * is owed. A code with no tagged requirement owes none; a row that cannot be read is not "owed" (nothing waits on a guess). Never throws.
+ */
+export async function kindReviewsOwed(deps: TaskFlowDeps, task: TaskRecord, input: Pick<TestReviewRunInput, "workflow" | "proof">): Promise<boolean> {
+  const digest = input.workflow.candidate?.digest;
+  const plan = input.proof?.plan;
+  if (digest === undefined || plan === undefined) return false;
+  const all = kindReviewRequirementsOf(plan.claims);
+  if (all.length === 0) return false;
+  try {
+    const kept = await readKeptRow(deps, (await workspaceKeys(deps, task.workspaceId)).workspaceKey, digest, proofRulesOf(input.proof?.testProof), claimTextsOf(plan));
+    return all.some((requirement) => kept === undefined || !isSettledIn(kept, kindReviewKeyFor(requirement.id)));
+  } catch {
+    return false;
+  }
+}
+
 /** Asks the kind review owed for the task's current code and keeps the answers. `not_applicable`: nothing owed (no tagged detail or file-text row); `already`: every one settled. Never throws. */
 export function runKindReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<TestReviewRunOutcome> {
   return tierReviewTask.run({ taskId: task.taskId }, () => kindReviewsOf(deps, task, input));

@@ -243,19 +243,27 @@ export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | 
 }
 
 /**
+ * OP-FIVE: the re-ask after a cut answer uses spare calls only. It is refused once its version has used HALF of the per-head count (the other half is for the first asks, a retry that is counted twice, the kind and page reviews),
+ * or its task all but the calls one version's merge reviews can use (`REVIEWER_CALLS_PER_HEAD_MAX - 2`: the floor's questions or the grown tier's two reviews, each retried: the budget's own figure for an honest head). Counted with the
+ * re-ask's own calls, so it cannot cross either mark. The caps themselves (16 and 50) are the budget's, unchanged.
+ */
+export const CUT_REASK_HEAD_CALLS_MAX = REVIEWER_CALLS_PER_HEAD_MAX / 2;
+export const CUT_REASK_TASK_CALLS_MAX = REVIEWER_CALLS_PER_TASK_MAX - (REVIEWER_CALLS_PER_HEAD_MAX - 2);
+
+/**
  * The meter of a test review's call: the task's own meter first (`deps.tierReviewMeter`, priced with the exact prompt), then the count of reviewer calls for this code (`reserveReviewerCall`, per head and per task), as the tier
  * pass does. A refusal of either is the failure of the review, never a pass. The "head" the count is kept under is this code's digest, so a test review never uses the pull request heads' allowance.
  */
-export function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, candidateDigest: string, promptChars: number): (prompt: string) => Promise<TierMeterAnswer> {
+export function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, candidateDigest: string, promptChars: number, marks?: { perHead: number; perTask: number }): (prompt: string) => Promise<TierMeterAnswer> {
   return async (prompt) => {
     // No meter, no review: unlike the lighter flow's reviewers, a test review is never made unmetered ("could not check").
     if (deps.tierReviewMeter === undefined) return "unavailable";
     const room = await deps.tierReviewMeter({ taskId: task.taskId, purpose: "code_review", model: checking.model, promptChars, prompt });
     if (room !== true) return room;
-    const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head: `test-review-${candidateDigest}` });
+    const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head: `test-review-${candidateDigest}` }, marks ?? {});
     if (reserved === "ok") return true;
     if (reserved === "unreadable") return "unavailable";
-    log(deps, { event: "test_review.call_limit", taskId: task.taskId, limit: reserved, max: reserved === "head" ? REVIEWER_CALLS_PER_HEAD_MAX : REVIEWER_CALLS_PER_TASK_MAX });
+    log(deps, { event: "test_review.call_limit", taskId: task.taskId, limit: reserved, max: reserved === "head" ? marks?.perHead ?? REVIEWER_CALLS_PER_HEAD_MAX : marks?.perTask ?? REVIEWER_CALLS_PER_TASK_MAX });
     return reserved === "task" ? "task_call_limit" : "call_limit";
   };
 }
@@ -329,6 +337,8 @@ export interface TestReviewRunInput {
   endsAt?: number | undefined;
   /** W9: the sweep ends every review still owed: each is kept as `TEST_REVIEW_GAVE_UP` (final), with no call and no time needed. Absent: the reviews are asked. */
   giveUp?: true | undefined;
+  /** OP-FIVE: another review of this code (the kind review, a measure review, the picture check) is still owed: a re-ask after a cut answer waits (`changed-files.ts` reads it for the pass). It never holds a first ask. */
+  othersOwed?: true | undefined;
   /** Batch TR: told when a review was not started because the pass's time left could not cover its call (`reviewCallFits`), so the review pass gives the task the first claim at the start of its next pass. */
   onNeedsTime?: (() => void) | undefined;
 }
@@ -541,7 +551,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
   // Read once for every review of this pass, and only when one is owed.
   const context = await reviewContextOf(input.files.filter((file) => isTestPath(file.path) && file.status !== "removed"), input.readHeadFile);
-  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, read: input.readHeadFile, repository: input.files[0]?.repository, testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  const ask: OneReviewInput = { othersOwed: input.othersOwed === true || [...owed.values()].some((review) => cutBeforeOf(kept, review.checkId, review.requirements).size < review.requirements.length), proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, giveUp: input.giveUp, context, read: input.readHeadFile, repository: input.files[0]?.repository, testSources: sourcesFor(input, kept), providedServices: providedAwsServicesOf(proof.testServices), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
   // A stale row is cleared before the owed keys are noted (its answers, counts and owed keys judged another measurement and none of them is read): cleared after, in `keepReview`, it would drop the keys this pass just noted,
   // and a pass that stopped part-way would leave a row that reads "settled" with a requirement never answered.
   if (kept?.stale === true) await clearStaleRow(paying, location.workspaceKey, digest);
@@ -559,7 +569,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   return done;
 }
 
-interface OneReviewInput { giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
+interface OneReviewInput { /** OP-FIVE: something besides a re-ask after a cut answer is owed for this code (another requirement or check, or `TestReviewRunInput.othersOwed`). */ othersOwed: boolean; giveUp?: true | undefined; proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; context: ReviewContext; /** The head reader and the change's repository, for the kept tests' files (C3a). */ read?: HeadFileReader | undefined; repository?: string | undefined; testSources: ChangedTestSource[]; /** The changed source holds a startup hook (`startup-coverage.ts`). */ codeHasStartup: boolean; /** EMULATOR 1213: the AWS services Rovara local AWS provided to the checks. */ providedServices: string[] }
 
 /** Why a review cannot be asked now, or undefined when it can: given up on (D2, W9) first, then no reviewer, no meter, no model. */
 const reviewStopOf = (deps: Pick<TaskFlowDeps, "tierReviewMeter">, input: Pick<OneReviewInput, "giveUp" | "call" | "checking">): TestReviewOutcome | undefined =>
@@ -578,10 +588,15 @@ async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneRevi
     // Only the requirements still owed an answer are asked (another asker may have kept some meanwhile).
     const requirements = owedReview.requirements.filter((requirement) => fresh === undefined || !isSettledIn(fresh, testReviewKeyForRequirement(checkId, requirement.id)));
     if (requirements.length === 0) return "settled";
-    const answers = await answersOf(deps, task, input, owedReview, requirements, endsAt, cutBeforeOf(fresh, checkId, requirements));
+    // OP-FIVE: a requirement whose answer was cut waits while anything else of this code is owed (the sweep's end, `giveUp`, never waits: it keeps them as "couldn't check" with no call). Nothing is kept for a held one: it is asked
+    // on a later pass, and every other review ends (its attempts, its own time), so the wait does too.
+    const cut = cutBeforeOf(fresh, checkId, requirements);
+    const asking = cut.size > 0 && input.giveUp !== true && input.othersOwed ? requirements.filter((requirement) => !cut.has(requirement.id)) : requirements;
+    if (asking.length === 0) return "settled";
+    const answers = await answersOf(deps, task, input, owedReview, asking, endsAt, cutBeforeOf(fresh, checkId, asking));
     if (answers === undefined) return "late";
     // Kept by the ids this review was given and nothing else: an answer for any other id never reaches the row.
-    const kept = requirements.map((requirement) => {
+    const kept = asking.map((requirement) => {
       const outcomeKey = testReviewKeyForRequirement(checkId, requirement.id);
       return { key: outcomeKey, outcome: outcomeAfterCut(fresh?.rules.reviews[outcomeKey], answers[requirement.id] ?? { ran: false, failure: NOT_ANSWERED }), attempts: (fresh?.attempts[outcomeKey] ?? 0) + 1, asked: requirementTextDigest(requirement.text) };
     });
@@ -615,7 +630,8 @@ async function answersOf(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewI
   const review: Omit<TestReviewInput, "call" | "meter"> = { model: checking, requirements, ...(afterCut.size === 0 ? {} : { afterCut }), testDiff, ...(callMs === undefined ? {} : { timeoutMs: callMs, ...(callMs < REVIEW_TIMEOUT_MS ? { cutByPassEnd: true as const } : {}) }), context, ...(keptTestFiles.length === 0 ? {} : { keptTestFiles }), codeHasStartup: input.codeHasStartup, providedServices: input.providedServices, results: resultsOf(proof, workflow, [checkId], owedReview.linked, owedReview.keptTests) };
   // Batch TR: a call the time left cannot cover (its estimate from the prompt it would send) is not started: nothing is metered, held or paid, and the next pass asks it (the first claim at its start).
   if (!callFitsPass(review, endsAt, nowMs)) return undefined;
-  return await reviewRovaraTest({ ...review, call, meter: meterOf(deps, task, checking, digest, testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0)) })
+  const promptChars = testDiff.length + contextChars(context) + keptTestFiles.reduce((total, file) => total + file.text.length, 0);
+  return await reviewRovaraTest({ ...review, call, meter: meterOf(deps, task, checking, digest, promptChars), meterAfterCut: meterOf(deps, task, checking, digest, promptChars, { perHead: CUT_REASK_HEAD_CALLS_MAX, perTask: CUT_REASK_TASK_CALLS_MAX }) })
     .catch((): TestReviewAnswers => Object.fromEntries(requirements.map((requirement) => [requirement.id, { ran: false, failure: "review_error" }])));
 }
 

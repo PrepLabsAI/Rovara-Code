@@ -91,6 +91,8 @@ export interface TestReviewInput {
   results: TestReviewResults;
   /** OP-FIVE: the ids whose earlier answer was cut: they are asked in calls of at most `REQUIREMENTS_PER_CALL_SMALL`; every first ask is `REQUIREMENTS_PER_CALL_MAX` a call, as before. */
   afterCut?: ReadonlySet<string> | undefined;
+  /** OP-FIVE: the meter of the calls asked after a cut answer (spare calls only: `test-review-run.ts` `CUT_REASK_HEAD_CALLS_MAX`). Absent: `meter`. */
+  meterAfterCut?: ((prompt: string) => Promise<TierMeterAnswer>) | undefined;
   timeoutMs?: number | undefined;
   /** `timeoutMs` is the pass's remaining time less a commit margin (`test-review-run.ts`), not the reviewer's own: a call it cuts is `CUT_SHORT` (asked again), never `SENT_UNANSWERED` (final). */
   cutByPassEnd?: true | undefined;
@@ -536,7 +538,7 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
   if (input.model.refused !== undefined) return { ...empties, ...allOf(requirements, { ran: false, failure: "refused" }) };
   if (input.testDiff.trim() === "") return { ...empties, ...allOf(requirements, { ran: false, failure: "empty" }) };
   if (input.testDiff.length > REVIEW_PATCH_MAX_CHARS) return { ...empties, ...allOf(requirements, { ran: false, failure: "too_large" }) };
-  const answered = await Promise.all(callChunksOf(input, requirements).map((chunk) => reviewChunk(input, chunk)));
+  const answered = await Promise.all(callChunksOf(input, requirements).map((chunk) => reviewChunk(input.afterCut?.has(chunk[0]!.id) === true && input.meterAfterCut !== undefined ? { ...input, meter: input.meterAfterCut } : input, chunk)));
   return Object.assign(empties, ...answered) as TestReviewAnswers;
 }
 

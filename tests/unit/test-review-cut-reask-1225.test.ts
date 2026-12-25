@@ -4,12 +4,13 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, type PlanClaim, type PlanDocument } from "@agentx/contracts";
 import { TierReviewAnswerCut, TierReviewCapError, type CheckingModel, type TierReviewCall } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
-import { REVIEWER_CALLS_PER_HEAD_MAX, reserveReviewerCall, reviewerCallsPk } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall, reviewerCallsPk } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
-import { TEST_REVIEW_ATTEMPTS_MAX, claimTextsOf, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { CUT_REASK_HEAD_CALLS_MAX, CUT_REASK_TASK_CALLS_MAX, TEST_REVIEW_ATTEMPTS_MAX, TEST_REVIEW_GAVE_UP, claimTextsOf, readKeptTestRules, reviewIsSettled, runTestReviews, testReviewsState } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { ANSWER_CUT, ANSWER_CUT_AGAIN, REQUIREMENTS_PER_CALL_MAX, REQUIREMENTS_PER_CALL_SMALL, reviewCallPromptBytes, reviewRovaraTest, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
 import { reviewKinds } from "../../packages/broker/src/core/build-step/kind-review.js";
+import { kindReviewsOwed, runKindReviews } from "../../packages/broker/src/core/build-step/kind-review-run.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { ORG } from "../support/service-host.js";
@@ -62,13 +63,15 @@ function world(reviewer: Reviewer) {
   } as never;
   const task = { taskId, workspaceId: "ws-1", project: "app", startingRevision: 1 } as never;
   const workspace = async () => (await workspaceKeys(deps, "ws-1")).workspaceKey;
-  const review = async (plan: PlanDocument) => runTestReviews(deps, task, { workflow: workflowOf(), proof: proofOf(plan), read: files, files: patched });
+  const review = async (plan: PlanDocument, extra: Record<string, unknown> = {}) => runTestReviews(deps, task, { workflow: workflowOf(), proof: proofOf(plan), read: files, files: patched, ...extra });
   const rows = async (plan: PlanDocument) => proofParts(workflowOf(), { ...proofOf(plan), testRules: await readKeptTestRules(deps, await workspace(), CODE.digest, PROOF_RULES_VERSION, claimTextsOf(plan)) }, files)!.table.rows;
   const headCount = async (): Promise<number> => Number((await store.get({ pk: reviewerCallsPk(ORG, taskId), sk: `HEAD#test-review-${CODE.digest}` }))?.["count"] ?? 0);
   const failures = async (): Promise<Record<string, string>> => Object.fromEntries(Object.entries((await readKeptTestRules(deps, await workspace(), CODE.digest))?.reviews ?? {}).map(([key, review]) => [key.split("#claim:")[1]!, review?.ran === false ? review.failure : "ran"]));
   /** The sizes of the calls made so far: how many requirements each prompt shows. */
   const shown = (): number[] => prompts.map((prompt) => promptRequirements(prompt).length);
-  return { deps, store, prompts, asked, review, rows, workspace, headCount, failures, shown };
+  const taskCount = async (): Promise<number> => Number((await store.get({ pk: reviewerCallsPk(ORG, taskId), sk: "TASK" }))?.["count"] ?? 0);
+  const kinds = (plan: PlanDocument) => ({ workflow: workflowOf(), proof: proofOf(plan), read: files, files: patched }) as never;
+  return { deps, task, taskCount, kinds, store, prompts, asked, review, rows, workspace, headCount, failures, shown };
 }
 const MODEL: CheckingModel = { model: undefined, sameModelAsChecked: false };
 const reqs = (count: number) => Array.from({ length: count }, (_unused, index) => ({ id: String(index + 1), text: `The note case ${String(index + 1)} is stored` }));
@@ -228,4 +231,134 @@ describe("a test review answer that stopped at its length limit", () => {
     await w.review(plan);
     expect(w.prompts.length, "settled: nothing more is asked").toBe(settledAt);
   }, 60_000);
+});
+
+describe("the re-ask after a cut answer uses spare calls only", () => {
+  const twoCut = (): Reviewer => (prompt, call) => (call === 0 ? CUT() : answerAll(prompt, call));
+  const preloadHead = async (w: ReturnType<typeof world>, calls: number) => { for (let used = 0; used < calls; used += 1) expect(await reserveReviewerCall(w.deps, { taskId, head: `test-review-${CODE.digest}` })).toBe("ok"); };
+
+  // Kills: marks that are literals, or that move the existing caps.
+  it("the two marks are derived from the existing caps, which are as they were", () => {
+    expect(REVIEWER_CALLS_PER_HEAD_MAX).toBe(16);
+    expect(REVIEWER_CALLS_PER_TASK_MAX).toBe(50);
+    expect(CUT_REASK_HEAD_CALLS_MAX).toBe(REVIEWER_CALLS_PER_HEAD_MAX / 2);
+    expect(CUT_REASK_TASK_CALLS_MAX).toBe(REVIEWER_CALLS_PER_TASK_MAX - (REVIEWER_CALLS_PER_HEAD_MAX - 2));
+    expect(CUT_REASK_TASK_CALLS_MAX).toBe(36);
+  });
+
+  // Kills: a re-ask once the version has used 8 of its 16: the first ask (1 call) reaches 8, so the re-ask is refused: no call, "couldn't check", and the count stays at 8.
+  it("no re-ask once the version has used 8 calls: nothing is sent, the count stays at 8, the requirement ends as couldn't check", async () => {
+    const plan = planOf(many(2));
+    const w = world(twoCut());
+    await preloadHead(w, CUT_REASK_HEAD_CALLS_MAX - 1);
+    for (let pass = 0; pass < 6; pass += 1) await w.review(plan);
+    expect(w.prompts).toHaveLength(1);
+    expect(await w.headCount()).toBe(CUT_REASK_HEAD_CALLS_MAX);
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");
+    expect((await w.rows(plan)).every((row) => row.ruleVerdict?.result === "could_not_check")).toBe(true);
+  });
+
+  // Kills: a mark that is checked before the call but not counted with it: three re-ask calls (5, 5, 2) beside a count of 6 may use two, never the third.
+  it("counts the re-ask's own calls: it cannot cross the mark", async () => {
+    const plan = planOf(many(12));
+    const w = world((prompt, call) => (call < 2 ? CUT() : answerAll(prompt, call)));
+    await preloadHead(w, 4);
+    await w.review(plan);
+    expect(await w.headCount()).toBe(6);
+    await w.review(plan);
+    expect(await w.headCount()).toBe(CUT_REASK_HEAD_CALLS_MAX);
+    expect(w.prompts).toHaveLength(4);
+    expect(Object.values(await w.failures()).filter((state) => state === "ran")).toHaveLength(10);
+    await w.review(plan);
+    expect(await w.headCount()).toBe(CUT_REASK_HEAD_CALLS_MAX);
+  });
+
+  // Kills: the task's own mark missing (the prototype did not test it): 35 calls on other heads, then a cut first ask (36); the re-ask is refused, and the 14 calls a version's merge reviews can use are all still there.
+  it("no re-ask once the task has used 36 of its 50, and the merge reviews keep their 14", async () => {
+    const plan = planOf(many(2));
+    const w = world(twoCut());
+    for (let used = 0; used < CUT_REASK_TASK_CALLS_MAX - 1; used += 1) expect(await reserveReviewerCall(w.deps, { taskId, head: `old-${String(Math.floor(used / 10))}` })).toBe("ok");
+    for (let pass = 0; pass < 6; pass += 1) await w.review(plan);
+    expect(w.prompts).toHaveLength(1);
+    expect(await w.taskCount()).toBe(CUT_REASK_TASK_CALLS_MAX);
+    for (let used = 0; used < REVIEWER_CALLS_PER_HEAD_MAX - 2; used += 1) expect(await reserveReviewerCall(w.deps, { taskId, head: "merge-head" }), String(used)).toBe("ok");
+    expect(await w.taskCount()).toBe(REVIEWER_CALLS_PER_TASK_MAX);
+  });
+
+  // Kills: the lower marks applied to the first ask: a first ask is only ever held to the existing 16 and 50, as on mainline.
+  it("a first ask is not held by the marks: it runs with the task at 49", async () => {
+    const w = world(answerAll);
+    for (let used = 0; used < 49; used += 1) await reserveReviewerCall(w.deps, { taskId, head: `old-${String(Math.floor(used / 10))}` });
+    await w.review(planOf(many(2)));
+    expect(w.prompts).toHaveLength(1);
+    expect(await w.taskCount()).toBe(50);
+  });
+
+  // Kills: a re-ask that runs beside a first ask still owed in the same check: the pass asks the two owed first, the cut ten wait, and then they are asked as fives.
+  it("waits while another requirement of this version is still owed, then runs", async () => {
+    const plan = planOf(many(12));
+    const w = world((prompt, call) => (call === 0 ? CUT() : call === 1 ? OUTAGE() : answerAll(prompt, call)));
+    await w.review(plan);
+    expect(w.shown().sort((a, b) => a - b)).toEqual([2, 10]);
+    const before = w.prompts.length;
+    await w.review(plan);
+    expect(w.shown().slice(before)).toEqual([2]);
+    const mid = w.prompts.length;
+    await w.review(plan);
+    expect(w.shown().slice(mid)).toEqual([5, 5]);
+    expect(new Set(Object.values(await w.failures()))).toEqual(new Set(["ran"]));
+  });
+
+  // Kills: no hold while a kind or page review is owed (`othersOwed`, read by the pass), or a hold that is never released.
+  it("waits while the pass says a kind or page review is owed, and asks once it is not", async () => {
+    const plan = planOf(many(2));
+    const w = world(twoCut());
+    await w.review(plan);
+    for (let pass = 0; pass < 3; pass += 1) await w.review(plan, { othersOwed: true });
+    expect(w.prompts).toHaveLength(1);
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("unsettled");
+    await w.review(plan);
+    expect(w.prompts).toHaveLength(2);
+    expect(new Set(Object.values(await w.failures()))).toEqual(new Set(["ran"]));
+  });
+
+  // Kills: a held re-ask that waits for ever on a review that never settles: the other requirement fails every pass and is settled by its own attempts, and the cut ones are then asked.
+  it("a hold ends when the other review ends by its attempts", async () => {
+    const plan = planOf(many(12));
+    const w = world((prompt, call) => {
+      const ids = promptRequirements(prompt).map((entry) => entry.id);
+      if (ids.includes("1") && call === 0) return CUT();
+      if (ids.includes("11")) return OUTAGE();
+      return answerAll(prompt, call);
+    });
+    for (let pass = 0; pass < 6; pass += 1) await w.review(plan);
+    const failures = await w.failures();
+    for (const id of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]) expect(failures[id], id).toBe("ran");
+    for (const id of ["11", "12"]) expect(failures[id], id).toBe("cap");
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");
+    expect(await w.headCount()).toBeLessThanOrEqual(REVIEWER_CALLS_PER_HEAD_MAX);
+  });
+
+  // Kills: a hold that the sweep's end cannot cut: the review's own time is past (`giveUp`), so a held cut requirement is kept as a final "couldn't check" with no call.
+  it("a held re-ask ends as couldn't check when the sweep gives up, with no call", async () => {
+    const plan = planOf(many(2));
+    const w = world(twoCut());
+    await w.review(plan);
+    await w.review(plan, { othersOwed: true, giveUp: true });
+    expect(w.prompts).toHaveLength(1);
+    expect(Object.values(await w.failures())).toEqual([TEST_REVIEW_GAVE_UP, TEST_REVIEW_GAVE_UP]);
+    expect(await testReviewsState(w.deps, await w.workspace(), CODE.digest)).toBe("settled");
+  });
+
+  // Kills: the pass's reading of "a kind review is owed": a tagged requirement with no settled kind answer is owed, and it is not once it is kept.
+  it("the pass reads a kind review as owed until its answer is kept", async () => {
+    const claims: PlanClaim[] = [...many(2), { id: "k1", text: "Helper number 1 sits in one module", kind: "detail" }];
+    const plan: PlanDocument = { ...planOf(many(2)), claims };
+    const w = world((prompt, call) => (prompt.includes("Helper number") ? JSON.stringify({ answers: [{ id: "k1", kind: "detail" }] }) : answerAll(prompt, call)));
+    expect(await kindReviewsOwed(w.deps, w.task, w.kinds(plan))).toBe(true);
+    expect(await kindReviewsOwed(w.deps, w.task, w.kinds(planOf(many(2))))).toBe(false);
+    await w.review(plan);
+    await runKindReviews(w.deps, w.task, w.kinds(plan));
+    expect(await kindReviewsOwed(w.deps, w.task, w.kinds(plan))).toBe(false);
+  });
 });
