@@ -13,7 +13,7 @@
 import { AWS_EMULATOR_ENGINE_VERSION, normaliseAwsServiceKey, oneLineReason, readTestReviewVerdict, redactText, testReviewKeyForRequirement, testReviewPasses, TEST_REVIEW_REASON_MAX, type CheckGap, type RequirementKind, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { disputedKind, reviewedKindsOf } from "../proof/row-kind.js";
+import { kindLetsRowCount, reviewedKindsOf } from "../proof/row-kind.js";
 import { startupCoverageOf } from "./startup-coverage.js";
 import { cutAskOf } from "./test-review-cut-start.js";
 import type { ReviewContext, ReviewContextFile } from "./test-review-context.js";
@@ -575,6 +575,15 @@ async function reviewChunk(input: TestReviewInput, requirements: readonly Review
 }
 
 /**
+ * OP-CUT 1225: whether a review of one requirement would let it count as Proven: it ran, its three questions pass, the doubt it was shown is answered yes, and the kind it read does not dispute the planner's tag (and reads a planned
+ * keep as keep: `kindLetsRowCount`). The ONE reading, used for a complete entry of a cut answer here and by the tests that hold it to the whole reply.
+ */
+export function reviewCountsFor(requirement: ReviewedRequirement, outcome: TestReviewOutcome | undefined): boolean {
+  if (outcome?.ran !== true || !testReviewPasses(outcome.verdict) || (requirement.doubt !== undefined && outcome.verdict.doubt?.pass !== true)) return false;
+  return kindLetsRowCount({ id: requirement.id, kind: requirement.plannedKind }, reviewedKindsOf(Object.fromEntries([[testReviewKeyForRequirement("check", requirement.id), outcome]])));
+}
+
+/**
  * OP-CUT 1225: what a CUT answer keeps for each requirement of the call: `ANSWER_CUT` (asked once more) only for a requirement whose complete entry the normal reader reads, whole, as one that would count (`cutAskOf`), or that has
  * no entry yet; otherwise `ANSWER_CUT_AGAIN`, the final "couldn't check". Never a verdict, and never read by words.
  */
@@ -583,9 +592,7 @@ function cutOutcomesOf(text: string, requirements: readonly ReviewedRequirement[
   const ask = cutAskOf(text, requirements.map((requirement) => requirement.id), (id, entry) => {
     const requirement = requirements.find((candidate) => candidate.id === id)!;
     const outcome = outcomesOfReply({ answers: [entry] }, [requirement], input.testDiff, input.codeHasStartup === true, input.providedServices, keptFiles)[id];
-    // What a whole reply holding this entry would do for the row: the three questions and the doubt it was shown, and a kind the planner's tag is not disputed by (`row-kind.ts`).
-    return outcome?.ran === true && testReviewPasses(outcome.verdict) && (requirement.doubt === undefined || outcome.verdict.doubt?.pass === true)
-      && !disputedKind({ id, kind: requirement.plannedKind }, reviewedKindsOf(Object.fromEntries([[testReviewKeyForRequirement("check", id), outcome]])));
+    return reviewCountsFor(requirement, outcome);
   });
   return Object.fromEntries(requirements.map((requirement): [string, TestReviewOutcome] => [requirement.id, { ran: false, failure: ask[requirement.id] === "ask_again" ? ANSWER_CUT : ANSWER_CUT_AGAIN }]));
 }

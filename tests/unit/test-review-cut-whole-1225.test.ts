@@ -2,10 +2,8 @@
 // with what a person expects of it, written by hand: the entry is asked again only if a whole reply with it would let the requirement count. Every row is checked three ways: the hand expectation, the whole reply read by the normal
 // reader (so the row is right), and the entry as the first of a cut answer (so the rule follows it). Dependencies, planned kinds, the doubt, empty and missing fields, a question closed with no `pass`, repeated keys.
 import { describe, expect, it } from "vitest";
-import { testReviewKeyForRequirement, testReviewPasses } from "@agentx/contracts";
 import { TierReviewAnswerCut } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
-import { reviewRovaraTest, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
-import { disputedKind, reviewedKindsOf } from "../../packages/broker/src/core/proof/row-kind.js";
+import { reviewCountsFor, reviewRovaraTest, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
 import { PASSED } from "../support/cut-world-1225.js";
 
 const SETUP = "process.env.QUEUE_URL = \"http://127.0.0.1:1\";";
@@ -46,7 +44,10 @@ const ROWS: Array<[string, Req, string, boolean, Extra?]> = [
   ["a dependency, null for the line", DEP, entry({ conditions: [{ condition: "the queue is unreachable", line: null }] }), false],
   ["planned keep, read as keep", { plannedKind: "keep" }, entry({ kind: "keep" }), true],
   ["planned keep, read as behaviour", { plannedKind: "keep" }, entry({ kind: "behaviour" }), false],
-  ["planned keep, the kind left out", { plannedKind: "keep" }, entry(), true],
+  // An unconfirmed planned keep is Proven only where the words' reading proves it too, which one entry cannot tell: stopped (`kindLetsRowCount`).
+  ["planned keep, the kind left out", { plannedKind: "keep" }, entry(), false],
+  ["planned keep, an unknown kind", { plannedKind: "keep" }, entry({ kind: "something-else" }), false],
+  ["planned behaviour, the kind left out", { plannedKind: "behaviour" }, entry(), true],
   ["planned behaviour, read as keep", { plannedKind: "behaviour" }, entry({ kind: "keep" }), false],
   ["planned detail, read as placement (not a dispute)", { plannedKind: "detail" }, entry({ kind: "placement" }), true],
   ["planned placement, read as detail", { plannedKind: "placement" }, entry({ kind: "detail" }), false],
@@ -70,8 +71,7 @@ async function readBoth(requirement: Req, text: string, extra: Extra = {}) {
   };
   const cut = (await reviewRovaraTest({ ...input, call: async () => { throw new TierReviewAnswerCut(`{"answers":[${text},`); } }))["1"];
   const whole = (await reviewRovaraTest({ ...input, call: async () => `{"answers":[${text}]}` }))["1"];
-  const counts = whole?.ran === true && testReviewPasses(whole.verdict) && (requirement.doubt === undefined || whole.verdict.doubt?.pass === true)
-    && !disputedKind({ id: "1", kind: requirement.plannedKind }, reviewedKindsOf({ [testReviewKeyForRequirement("check", "1")]: whole }));
+  const counts = reviewCountsFor({ id: "1", text: "The note is stored", ...requirement }, whole);
   return { askedAgain: cut?.ran === false && cut.failure === "answer_cut", counts };
 }
 
