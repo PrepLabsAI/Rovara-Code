@@ -1,4 +1,4 @@
-// OP-CUT 1225, review of ed584231c. `it.fails` marks what is still OPEN on that sha: each passes once the rule is fixed (take the `.fails` off then). (1) A slip inside the entry that is cut hides the entries after it, so a
+// OP-CUT 1225, review of ed584231c. Each case was `it.fails` on that sha (OPEN) and is now `it`. (1) A slip inside the entry that is cut hides the entries after it, so a
 // visible "no" reads as "not begun" and is asked again. (2) The page check drops an answer under an id it was not asked and asks that requirement again. (3) A cut picture answer that shows a "looks wrong" on the new page is
 // settled as "malformed", which leaves the row Proven. No paid call: every reviewer is a script.
 import { describe, expect, it } from "vitest";
