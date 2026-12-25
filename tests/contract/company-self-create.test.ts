@@ -476,7 +476,7 @@ describe("POST /v1/dev/company (DEC 253z, 254a)", () => {
       const made = await w.code(1);
       const send = w.db.send.bind(w.db);
       vi.spyOn(w.db, "send").mockImplementation(async (command) => {
-        if (command instanceof TransactWriteCommand && command.input.TransactItems?.length === 7) {
+        if (command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Update?.Key?.pk === INVITE_CODES_PK)) {
           if (race === "closed") await w.invites.setSelfServe(false);
           const row = w.codes()[0]!;
           if (race === "expired") w.db.set({ ...row, expiresAt: Math.floor(w.now() / 1000) });
@@ -496,7 +496,7 @@ describe("POST /v1/dev/company (DEC 253z, 254a)", () => {
     const made = await w.code();
     const send = w.db.send.bind(w.db);
     vi.spyOn(w.db, "send").mockImplementation(async (command) => {
-      if (command instanceof TransactWriteCommand && command.input.TransactItems?.length === 7) {
+      if (command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Update?.Key?.pk === INVITE_CODES_PK)) {
         throw Object.assign(new Error("conflict"), { name: "TransactionCanceledException", CancellationReasons: [{ Code: "TransactionConflict" }, { Code: "None" }] });
       }
       return send(command);

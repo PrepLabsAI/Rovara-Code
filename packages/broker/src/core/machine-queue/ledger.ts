@@ -1,3 +1,4 @@
+import { isPublicCompany, PUBLIC_WORKERS } from "../public-compute.js";
 // The task queue's ledger (TASK-QUEUE-DESIGN.md sections 3.2 and 3.3): who holds a machine slot, and who waits for one.
 //
 // The same pattern as the open-task limits (core/task-flow/limits.ts): a counter per scope and a marker per workspace written with "absent", so a repeat can never count twice. Three kinds of row:
@@ -26,6 +27,7 @@ export const DISPATCH_EXHAUSTED_ERROR = "the worker machine did not become ready
 /** Whether an ended run's error says it never got a machine (it waited its whole time in the line, or the dispatch gave up on a machine that never came): the repository was never touched. */
 export const neverGotMachine = (error: string | undefined): boolean => error === NO_MACHINE_IN_TIME || error === DISPATCH_EXHAUSTED_ERROR;
 
+export const PUBLIC_SLOTS_KEY: DocumentKey = { pk: "MACHINE_SLOTS", sk: "PUBLIC" };
 export const INSTALL_SLOTS_KEY: DocumentKey = { pk: "MACHINE_SLOTS", sk: "INSTALL" };
 /** The partition of the sparse index that holds the runs the install's room keeps waiting (every company's). */
 export const INSTALL_WAIT_PARTITION = "MACHINE_WAIT#INSTALL";
@@ -145,16 +147,19 @@ export interface TakeInput {
  */
 export function takeItems(input: TakeInput, options: { fast: boolean; fromWait?: Pick<WaitRow, "reason">; /** The operator's drain: the slot is counted but no cap is asked. */ unlimited?: boolean }): TransactItem[] {
   const { marker, companyId, install } = input;
-  const unlimited = options.unlimited === true;
+  const publicWork = isPublicCompany(companyId);
+  const unlimited = !publicWork && options.unlimited === true;
   const fastCompany: Condition[] = options.fast ? [noWaiters("waiting")] : [];
   const fastInstall: Condition[] = options.fast ? [noWaiters("blocked")] : [];
   const left = options.fromWait;
-  const companyConditions = unlimited ? [] : [hasRoom(input.companyCap), ...fastCompany];
+  const companyConditions = unlimited ? [] : [hasRoom(publicWork ? Math.min(1, input.companyCap) : input.companyCap), ...fastCompany];
   const installConditions = unlimited ? [] : [...(install === undefined ? [] : [installRoom(install, marker.vcpu)]), ...fastInstall];
   return [
     { kind: "update", key: companySlotsKey(companyId), ops: [change.add("count", 1), change.add("vcpu", marker.vcpu), ...(left === undefined ? [] : [change.add("waiting", -1)]), change.set("entityType", "MACHINE_SLOT_COUNT")], ...(companyConditions.length === 0 ? {} : { condition: when.and(...companyConditions) }) },
     { kind: "update", key: INSTALL_SLOTS_KEY, ops: [change.add("vcpu", marker.vcpu), ...(left !== undefined && installBound(left.reason) ? [change.add("blocked", -1)] : []), change.set("entityType", "MACHINE_SLOT_COUNT")], ...(installConditions.length === 0 ? {} : { condition: when.and(...installConditions) }) },
     { kind: "put", item: markerDocument(marker), condition: when.absent() },
+    ...(publicWork ? [{ kind: "update" as const, key: PUBLIC_SLOTS_KEY, ops: [change.add("count", 1)],
+      condition: when.or(when.absent(), when.and(when.gte("count", 0), when.lt("count", PUBLIC_WORKERS))) }] : []),
   ];
 }
 
@@ -170,6 +175,7 @@ export function releaseItems(marker: SlotMarker, options: { unusedSince?: boolea
   return [
     { kind: "update", key: companySlotsKey(marker.companyId), ops: [change.add("count", -1), change.add("vcpu", -marker.vcpu)] },
     { kind: "update", key: INSTALL_SLOTS_KEY, ops: [change.add("vcpu", -marker.vcpu)] },
+    ...(isPublicCompany(marker.companyId) ? [{ kind: "update" as const, key: PUBLIC_SLOTS_KEY, ops: [change.add("count", -1)], condition: when.gte("count", 1) }] : []),
     { kind: "delete", key: slotMarkerKey(marker.companyId, marker.workspaceId), condition: options.unusedSince === true ? when.and(when.present(), when.eq("seenAt", marker.seenAt)) : when.present() },
   ];
 }

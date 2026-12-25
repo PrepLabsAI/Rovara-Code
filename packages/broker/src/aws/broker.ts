@@ -1,4 +1,5 @@
-import "./broker-environment-init.js"; import { sourceWiring } from "./source-wiring.js";
+import "./broker-environment-init.js"; import { isPublicCompany, publicProjectClaim, PUBLIC_PROJECT_LIMIT, publicRunsOn } from "../core/public-compute.js";
+import { sourceWiring } from "./source-wiring.js";
 import { companyMembershipFromDynamo, resolveCompany } from "./company-check.js"; // ENV-ROOM: the init first (broker-environment-init.ts; kept first by tests/contract/broker-environment-first.test.ts)
 import { coreKeepPullRequests } from "./slack-core-feedback.js";
 import { packageCacheObjectsFrom } from "./package-cache-objects.js";
@@ -1516,6 +1517,27 @@ async function handleRegistrationCommitConflict(
   return undefined;
 }
 
+async function checkRegistrationLimit(dependencies: AwsBrokerDependencies, companyId: string, definition: ProjectDefinition): Promise<void> {
+  if (isPublicCompany(companyId)) {
+    const claim = publicProjectClaim(companyId, definition);
+    const prior = await getItem<Record<string, unknown>>(dependencies, { pk: claim.pk, sk: claim.sk });
+    if (prior !== undefined && (prior.project !== claim.project || prior.repository !== claim.repository || prior.entityType !== claim.entityType)) throw agentXError("WORKSPACE_LIMIT", PUBLIC_PROJECT_LIMIT);
+  }
+}
+
+// The preflight gives the user a clear refusal. This condition decides
+// concurrent registrations in the same transaction as the catalog write.
+function publicRegistrationWrites(tableName: string, companyId: string, definition: ProjectDefinition): TransactItems {
+  if (!isPublicCompany(companyId)) return [];
+  const claim = publicProjectClaim(companyId, definition);
+  return [{ Put: {
+    TableName: tableName, Item: claim,
+    ConditionExpression: "attribute_not_exists(pk) OR (entityType = :type AND #project = :project AND #repository = :repository)",
+    ExpressionAttributeNames: { "#project": "project", "#repository": "repository" },
+    ExpressionAttributeValues: { ":type": claim.entityType, ":project": claim.project, ":repository": claim.repository },
+  } }];
+}
+
 async function commitProjectRegistration(
   dependencies: AwsBrokerDependencies,
   identity: AuthenticatedIdentity,
@@ -1562,6 +1584,7 @@ async function commitProjectRegistration(
         ...(updateCatalog ? [registrationCatalogUpdateItem(dependencies, context.ownCompany, context.definition.name, latestRevision, context.now, corePlan.incarnationRevision, snapshot)] : []),
         ...(context.setupAdmissionRows?.transactionItems ?? []),
         ...corePlan.writes, ...context.nameClaimWrites,
+        ...publicRegistrationWrites(dependencies.tableName, context.companyId, context.definition),
       ] }));
       const ownershipTakenOver = authority === "takeover";
       if (ownershipTakenOver) {
@@ -1620,6 +1643,7 @@ async function registerProject(
   // The revision, catalog pointer and checks live in the company's own partition (company-layout.ts). #1650: no company is refused (requireNamedCompany).
   const ownCompany = requireNamedCompany(checked?.githubCompany === undefined ? await githubCallerCompany(dependencies, identity.developer?.developerId ?? "", companyBudget) : checked.githubCompany.companyId);
   const companyId: string = ownCompany;
+  await checkRegistrationLimit(dependencies, companyId, definition);
   // The admin setup-approval run (its execution, dispatch and terminal checks) reads only revisions found by name alone: a company's setup goes through the project setup flow instead.
   if (definition.e2e !== undefined || setupApproval !== undefined) throw agentXError("FORBIDDEN", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);
   /** A stored revision is this registration's company's by its own partition (a row there may leave its company out). */
@@ -7056,6 +7080,7 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
     async createClientProjectsBulk(developerId, input, naming) {
       const commitBy = Date.now() + COMMIT_DEADLINE_MS;
       const companyId = await githubCallerCompany(dependencies, developerId, boundedCompanyReads(dependencies.documentClient)); names.owner(naming, companyId);
+      if (isPublicCompany(companyId)) throw agentXError("WORKSPACE_LIMIT", PUBLIC_PROJECT_LIMIT);
       return withCompany(companyId, bulkCreate(input.repositories, {
         now: Date.now, nameOf: (repository) => projectRepositoryName(repository.split("/")[1]!),
         create: async (repository) => (await createFromRepositories(developerId, companyId, [repository], {}, commitBy, naming)).name,
@@ -7184,18 +7209,18 @@ const readParametersByName = async (names: readonly string[]): Promise<ReadonlyM
   return new Map((response.Parameters ?? []).flatMap((parameter) => parameter.Name && parameter.Value && names.includes(parameter.Name) ? [[parameter.Name, parameter.Value] as const] : []));
 };
 // The broker only deletes ec2-ebs sessions when a workspace closes (#84).
-const ec2Sessions = new SessionManager({
+const ec2Sessions = new SessionManager(((environment) => ({
   documentClient,
-  tableName: process.env.STATE_TABLE_NAME ?? "",
+  tableName: environment.STATE_TABLE_NAME ?? "",
   executions: {
-    provisionerArn: process.env.PROVISIONER_ARN ?? "",
-    deleterArn: process.env.DELETER_ARN ?? "",
+    provisionerArn: environment.PROVISIONER_ARN ?? "",
+    deleterArn: environment.DELETER_ARN ?? "",
     async start(input) {
       return (await stepFunctions.send(new StartExecutionCommand(input))).executionArn!;
     },
   },
-  pickMachine: machineSizePicker({ documentClient, tableName: process.env.STATE_TABLE_NAME ?? "" }),
-});
+  pickMachine: machineSizePicker({ documentClient, tableName: environment.STATE_TABLE_NAME ?? "" }), publicRuns: publicRunsOn(environment),
+}))(process.env));
 const github = createGitHubAppCredentials(secretsManager, brokerLogLine);
 /** Guided onboarding PR 4: Add to Slack (slack-company-install.ts). Slack's side (the app's client secret, the code exchange, the token store's
  * writer) runs in DeveloperIdentity (slack-install-identity.ts), which this broker already invokes; the broker never reads the Slack app secret. */

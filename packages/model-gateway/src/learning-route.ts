@@ -291,7 +291,8 @@ export function createLearningRoutes(options: LearningRouteOptions): LearningRou
       const route: GatewayRoute = {
         get chargeSource() { return byo !== undefined ? byoCharge : rovara === undefined || who === undefined ? ownSource : rovaraChargeSource(rovara.ai, who.cid); },
         // Own Bedrock: the customer pays AWS (the core meters it spend-first at list price and records `customerSource`, as for the agent route); Rovara's AI: Rovara bills the company.
-        get payer() { return byo !== undefined ? "bedrock_byo" : rovara === undefined ? undefined : "rovara"; },
+        // The company's own Anthropic or OpenAI account names its source word; Gemini and Vertex are no source a company can choose, so they name none (a public company's funding then refuses them).
+        get payer() { return byo !== undefined ? "bedrock_byo" : rovara !== undefined ? "rovara" : admitted && (provider === "anthropic" || provider === "openai") ? `${provider}_key` : undefined; },
         // The price rows' provider: Vertex is priced on the Gemini rows and the Vertex rows, at the dearer (alsoPricedAs). Rovara's AI is priced on the Bedrock rows.
         get provider() { return rovara !== undefined || byo !== undefined ? "bedrock" : provider === "vertex" ? "gemini" : provider; }, product: false, purpose: flavor.purpose, ...(flavor.costHeader === undefined ? {} : { costHeader: flavor.costHeader }), stopsWithTask: false, meter: options.meter, prefix: prefixOf(paused("monthly_limit").message),
         async admit(claims, signal) {

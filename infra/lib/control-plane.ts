@@ -52,7 +52,7 @@ import { addSourcesPollSchedule, guardJiraBellRoute, JIRA_BELL_ROUTE } from "./s
 import { SavedEnvImages } from "./saved-env-images.js";
 import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.js";
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
-import { declareBrokerOperatorSettings } from "./broker-operator-settings.js";
+import { declareBrokerOperatorSettings, declareRowParameter } from "./broker-operator-settings.js";
 import { declarePublicApiUrl, publicApiBase, publicApiUrl, rawApiEndpoint } from "./public-api-url.js";
 import { addPackageCache } from "./package-cache.js";
 import { addBrokerDeadLetterQueues, addBrokerName, addBrokerSetting, addDerivedBrokerVariable, brokerEnvironmentName, brokerNamesParameterArn } from "./broker-names.js";
@@ -694,6 +694,7 @@ export class ControlPlaneStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     }).addAlarmAction(notifyOperator);
+    publicMachineAlarms(this, naming, notifyOperator);
     new cloudwatch.Alarm(this, "MachineStartShortageAlarm", {
       alarmName: naming.alarmName("MachineStartShortage"),
       alarmDescription: "A machine start failed because EC2 had no machine to give (the vCPU or instance quota, or no capacity of that size). Raise the quota or lower the install vCPU cap; runs wait in line meanwhile.",
@@ -1395,6 +1396,7 @@ export class ControlPlaneStack extends Stack {
     // M6a: the verification results switch, from the release's context (verification-results.ts); no variable at all when off.
     addVerificationResults(props?.verificationResults, broker, dispatcher);
     addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
+    publicRunSwitch(this, naming, broker, [dispatcher, sessions.steps, sessions.reaper]);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     // BV9 calibration: the beta broker's one empty secret and its PutSecretValue on it (vision-cal-secret.ts); production and a self-hosted deploy get none of it.
     addVisionCalSecret(this, { releaseEnvironment: props?.releaseEnvironment, broker, naming });
@@ -1621,4 +1623,30 @@ export function packagedFunction(
       }),
     },
   });
+}
+
+
+// ROVARA_PUBLIC_RUNS (row install.control-plane.PublicRuns, packed `pr` for the broker): the broker reads it from its packed AGENTX_SETTINGS (named and legacy installs alike); the dispatcher and the two session functions get the
+// same variable whole, as the other switches that reach them do (addMachineInstallVcpu). Absent, empty or anything but "on" is off wherever it is read (publicRunsOn).
+function publicRunSwitch(scope: Stack, naming: AgentXNaming, broker: lambda.Function, others: lambda.Function[]): void {
+  const publicRuns = declareRowParameter(scope, "PublicRuns");
+  addBrokerSetting(broker, naming, "publicRuns", publicRuns.valueAsString);
+  for (const fn of others) fn.addEnvironment("ROVARA_PUBLIC_RUNS", publicRuns.valueAsString);
+}
+
+function publicMachineAlarms(scope: Construct, naming: AgentXNaming, notifyOperator: cloudwatchActions.SnsAction): void {
+  const descriptions: Record<string, string> = {
+    PublicMachineWarning: "A workspace or the public pool used at least 80% of its UTC machine budget.",
+    PublicMachineMeterError: "Check public machine holds immediately. Pause public runs until reconciliation succeeds.",
+    PublicMachineStopSlow: "A public machine is still stopping after the end of its hold. Public starts wait; the pool pauses by itself if it is still there after the grace period. Check the instance and its session.",
+  };
+  for (const metric of Object.keys(descriptions)) {
+    new cloudwatch.Alarm(scope, `${metric}Alarm`, {
+      alarmName: naming.alarmName(metric),
+      alarmDescription: descriptions[metric]!,
+      metric: new cloudwatch.Metric({ namespace: naming.metricsNamespace, metricName: metric, statistic: "Sum", period: Duration.minutes(1) }), threshold: 1, evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
+  }
 }

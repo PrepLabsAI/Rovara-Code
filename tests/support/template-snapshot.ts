@@ -1,3 +1,4 @@
+import { withoutPublicSignup } from "./public-signup-template.js";
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { buildAgentXApp } from "../../infra/lib/app.js";
@@ -11,7 +12,7 @@ import { withoutBrokerTimeoutChange } from "./broker-timeout-template.js";
 
 /** Asset hashes change whenever bundled code changes; the names and shapes must not. */
 export function normalizedTemplate(stack: Stack): unknown {
-  const text = JSON.stringify(Template.fromStack(stack).toJSON());
+  const text = JSON.stringify(withoutPublicSignup(structuredClone(Template.fromStack(stack).toJSON())));
   // BROKER-OPERATOR-SETTINGS (Rule D): the two broker parameters are asserted and taken out, so every recorded snapshot holds (tests/support/broker-operator-settings-template.ts).
   // DISPATCH-BACKOFF-1207 (Rule D): the core dispatch queue's redrive limit is put back to the recorded 21 after asserting its new value (tests/support/core-dispatch-redrive-template.ts).
   // COLDSTART-1208 (Rule D): the Slack ingress function's memory is put back to the recorded 512 after asserting its new value (tests/support/slack-ingress-memory-template.ts).

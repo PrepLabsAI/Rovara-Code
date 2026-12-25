@@ -1,3 +1,5 @@
+import { isPublicCompany } from "../core/public-compute.js";
+import { workspaceKey } from "../core/task-flow/keys.js";
 // The company's per-task budget lives in the model gateway's company settings and is read with a service token signed by the task key, which only the BROKER's role may use (PRICING PR 12, F2). The dispatcher holds
 // no such right, so it ASKS the helper function (BrokerModelAccess, which runs as the broker's role) with one small event naming the company and the task. The helper requires the task to exist and to be the named
 // company's (and the named project's), then reads the gateway for that task's project and answers with the figures.
@@ -29,9 +31,9 @@ export const COMPANY_TASK_CAP_UNKNOWN_REASONS = ["bad_event", "task_not_found", 
 export type CompanyTaskCapUnknownReason = (typeof COMPANY_TASK_CAP_UNKNOWN_REASONS)[number];
 const micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /** What the helper answers: the company's per-task cap and default task limit in micros (`null`: the company sets none), or that they cannot be had (and why). */
-export type CompanyTaskCapAnswer = { state: "known"; capMicros: number | null; defaultMicros: number | null } | { state: "unknown"; reason: CompanyTaskCapUnknownReason };
+export type CompanyTaskCapAnswer = { state: "known"; publicFunding?: true; capMicros: number | null; defaultMicros: number | null } | { state: "unknown"; reason: CompanyTaskCapUnknownReason };
 const Answer = z.union([
-  z.object({ state: z.literal("known"), capMicros: micros.nullable(), defaultMicros: micros.nullable() }).strict(),
+  z.object({ state: z.literal("known"), publicFunding: z.literal(true).optional(), capMicros: micros.nullable(), defaultMicros: micros.nullable() }).strict(),
   z.object({ state: z.literal("unknown"), reason: z.enum(COMPANY_TASK_CAP_UNKNOWN_REASONS) }).strict(),
 ]);
 
@@ -51,6 +53,30 @@ export interface CompanyTaskCapDeps {
 
 const unknown = (reason: CompanyTaskCapUnknownReason): CompanyTaskCapAnswer => ({ state: "unknown", reason });
 
+// Public machine starts can name the workspace, including a setup with no task.
+// The marker and workspace are committed with the daily counter by the broker.
+async function fundingSubject(store: Pick<DocumentStore, "get">, asked: NonNullable<ReturnType<typeof companyTaskCapEventOf>>) {
+  if (!isPublicCompany(asked.companyId) || !asked.taskId.startsWith("workspace:")) {
+    return readTask({ store: store as DocumentStore }, asked.taskId);
+  }
+  const id = asked.taskId.slice("workspace:".length);
+  if (!id) return undefined;
+  const workspace = await store.get(workspaceKey(asked.companyId, id));
+  if (workspace?.["id"] !== id || workspace["orgId"] !== asked.companyId) return undefined;
+  if (workspace["publicStart"] !== "task" && workspace["publicStart"] !== "setup") return undefined;
+  if (typeof workspace["activeOperationId"] !== "string" || !workspace["activeOperationId"]) return undefined;
+  return { taskId: asked.taskId, companyId: workspace["companyId"], project: workspace["projectName"] };
+}
+
+async function fundingAnswer(deps: CompanyTaskCapDeps, companyId: string, project: string): Promise<CompanyTaskCapAnswer> {
+  const read = deps.figures();
+  if (read === undefined) return unknown("no_reader");
+  let figures: CompanyTaskFigures;
+  try { figures = await read(companyId, project); } catch (error) { return unknown(isUnusableAnswer(error) ? "unreadable" : "read_failed"); }
+  if (isPublicCompany(companyId) !== (figures.publicFunding === true)) return unknown("unreadable");
+  return { state: "known", ...(figures.publicFunding ? { publicFunding: true } : {}), capMicros: figures.capMicros ?? null, defaultMicros: figures.defaultMicros ?? null };
+}
+
 /**
  * The helper's side. The task must exist in the company's own store, belong to the company the event names, and (when the event names a project) run in that project; anything else is refused as unknown without reading
  * the gateway. The figures are then the gateway's for the TASK's own project. Never throws: a read that fails is unknown.
@@ -60,15 +86,11 @@ export async function answerCompanyTaskCap(event: unknown, deps: CompanyTaskCapD
   if (asked === undefined) return unknown("bad_event");
   try {
     const store = await deps.store(asked.companyId);
-    const task = await readTask({ store: store as DocumentStore }, asked.taskId);
+    const task = await fundingSubject(store, asked);
     if (task === undefined || task.taskId !== asked.taskId) return unknown("task_not_found");
     if (task.companyId !== asked.companyId) return unknown("company_mismatch");
     if (typeof task.project !== "string" || task.project === "" || (asked.project !== undefined && asked.project !== task.project)) return unknown("project_mismatch");
-    const read = deps.figures();
-    if (read === undefined) return unknown("no_reader");
-    let figures: CompanyTaskFigures;
-    try { figures = await read(asked.companyId, task.project); } catch (error) { return unknown(isUnusableAnswer(error) ? "unreadable" : "read_failed"); }
-    return { state: "known", capMicros: figures.capMicros ?? null, defaultMicros: figures.defaultMicros ?? null };
+    return await fundingAnswer(deps, asked.companyId, task.project);
   } catch {
     return unknown("read_failed");
   }
@@ -101,7 +123,7 @@ export function companyTaskReadersFromBroker(env: NodeJS.ProcessEnv, clientConfi
     };
     // A refresh that failed: the last answer really read for this company and project stands in when the failure is one of not getting an answer; anything else (or no such answer) is the failure.
     const refreshFailed = (stage: string, reason: string): Figures => {
-      const held = transientFailure(stage, reason) ? lastGood.get(`${companyId}/${project}`) : undefined;
+      const held = !isPublicCompany(companyId) && transientFailure(stage, reason) ? lastGood.get(`${companyId}/${project}`) : undefined;
       if (held === undefined) return fail(stage, reason);
       logUnknown(log, { event: "dispatch.company_task_cap_last_good_used", companyId, taskId, stage, reason });
       // Kept for a few seconds as this task's answer, so the other readers of the same check (the hard cap, the cap, the default) do not each wait on the helper again: one check asks it once.
@@ -110,12 +132,13 @@ export function companyTaskReadersFromBroker(env: NodeJS.ProcessEnv, clientConfi
     };
     if (taskId === undefined) return fail("invoke", "no_task");
     const key = `${companyId}/${taskId}/${project}`;
-    const known = remembered.get(key);
+    const known = isPublicCompany(companyId) ? undefined : remembered.get(key);
     if (known !== undefined && known.until > now()) return known.value;
     const asked = await askModelAccessHelper({ env, clientConfiguration, client: holder, payload: { source: COMPANY_TASK_CAP_SOURCE, companyId, taskId, project }, answerShape: Answer });
     if (!asked.ok) return refreshFailed(asked.stage, asked.reason);
     if (asked.answer.state === "unknown") return refreshFailed("broker", asked.answer.reason);
     const value = { capMicros: asked.answer.capMicros, defaultMicros: asked.answer.defaultMicros };
+    if (isPublicCompany(companyId)) return asked.answer.publicFunding === true ? value : fail("broker", "unreadable");
     remembered.set(key, { value, until: now() + KNOWN_FOR_MS });
     lastGood.keep(`${companyId}/${project}`, value);
     if (remembered.size > 500) for (const [old, entry] of remembered) if (entry.until <= now()) remembered.delete(old);

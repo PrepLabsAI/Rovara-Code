@@ -33,6 +33,19 @@ describe("install switches in release data", () => {
     }
   });
 
+  it("a release can set the two public-work switches, and they ship off in both environments", () => {
+    for (const env of RELEASE_ENVIRONMENTS) {
+      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].PublicRuns).toBe("off");
+      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].RovaraPublicSignup).toBe("off");
+      expect(row("PublicRuns")?.type).toEqual({ kind: "choice", values: ["off", "on"] });
+      expect(row("RovaraPublicSignup")?.type).toEqual({ kind: "choice", values: ["off", "on"] });
+      expect(releaseDataFor(env)["controlPlane.parameter.PublicRuns"]).toBe("off");
+      expect(releaseDataFor(env)["controlPlane.parameter.RovaraPublicSignup"]).toBe("off");
+    }
+    expect(row("PublicRuns")).toMatchObject({ default: "off" });
+    expect(row("RovaraPublicSignup")).toMatchObject({ default: "off" });
+  });
+
   it("never writes the operator's emergency stop, and writes an empty value only for the install-wide OpenRouter secret", () => {
     for (const env of RELEASE_ENVIRONMENTS) {
       expect(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS[env])).not.toContain("CoreCompanyEmergencyStop");

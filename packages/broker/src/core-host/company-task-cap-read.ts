@@ -13,10 +13,12 @@ import type { OfferedModelsHttpInputs } from "./offered-models-http.js";
 import type { ProjectTaskCap } from "./hosted-modules.js";
 import { GatewayAnswerUnusableError, gatewayRequest, isReadFailure, lastGoodMemo, readMoney, unusableStatus } from "./gateway-read-retry.js";
 
+import { isPublicCompany } from "../core/public-compute.js";
+
 export const TASK_CAP_READ_AUDIENCE = "rovara-model-gateway-task-cap";
 const micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 // `taskDefaultMicros`: the company's default task limit (owner decision 2026-12-06), present only when the company set one; an older gateway never sends it.
-const answer = z.object({ version: z.literal(1), company: z.string(), project: z.string(), taskCapMicros: micros.nullable(), taskDefaultMicros: micros.optional() }).strict();
+const answer = z.object({ publicFunding: z.literal(true).optional(), version: z.literal(1), company: z.string(), project: z.string(), taskCapMicros: micros.nullable(), taskDefaultMicros: micros.optional() }).strict();
 const PROJECT = /^[a-z][a-z0-9-]{0,62}$/u;
 const KNOWN_FOR_MS = 30_000;
 const UNKNOWN_FOR_MS = 10_000;
@@ -28,7 +30,7 @@ export type CompanyTaskCapReader = (companyId: string, project: string, taskId?:
 /** The company's default task limit in micros (the ceiling of a project that sets none), or undefined when it sets none or none is known. Never throws. */
 export type CompanyTaskDefaultReader = CompanyTaskCapReader;
 /** What one ask of the gateway answers: the per-task hard cap and the default task limit, each undefined when none is known. */
-export interface CompanyTaskFigures { capMicros: number | undefined; defaultMicros: number | undefined }
+export interface CompanyTaskFigures { publicFunding?: true; capMicros: number | undefined; defaultMicros: number | undefined }
 const NONE: CompanyTaskFigures = { capMicros: undefined, defaultMicros: undefined };
 
 /** The cap alone, as the first reader of this file answered it (one ask serves both figures, remembered together). */
@@ -49,7 +51,8 @@ async function askCompanyTaskFigures(input: OfferedModelsHttpInputs, companyId: 
     if (answered.status !== 200) throw unusableStatus(COMPANY_TASK_CAP_READ_FAILED, answered);
     const parsed = answer.safeParse(answered.body);
     if (!parsed.success || parsed.data.company !== companyId || parsed.data.project !== project) throw new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED, { reason: parsed.success ? "mismatch" : "bad_body", status: 200 });
-    return { capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros };
+    if (isPublicCompany(companyId) !== (parsed.data.publicFunding === true)) throw new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED);
+    return { ...(parsed.data.publicFunding ? { publicFunding: true as const } : {}), capMicros: parsed.data.taskCapMicros ?? undefined, defaultMicros: parsed.data.taskDefaultMicros };
   });
 }
 
@@ -82,6 +85,8 @@ export function companyTaskFiguresReader(input: OfferedModelsHttpInputs): (compa
   };
   return async (companyId, project) => {
     if (!OrgIdSchema.safeParse(companyId).success || !PROJECT.test(project)) return NONE;
+    // Public dispatch cannot use a stale eligibility decision or treat an unreadable cap as no cap.
+    if (isPublicCompany(companyId)) return askCompanyTaskFigures(input, companyId, project);
     const key = `${companyId}/${project}`;
     const known = remembered.get(key);
     if (known !== undefined && known.until > now()) return known.value;
@@ -100,6 +105,7 @@ export function companyTaskReadersFromEnvironment(env: NodeJS.ProcessEnv, taskTo
   let reader: ((companyId: string, project: string) => Promise<CompanyTaskFigures>) | undefined;
   const figures = async (companyId: string, project: string): Promise<CompanyTaskFigures> => {
     const tokens = taskTokens();
+    if (tokens === undefined && isPublicCompany(companyId)) throw new GatewayAnswerUnusableError(COMPANY_TASK_CAP_READ_FAILED);
     if (tokens === undefined) return NONE;
     // One reader (and its 30-second memory) for the life of the process.
     reader ??= companyTaskFiguresReader({ gatewayUrl, ...tokens });

@@ -1,3 +1,5 @@
+import { occupiedPublicHost } from "../public-pool.js";
+import { isPublicCompany } from "../public-compute.js";
 // The task queue in front of the worker machine (TASK-QUEUE-DESIGN.md sections 3.2 to 3.5). A task always starts at once; what waits is the request for a machine. `handleWorkerDispatch` asks for a slot just before
 // it starts the machine (`requestSlot`):
 //   - a workspace that holds a slot goes on at once (a task never waits between its own steps while its machine is warm);
@@ -48,6 +50,7 @@ async function whoOf(deps: TaskFlowDeps, operation: OperationRecord, workspace: 
  * takes the room of the larger machine. Any fault reads as `MACHINE_VCPUS`: the weight is never a reason a run cannot ask for a slot.
  */
 export async function machineVcpusOf(deps: TaskFlowDeps, workspace: Pick<WorkspaceRecord, "projectName">): Promise<number> {
+  if (isPublicCompany(deps.companyId)) return MACHINE_VCPUS;
   try {
     const picked = await decideMachine({ store: deps.store, now: () => Date.parse(iso(deps)) }, deps.companyId, workspace.projectName);
     return MACHINE_SIZE_ROWS.find((row) => row.id === picked.rowId)?.vcpu ?? MACHINE_VCPUS;
@@ -79,13 +82,14 @@ export async function requestSlot(deps: TaskFlowDeps, operation: OperationRecord
   const [companyRow, installRow] = await Promise.all([deps.store.get(companySlotsKey(company)), deps.store.get(INSTALL_SLOTS_KEY)]);
   const install = installCapOf(limits.installVcpu, installRow, now);
   const marker: SlotMarker = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, vcpu, state: "running", grantedAt: now, seenAt: now, waitedSince: options.waitedSince ?? now };
-  const taken = await deps.store.transact(takeItems({ companyId: company, marker, companyCap: limits.company, install }, { fast: true, unlimited: limits.drain === true })).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
+  const occupied = await occupiedPublicHost(deps.store, company);
+  const taken = occupied !== undefined && occupied !== workspace.id ? undefined : await deps.store.transact(takeItems({ companyId: company, marker, companyCap: limits.company, install }, { fast: true, unlimited: limits.drain === true })).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
   if (taken?.applied === true) {
     log(deps, { event: "machine_queue.granted", via: "fast", operationId: operation.id });
     return { kind: "held" };
   }
   // A concurrent delivery of this very run took the slot first. With the drain on nothing queues, whatever happened.
-  if (limits.drain === true || markerOf(await deps.store.get(slotMarkerKey(company, workspace.id))) !== undefined) return { kind: "held" };
+  if ((!isPublicCompany(company) && limits.drain === true) || markerOf(await deps.store.get(slotMarkerKey(company, workspace.id))) !== undefined) return { kind: "held" };
   const reason = holdingReason(limits.company, companyRow, installRow, install, vcpu);
   const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: options.waitedSince ?? now, reason, vcpu, kind: operation.kind, companyCap: limits.company };
   const joined = await deps.store.transact(joinItems(row)).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });

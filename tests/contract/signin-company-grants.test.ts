@@ -128,6 +128,8 @@ describe("the sign-in function's company grants (DEC 254zzz33)", () => {
     for (const [action, pk, allowed] of [
       ["dynamodb:ConditionCheckItem", `COMPANY_MEMBER#${"a".repeat(64)}`, true], ["dynamodb:ConditionCheckItem", "COMPANY_SELF_SERVE", true],
       ["dynamodb:ConditionCheckItem", `DEVELOPER#${"a".repeat(64)}`, true], ["dynamodb:ConditionCheckItem", "SESSION#x", true],
+      ["dynamodb:ConditionCheckItem", "SIGNIN_CLIENTS", true], ["dynamodb:ConditionCheckItem", `IDLINK_SESSION#${"a".repeat(64)}`, true],
+      ["dynamodb:Query", `JOIN_REQUEST_BY_PERSON#${"a".repeat(64)}`, true], ["dynamodb:Query", "PUBLIC_SIGNUP#person", false],
       ["dynamodb:ConditionCheckItem", `ORG#${X}#COMPANY`, false], ["dynamodb:ConditionCheckItem", "COMPANY_INVITE_CODES", false],
       ["dynamodb:Query", `ORG#${X}#MEMBERS`, true], ["dynamodb:Query", `ORG#${X}#PREAPPROVAL`, true], ["dynamodb:Query", "COMPANY_INVITE_CODES", true],
       ["dynamodb:Query", `SIGNIN_LINKS#${"a".repeat(64)}`, true], ["dynamodb:Query", `ORG#${X}#COMPANY_LOG`, false], ["dynamodb:Query", "COMPANY_INVITE_LOG", false],

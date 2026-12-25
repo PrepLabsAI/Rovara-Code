@@ -34,6 +34,8 @@ function installSwitches(): Readonly<Record<string, string>> {
     CoreTaskSafetyCapUsd: "50",
     McpConfirmElicitation: "enabled",
     [OPENROUTER_SECRET_PARAMETER]: "",
+    PublicRuns: "off",
+    RovaraPublicSignup: "off",
     SavedEnvironments: "0",
     TaskPeopleChangesEnabled: "true",
     TestServices: "1",

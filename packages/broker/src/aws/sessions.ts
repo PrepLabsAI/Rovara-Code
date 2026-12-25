@@ -1,3 +1,5 @@
+import { isPublicCompany, PUBLIC_PAUSED } from "../core/public-compute.js";
+import { checkPublicMachine, publicGenerationItems, type PublicMachine } from "./public-machines.js";
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
 import {
   GetCommand,
@@ -81,6 +83,8 @@ export interface SessionManagerDependencies {
   chooseSubnet?: (subnets: Ec2RuntimeBinding["subnets"]) => Ec2RuntimeBinding["subnets"][number];
   /** MEASURE: the size the workspace's next worker launches as (machine-size-pick.ts), asked once per provisioning. Always present; a fault in it gives the default size. */
   pickMachine: (workspaceId: string) => Promise<MachinePick>;
+  /** The PublicRuns switch (publicRunsOn of the function's environment). Absent is off: a public generation or lease check is then refused. */
+  publicRuns?: boolean;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -105,16 +109,43 @@ export class SessionManager {
     return response.Item === undefined ? undefined : sessionFromItem(response.Item);
   }
 
+  private async publicOwner(workspaceId: string, admittedPublicCompany?: string, waitingOutboxId?: string): Promise<string | undefined> {
+    const meta = await readWorkspaceMeta(this.dependencies.documentClient, this.dependencies.tableName, workspaceId);
+    const owner = meta?.item["companyId"];
+    const publicCompany = typeof owner === "string" && isPublicCompany(owner) ? owner : undefined;
+    if (admittedPublicCompany !== publicCompany) throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    if (publicCompany === undefined) return undefined;
+    if (waitingOutboxId !== undefined || meta?.item["id"] !== workspaceId || meta.item["orgId"] !== publicCompany ||
+        typeof meta.item["activeOperationId"] !== "string" || (meta.item["publicStart"] !== "task" && meta.item["publicStart"] !== "setup")) {
+      throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    }
+    return publicCompany;
+  }
+
+  private async checkResumedMachine(companyId: string | undefined, workspaceId: string, session: WorkspaceSession | undefined): Promise<void> {
+    if (companyId === undefined || session === undefined) return;
+    if (session.workspaceId !== workspaceId) throw agentXError("FORBIDDEN", PUBLIC_PAUSED);
+    if (session.state === "READY" || session.state === "PROVISIONING") {
+      await this.assertPublicLease({ companyId, workspaceId: session.workspaceId, generation: session.generation });
+    }
+  }
+
+  async assertPublicLease(machine: PublicMachine): Promise<void> {
+    await checkPublicMachine(this.dependencies, machine, Date.parse(this.now()), this.dependencies.publicRuns === true);
+  }
+
   /**
    * Returns the worker's address when the session is READY. Otherwise starts provisioning when
    * nothing is starting it yet, parks `waitingOutboxId` (when given) until markReady or markFailed,
    * and returns NOT_READY: the caller acknowledges its message without using a retry.
    */
-  async ensureSession(input: { workspaceId: string; binding: Ec2RuntimeBinding; waitingOutboxId?: string }): Promise<EnsureSessionResult> {
+  async ensureSession(input: { workspaceId: string; binding: Ec2RuntimeBinding; waitingOutboxId?: string; admittedPublicCompany?: string }): Promise<EnsureSessionResult> {
     const { workspaceId, binding, waitingOutboxId } = input;
+    const publicCompany = await this.publicOwner(workspaceId, input.admittedPublicCompany, waitingOutboxId);
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const session = await this.get(workspaceId);
       const state = session?.state ?? "NONE";
+      await this.checkResumedMachine(publicCompany, workspaceId, session);
       refuseClosedSession(session);
       switch (state) {
         case "READY": {
@@ -132,7 +163,7 @@ export class SessionManager {
           // A start that EC2 just refused for want of a machine is not started again at once; a parked record (the legacy dispatcher's) still starts the next generation, which fails its operation as before.
           const shortage = waitingOutboxId === undefined ? this.shortageHolding(session) : undefined;
           if (shortage !== undefined) return { ready: false, generation: session!.generation, state: "FAILED", shortage };
-          const started = await this.startNextGeneration({ workspaceId, binding, waitingOutboxId }, session);
+          const started = await this.startNextGeneration({ workspaceId, binding, waitingOutboxId }, session, publicCompany);
           if (started === undefined) continue;
           return started;
         }
@@ -506,7 +537,7 @@ export class SessionManager {
   }
 
   /** Starts the next generation of a session that is not running (none, stopped, failed, or released): its write, parking the waiting record with it, then the provisioner. Undefined when the session changed under the write and must be read again. */
-  private async startNextGeneration(input: { workspaceId: string; binding: Ec2RuntimeBinding; waitingOutboxId: string | undefined }, session: WorkspaceSession | undefined): Promise<EnsureSessionResult | undefined> {
+  private async startNextGeneration(input: { workspaceId: string; binding: Ec2RuntimeBinding; waitingOutboxId: string | undefined }, session: WorkspaceSession | undefined, publicCompany?: string): Promise<EnsureSessionResult | undefined> {
     const { workspaceId, binding, waitingOutboxId } = input;
     const placement = placementFor(session, binding, this.dependencies.chooseSubnet ?? randomSubnet);
     const generation = (session?.generation ?? 0) + 1;
@@ -536,7 +567,12 @@ export class SessionManager {
           ...(park ? { addWaiting: waitingOutboxId! } : {}),
           when: { state: session.state, generation: session.generation },
         }) };
-    if (!(await this.writeWithOutbox(sessionWrite, waitingOutboxId))) return undefined;
+    if (publicCompany === undefined) {
+      if (!(await this.writeWithOutbox(sessionWrite, waitingOutboxId))) return undefined;
+    } else {
+      const items = await publicGenerationItems(this.dependencies, { companyId: publicCompany, workspaceId, generation }, Date.parse(this.now()), this.dependencies.publicRuns === true);
+      if (!await this.conditional({ transaction: [sessionWrite(false), ...items] })) return undefined;
+    }
     const started = await this.get(workspaceId);
     if (started?.state === "PROVISIONING" && started.generation === generation) await this.startProvisioning(started, binding);
     return { ready: false, generation, state: "PROVISIONING" };
@@ -679,6 +715,24 @@ export class SessionManager {
       UpdateExpression: "DELETE waitingOutboxIds :id",
       ExpressionAttributeValues: { ":id": new Set([outboxId]) },
     };
+  }
+
+  /** The dispatcher can still record its execution after a reaper read.
+   * Only a generation that still has no launch may be abandoned. */
+  async abandonPublicStart(machine: PublicMachine): Promise<void> {
+    const change = this.update(machine.workspaceId, {
+      set: { state: "FAILED", failedAt: this.now() },
+      when: { state: "PROVISIONING", generation: machine.generation },
+    });
+    await this.conditional({
+      ...change,
+      ConditionExpression: `${change.ConditionExpression} AND attribute_not_exists(executionArn) AND attribute_not_exists(instanceId)`,
+    });
+  }
+
+  /** A public lease outranks activity. Keep the volume for a later retry. */
+  async claimPublicCutoff(seen: WorkspaceSession): Promise<boolean> {
+    return this.conditional(this.update(seen.workspaceId, { set: { state: "STOPPING" }, when: { state: "READY", generation: seen.generation } }));
   }
 
   /** Runs a conditional update or transaction; false when its condition did not hold. */

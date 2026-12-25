@@ -1,3 +1,5 @@
+import { isPublicCompany } from "../public-compute.js";
+import { occupiedPublicHost } from "../public-pool.js";
 // The pump and the reconcile of the task queue (TASK-QUEUE-DESIGN.md sections 3.3 and 3.5), run every minute for each company.
 //
 // The reconcile comes first: it sets the counters right from what is true (a workspace whose machine is stopped, gone, or whose task closed holds no slot), so a leak anywhere is bounded to about a minute.
@@ -199,14 +201,17 @@ export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport |
   report.waiting = live.length;
   if (live.length === 0) return report;
   try { deps.capacity.observe?.({ waiting: live.length, oldestWaitSeconds: Math.max(0, Math.round((now - Math.min(...live.map((row) => row.enqueuedAt))) / 1000)) }); } catch { /* a metric never stops the pass */ }
-  if (limits.drain === true) return drainLine(deps, live, limits.company, now, report);
+  const occupied = await occupiedPublicHost(deps.store, deps.companyId);
+  if (limits.drain === true && !isPublicCompany(deps.companyId)) return drainLine(deps, live, limits.company, now, report);
   const installRow = await deps.store.get(INSTALL_SLOTS_KEY);
   const install = installCapOf(limits.installVcpu, installRow, now);
   // The other companies' runs the install's room keeps waiting: they take room ahead of this company's when their company uses a smaller share of its own cap.
   const others = (await deps.store.queryIndex({ index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: INSTALL_WAIT_PARTITION, limit: PAGE })).items
-    .map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry) && entry.companyId !== deps.companyId && entry.companyCap > 0).map((row) => ({ ...row, vcpu: roomWeight(row.vcpu, limits.installVcpu) }));
+    .map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry) && entry.companyId !== deps.companyId && entry.companyCap > 0 && (isPublicCompany(deps.companyId) || !isPublicCompany(entry.companyId))).map((row) => ({ ...row, vcpu: roomWeight(row.vcpu, limits.installVcpu) }));
   const companies = await companyRooms(deps, limits.company, others);
-  const picked = pickNext({ waiters: [...live, ...others].map(waiterOf), companies, ...(install === undefined ? {} : { install: { used: numberOf(installRow?.["vcpu"]), cap: install.cap, held: install.held } }), now });
+  // Public waiters cannot consume the last pilot slot, even in the forecast.
+  const eligible = occupied === undefined ? live : live.filter((row) => row.workspaceId === occupied);
+  const picked = pickNext({ waiters: [...eligible, ...others].map(waiterOf), companies, ...(install === undefined ? {} : { install: { used: numberOf(installRow?.["vcpu"]), cap: install.cap, held: install.held } }), now });
   const byId = new Map(live.map((row) => [row.operationId, row]));
   for (const grant of picked.grants) {
     const row = byId.get(grant.operationId);

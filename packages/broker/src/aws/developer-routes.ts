@@ -1,3 +1,4 @@
+import { isPublicCompany as publicProjectCompany, PUBLIC_PROJECT_LIMIT } from "../core/public-compute.js";
 import { readingMembership, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { prepareTaskPeopleStart } from "../developer/task-people-start.js";
 import { companyMembershipFromDynamo } from "./company-check.js";
@@ -374,14 +375,21 @@ export function companyPreapprovalsThroughLambda(invoke: (payload: Uint8Array) =
   };
 }
 
-/** DEC 253z: the only self-serve event broker code builds. The person is the verified caller; the code travels only as its hash. */
-type CompanySelfCreateRequest = { kind: "company-self-create"; personId: string; name: string; codeHash: string };
-export type CompanySelfCreateAnswer = { ok: true; companyId: string; companyName: string } | { ok: false; error: "refused" | "already_member" | "rate_limited" | "unavailable" };
-const CompanySelfCreateInvoke = z.object({ kind: z.literal("company-self-create"), personId: z.string().regex(/^[a-f0-9]{64}$/), name: CompanySelfServeNameSchema, codeHash: CompanyInviteCodeHashSchema }).strict();
+/** The signed-in caller and session are pinned by Code. The operator's code travels only as a hash. */
+const GithubCreationBody = z.object({ mode: z.literal("github"), name: CompanySelfServeNameSchema, requestId: z.uuid() }).strict();
+const signupPerson = z.string().regex(/^[a-f0-9]{64}$/);
+const CompanySelfCreateInvoke = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("company-self-create"), personId: signupPerson, name: CompanySelfServeNameSchema, codeHash: CompanyInviteCodeHashSchema }).strict(),
+  z.object({ kind: z.literal("company-github-create"), personId: signupPerson, sessionId: z.uuid(), name: CompanySelfServeNameSchema, requestId: z.uuid() }).strict(),
+  z.object({ kind: z.literal("company-github-check"), personId: signupPerson, sessionId: z.uuid() }).strict(),
+]);
 const CompanySelfCreateReply = z.union([
   z.object({ ok: z.literal(true), companyId: OrgIdSchema, companyName: z.string().min(1).max(80) }).strict(),
-  z.object({ ok: z.literal(false), error: z.enum(["refused", "already_member", "rate_limited", "unavailable"]) }).strict(),
+  z.object({ ok: z.literal(true), eligible: z.boolean() }).strict(),
+  z.object({ ok: z.literal(false), error: z.enum(["refused", "already_member", "rate_limited", "conflict", "unavailable"]) }).strict(),
 ]);
+type CompanySelfCreateRequest = z.infer<typeof CompanySelfCreateInvoke>;
+export type CompanySelfCreateAnswer = z.infer<typeof CompanySelfCreateReply>;
 export function companySelfCreateThroughLambda(invoke: (payload: Uint8Array) => Promise<ChannelMembersInvokeResult>): (request: CompanySelfCreateRequest) => Promise<CompanySelfCreateAnswer> {
   return async (request) => {
     const parsed = CompanySelfCreateInvoke.safeParse(request);
@@ -1077,7 +1085,7 @@ async function resolveAccessCheckProjectsAndCompany(
  * reads the live session, developer and grants each time, so an ended sign-in or a revoked developer answers 401 at
  * once. Administrator comes only from the person's own company sign-in (FR-005), so the developer-ID form never has it.
  */
-export async function checkSignInAccess(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest): Promise<AccessCheckResponse> {
+export async function checkSignInAccess(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest): Promise<AccessCheckResponse & { githubSignup?: true }> {
   const refused = () => agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
   const parsed = AccessCheckRequestSchema.safeParse(jsonBody(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", "the access check takes an optional developerId (64 hex characters) and nothing else");
@@ -1101,7 +1109,14 @@ export async function checkSignInAccess(deps: DeveloperRouteDependencies, reques
   // What leaves is exactly the answer's shape, whatever a rule did.
   const checked = AccessCheckResponseSchema.safeParse(ruled);
   if (!checked.success) throw refused();
-  return checked.data;
+  return await withGithubSignup(deps, subject, method, checked.data);
+}
+
+// Keep the read-only signup hint independent of access. An unavailable identity service cannot block invitations.
+async function withGithubSignup(deps: DeveloperRouteDependencies, subject: AccessCheckSubject, method: string | undefined, checked: AccessCheckResponse): Promise<AccessCheckResponse & { githubSignup?: true }> {
+  if (!subject.companyless || method !== "github" || !subject.sessionFacts || subject.signedInId !== undefined) return checked;
+  const hint = await deps.developer.companySelfCreate?.({ kind: "company-github-check", personId: subject.developerId, sessionId: subject.sessionFacts.sessionId }).catch(() => undefined);
+  return hint?.ok && "eligible" in hint && hint.eligible ? { ...checked, githubSignup: true } : checked;
 }
 
 /**
@@ -1301,7 +1316,7 @@ async function resolveClientSessionCompany(
   deps: DeveloperRouteDependencies,
   client: SignInClientRecord,
   session: SessionRecord,
-  options: { companyless?: true },
+  options: { companyless?: true; signupReplay?: true },
 ): Promise<{ companyId: string | undefined; companyless: boolean }> {
   try {
     return { companyId: await clientCompany(deps, client, session.developerId), companyless: false };
@@ -1341,7 +1356,7 @@ async function verifyClientSessionAndCompany(
   claims: Record<string, unknown>,
   amr: "slack" | "oidc" | "github",
   nowSeconds: number,
-  options: { companyless?: true },
+  options: { companyless?: true; signupReplay?: true },
   refused: () => Error,
 ) {
   const session = await getSignIn<SessionRecord>(deps, `SESSION#${claims.sid as string}`);
@@ -1349,7 +1364,11 @@ async function verifyClientSessionAndCompany(
     || session.revokedAt !== undefined || session.endsAt <= nowSeconds || Date.parse(session.startedAt) < Date.parse(client.createdAt)) throw refused();
   await requireSessionSurvivor(deps, session, refused);
   const { companyId, companyless } = await resolveClientSessionCompany(deps, client, session, options);
-  const companyDeveloper = companyless ? undefined : await companyOidcSession(deps, session, companyId);
+  // A committed signup with a lost response may still have the original unseated session. Only the creation route may
+  // re-read a result this way. The sign-in service checks the claim, live owner and original request before returning it.
+  const replay = options.signupReplay === true && amr === "github" && session.companyId === undefined && companyId?.startsWith("org_plg1")
+    && session.githubPrimaryHash !== undefined && session.signedInId === undefined && client.webApp && client.installLevel && client.fullAccess;
+  const companyDeveloper = companyless || replay ? undefined : await companyOidcSession(deps, session, companyId);
   if (companyDeveloper === undefined && (deps.developer.methods[amr] !== true || startedBeforeMethodOn(session.startedAt, deps.developer.since?.[amr]))) throw refused();
   const developer = companyDeveloper ?? await getSignIn<Pick<DeveloperRecord, "sessionsEndedAt">>(deps, `DEVELOPER#${session.developerId}`);
   if (endedByAdmin(sessionEndBasis(session), developer?.sessionsEndedAt)) throw refused();
@@ -1387,7 +1406,7 @@ async function verifyClientAccessClaims(
  * Spec 063 FR-004, spec 065 FR-003: a registered sign-in client's token, for a live session of its own. The unverified azp
  * only picks which client's audience the token must then verify against. Every refusal is the same 401.
  */
-async function authenticateClientToken(deps: DeveloperRouteDependencies, authorization: string | undefined, nowSeconds: number, options: { companyless?: true } = {}): Promise<{ signedInId?: string; client: SignInClientRecord; companyId?: string; companyless?: true; developerId: string; administrator: boolean; scopes: ClientScope[]; sessionId: string; amr: DeveloperSignInMethod; startedAt: string; joinedByInvite?: true }> {
+async function authenticateClientToken(deps: DeveloperRouteDependencies, authorization: string | undefined, nowSeconds: number, options: { companyless?: true; signupReplay?: true } = {}): Promise<{ signedInId?: string; client: SignInClientRecord; companyId?: string; companyless?: true; developerId: string; administrator: boolean; scopes: ClientScope[]; sessionId: string; amr: DeveloperSignInMethod; startedAt: string; joinedByInvite?: true }> {
   deps = withSignInReads(deps);
   const refused = () => agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
   const client = await signInClientOf(deps, unverifiedBearerAzp(authorization));
@@ -1440,13 +1459,14 @@ function buildClientDeveloperCaller(
  * The caller of a developer route: the Rovara CLI's token, or a sign-in client's with the route's scope (or full access). A row the route table marks `webAppOnly` is for the Rovara web app's own sign-in client
  * only: the CLI's token, a scoped client and another full-access client are refused here, for every row, so no handler can forget it. Exported for its tests.
  */
-export async function authenticateCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true } = {}): Promise<DeveloperCaller> {
+export async function authenticateCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true; signupReplay?: true } = {}): Promise<DeveloperCaller> {
+  if (options.signupReplay === true && (route.method !== "POST" || route.path !== "/v1/dev/company")) throw routeNotServed();
   const caller = await authenticateAnyCaller(deps, authorization, route, options);
   if (route.webAppOnly === true && caller.webApp !== true) throw agentXError("FORBIDDEN", "This is changed on the Rovara website, not from a tool.");
   return caller;
 }
 
-async function authenticateAnyCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true }): Promise<DeveloperCaller> {
+async function authenticateAnyCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true; signupReplay?: true }): Promise<DeveloperCaller> {
   const azp = unverifiedBearerAzp(authorization);
   // A client with neither a scope nor full access is refused as before: its tokens are never Rovara's (401).
   const client = typeof azp !== "string" || azp === AGENTX_CLI_CLIENT_ID ? undefined : await signInClientOf(deps, azp);
@@ -1761,6 +1781,7 @@ async function routeClientProjectsBulk(
   creator: Awaited<ReturnType<typeof authenticateClientToken>>,
   naming: [] | [ClientProjectNaming],
 ): Promise<BulkCreateClientProjectsResponse> {
+  if (publicProjectCompany(creator.companyId)) throw agentXError("WORKSPACE_LIMIT", PUBLIC_PROJECT_LIMIT);
   if (deps.createClientProjectsBulk === undefined) throw agentXError("NOT_FOUND", "creating projects is not set up in this deployment");
   const parsed = BulkCreateClientProjectsRequestSchema.safeParse(jsonBody(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", `invalid projects: ${parsed.error.issues[0]?.path.join(".") || "request"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
@@ -1809,6 +1830,7 @@ async function createClientMultiRepoProject(
   if (deps.createClientProjects === undefined) throw agentXError("NOT_FOUND", "creating projects is not set up in this deployment");
   const many = CreateClientProjectsRequestSchema.safeParse(body);
   if (!many.success) throw agentXError("CONFIG_INVALID", `invalid project: ${many.error.issues[0]?.path.join(".") || "request"}: ${many.error.issues[0]?.message ?? "invalid"}`);
+  if (publicProjectCompany(creator.companyId) && many.data.repositories.length !== 1) throw agentXError("WORKSPACE_LIMIT", PUBLIC_PROJECT_LIMIT);
   const created = await deps.createClientProjects(creator.developerId, many.data, ...naming);
   logDeveloperEvent({
     event: "client.project_created", clientId: creator.client.clientId, by: creator.developerId, project: created.name, repositories: many.data.repositories.length,
@@ -2625,27 +2647,40 @@ async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request
 }
 
 /**
- * DEC 253z, 254a: `POST /v1/dev/company`. A signed-in person with no company makes their own, with an operator's invite code, from the web app only.
- * The code is hashed here and only the hash travels; the sign-in Lambda counts the try, then checks the code, the switch and membership in one
- * transaction. Every code problem and a closed switch get one answer. The session still names no company afterwards: the web app signs the person
- * in again (a switch of company is a new sign-in).
+ * POST /v1/dev/company is restricted to the web app. The invitation path forwards only a code hash.
+ * Explicit GitHub creation delegates proof and idempotency to the sign-in Lambda. The original
+ * companyless session can retry a lost result. A refresh adopts current membership.
  */
 async function companySelfCreateRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<CompanySelfCreateResponse> {
   if (deps.companies === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
   if (route === undefined) throw routeNotServed();
   // The route table's `full` row is applied while authenticating, before anything else is read.
-  const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true });
+  const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true, signupReplay: true });
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", "creating a company is done in the Rovara web app");
   const create = deps.developer.companySelfCreate;
   if (create === undefined) throw routeNotServed();
-  const body = CompanySelfCreateBodySchema.safeParse(jsonBody(request));
+  const body = z.union([GithubCreationBody, CompanySelfCreateBodySchema]).safeParse(jsonBody(request));
   if (!body.success) throw agentXError("CONFIG_INVALID", COMPANY_SELF_CREATE_TEXT.badName);
-  // A missing, non-text or overlong code is hashed as the empty code: the same reads and the same answer as any unknown code.
-  const code = typeof body.data.inviteCode === "string" && body.data.inviteCode.length <= COMPANY_INVITE_CODE_MAX ? body.data.inviteCode : "";
-  const answer = await create({ kind: "company-self-create", personId: caller.developerId, name: body.data.name, codeHash: companyInviteCodeHash(code) });
-  if (answer.ok) return { companyId: answer.companyId, companyName: answer.companyName, companyRole: "owner" };
-  if (answer.error === "refused") throw agentXError("FORBIDDEN", COMPANY_SELF_CREATE_TEXT.refused);
+  let answer: CompanySelfCreateAnswer;
+  if ("mode" in body.data) {
+    if (caller.amr !== "github") throw agentXError("FORBIDDEN", "Sign in with GitHub to create a workspace.");
+    answer = await create({ kind: "company-github-create", personId: caller.developerId, sessionId: caller.sessionId, name: body.data.name, requestId: body.data.requestId });
+  } else {
+    // A missing, non-text or overlong code remains a code attempt, never public signup.
+    const code = typeof body.data.inviteCode === "string" && body.data.inviteCode.length <= COMPANY_INVITE_CODE_MAX ? body.data.inviteCode : "";
+    answer = await create({ kind: "company-self-create", personId: caller.developerId, name: body.data.name, codeHash: companyInviteCodeHash(code) });
+  }
+  return companyCreationResponse(answer, "mode" in body.data);
+}
+
+function companyCreationResponse(answer: CompanySelfCreateAnswer, github: boolean): CompanySelfCreateResponse {
+  if (answer.ok) {
+    if (!("companyId" in answer) || (github && !answer.companyId.startsWith("org_plg1"))) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not confirm workspace creation.");
+    return { companyId: answer.companyId, companyName: answer.companyName, companyRole: "owner" };
+  }
+  if (answer.error === "refused") throw agentXError("FORBIDDEN", github ? "GitHub workspace creation is unavailable for this sign-in. Check your verified primary email and any pending team requests." : COMPANY_SELF_CREATE_TEXT.refused);
+  if (answer.error === "conflict") throw agentXError("IDEMPOTENCY_CONFLICT", "This request already created a workspace with another name.");
   if (answer.error === "already_member") throw agentXError("ALREADY_IN_ORG", COMPANY_SELF_CREATE_TEXT.alreadyMember);
   if (answer.error === "rate_limited") throw agentXError("TOO_MANY_REQUESTS", COMPANY_SELF_CREATE_TEXT.rateLimited);
   throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not reach its sign-in service; try again");
@@ -3068,7 +3103,7 @@ async function getReadyAfterCreate(deps: DeveloperRouteDependencies, caller: Dev
  */
 async function wikiAutoAfterClientCreate(deps: DeveloperRouteDependencies, creator: Awaited<ReturnType<typeof authenticateClientToken>>, companyId: string | undefined, projects: readonly string[], choice: boolean | undefined): Promise<void> {
   const orgId = namedCompany(companyId);
-  if (orgId === undefined || projects.length === 0) return;
+  if (orgId === undefined || publicProjectCompany(orgId) || projects.length === 0) return;
   try {
     const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
     const audit = new DocumentAuditSink({ store: () => store });

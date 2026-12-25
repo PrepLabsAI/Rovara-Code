@@ -2,7 +2,12 @@
 // only the primary AND verified email, and the same membership rules as every method. All GitHub calls go to a fake through the provider seam.
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { companyScoped } from "@agentx/contracts";
+import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
+import { CompanyInviteStore, PUBLIC_SIGNUP_KEY, signupClaimKey } from "../../packages/broker/src/developer/company-invites.js";
+import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { sessionRowKey } from "../../packages/broker/src/developer/identity-link-offer.js";
+import { sessionBindingOf } from "../../packages/broker/src/developer/session-binding.js";
+import { companyScoped, newCompanyInviteCode } from "@agentx/contracts";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { developerIdentityConfigFromEnvironment, parseGithubClientSecret } from "../../packages/broker/src/aws/developer-identity.js";
 import { githubSignInFromEnvironment } from "../../packages/broker/src/aws/developer-routes.js";
@@ -10,7 +15,8 @@ import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { GITHUB_ISSUER, GITHUB_SCOPES, ProviderUnavailableError, githubSignInProvider } from "../../packages/broker/src/developer/providers.js";
 import { enabledMethods } from "../../packages/broker/src/developer/server.js";
 import { emailIndexKey } from "../../packages/broker/src/developer/store.js";
-import { API, authorizeQuery, httpEvent } from "../support/developer-fakes.js";
+import { identityLinkWorld } from "../support/identity-link-world.js";
+import { API, authorizeQuery, httpEvent, TEAM } from "../support/developer-fakes.js";
 import { B, OWN_SIGNIN, SECRET, WEB, X, sharedSignInWorld, type SharedSignInWorld } from "../support/company-shared-signin-world.js";
 import { GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, fakeGithub, type FakeGithubUser } from "../support/fake-github.js";
 
@@ -353,5 +359,315 @@ describe("GitHub sign-in settings (DEC 254h)", () => {
       expect(() => parseGithubClientSecret(bad)).toThrow();
       try { parseGithubClientSecret(bad); } catch (error) { expect((error as Error).message).not.toContain(GITHUB_CLIENT_SECRET); }
     }
+  });
+});
+
+describe("GitHub public workspace creation", () => {
+  const request = { mode: "github", requestId: "11111111-1111-4111-8111-111111111111", name: "  Octo team  " };
+  const createPath = "/v1/dev/company";
+  async function signup(login = "octo-verified", open = true) {
+    const w = world();
+    const invites = new CompanyInviteStore({ documentClient: w.db, tableName: "signin", now: w.now, company: w.company, selfServeAllowed: true, publicSignup: true });
+    w.deps.companyInvites = invites;
+    if (open) expect(await w.handler({ kind: "company-public-signup-set", open: true })).toEqual({ ok: true });
+    const signed = await githubSignIn(w, login);
+    const create = (body: unknown = request) => w.call("POST", createPath, signed.access, body);
+    return { w, invites, signed, create };
+  }
+
+  it("checks verified primary on this session, creates exactly once and recovers a lost reply before and after renewal", async () => {
+    const { w, signed, create, invites } = await signup();
+    expect((await w.access(signed.access)).body).toMatchObject({ githubSignup: true, signInEmail: "octo@example.test" });
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
+    const first = await create();
+    expect(first).toMatchObject({ status: 200, body: { companyName: "Octo team", companyRole: "owner", companyId: expect.stringMatching(/^org_plg1[a-z0-9]{16}$/) as unknown } });
+    await invites.setPublicSignup(false);
+    expect(await create({ ...request, name: "Octo team" })).toEqual(first);
+    expect(await create({ ...request, name: "Another" })).toMatchObject({ status: 409, body: { error: { code: "IDEMPOTENCY_CONFLICT" } } });
+    const renewed = await w.refresh(signed.refresh!);
+    expect(renewed.status).toBe(200);
+    expect(await w.call("POST", createPath, renewed.body.access_token as string, request)).toEqual(first);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+    expect(w.db.find((row) => row.entityType === "COMPANY_MEMBER_VIEW")).toHaveLength(1);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toMatchObject([{ companyId: first.body.companyId, initialFunding: "pending" }]);
+    expect(w.db.find((row) => row.event === "company-github-create")).toHaveLength(1);
+    expect(w.db.refusals).toEqual([]);
+  });
+
+  it.each(["octo-unverified", "octo-noemail", "octo-second"])("fails closed without a verified primary for %s", async (login) => {
+    const { w, signed, create } = await signup(login);
+    expect((await w.access(signed.access)).body.githubSignup).toBeUndefined();
+    expect((await create()).status).toBe(403);
+  });
+
+  it("denies unverified sessions after a later verified sign-in and rejects caller-provided identity or invite fields", async () => {
+    const { w, create } = await signup();
+    const session = w.db.find((row) => row.entityType === "SESSION")[0]!;
+    w.db.set({ ...session, githubPrimaryHash: "0".repeat(64) });
+    await githubSignIn(w, "octo-verified");
+    expect((await create()).status).toBe(403);
+    for (const extra of [{ inviteCode: "" }, { developerId: gid(1001) }, { requestId: "x" }, { role: "owner" }, { mode: "automatic" }]) {
+      expect((await create({ ...request, ...extra })).status).toBe(400);
+    }
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
+  });
+
+  it("requires a registered web client even on a direct identity invocation", async () => {
+    const { w } = await signup();
+    const session = w.db.find((row) => row.entityType === "SESSION")[0]!;
+    const client = { ...w.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")! };
+    delete client.webApp;
+    w.db.set(client);
+    if (typeof session.sessionId !== "string") throw new Error("missing sign-in session");
+    const identity = { personId: gid(1001), sessionId: session.sessionId };
+    expect(await w.handler({ kind: "company-github-check", ...identity })).toMatchObject({ ok: false });
+    expect(await w.handler({ kind: "company-github-create", ...identity, name: "Octo team", requestId: request.requestId })).toMatchObject({ ok: false });
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
+  });
+
+  it("public signup is off until both switches are open, and the invitation path retains a separate cohort under pause", async () => {
+    const { w, invites, create } = await signup("octo-verified", false);
+    expect((await create()).status).toBe(403);
+    await invites.setPublicSignup(true);
+    await invites.setSelfServe(false);
+    expect((await create()).status).toBe(403);
+    await invites.setSelfServe(true);
+    await invites.setPublicSignup(false);
+    w.deps.companyInvites = w.invites;
+    expect((await create()).status).toBe(403);
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    expect(await create({ name: "Invited team", inviteCode: code.code })).toMatchObject({ status: 200, body: { companyId: expect.stringMatching(/^org_inv1[a-z0-9]{16}$/) as unknown } });
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+  });
+
+  it("counts invalid code and public attempts against the same five per hour", async () => {
+    const { create, invites } = await signup();
+    await invites.setPublicSignup(false);
+    for (let i = 0; i < 5; i++) expect((await create(i % 2 ? { name: "Team", inviteCode: "" } : request)).status).toBe(403);
+    await invites.setPublicSignup(true);
+    expect((await create()).status).toBe(429);
+  });
+
+  it.each(["public", "invited"])("requires the original signed-in GitHub account for %s direct claims, ticket selection and reconnects", async (mode) => {
+    const { w, signed, create, invites } = await signup();
+    const code = newCompanyInviteCode();
+    if (mode === "invited") await invites.create(code.codeHash, 1);
+    const company = await create(mode === "invited" ? { name: "Invite team", inviteCode: code.code } : request);
+    expect(company.body.companyId).toMatch(mode === "invited" ? /^org_inv1/u : /^org_plg1/u);
+    const renewal = await w.refresh(signed.refresh!);
+    const bindings = new GithubInstallationBindings(w.db, "State", w.now);
+    let suspendedAt: string | null = null;
+    let lookupDelay = 0;
+    w.routes.developer.githubConnect = { bindings, log: () => undefined, github: {
+      appSlug: async () => "test-app", oauthClient: async () => ({ clientId: "Iv1.client", clientSecret: SECRET }),
+      installation: async (id) => {
+        w.tick(lookupDelay);
+        return { id, suspendedAt, repositorySelection: "selected", account: { id: 987, login: "octo-organization", type: "Organization" } };
+      },
+      userControlledInstallations: async (code) => ({ user: { id: code === "different" ? 2002 : 1001, login: "same-login" },
+        installations: [{ installationId: 123, accountType: "Organization", accountLogin: "octo-organization", suspended: code === "suspended" }] }),
+    } };
+    const call = (suffix: string, body: unknown) => w.call("POST", createPath + "/github/" + suffix, renewal.body.access_token as string, body);
+    const state = async () => (await call("connect", {})).body.state;
+    const session = w.db.find((row) => row.entityType === "SESSION" && row.companyId === company.body.companyId)[0]!;
+    w.db.set({ ...session, githubPrimaryHash: "0".repeat(64) });
+    expect((await call("connect", {})).status).toBe(403);
+    w.db.set(session);
+    expect((await call("claim", { state: await state(), code: "different", installationId: 123 })).status).toBe(403);
+    expect((await call("claim", { state: await state(), code: "different" })).status).toBe(403);
+    expect((await call("claim", { state: await state(), code: "suspended", installationId: 123 })).status).toBe(403);
+    expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    // The authorization was valid at the start of the App lookup, then expired before the binding could commit.
+    w.db.set({ ...session, endsAt: Math.floor(w.now() / 1000) + 1 });
+    lookupDelay = 2000;
+    expect((await call("claim", { state: await state(), code: "same", installationId: 123 })).status).toBe(403);
+    expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    lookupDelay = 0;
+    w.db.set(session);
+    // Even after GitHub confirmed control, a concurrent identity removal must invalidate the binding transaction.
+    const developer = w.db.get(`DEVELOPER#${gid(1001)}`, "META")!;
+    const send = w.db.send.bind(w.db);
+    let changed = false;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      if (!changed && command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "GITHUB_INSTALLATION_BINDING")) {
+        changed = true;
+        w.db.set({ ...developer, unlinkedFrom: gid(2002), unlinkedCompany: X, unlinkedAt: new Date(w.now()).toISOString() });
+      }
+      return send(command);
+    });
+    expect((await call("claim", { state: await state(), code: "same", installationId: 123 })).status).not.toBe(200);
+    expect(changed).toBe(true);
+    expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    w.db.set(developer);
+    const stale = await call("claim", { state: await state(), code: "same" });
+    suspendedAt = new Date(w.now()).toISOString();
+    expect((await call("choose", { ticket: stale.body.ticket, installationId: 123 })).status).toBe(403);
+    expect((await bindings.ownersOf([123]))[0]).toBeUndefined();
+    suspendedAt = null;
+    const choice = await call("claim", { state: await state(), code: "same" });
+    expect(choice.body.status).toBe("choose");
+    expect(await call("choose", { ticket: choice.body.ticket, installationId: 123 })).toMatchObject({ status: 200, body: { status: "connected", githubUser: { id: 1001 } } });
+    expect((await bindings.ownersOf([123]))[0]).toBe(company.body.companyId);
+    expect((await call("claim", { state: await state(), code: "different", installationId: 123 })).status).toBe(403);
+    expect(await call("claim", { state: await state(), code: "same", installationId: 123 })).toMatchObject({ status: 200, body: { alreadyConnected: true, githubUser: { id: 1001 } } });
+    vi.spyOn(bindings, "companyInstallations").mockResolvedValueOnce([]);
+    expect((await call("claim", { state: await state(), code: "same", installationId: 123 })).status).toBe(403);
+    expect(w.db.refusals).toEqual([]);
+  });
+
+  it("refuses an outstanding request, a removed link and incomplete pending-request evidence", async () => {
+    const { w, signed, create } = await signup();
+    const id = gid(1001);
+    const person = w.db.get(`DEVELOPER#${id}`, "META")!;
+    w.db.set({ ...person, unlinkedAt: new Date(w.now()).toISOString(), unlinkedFrom: gid(1002), unlinkedCompany: X });
+    expect((await create()).status).toBe(403);
+    w.db.set(person);
+    const now = w.now() / 1000;
+    const pending = { pk: `JOIN_REQUEST_BY_PERSON#${id}`, sk: `COMPANY#${X}`, entityType: "COMPANY_JOIN_REQUEST_VIEW", personId: id, companyId: X, status: "pending",
+      requestedAt: new Date(w.now()).toISOString(), validUntil: now + 100, askAgainAt: now + 100, expiresAt: now + 1000, signal: { kind: "slack", teamId: "T123", slackUserId: "U123" }, name: "Example" };
+    w.db.set(pending);
+    expect((await w.access(signed.access)).body.githubSignup).toBeUndefined();
+    expect((await create()).status).toBe(403);
+    w.db.set({ ...pending, status: "invalid" });
+    expect((await create()).status).toBe(503);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(0);
+  });
+
+  it("waits for an offered or started link to be resolved before creating", async () => {
+    const w = identityLinkWorld();
+    await w.setup();
+    await w.operator({ kind: "company-preapprove", companyId: X, email: "octo@example.test", role: "member", expiresInHours: 24 });
+    expect((await w.signIn("U0LINKME1", { slackTeam: TEAM, company: X })).access).toBeDefined();
+    w.deps.companyInvites = new CompanyInviteStore({ documentClient: w.db, tableName: "signin", now: w.now, company: w.company, selfServeAllowed: true, publicSignup: true });
+    await w.deps.companyInvites.setPublicSignup(true);
+    const { access } = await w.githubSignIn("octo-link");
+    expect((await w.status(access!)).body.state).toBe("offered");
+    expect((await w.access(access)).body.githubSignup).toBeUndefined();
+    expect((await w.call("POST", createPath, access, request)).status).toBe(403);
+    expect((await w.start(access!, "slack")).status).toBe(200);
+    expect((await w.call("POST", createPath, access, request)).status).toBe(403);
+    expect((await w.decline(access!)).status).toBe(200);
+    expect((await w.access(access)).body.githubSignup).toBe(true);
+    expect((await w.call("POST", createPath, access, request)).status).toBe(200);
+  });
+
+  it.each(["mixed", "unknown"])("keeps a %s transaction failure retryable without committing a claim", async (reason) => {
+    const { w, create } = await signup();
+    const send = w.db.send.bind(w.db);
+    let fail = true;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      if (fail && command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "PUBLIC_SIGNUP_CLAIM")) {
+        fail = false;
+        throw Object.assign(new Error("cancelled"), { name: "TransactionCanceledException",
+          CancellationReasons: reason === "mixed" ? [{ Code: "ConditionalCheckFailed" }, { Code: "TransactionConflict" }] : undefined });
+      }
+      return send(command);
+    });
+    expect((await create()).status).toBe(503);
+    expect(w.db.find((row) => row.entityType === "COMPANY" || row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+    expect((await create()).status).toBe(200);
+  });
+
+  it("recovers a successful but unacknowledged transaction and never replays to a removed member", async () => {
+    const { w, create } = await signup();
+    const send = w.db.send.bind(w.db);
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      const response = await send(command);
+      if (command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "PUBLIC_SIGNUP_CLAIM")) throw new Error("reply lost");
+      return response;
+    });
+    expect((await create()).status).toBe(200);
+    const key = membershipKey(gid(1001));
+    w.db.set({ ...w.db.get(key.pk, key.sk)!, revokedAt: new Date(w.now()).toISOString() });
+    const replay = await create();
+    expect(replay.status).not.toBe(200);
+    expect(replay.body).not.toHaveProperty("companyId");
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+  });
+
+  it("keeps an explicit operator code available for OIDC and restricts installation to the creating owner", async () => {
+    const { w, invites } = await signup();
+    const owner = await w.signIn("owner");
+    expect((await w.call("POST", createPath, owner.access, request)).status).toBe(403);
+    const code = newCompanyInviteCode();
+    await invites.create(code.codeHash, 1);
+    const created = await w.call("POST", createPath, owner.access, { name: "Owner's workspace", inviteCode: code.code });
+    const companyId = created.body.companyId as string;
+    expect(companyId).toMatch(/^org_inv1[a-z0-9]{16}$/u);
+    const access = (await w.refresh(owner.refresh!)).body.access_token as string;
+    const bindings = new GithubInstallationBindings(w.db, "State", w.now);
+    w.routes.developer.githubConnect = { bindings, log: () => undefined, github: {
+      appSlug: async () => "example-app", oauthClient: async () => ({ clientId: "Iv1.client", clientSecret: SECRET }),
+      installation: async (id) => ({ id, suspendedAt: null, repositorySelection: "selected", account: { id: 764, login: "personal", type: "User" } }),
+      userControlledInstallations: async () => ({ user: { id: 764, login: "personal" },
+        installations: [{ installationId: 222, accountType: "User", accountLogin: "personal", suspended: false }] }),
+    } };
+    const start = await w.call("POST", createPath + "/github/connect", access, {});
+    expect(start.status).toBe(200);
+    expect((await w.call("POST", createPath + "/github/claim", access, { state: start.body.state, code: "authorized", installationId: 222 })).status).toBe(200);
+    const row = w.db.find((item) => item.entityType === "COMPANY" && item.companyId === companyId)[0]!;
+    w.db.set({ ...row, selfServedBy: gid(2002) });
+    expect((await w.call("POST", createPath + "/github/connect", access, {})).status).toBe(403);
+  });
+
+  it("simultaneous identical submissions settle on the same company", async () => {
+    const { w, create } = await signup();
+    const [one, two] = await Promise.all([create(), create()]);
+    expect(one.status).toBe(200);
+    expect(two).toEqual(one);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+  });
+
+  it("two sessions of one GitHub user creating at once with different requests make one workspace and one grant claim", async () => {
+    const { w, create } = await signup();
+    const other = await githubSignIn(w, "octo-verified");
+    const [one, two] = await Promise.all([create(), w.call("POST", createPath, other.access, { ...request, requestId: "33333333-3333-4333-8333-333333333333", name: "Second team" })]);
+    expect([one.status, two.status].filter((status) => status === 200)).toHaveLength(1);
+    for (const entityType of ["COMPANY", "PUBLIC_SIGNUP_CLAIM", "COMPANY_MEMBER_VIEW"]) expect(w.db.find((row) => row.entityType === entityType)).toHaveLength(1);
+  });
+
+  it("one request id sent at once with two names makes one workspace and refuses the other name", async () => {
+    const { w, create } = await signup();
+    const [one, two] = await Promise.all([create(), create({ ...request, name: "Second team" })]);
+    expect([one.status, two.status].sort()).toEqual([200, 409]);
+    expect(w.db.find((row) => row.entityType === "COMPANY")).toHaveLength(1);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(1);
+  });
+
+  it.each([["live", undefined], ["removed", "revoked"]])("a person who already joined a company (%s membership) gets no workspace, claim or offer", async (_case, revoked) => {
+    const { w, signed, create } = await signup();
+    const id = gid(1001);
+    const at = new Date(w.now()).toISOString();
+    w.db.set({ ...membershipKey(id), entityType: "COMPANY_MEMBERSHIP", personId: id, role: "member", companyId: X, joinedAt: at, ...(revoked === undefined ? {} : { revokedAt: at }) });
+    expect((await w.access(signed.access)).body.githubSignup).toBeUndefined();
+    expect((await create()).status).not.toBe(200);
+    expect(w.db.find((row) => row.entityType === "PUBLIC_SIGNUP_CLAIM")).toHaveLength(0);
+    expect(w.db.find((row) => row.entityType === "COMPANY" && row.selfServedBy === id)).toHaveLength(0);
+  });
+
+  it.each(["pause", "developer", "member", "session", "client", "link"])("fences a concurrent %s change inside the owner transaction", async (change) => {
+    const { w, create } = await signup();
+    const id = gid(1001);
+    const session = w.db.find((row) => row.entityType === "SESSION")[0]!;
+    const send = w.db.send.bind(w.db);
+    let changed = false;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      if (!changed && command instanceof TransactWriteCommand && command.input.TransactItems?.some((step) => step.Put?.Item?.entityType === "PUBLIC_SIGNUP_CLAIM")) {
+        changed = true;
+        const at = new Date(w.now()).toISOString();
+        if (change === "pause") w.db.set({ ...PUBLIC_SIGNUP_KEY, open: false });
+        if (change === "developer") w.db.set({ ...w.db.get(`DEVELOPER#${id}`, "META")!, revoked: true });
+        if (change === "member") w.db.set({ ...membershipKey(id), entityType: "COMPANY_MEMBERSHIP", personId: id, role: "member", companyId: X, joinedAt: at, revokedAt: at });
+        if (change === "session") w.db.set({ ...session, revokedAt: at });
+        if (change === "client") w.db.set({ ...w.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")!, fullAccess: false });
+        if (change === "link") w.db.set({ ...sessionRowKey(sessionBindingOf(session.sessionId as string)), entityType: "IDENTITY_LINK_SESSION", developerId: id, activeLinkId: "x" });
+      }
+      return send(command);
+    });
+    expect((await create()).status).not.toBe(200);
+    expect(changed).toBe(true);
+    expect(w.db.get(signupClaimKey(id).pk, "CLAIM")).toBeUndefined();
+    expect(w.db.find((row) => row.entityType === "COMPANY" || row.entityType === "COMPANY_MEMBER_VIEW")).toHaveLength(0);
   });
 });

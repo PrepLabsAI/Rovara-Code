@@ -133,8 +133,8 @@ export class CompanyJoinStore {
   /** The person's own rows, bounded. A row that does not read, or names another person or another key, is not trusted: the whole read refuses. */
   async ownRequests(personId: string): Promise<JoinRequestRow[]> {
     const pk = `JOIN_REQUEST_BY_PERSON#${CompanyPersonId.parse(personId)}`;
-    const answer = await this.input.documentClient.send(new QueryCommand({ TableName: this.input.tableName, KeyConditionExpression: "pk = :pk", ExpressionAttributeValues: { ":pk": pk }, ConsistentRead: true, Limit: 50 })) as { Items?: unknown[] };
-    if (!Array.isArray(answer.Items) || answer.Items.length > 50) throw unavailableWords();
+    const answer = await this.input.documentClient.send(new QueryCommand({ TableName: this.input.tableName, KeyConditionExpression: "pk = :pk", ExpressionAttributeValues: { ":pk": pk }, ConsistentRead: true, Limit: 50 })) as { Items?: unknown[]; LastEvaluatedKey?: unknown };
+    if (!Array.isArray(answer.Items) || answer.Items.length > 50 || answer.LastEvaluatedKey !== undefined) throw unavailableWords();
     return answer.Items.map((item) => {
       const { pk: p, sk, ...rest } = item as Record<string, unknown>;
       const row = JoinRequestViewRecord.safeParse(rest);
@@ -269,6 +269,10 @@ export class CompanyJoinStore {
         await this.commit([
           ...this.requestWrites(row, { expression: "attribute_not_exists(pk) OR askAgainAt <= :now", values: { ":now": now } }),
           this.noMembership(personId), setting.fence,
+          // A pending request can only be made by the same live Slack identity. A direct GitHub identity cannot race this check.
+          { ConditionCheck: { TableName: this.input.tableName, Key: { pk: `DEVELOPER#${personId}`, sk: "META" },
+            ConditionExpression: "#provider = :slack AND revoked = :no AND attribute_not_exists(mergedInto)",
+            ExpressionAttributeNames: { "#provider": "provider" }, ExpressionAttributeValues: { ":slack": "slack", ":no": false } } },
           this.input.company.eventStep({ action: "company.join_requested", company: companyId, at, actor: personId, people: [personId], changes: [...change("signal", "slack")] }),
         ]);
       } catch (error) {

@@ -1,3 +1,4 @@
+import { publicCompany, PUBLIC_ALLOWANCE } from "./public-funding.js";
 import type { Caps, CapsScope, CapsSource } from "./caps.js";
 import { GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE, GATEWAY_ENV, GATEWAY_ROVARA_AI_ALLOWANCE_DEFAULT_MICROS, GATEWAY_ROVARA_AI_ALLOWANCE_SINCE_DEFAULT, GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS, GATEWAY_COMPANY_TASK_DEFAULT_FIELD } from "./deploy.js";
 import type { Dynamo, Item } from "./dynamo.js";
@@ -183,6 +184,7 @@ export class CompanyRovaraAllowance implements RovaraAllowanceReader {
     const options = { consistent: true, ...(signal === undefined ? {} : { signal }) };
     const item = await this.db.get(this.table, { pk: `${GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.partitionPrefix}${cid}`, sk: GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.sortKey }, options);
     const stored = allowanceOfItem(item, cid);
+    if (publicCompany(cid)) return stored === PUBLIC_ALLOWANCE && item?.updatedBy === "system:public-trial" && item.version === 1 ? stored : null;
     if (stored !== undefined) return stored;
     // No item: when was the company set up? Its settings item's first save (Cloud's `createdAt`), read now.
     const settings = await this.db.get(this.table, { pk: `${GATEWAY_COMPANY_SETTINGS.partitionPrefix}${cid}`, sk: GATEWAY_COMPANY_SETTINGS.sortKey }, options);
