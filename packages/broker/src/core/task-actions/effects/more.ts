@@ -1,7 +1,7 @@
 // S1: the rest of the registry's effects: merge (irreversible, with a confirm), the answers to Understand's questions, and the People moves of the first cut (the view, and taking over a task nobody owns). Each `perform` is ONE call into
 // the function the web already uses (`pressMergeAsPerson` through the hosted merge's own checks, `answerTaskOnRequest`, the People effects), judged for the person who pressed.
 import {
-  AgentXError, IntentAnswerSchema, MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, YOUR_CALL_WORDS, agentXError, mergeGapWordsOf, mergeProofInputsOf, type ActionBinding, type ConfirmLines, type InputField, type MergeProofStanding, type TaskActionRisk, type WorkflowSnapshot,
+  AgentXError, IntentAnswerSchema, MERGE_FAILED_REASON_MAX, MERGE_PROOF_WORDS, YOUR_CALL_WORDS, agentXError, mergeGapWordsOf, mergeProofInputsOf, tickBasisOf, uncheckedCount, type ActionBinding, type ConfirmLines, type InputField, type MergeProofStanding, type TaskActionRisk, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { answerTaskOnRequest } from "../../task-flow/answer-request.js";
 import type { TaskRecord } from "../../task-flow/records.js";
@@ -92,6 +92,11 @@ function chatNeedsPage(chat: boolean, error: unknown): void {
   if (chat && error instanceof AgentXError && error.code === "TASK_ACTION_NEEDS_INPUT" && error.message.endsWith(MERGE_PROOF_WORDS.needsReason)) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
 }
 
+/** What the confirmed tick was for (`tickBasisOf`), as the press carries it: nothing where the confirmed proof asked no tick. */
+function tickBasisAnswerOf(proof: MergeProofStanding | undefined): { acceptedBasis?: string } {
+  return proof === undefined || uncheckedCount(proof) === 0 ? {} : { acceptedBasis: tickBasisOf(proof) };
+}
+
 export async function performMerge(ctx: PressContext): Promise<Performed> {
   // The heads and the risk the person confirmed (the confirm digest was checked against them just before this) are what is pressed: the merge core refuses unless exactly those heads are what it would merge now, so a push since never merges.
   const confirmed = ctx.confirmed as { heads?: Array<{ repositoryId: string; number: number; headSha: string }>; risk?: "low" | "medium" | "high"; proof?: MergeProofStanding } | undefined;
@@ -99,7 +104,9 @@ export async function performMerge(ctx: PressContext): Promise<Performed> {
   try {
     if (ctx.env.chat === true && (confirmed.proof?.failed ?? 0) > 0) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
     // What the person ticked and typed (the form above): the merge core judges it against the proof as it is at the press, and records who accepted what.
-    await ctx.env.merge!.press(ctx.caller, ctx.task, { requestId: ctx.requestId, expectedHeads: confirmed.heads, risk: confirmed.risk, ...mergeAnswersOf(ctx.values) });
+    // The person ticked the count of the standing they CONFIRMED (the digest binds it): the core is told which parts that count was made of, so a review that landed between the confirm and the press is "it changed", never merged on the old sight.
+    const basis = tickBasisAnswerOf(confirmed.proof);
+    await ctx.env.merge!.press(ctx.caller, ctx.task, { requestId: ctx.requestId, expectedHeads: confirmed.heads, risk: confirmed.risk, ...mergeAnswersOf(ctx.values), ...basis });
   } catch (error) {
     // The merge core refused: if what it would merge now is no longer what the person confirmed (a push, a risk change), that is the registry's stale (they are shown the confirm as it is now); anything else is its own refusal.
     chatNeedsPage(ctx.env.chat === true, error);

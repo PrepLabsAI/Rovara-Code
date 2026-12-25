@@ -679,10 +679,27 @@ async function endTableHeldTests(deps: TaskFlowDeps, task: TaskRecord, input: Sw
   try {
     const { proof } = await descriptionInputsOf(deps, task, input.workflow, input.candidate.digest, lookOfRow(input.kept));
     const kept = await endHeldTestReviews({ ...deps, store: input.pass.paidStore ?? deps.store }, input.location.workspaceKey, input.workflow, proof, keptReadOf(input.kept));
-    if (kept > 0) log(deps, { event: "test_review.held_ended", taskId: task.taskId, kept });
+    if (kept > 0) {
+      log(deps, { event: "test_review.held_ended", taskId: task.taskId, kept });
+      await markTextsForRewrite(deps, task, input);
+    }
     return kept;
   } catch {
     return 0;
+  }
+}
+
+/**
+ * OP-TICK 1225: an end the table made changes what every surface reads, and the pull request's text (written while those rows were still held, or not at all when a read failed) must follow. The ending writes no text itself: it marks
+ * the descriptions owed on the verified row, and the existing bounded retry (`retryDescriptions`, `DESCRIPTION_TRIES_MAX`) writes them from the proof as it is then. Never throws (a mark that is not kept is the end's last word as before).
+ */
+async function markTextsForRewrite(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
+  try {
+    const hosts = await descriptionTargetsOf(deps, task, input.workflow.pullRequests ?? []);
+    if (hosts.length === 0) return;
+    await keepPendingDescriptions(input.pass.paidStore === undefined ? deps : { ...deps, store: input.pass.paidStore }, verifiedFilesKey(input.location.workspaceKey, input.candidate.digest), hosts.map((host) => host.number));
+  } catch {
+    // The mark could not be kept: the text is read again whenever a later verify rewrites it.
   }
 }
 

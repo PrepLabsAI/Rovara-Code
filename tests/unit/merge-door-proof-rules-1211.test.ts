@@ -1,7 +1,7 @@
 // ONE-PLAN 1210 mocks lane: the merge rules at the registry (the web's action door and Slack's buttons both press through it). The form lists the same inputs the merge core asks for, the counts the person saw are bound into the confirm
 // (a count that moved is "changed" and the confirm is shown again), what the person typed reaches the merge core's press, and a chat (which cannot type a reason) sends a failed requirement to the task page.
 import { describe, expect, it, vi } from "vitest";
-import { MERGE_FAILED_REASON_MIN, MERGE_NOT_READY_MESSAGES as M, MERGE_PROOF_WORDS, WorkflowSnapshotSchema, agentXError, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
+import { MERGE_FAILED_REASON_MIN, MERGE_NOT_READY_MESSAGES as M, MERGE_PROOF_WORDS, WorkflowSnapshotSchema, agentXError, tickBasisOf, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
 import { describeAction, performRegistryAction, stateOffers, type ActionCaller, type ActionEnv, type MergeHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { hostHoldWords } from "../../packages/broker/src/core/merge/merge.js";
 import { TASK_ID, blockedReview, code, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
@@ -194,5 +194,33 @@ describe("a failed check is counted and said beside the failed requirements", ()
     expect(described.confirm!.lines).toContain("1 check failed.");
     expect(described.confirm!.lines.some((line) => line.includes("requirement failed"))).toBe(false);
     expect(described.spec.fields.map((field) => field.id)).toEqual(["failed_reason"]);
+  });
+});
+
+// OP-TICK 1225: the tick is a sum of parts; the confirm binds the parts, and the press tells the merge core which parts the confirmed tick was for.
+describe("the tick is for the parts the confirm showed (OP-TICK 1225)", () => {
+  it("2 couldn't be checked at the confirm and 2 not proven at the press (the same sum) is stale before anything is pressed", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const { merge, state, pressed } = hostWith({ couldNotCheck: 2, failed: 0 });
+    const env = envOf(world, merge);
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+    state.standing = { couldNotCheck: 0, notProvenCount: 2, failed: 0 };
+    expect(refused(await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, values: { accept_unchecked: "2" } })))).toMatchObject({ reason: "stale", writes: "none" });
+    expect(pressed).not.toHaveBeenCalled();
+  });
+
+  it("the press names the parts of the confirmed tick (a core that finds other parts at the press refuses it), and a clean proof names none", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    for (const [standing, basis] of [[{ couldNotCheck: 2, failed: 0 }, tickBasisOf({ couldNotCheck: 2, failed: 0 })], [{ couldNotCheck: 0, notProvenCount: 2, failed: 0 }, tickBasisOf({ couldNotCheck: 0, notProvenCount: 2, failed: 0 })], [{ couldNotCheck: 0, failed: 0 }, undefined]] as const) {
+      const { merge, pressed } = hostWith(standing);
+      const env = envOf(world, merge);
+      const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+      const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+      const done = await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, ...(basis === undefined ? {} : { values: { accept_unchecked: "2" } }) }));
+      expect(done.status).toBe("done");
+      const sent = (pressed.mock.calls.at(-1) as unknown as Array<{ acceptedBasis?: string }>)[2]!;
+      expect(sent.acceptedBasis).toBe(basis);
+    }
   });
 });
