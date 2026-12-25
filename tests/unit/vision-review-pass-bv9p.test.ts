@@ -159,11 +159,11 @@ describe("couldn't check on a vision failure", () => {
     expect(w.calls).toHaveLength(2);
   });
 
-  it("what was written before the limit counts only when it is whole for the strict reader; nothing visible is asked again, a list followed by more text or one that shows a wrong picture is final", async () => {
+  it("what was written before the limit counts only when it is whole for the strict reader; nothing visible is asked again; a text that shows a no only for the OLD picture is no signal and is asked again too (a visible no for a new picture is `vision-review-no-1225`)", async () => {
     const whole = await world({ call: async () => { throw new TierReviewAnswerCut(DISAGREES); } });
     await runVisionReviews(whole.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
     expect(await keptRead(whole)).toMatchObject({ ran: true });
-    for (const [text, failure] of [["", "answer_cut"], [`${AGREES}\n\nWait, correcting p2: {"pictures":[`, "malformed"], [AGREES.slice(0, -1), "malformed"]] as const) {
+    for (const [text, failure] of [["", "answer_cut"], [`${AGREES}\n\nWait, correcting p2: {"pictures":[`, "answer_cut"], [AGREES.slice(0, -1), "answer_cut"]] as const) {
       const w = await world({ call: async () => { throw new TierReviewAnswerCut(text); } });
       await runVisionReviews(w.deps, TASK, { workflow: WORKFLOW, proof: PROOF });
       expect(await keptRead(w)).toEqual({ ran: false, failure });

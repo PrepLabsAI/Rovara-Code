@@ -69,7 +69,7 @@ describe("the picture check: a cut answer that shows the new page looks wrong", 
   it("whole, the same answer lowers the row", async () => {
     expect(await rowAfter(J({ pictures: [RIGHT_OLD, WRONG_NEW] }))).toBe("passed");
   });
-  it.fails("cut after the no, the row does not stay Proven", async () => {
+  it("cut after the no, the row does not stay Proven", async () => {
     expect(await rowAfter(new TierReviewAnswerCut(`{"pictures":[${J(WRONG_NEW)},{"id":"p1"`))).not.toBe("proven");
   });
 });

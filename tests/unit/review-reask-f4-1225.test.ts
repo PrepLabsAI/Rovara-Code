@@ -1,6 +1,6 @@
 // OP-CUT 1225, F4: the page-check review and the picture check asked again after a reply they could not read, also when it visibly said "no". Both run through their real runners (`runPageMeasureReviews`, `runVisionReviews`) with a
 // scripted reviewer, over several passes whose later answers all agree. The principle (as the test review's): a reply that arrived with any text and does not read is final "couldn't check", never a second draw; a CUT answer is asked
-// again only by the cut-start rule (`cutAskOf`) and, for a requirement, only while what is visible is no "no". Outages, the meter's refusals and empty replies keep today's retries. No paid call.
+// again only by the cut-start rule (`cutAskOf`) and, for a requirement, only while what is visible is no "no". The picture check can only LOWER, so (round 5) a visible no for a NEW picture is kept as a read, and what shows none is asked again as on mainline (`vision-review-no-1225`). Outages, the meter's refusals and empty replies keep today's retries. No paid call.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PAGE_MEASURE_POLICY, type PageMeasureCheck } from "@agentx/contracts";
@@ -178,12 +178,12 @@ async function visionWorld(call: (n: number) => string | Error) {
 const CUT_AFTER_NO = `{"pictures":[${J(wrong("p1"))},{"id":"p2","verdict":"looks_wrong","reason":"wrong_colour"`;
 const later = (n: number): string => (n === 0 ? "" : AGREES);
 
-describe("the picture check: a cut answer that is asked again is asked again by the cut-start rule", () => {
-  it("a cut answer whose complete entry says looks_wrong, cut in the middle of the next: one call, final, never a second draw", async () => {
+describe("the picture check: a visible no for a new picture is kept at once; what shows none is asked again as before", () => {
+  it("a cut answer that shows a no for the new picture (the next entry cut after its verdict): kept as that no, one call, never asked again", async () => {
     const w = await visionWorld((n) => (n === 0 ? new TierReviewAnswerCut(CUT_AFTER_NO) : AGREES));
     await w.passes();
     expect(w.calls()).toBe(1);
-    expect(await w.read()).toEqual({ ran: false, failure: "malformed" });
+    expect(await w.read()).toMatchObject({ ran: true, reads: [{ side: "new", verdict: "looks_wrong", reason: "wrong_colour" }] });
     expect(await w.state()).toBe("settled");
   });
   it("a cut answer whose complete entry is a looks_right and the next not begun: asked once more (as it always was), and read then", async () => {
@@ -192,17 +192,17 @@ describe("the picture check: a cut answer that is asked again is asked again by 
     expect(w.calls()).toBe(2);
     expect(await w.read()).toMatchObject({ ran: true });
   });
-  it("a cut in the middle of an entry: final", async () => {
+  it("a cut in the middle of an entry that shows no no: asked once more, as mainline does (a second ask can only lower)", async () => {
     const w = await visionWorld((n) => (n === 0 ? new TierReviewAnswerCut(`{"pictures":[{"id":"p1","verdict":"looks_ri`) : AGREES));
     await w.passes();
-    expect(w.calls()).toBe(1);
-    expect(await w.read()).toEqual({ ran: false, failure: "malformed" });
+    expect(w.calls()).toBe(2);
+    expect(await w.read()).toMatchObject({ ran: true });
   });
-  it("a cut that is not the format: final", async () => {
+  it("a cut that is not the format and shows no no: asked once more, as mainline does", async () => {
     const w = await visionWorld((n) => (n === 0 ? new TierReviewAnswerCut("The second picture looks wrong because the badge") : AGREES));
     await w.passes();
-    expect(w.calls()).toBe(1);
-    expect(await w.read()).toEqual({ ran: false, failure: "malformed" });
+    expect(w.calls()).toBe(2);
+    expect(await w.read()).toMatchObject({ ran: true });
   });
   it("a cut with nothing visible is asked again, at most VISION_ANSWER_CUT_ATTEMPTS_MAX times in all", async () => {
     const w = await visionWorld(() => new TierReviewAnswerCut(""));

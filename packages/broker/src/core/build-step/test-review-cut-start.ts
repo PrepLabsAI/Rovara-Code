@@ -1,17 +1,17 @@
 // OP-CUT 1225: what a CUT test-review answer may be asked again for. A cut answer is never a verdict; it is asked once more only where what is VISIBLE could still become a passing answer, judged by structure and by the normal reader, never by words:
-//   - the text must start as the format the prompt asks for (optional whitespace, one opening fence, `{"answers":[`; the picture check's list is `pictures`), else every requirement of the call is stopped; no text at all, or a part of that start, stops none;
+//   - the text must start as the format the prompt asks for (optional whitespace, one opening fence, `{"answers":[`), else every requirement of the call is stopped; no text at all, or a part of that start, stops none;
 //   - each COMPLETE entry goes through the normal reader's whole path (`readEntry`), and may be asked again only if a whole reply holding it would let its requirement count; the entry cut in the middle is stopped, and when its id is not visible
 //     every requirement without a complete entry is stopped; a requirement with no entry begun may be asked again;
-//   - an id nobody asked, an id twice, an entry that does not parse, or anything after the answers' end that is not the format's own end: every requirement is stopped.
+//   - an id nobody asked, an id twice, an entry that does not parse, an entry that never closes (it swallows the next: more than one `"id":`, or another asked id named in it), or anything after the answers' end that is not the format's own end: every requirement is stopped.
 export type CutAsk = "ask_again" | "stopped";
 
 /** Where the entries start, `"partial"` when the text ends inside the opening, undefined when it does not start as the format. */
-function entriesStart(text: string, list: string): number | "partial" | undefined {
+function entriesStart(text: string): number | "partial" | undefined {
   let at = text.length - text.trimStart().length;
   const fence = /^```(?:json)?[ \t]*\n/u.exec(text.slice(at));
   if (fence !== null) at += fence[0].length;
   else if (text.startsWith("`", at) && "```json".startsWith(text.slice(at).trimEnd())) return "partial";
-  for (const token of ["{", JSON.stringify(list), ":", "["]) {
+  for (const token of ["{", "\"answers\"", ":", "["]) {
     const rest = text.slice(at).trimStart();
     if (!rest.startsWith(token)) return token.startsWith(rest) ? "partial" : undefined;
     at = text.length - rest.length + token.length;
@@ -35,7 +35,7 @@ function noteString(seen: Seen, value: string): void {
 }
 
 /** The entry that starts at `at`: where its closing brace is (the text's length when it is cut) and its id, the string value of the key `id` at its own level. */
-function scanEntry(text: string, at: number): { end: number; id: string | undefined } {
+export function scanEntry(text: string, at: number): { end: number; id: string | undefined } {
   const seen: Seen = { depth: 0, last: "", key: "", id: undefined };
   for (let end = at; end < text.length; end += 1) {
     const c = text[end]!;
@@ -94,10 +94,10 @@ function swallows(raw: string, own: unknown, askedIds: readonly string[]): boole
   });
 }
 
-/** Per asked id, whether the cut answer may be asked again for it (`readEntry`: the normal reader's whole reading of one complete entry says it would count). `list`: the key of the list of entries (`answers`; the picture check's is `pictures`). */
-export function cutAskOf(text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean, list = "answers"): Record<string, CutAsk> {
+/** Per asked id, whether the cut answer may be asked again for it (`readEntry`: the normal reader's whole reading of one complete entry says it would count). */
+export function cutAskOf(text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean): Record<string, CutAsk> {
   const all = (ask: CutAsk): Record<string, CutAsk> => Object.fromEntries(askedIds.map((id) => [id, ask]));
-  const from = entriesStart(text, list);
+  const from = entriesStart(text);
   if (from === "partial") return all("ask_again");
   const scanned = from === undefined ? undefined : (() => { try { return entriesOf(text, from); } catch { return undefined; } })();
   if (scanned === undefined) return all("stopped");

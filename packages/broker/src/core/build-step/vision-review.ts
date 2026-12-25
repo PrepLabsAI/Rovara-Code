@@ -20,7 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   VISION_CALL_PICTURE_BYTES_MAX, VISION_PICTURE_BYTES_MAX, VISION_PICTURE_SIDE_MAX, VISION_PICTURES_PER_CALL_MAX, VISION_REASONS, VISION_REVIEW_BUDGET, VISION_VIEWPORT_WORDS,
   change, companyScoped, jpegSizeOf, parseVisionAnswer, readVisionRowOutcome, visionPictureTokens, when,
-  type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
+  type DocumentKey, type OrgId, type PlanClaim, type VisionFailure, type VisionPictureRead, type VisionReads, type VisionRowOutcome, type VisionShownPicture, type VisionSide, type VisionViewport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { visionAsksOf, visionSkipsOf, type VisionAsk, type VisionNewOnlyReason, type VisionPictureState } from "../proof/vision-asks.js";
@@ -29,7 +29,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
-import { cutAskOf } from "./test-review-cut-start.js";
+import { scanEntry } from "./test-review-cut-start.js";
 import { callWithDeadline, tierReviewTask, visionModelOf, TierReviewAnswerCut, TierReviewCallLimit, TierReviewCapError, TierReviewNoRetry, TierReviewTimeout, TierReviewUnsupported, type CheckingModel, type TierMeterAnswer, type TierReviewCall, type TierReviewImage } from "./tier-review-calls.js";
 import { claimReview, releaseClaim, reviewCallEstimateMs, reviewCallFits, testReviewClaimKey, TEST_REVIEW_CALL_MIN_MS, TEST_REVIEW_COMMIT_MARGIN_MS, TEST_REVIEW_START_MIN_MS } from "./test-review-run.js";
 
@@ -177,31 +177,39 @@ export async function reviewRowPictures(input: {
       return "task_call_limit";
     });
   } catch (error) {
-    if (error instanceof TierReviewAnswerCut) return cutOutcomeOf(error.text, prepared.shown);
+    if (error instanceof TierReviewAnswerCut) return outcomeOfAnswer(error.text, prepared.shown, "answer_cut");
     return { ran: false, failure: budgetUsed ? "budget" : failureOf(error, input.cutByPassEnd === true) };
   }
   return outcomeOfAnswer(text, prepared.shown);
 }
 
 /**
- * A cut answer (OP-CUT 1225, F4). A read only when what was written is already whole for the same strict reader. Otherwise it is asked once more (`answer_cut`, `VISION_ANSWER_CUT_ATTEMPTS_MAX`) only when `cutAskOf` allows every
- * picture of it: the text starts as the format and no complete entry says `looks_wrong` (a second draw must not erase a "no" that was written), none is cut in the middle, and the rest are not begun. Otherwise it is final,
- * `malformed`, as an answer that does not read is. A partial answer is never a verdict either way.
+ * The row's outcome from an answer. A strict read is the read. An answer that does not read (a stray key, a cut) but SHOWS a no for a new picture (`"verdict":"looks_wrong"`) is kept as that no: the picture check can only lower a
+ * row, so a visible no is kept at once and never asked again (OP-CUT 1225, F1). Which picture it is for comes from its entry's id; a no for an old picture is no signal, and a no whose picture cannot be known (no id, an id that was not
+ * shown) stands for the first new picture. Otherwise it is `unread` (absent: what the reader says; a cut answer is `answer_cut`, asked once more as before: a second ask can only lower, never raise).
  */
-function cutOutcomeOf(text: string, shown: readonly VisionShownPicture[]): VisionRowOutcome {
-  const whole = outcomeOfAnswer(text, shown);
-  if (whole.ran) return whole;
-  const ask = cutAskOf(text, shown.map((picture) => picture.id), (id, entry) => {
-    const read = parseVisionAnswer(JSON.stringify({ pictures: [entry] }), shown.filter((picture) => picture.id === id));
-    return read.ok && read.reads.every((one) => one.verdict !== "looks_wrong");
-  }, "pictures");
-  return { ran: false, failure: Object.values(ask).every((one) => one === "ask_again") ? "answer_cut" : "malformed" };
+function outcomeOfAnswer(text: string, shown: readonly VisionShownPicture[], unread?: "answer_cut"): VisionRowOutcome {
+  const read = parseVisionAnswer(text, shown);
+  if (read.ok) return { ran: true, reads: read.reads };
+  const no = visibleNoOf(text, shown);
+  return no === undefined ? { ran: false, failure: unread ?? read.failure } : { ran: true, reads: [no] };
 }
 
-/** The strict reading of an answer as the row's outcome; one that does not read is kept as what the reader says. */
-function outcomeOfAnswer(text: string, shown: readonly VisionShownPicture[]): VisionRowOutcome {
-  const read = parseVisionAnswer(text, shown);
-  return read.ok ? { ran: true, reads: read.reads } : { ran: false, failure: read.failure };
+/** The first `"verdict":"looks_wrong"` in the text that is a no for a new picture, as the read the table keeps (its reason when it is a reason of a no, else the generic one). */
+function visibleNoOf(text: string, shown: readonly VisionShownPicture[]): VisionPictureRead | undefined {
+  for (const match of text.matchAll(/"verdict"\s*:\s*"looks_wrong"/gu)) {
+    let start = match.index - 1, depth = 0;
+    for (; start >= 0 && !(text[start] === "{" && depth === 0); start -= 1) depth += text[start] === "}" ? 1 : text[start] === "{" ? -1 : 0;
+    const entry = start < 0 ? undefined : scanEntry(text, start);
+    const picture = shown.find((one) => one.id === entry?.id) ?? shown.find((one) => one.side === "new");
+    if (picture === undefined || picture.side !== "new") continue;
+    const stated = start < 0 ? undefined : /"reason"\s*:\s*"([a-z_]+)"/u.exec(text.slice(start, (entry?.end ?? start) + 1))?.[1];
+    for (const reason of [stated, "other_defect"]) {
+      const read = parseVisionAnswer(JSON.stringify({ pictures: [{ id: picture.id, verdict: "looks_wrong", reason }] }), [picture]);
+      if (read.ok) return read.reads[0];
+    }
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
