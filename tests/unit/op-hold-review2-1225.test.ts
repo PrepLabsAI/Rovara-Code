@@ -82,3 +82,35 @@ describe("DEFECT 6: a read that fails once while the description is rewritten", 
   it("with every read answered the text says the settled result", async () => { expect(await textAfter(0)).not.toMatch(owes); });
   it.fails("one failed read: the text does not go on saying a review is owed when none is", async () => { expect(await textAfter(1)).not.toMatch(owes); });
 });
+
+describe("guards no other test reaches", () => {
+  /** The same world with every read whose sort key starts with `prefix` failing. */
+  const failing = async (w: World, prefix: string, run: () => Promise<void>) => {
+    const store = w.store as unknown as { get(key: { sk: string }): Promise<unknown> };
+    const get = store.get.bind(w.store);
+    store.get = async (key) => { if (key.sk.startsWith(prefix)) throw new Error("injected read failure"); return get(key); };
+    try { await run(); } finally { store.get = get; }
+  };
+  // Kills: a failure the kept row's reader swallows ("no row") being ignored: the settled answers were not read, so no requirement is known to be free of an owed review.
+  it("the kept answers cannot be read: every requirement is held, and the next good read lets go", async () => {
+    const w = await pageProved(answersFine);
+    await w.pass();
+    expect((await w.surfaces()).proof?.testReviewOwed).toBeUndefined();
+    await failing(w, "TEST_REVIEWS#", async () => { expect([...((await w.surfaces()).proof?.testReviewOwed ?? [])].sort()).toEqual(["1", "1.1", "1.2"]); });
+    expect((await w.surfaces()).proof?.testReviewOwed).toBeUndefined();
+  });
+  // Kills: a failed read bringing "being reviewed" back on a task that has ended.
+  it("a merged task whose kept answers cannot be read is not held", async () => {
+    const w = await pageProved(answersFine);
+    await w.pass();
+    w.ended("merged");
+    await failing(w, "TEST_REVIEWS#", async () => { const s = await w.surfaces(); expect(s.proof?.testReviewOwed).toBeUndefined(); expect(s.held).toBe(0); });
+  });
+  // Kills: a code with no recorded checks and no verified row held with no end.
+  it("no checks recorded and never verified: not held for good", async () => {
+    const w = await pageProved(answersFine, { noVerifiedRow: true });
+    delete (w.task.workflow as { verification?: unknown }).verification;
+    w.advance(2 * TEST_REVIEW_HOLD_MS);
+    expect((await w.surfaces()).held).toBe(0);
+  });
+});
