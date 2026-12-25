@@ -62,6 +62,9 @@ describe("an answer flagged cut whose text is whole", () => {
   it("is read as whole with the same rules: a stray id makes the one left out final", async () => {
     expect(await statuses(J({ answers: [answer("x", false), answer("2", true)] }), true)).toEqual(["gave_up", "reviewed"]);
   });
+  it("an entry that never closes swallows the next: nothing is asked again (F2 applies to the page check too)", async () => {
+    expect(await statuses(`{"answers":[{"id":"1","agrees":true,"reason":"a",{"id":"2","agrees":false,"reason":"b"}`, true)).toEqual(["gave_up", "gave_up"]);
+  });
   it("a cut text that is not whole is still read by the cut rule", async () => {
     expect(await statuses(`{"answers":[${J(answer("1", true))},`, true)).toEqual(["not_asked", "not_asked"]);
     expect(await statuses(`{"answers":[${J(answer("1", false))},`, true)).toEqual(["gave_up", "not_asked"]);

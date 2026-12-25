@@ -17,7 +17,7 @@ const yes = { pass: true, reason: "r" };
 
 type Req = Partial<TestReviewInput["requirements"][number]>;
 /** What else the review was given: the code has a startup hook; the kept tests that were shown. */
-interface Extra { codeHasStartup?: boolean; keptTests?: string[]; keptTestFiles?: Array<{ path: string; text: string }> }
+interface Extra { codeHasStartup?: boolean; providedServices?: string[]; keptTests?: string[]; keptTestFiles?: Array<{ path: string; text: string }> }
 const STARTS = { text: "The service starts up when the queue is unreachable" };
 const KEPT = { keptTests: ["test/legacy.test.js"], keptTestFiles: [{ path: "test/legacy.test.js", text: "test(\"legacy\", () => {\n  expect(legacyThing()).toBe(1);\n});\n" }] };
 const legacyMember = { member: "legacy", line: "expect(legacyThing()).toBe(1);", masked: false };
@@ -59,6 +59,8 @@ const ROWS: Array<[string, Req, string, boolean, Extra?]> = [
   ["a doubt, answered yes, and a kind that disputes the tag", { ...DOUBT, plannedKind: "keep" }, entry({ doubt: yes, kind: "detail" }), false],
   ["a startup requirement over code with a startup hook, the test never starts it", STARTS, entry({ conditions: dependency }), false, { codeHasStartup: true }],
   ["the same requirement over code with no startup hook", STARTS, entry({ conditions: dependency }), true, { codeHasStartup: false }],
+  ["a condition that only says a service Rovara provides is there, with that service provided", {}, entry({ conditions: [{ condition: "the SQS queue is running", line: "the queue is running" }] }), true, { providedServices: ["sqs"] }],
+  ["the same condition when Rovara provided nothing", {}, entry({ conditions: [{ condition: "the SQS queue is running", line: "the queue is running" }] }), false],
   ["a member whose line is only in a kept test file, the requirement keeps behaviour those tests show", { keepsBehaviour: true, shownByKeptTests: true }, entry({ members: [legacyMember] }), true, KEPT],
   ["the same member, for a requirement the kept tests do not show", {}, entry({ members: [legacyMember] }), false, KEPT],
 ];
@@ -67,7 +69,7 @@ async function readBoth(requirement: Req, text: string, extra: Extra = {}) {
   const input = {
     model: { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false }, meter: async () => true as const, requirements: [{ id: "1", text: "The note is stored", ...requirement }],
     testDiff: DIFF, results: { candidate: "passed" as const, original: { verdict: "proves_change", reason: "new_code_missing_on_old" }, ...(extra.keptTests === undefined ? {} : { keptTests: extra.keptTests }) },
-    ...(extra.codeHasStartup === undefined ? {} : { codeHasStartup: extra.codeHasStartup }), ...(extra.keptTestFiles === undefined ? {} : { keptTestFiles: extra.keptTestFiles }),
+    ...(extra.codeHasStartup === undefined ? {} : { codeHasStartup: extra.codeHasStartup }), ...(extra.providedServices === undefined ? {} : { providedServices: extra.providedServices }), ...(extra.keptTestFiles === undefined ? {} : { keptTestFiles: extra.keptTestFiles }),
   };
   const cut = (await reviewRovaraTest({ ...input, call: async () => { throw new TierReviewAnswerCut(`{"answers":[${text},`); } }))["1"];
   const whole = (await reviewRovaraTest({ ...input, call: async () => `{"answers":[${text}]}` }))["1"];
