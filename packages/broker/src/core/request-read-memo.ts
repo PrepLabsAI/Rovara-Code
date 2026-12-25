@@ -8,6 +8,8 @@
 //  - ONE-PLAN 1225: the same holds for the few LISTS of records a row's checks ask for again (`isMemoizedQuery`: a task's merge tracking, a workspace's operations, artifact rows and pull request rows, the merge standing's head records, a person's
 //    queue) and for the objects a row's proof reads (`memoizingObjects`: an evidence pack, a plan document). A read is kept under everything that decides its answer (the store or bucket it asks, the whole request or the key and the byte limit),
 //    so another company's, another table's or another limit's read is never answered from it. What is kept is DATA: every check that decides access still runs for every row, on the data it is given.
+//  - ONE-PLAN 1225 (A): the task LIST alone (`{ listing: true }`) also keeps the stored rows the PEOPLE CHECK reads (a task's registered people, a project's record and revisions, the company's Slack workspaces and bindings, a person's project grants:
+//    aws/request-read-memo-client.ts), each under its whole command. The check itself is never kept: it runs for every row and every call, and no allow or deny answer is stored here. A task's page, an action and a sign-in check never open a listing memo.
 //  - A write ends the memo's trust at once: any write the store or the client sees (a put, update, delete or transaction, or a command this file does not know) empties the memo before it starts and again when it is done, so a record is
 //    never read from the memo after the request has changed it.
 //  - A read that failed is not kept. Every reader gets its own copy of a kept record, so no caller can change what another reader is given.
@@ -17,6 +19,8 @@ import type { DocumentKey, DocumentStore, ObjectStorage, QueryRequest } from "@a
 
 interface RequestMemo {
   readonly reads: Map<string, Promise<unknown>>;
+  /** Set only by the task LIST (`withRequestReadMemo(run, { listing: true })`): the people check's own stored rows are kept for this request alone (`request-read-memo-client.ts`). Never set by a task's own page, an action or a sign-in check. */
+  readonly listing: boolean;
   /** Set when the request has answered: a read still running after that is never memoized. */
   closed: boolean;
   /** The bytes of the objects kept now (`memoizingObjects`): a request keeps few and small ones, so a page of pictures is never held in memory for the sake of a repeat. */
@@ -29,12 +33,18 @@ const scope = new AsyncLocalStorage<RequestMemo>();
  * Runs `run` with its repeated reads of the task record, People list, project grant and workspace record shared: inside it each of these records is read from the table once. Scoped to the call and gone when it ends. Already inside
  * one, `run` shares that request's memo (one request, one memo).
  */
-export function withRequestReadMemo<T>(run: () => Promise<T>): Promise<T> {
+export function withRequestReadMemo<T>(run: () => Promise<T>, options: { /** The task list only: the people check's stored rows are kept for this one request too. Asked inside a memo that is already open, it changes nothing (the open memo's own setting stands). */ listing?: boolean } = {}): Promise<T> {
   if (scope.getStore() !== undefined) return run();
-  const memo: RequestMemo = { reads: new Map(), closed: false, objectBytes: 0 };
+  const memo: RequestMemo = { reads: new Map(), closed: false, objectBytes: 0, listing: options.listing === true };
   return scope.run(memo, async () => {
     try { return await run(); } finally { memo.closed = true; memo.reads.clear(); }
   });
+}
+
+/** Whether the request now running is a task LIST's (and so may keep the people check's stored rows). False outside a request memo, and in every request memo a list did not open. */
+export function isListingRequest(): boolean {
+  const memo = scope.getStore();
+  return memo !== undefined && !memo.closed && memo.listing;
 }
 
 /** Empties the request's memo (a write has been, or is being, made). Nothing outside a request memo. */
