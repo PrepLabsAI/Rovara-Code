@@ -230,7 +230,7 @@ describe("a requirement that reads Not proven needs the acknowledgement tick (on
 
   // Kills: the standing counting only "Couldn't check" and "Failed" (the 12-12 rule), so a Not proven row merged with nothing.
   it("the standing counts them, and the one tick's value is the sum with what couldn't be checked", () => {
-    expect(mergeProofStandingOf(unproven)).toEqual({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
+    expect(mergeProofStandingOf(unproven)).toEqual({ couldNotCheck: 0, notProvenCount: 2, failed: 0, uncheckedIds: ["1", "2"] });
     expect(mergeProofInputsOf(mergeProofStandingOf(unproven))).toEqual([{ id: "accept_unchecked", kind: "tick", label: "I accept that these 2 requirements are not proven", required: true, value: "2" }]);
     expect(mergeProofInputsOf({ couldNotCheck: 1, notProvenCount: 1, failed: 0 })).toEqual([{ id: "accept_unchecked", kind: "tick", label: "I accept that 1 requirement couldn't be checked and 1 requirement is not proven", required: true, value: "2" }]);
     expect(mergeProofInputsOf({ couldNotCheck: 0, notProvenCount: 1, failed: 0, uncheckedChecks: ["The test suite couldn't run."] })[0]).toMatchObject({ label: "I accept that 1 requirement is not proven, and merging without 1 check", value: "2" });
@@ -240,7 +240,7 @@ describe("a requirement that reads Not proven needs the acknowledgement tick (on
     expect(approval).toMatchObject({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
     expect(approval?.fields).toEqual([expect.objectContaining({ id: "accept_unchecked", value: "2" })]);
     // OP-TICK 1225: what the tick is for rides beside the count (the value stays the sum, so an older client reads the same number); nothing is named where nothing is ticked.
-    expect(approval?.tickBasis).toBe(tickBasisOf({ couldNotCheck: 0, notProvenCount: 2, failed: 0 }));
+    expect(approval?.tickBasis).toBe(tickBasisOf({ couldNotCheck: 0, notProvenCount: 2, failed: 0, uncheckedIds: ["1", "2"] }));
     expect(approval?.tickBasis).not.toBe(tickBasisOf({ couldNotCheck: 2, failed: 0 }));
   });
   it("OP-TICK 1225: the basis names every part of the tick", () => {
@@ -257,7 +257,7 @@ describe("a requirement that reads Not proven needs the acknowledgement tick (on
     expect(mergeProofRefusal(standing, {})).toEqual({ kind: "needs_input", words: "Tick the box to accept that 1 requirement couldn't be checked and 2 requirements are not proven, then merge." });
     expect(mergeProofRefusal(standing, { acceptUnchecked: 1 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
     // OP-TICK 1225: the tick is for the parts it was shown. The number alone could have been "3 couldn't be checked" a moment ago, so with a requirement not proven it is not taken; the number with its parts is.
-    expect(mergeProofRefusal(standing, { acceptUnchecked: 3 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
+    expect(mergeProofRefusal(standing, { acceptUnchecked: 3 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.needsBasis });
     expect(mergeProofRefusal(standing, { acceptUnchecked: 3, acceptBasis: tickBasisOf(standing) })).toBeUndefined();
     expect(mergeProofRefusal(standing, { acceptUnchecked: 3, acceptBasis: tickBasisOf({ couldNotCheck: 3, failed: 0 }) })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
   });
@@ -267,7 +267,7 @@ describe("a requirement that reads Not proven needs the acknowledgement tick (on
     expect(t.open()).toBe("open");
     expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 1 }))).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
     // OP-TICK 1225: the number alone is not taken beside a requirement not proven, and the parts of another tick are not these parts.
-    expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2 }))).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2 }))).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.needsBasis });
     expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2, acceptBasis: tickBasisOf({ couldNotCheck: 2, failed: 0 }) }))).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
     expect(t.open()).toBe("open");
     expect((await pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2, acceptBasis: tickBasisOf({ couldNotCheck: 0, notProvenCount: 2, failed: 0 }) })).status).toBe("MERGED");

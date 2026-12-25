@@ -155,6 +155,12 @@ describe("everything else still blocks, and then counts the detail as it always 
     expect(mergeProofRefusal(standing, {})?.kind).toBe("needs_input");
   });
 
+  // OP-REPOS 1225. Kills: a detail that does not decide the merge named among the ids the confirm and the tick are bound to.
+  it("the ids bound to the merge: a Ready proof names none (its detail does not decide), a proof that is not ready names the detail too", () => {
+    expect(mergeProofStandingOf(READY).uncheckedIds).toBeUndefined();
+    expect(mergeProofStandingOf(proofOf([PROVEN("1"), COULD_NOT("1.1"), DETAIL("1.2")])).uncheckedIds).toEqual(["1.1", "1.2"]);
+  });
+
   it("a detail beside a not-proven behaviour: Review needed, both ticked", () => {
     const standing = mergeProofStandingOf(proofOf([PROVEN("1"), NOT_PROVEN("1.1"), DETAIL("1.2")]));
     expect(standing.notProvenCount).toBe(2);

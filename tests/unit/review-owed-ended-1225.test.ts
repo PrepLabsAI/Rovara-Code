@@ -142,13 +142,13 @@ describe("a finished task causes nothing", () => {
 });
 
 describe("the one place the words come from", () => {
-  it("taskHasEnded: stage, record, released, or every pull request merged or closed; an open task and a task with no pull request yet are not", () => {
+  it("taskHasEnded: stage, record, released, or any pull request merged or closed (OP-REPOS 1225); an open task and a task with no pull request yet are not", () => {
     expect(taskHasEnded({}, { stage: "MERGED" })).toBe(true);
     expect(taskHasEnded({}, { stage: "CLOSED" })).toBe(true);
     expect(taskHasEnded({ closedAt: "2026-12-20T00:00:00.000Z" }, {})).toBe(true);
     expect(taskHasEnded({ releasedAt: "2026-12-20T00:00:00.000Z" }, {})).toBe(true);
     expect(taskHasEnded({}, { pullRequests: [{ state: "MERGED" }, { state: "CLOSED" }] as never })).toBe(true);
-    expect(taskHasEnded({}, { pullRequests: [{ state: "MERGED" }, { state: "OPEN" }] as never })).toBe(false);
+    expect(taskHasEnded({}, { pullRequests: [{ state: "MERGED" }, { state: "OPEN" }] as never })).toBe(true);
     expect(taskHasEnded({}, { pullRequests: [] })).toBe(false);
     expect(taskHasEnded({}, { stage: "WAIT_FOR_MERGE" })).toBe(false);
   });

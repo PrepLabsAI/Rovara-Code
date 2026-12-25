@@ -35,8 +35,8 @@ export const person = (personId: string): Principal => ({ companyId: ORG, person
  * The hosted world: the task's creator (a member, the task's owner for the registry's rule), its stored owner id (the creator's per-task key, as production keeps it), a task People list with the creator as the one owner, the members and their GitHub links.
  * The pull request has ONE approval, from the fake host's reviewer `priya`, whose GitHub account is linked to the person `approvedBy` names.
  */
-export async function world(approvedBy: "approver" | "creator") {
-  const w = await host();
+export async function world(approvedBy: "approver" | "creator", repositories: readonly string[] = ["app"]) {
+  const w = await host({ repositories });
   const model = w.world.prs[0]!.model;
   const priya = model.accounts.get("priya")!.hostUserId;
   const members = [CREATOR, APPROVER];

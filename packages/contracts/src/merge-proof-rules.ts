@@ -47,6 +47,11 @@ export type MergeProofStanding = {
   detailsNotProven?: number | undefined;
   /** The requirement ids of those details, in the record's order (at most `MERGE_DETAIL_IDS_MAX`): the merge audit names them. Present only beside `detailsNotProven`. */
   detailIds?: string[] | undefined;
+  /**
+   * OP-REPOS 1225: the ids of the requirements the tick accepts (those that couldn't be checked, those not proven), sorted. The counts alone cannot tell which requirement is the unproven one: a swap of WHICH one, at the same counts,
+   * would pass. The ids are in the standing the confirm binds (its digest), and a short hash of them is in `tickBasisOf`. Absent: none, or a standing made without the record's rows (counts only, as before).
+   */
+  uncheckedIds?: string[] | undefined;
 };
 
 /** How many implementation-detail ids the standing (and so the merge audit) names. */
@@ -72,7 +77,18 @@ export const uncheckedCount = (standing: MergeProofStanding): number =>
  * function of the standing (the counts, never a requirement's words), so it cannot carry a secret.
  */
 export const tickBasisOf = (standing: MergeProofStanding): string =>
-  `u${String(standing.couldNotCheck)}.n${String(standing.notProvenCount ?? 0)}.k${String(standing.uncheckedChecks?.length ?? 0)}.r${standing.noRequirements === true ? 1 : 0}.x${String(standing.noResultChecks ?? 0)}.p${standing.noProofRecord === true ? 1 : 0}`;
+  `u${String(standing.couldNotCheck)}.n${String(standing.notProvenCount ?? 0)}.k${String(standing.uncheckedChecks?.length ?? 0)}.r${standing.noRequirements === true ? 1 : 0}.x${String(standing.noResultChecks ?? 0)}.p${standing.noProofRecord === true ? 1 : 0}${idsHashPartOf(standing)}`;
+
+/** A short hash of the ids the tick accepts (OP-REPOS 1225): 32-bit FNV-1a over the sorted ids, in 8 hex digits. Not a security function: it only has to change when WHICH requirement is unproven changes (the confirm binds the ids themselves). */
+function idsHashPartOf(standing: MergeProofStanding): string {
+  const ids = standing.uncheckedIds;
+  if (ids === undefined || ids.length === 0) return "";
+  let hash = 0x811c9dc5;
+  for (const char of [...ids].sort().join("\n")) {
+    hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  }
+  return `.i${hash.toString(16).padStart(8, "0")}`;
+}
 
 /**
  * Whether a bare number (an older client that sends only the count) says what it was shown: only a tick made of requirements that couldn't be checked, checks and gaps. Where a requirement reads "Not proven" the same number could have been "couldn't
@@ -129,6 +145,7 @@ export const MERGE_PROOF_WORDS = {
   unreadable: "Rovara could not read the proof for this task, so it did not merge. Try again in a moment.",
   /** The proof is not what the person was shown (a count moved, or they accepted a count that is not the count now). */
   changed: "The proof changed after you looked. Reload the page and check it again before you merge.",
+  needsBasis: "A count alone is not enough here: some requirements are not proven, and the same count could have been something else when you looked. Send acceptedBasis with it (the tickBasis of the merge approval you were shown), or reload and check the proof again.",
   /** Slack cannot type a reason: the person goes to the task page for a failed requirement. */
   needsPage: "A failed requirement or check needs a reason, which can't be typed here. Open the task page to merge it, or ask Rovara to fix it.",
 } as const;
@@ -206,9 +223,10 @@ export function mergeProofRefusal(standing: MergeProofStanding | undefined, answ
 function tickRefusal(standing: MergeProofStanding, answer: MergeProofAnswer, unchecked: number): { kind: "needs_input" | "changed"; words: string } | undefined {
   if (answer.acceptUnchecked === undefined) return { kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(standing.couldNotCheck, standing.uncheckedChecks?.length ?? 0, standing.notProvenCount ?? 0, gapsOf(standing)) };
   if (answer.acceptUnchecked !== unchecked) return { kind: "changed", words: MERGE_PROOF_WORDS.changed };
-  // The number is the sum of parts: what the person was shown must be what stands now, part by part (OP-TICK 1225). A bare number is taken only where it cannot have been another part when they looked.
-  const sameParts = answer.acceptBasis === undefined ? bareTickSaysWhatWasShown(standing) : answer.acceptBasis === tickBasisOf(standing);
-  return sameParts ? undefined : { kind: "changed", words: MERGE_PROOF_WORDS.changed };
+  // The number is the sum of parts: what the person was shown must be what stands now, part by part (OP-TICK 1225). A bare number is taken only where it cannot have been another part when they looked; where it is refused the words
+  // name what to send (`acceptedBasis`, the `tickBasis` shown), so a client that sends the number alone is told how to be taken, not that the proof changed.
+  if (answer.acceptBasis === undefined) return bareTickSaysWhatWasShown(standing) ? undefined : { kind: "changed", words: MERGE_PROOF_WORDS.needsBasis };
+  return answer.acceptBasis === tickBasisOf(standing) ? undefined : { kind: "changed", words: MERGE_PROOF_WORDS.changed };
 }
 
 /** The refusal for a missing, short or over-long reason for merging with a failed requirement or check; undefined when the reason is fine. */

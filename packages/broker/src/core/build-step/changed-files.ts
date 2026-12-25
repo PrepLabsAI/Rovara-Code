@@ -19,6 +19,8 @@ import { recordGrowth, recordTier, tierFromDiff, type DocumentFacts, type HeadFa
 import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-files.js";
 import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
+import { pullRequestEnded } from "../proof/review-owed.js";
+import { proofParts } from "../proof/proof-section.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
 import { overrideContext, readOverrideLines } from "../task-flow/overrides.js";
 import { workflowPullRequestBody } from "../proof/workflow-pull-request-body.js";
@@ -29,7 +31,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
 import { strengthenTestsAfterReview } from "./test-strengthening.js";
-import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
+import { approvedCodingPlan, pageAssertionsOfTask, pageMeasureRunOfTask, signedInMeasureRowsOfTask, statePicturesOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { lateChecksAfterEnd, proofWithKeptTestRules, reviewClockOf, runTestReviews, TEST_REVIEW_GIVE_UP_MS, testReviewsState, type TestReviewRunInput, type TestReviewRunOutcome } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js"; import { kindReviewsOwed, runKindReviews } from "./kind-review-run.js"; import { visionReviewsState } from "./vision-review.js"; import { OWED_REVIEW_KINDS, anyReviewHeld, anyReviewOwed, endHeldTestReviews, testReviewHeldOf, type OwedReviewKind } from "./owed-reviews.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -229,7 +231,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const candidate = workflow?.candidate;
   if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined || deps.codeHosts === undefined || task.closedAt !== undefined) return "not_applicable";
   const pullRequests = workflow.pullRequests ?? [];
-  if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== candidate.digest || (entry.state !== "OPEN" && entry.state !== "UNKNOWN"))) return "not_applicable";
+  const notOpen = await unlessAllOpen(deps, task, { workflow, candidate: { digest: candidate.digest }, beforeRequest });
+  if (notOpen !== undefined) return notOpen;
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
@@ -320,10 +323,11 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
 /** Runs the reviews of Rovara's own tests with what the pass gives them (the store it is built on, its end), and tells the pass when one waits for a later pass. */
 async function testReviewsInPass(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, pass: VerifyPassOptions): Promise<TestReviewRunOutcome> {
   // OP-FIVE: a re-ask after a cut test-review answer waits while the kind review or an owed review (a measure review, the picture check) is still owed (`TestReviewRunInput.othersOwed`).
-  const othersOwed = anyReviewOwed(input.proof) || await kindReviewsOwed(deps, task, input);
+  const kindsEnded = input.kindsEnded === true && input.giveUp !== true;
+  const othersOwed = anyReviewOwed(input.proof) || (!kindsEnded && await kindReviewsOwed(deps, task, input));
   const tests = await runTestReviews(deps, task, { ...input, ...(othersOwed ? { othersOwed: true as const } : {}), paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // P3 (owner D3, D4): the kind review of the detail and file-text rows no test carries, kept in the same row (so the sweep's "settled" counts it); asked after the test reviews, which clear a row kept under older rules first.
-  const kinds = await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
+  const kinds: TestReviewRunOutcome = kindsEnded ? "not_applicable" : await runKindReviews(deps, task, { ...input, paidStore: pass.paidStore, endsAt: pass.endsAt, onNeedsTime: pass.onReviewNeedsTime });
   // BV (wiring item 5) and BV9P: the owed reviews beside the test reviews (`owed-reviews.ts`): the independent review of the plan's measure checks and the picture check, each with its own claim and kept row, the pass's time and
   // the same estimate gate. BV9W: the test reviews' end (W9/D2, timed from the verify) ends one only once its OWN time is past (`pastOwnTime`, from when it was first owed), so a review first owed late (a task in flight at the
   // release, pictures read late) is asked, never given up unasked; it still always ends, by its attempts or its own time.
@@ -513,7 +517,7 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
   try {
     const project = await deps.projects.revision(task.project, task.startingRevision);
     const hosts: DescriptionTarget[] = [];
-    for (const pullRequest of (workflow.pullRequests ?? []).filter((entry) => pending.includes(entry.number))) {
+    for (const pullRequest of (workflow.pullRequests ?? []).filter((entry) => pending.includes(entry.number) && !pullRequestEnded(entry))) {
       const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
       if (definition !== undefined) hosts.push({ host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
     }
@@ -525,6 +529,50 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.description_retry_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
+}
+
+/**
+ * Whether every pull request is open and holds the checked code, as the verify needs: `undefined` then. Otherwise the outcome ("not_applicable"). A task with some pull requests ended and some open is never verified again (the code
+ * host's files are for open pull requests only), but the texts of the open ones are still owed the end's reading (`rewriteTextsOfMixedTask`).
+ */
+async function unlessAllOpen(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; beforeRequest?: (() => void) | undefined }): Promise<VerifyOutcome | undefined> {
+  const pullRequests = input.workflow.pullRequests ?? [];
+  if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== input.candidate.digest)) return "not_applicable";
+  return pullRequests.some(pullRequestEnded) ? await rewriteTextsOfMixedTask(deps, task, input) : undefined;
+}
+
+/**
+ * OP-REPOS 1225: a task with a pull request merged or closed and another still open reads its unasked reviews as "Couldn't check" (`taskHasEnded`), but the open pull request's text was written while they read "being reviewed", and the
+ * merge job never verifies such a task again. Once (the row's `descriptionEndMarked`), when the proof now reads a review that was never asked, the texts of the OPEN pull requests are marked owed on the verified row and written by the
+ * existing bounded retry (`retryDescriptions`, `DESCRIPTION_TRIES_MAX`); a merged or closed one is never written, and a text a person edited is theirs (`updateDescriptions`). It asks no review, reads no file list and verifies nothing.
+ * Never throws but for a code host's rate limit; always "not_applicable" (the task is not verified).
+ */
+async function rewriteTextsOfMixedTask(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; beforeRequest?: (() => void) | undefined }): Promise<VerifyOutcome> {
+  const { workflow, candidate, beforeRequest } = input;
+  const open = (workflow.pullRequests ?? []).filter((entry) => !pullRequestEnded(entry));
+  if (open.length === 0 || deps.codeHosts === undefined) return "not_applicable";
+  try {
+    const location = await workspaceKeys(deps, task.workspaceId);
+    const key = verifiedFilesKey(location.workspaceKey, candidate.digest);
+    const row = await deps.store.get(key);
+    if (row === undefined) return "not_applicable";
+    const kept = row["descriptionEndMarked"] === true ? row : await markEndTexts(deps, task, { workflow, candidate, row, key, numbers: open.map((entry) => entry.number) });
+    if (kept !== undefined) await retryDescriptions(deps, task, { workflow, candidate, kept, location, beforeRequest });
+  } catch (error) {
+    if (hostRateLimitRetryAt(error) !== undefined) throw error;
+    log(deps, { event: "build_step.mixed_text_rewrite_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
+  return "not_applicable";
+}
+
+/** The once-only mark of `rewriteTextsOfMixedTask`: the row says it was done, and, where the proof now reads a review that was never asked, that the open pull requests' texts are owed (a fresh round of tries). The row as it is now; `undefined` if the mark was not kept. */
+async function markEndTexts(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; row: Record<string, unknown>; key: ReturnType<typeof verifiedFilesKey>; numbers: readonly number[] }): Promise<Record<string, unknown> | undefined> {
+  const { workflow, candidate, row, key, numbers } = input;
+  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest, lookOfRow(row));
+  const unasked = proofParts(workflow, inputs.proof, keptReadOf(row))?.table.rows.some((entry) => entry.ruleVerdict?.kind === "test" && entry.ruleVerdict.reason === "review_not_checked") === true;
+  const owed = unasked ? { descriptionPending: [...numbers], descriptionTries: 0 } : {};
+  const marked = await deps.store.update({ key, ops: [change.set("descriptionEndMarked", true), ...Object.entries(owed).map(([field, value]) => change.set(field, value as never))], condition: when.present() }).catch(() => undefined);
+  return marked?.applied === true ? { ...row, ...owed, descriptionEndMarked: true } : undefined;
 }
 
 /** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
@@ -571,7 +619,7 @@ async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: Swee
     const { state } = read;
     // W9: an owed review always ends. Its looks used up, or its time past (a review that keeps waiting, a diff that cannot be read), every review still owed is kept as a final "couldn't check", once.
     // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and the end is tried for it once too.
-    if (tries >= TEST_REVIEW_SWEEPS_MAX || pastReviewTime(deps, kept)) return await endOwedTestReviews(deps, task, input, state);
+    if (tries >= TEST_REVIEW_SWEEPS_MAX || pastReviewTime(deps, input)) return await endOwedTestReviews(deps, task, input, state);
     // Past `TEST_REVIEW_PRIORITY_WAITS_MAX` waits the caller is no longer told: the row goes back to its normal place in the due order, so a row that waits on every pass cannot starve the others.
     const prioritised = waits < TEST_REVIEW_PRIORITY_WAITS_MAX;
     const outcome = await askOwedTestReviews(deps, task, prioritised ? input : { ...input, pass: { ...input.pass, onReviewWaiting: undefined } });
@@ -649,13 +697,14 @@ function publishedAndOpen(deps: Pick<TaskFlowDeps, "codeHosts">, task: TaskRecor
   const workflow = task.workflow;
   const pullRequests = workflow?.pullRequests ?? [];
   if (workflow?.definitionVersion !== "1.1.0" || deps.codeHosts === undefined || task.closedAt !== undefined || pullRequests.length === 0) return false;
-  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && (entry.state === "OPEN" || entry.state === "UNKNOWN"));
+  return pullRequests.every((entry) => entry.candidateDigest === workflow.candidate?.digest && !pullRequestEnded(entry));
 }
 
-/** Whether the code was verified at least `TEST_REVIEW_GIVE_UP_MS` ago (a row with no time of its own never is: it is bounded by its looks). */
-function pastReviewTime(deps: Pick<TaskFlowDeps, "now">, kept: Record<string, unknown>): boolean {
-  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
-  return !Number.isNaN(verifiedAt) && (deps.now?.() ?? new Date()).getTime() - verifiedAt >= TEST_REVIEW_GIVE_UP_MS;
+/** Whether the reviews of the code have been counted `TEST_REVIEW_GIVE_UP_MS` (from the later of its verify and its checks: `reviewClockOf`; a row with no time of its own never is: it is bounded by its looks). */
+function pastReviewTime(deps: Pick<TaskFlowDeps, "now">, input: Pick<SweepReviewInput, "workflow" | "candidate" | "kept">): boolean {
+  const verifiedAt = typeof input.kept["verifiedAt"] === "string" ? Date.parse(input.kept["verifiedAt"]) : Number.NaN;
+  const from = reviewClockOf(input.workflow, input.candidate.digest, verifiedAt);
+  return !Number.isNaN(from) && (deps.now?.() ?? new Date()).getTime() - from >= TEST_REVIEW_GIVE_UP_MS;
 }
 
 /**
@@ -772,7 +821,8 @@ async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
   const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
   const hosts = await descriptionTargetsOf(deps, task, pullRequests);
   // Ending the reviews makes no call, so it reads no file at the head for a reviewer.
-  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files, ...(mode.giveUp === true ? { giveUp: true as const } : { readHeadFile: headFileReader(deps, hosts, pullRequests) }) }, pass);
+  const late = lateChecksAfterEnd(workflow, candidate.digest, typeof input.kept["verifiedAt"] === "string" ? Date.parse(input.kept["verifiedAt"]) : Number.NaN);
+  const reviewed = await testReviewsInPass(deps, task, { workflow, proof: inputs.proof, read, files, ...(late ? { kindsEnded: true as const } : {}), ...(mode.giveUp === true ? { giveUp: true as const } : { readHeadFile: headFileReader(deps, hosts, pullRequests) }) }, pass);
   if (reviewed !== "reviewed") return reviewed;
   await rewriteAfterReview(deps, task, input, { inputs, read, hosts });
   return reviewed;
