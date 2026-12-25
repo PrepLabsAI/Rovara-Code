@@ -188,6 +188,8 @@ export type TaskViewMergeApproval = {
   notProven?: TaskViewMergeUnproven[] | undefined;
   /** K4: review findings the owner accepted for THIS code, so the person merging sees them even if they did not accept them: how many (and how many of those are security findings) and who accepted them (at most three names). Absent when none. */
   acceptedFindings?: TaskViewAcceptedFindings | undefined;
+  /** OP-TICK 1225: what the `accept_unchecked` tick is FOR (`tickBasisOf`: the parts of its count, as a short fixed string). A client that sends it back as `acceptedBasis` beside the count is judged against what it was shown; absent where nothing is ticked. */
+  tickBasis?: string | undefined;
 };
 export type TaskViewAcceptedFindings = { count: number; security: number; by: string[] };
 
@@ -215,6 +217,7 @@ export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unkno
   couldNotCheck: z.number().int().nonnegative(), notProvenCount: maybe(z.number().int().nonnegative()), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
   summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
   acceptedFindings: maybe(z.looseObject({ count: z.number().int().min(1).max(1000), security: z.number().int().min(0).max(1000), by: listOf(shortText(80), 3) })),
+  tickBasis: maybe(z.string().min(1).max(64)),
 });
 
 /**

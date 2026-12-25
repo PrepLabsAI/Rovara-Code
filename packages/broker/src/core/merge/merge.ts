@@ -693,13 +693,13 @@ const detailsNotProvenOf = (standing: { detailsNotProven?: number | undefined; d
   return { count, ids, words: mergedWithDetailsWords(count, ids) };
 };
 
-async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: string; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<{ accepted?: ProofAcceptance; details?: MergeDetailsNotProven | undefined }> {
+async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: string; acceptUnchecked?: number | undefined; failedReason?: string | undefined; acceptBasis?: string | undefined }): Promise<{ accepted?: ProofAcceptance; details?: MergeDetailsNotProven | undefined }> {
   if (deps.proofStanding === undefined) return {};
   const task = await deps.host.loadTask(input.taskId);
   if (task === undefined) throw agentXError("NOT_FOUND", "task not found");
   const standing = await deps.proofStanding(task).catch(() => "unreadable" as const);
   if (standing === "unreadable") throw agentXError("MERGE_NOT_READY", MERGE_PROOF_WORDS.unreadable);
-  const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason });
+  const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason, acceptBasis: input.acceptBasis });
   // A test review still being asked (`pending`) and a proof that changed are both "not ready" (wait, or read it again); a missing tick or reason is `needs_input`.
   if (refusal !== undefined) throw refusal.kind === "needs_input" ? agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" }) : agentXError("MERGE_NOT_READY", refusal.words);
   if (standing === undefined || (uncheckedCount(standing) === 0 && standing.failed === 0)) return { details: detailsNotProvenOf(standing) };
@@ -729,6 +729,8 @@ export async function pressMergeAsPerson(
     expectedHeads: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }>; risk?: MergeRisk["level"] | undefined;
     /** The count of "Couldn't check" requirements the person accepted (the number they saw), and the reason they typed for merging with a failed one. See `mergeProofRefusal`. */
     acceptUnchecked?: number | undefined; failedReason?: string | undefined;
+    /** What the tick was for (`tickBasisOf` of the standing the person saw): the number alone is the sum of parts that can change into one another. Absent: an older client sent the number alone. */
+    acceptBasis?: string | undefined;
   },
 ): Promise<MergePressResult> {
   requireHeadsShown(input.expectedHeads);

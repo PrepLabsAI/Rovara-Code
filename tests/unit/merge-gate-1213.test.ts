@@ -427,3 +427,50 @@ describe("the hosted proof the press reads", () => {
     expect((await w.mergeRoute("GET", "creator")).body["proof"]).toEqual({ couldNotCheck: 0, failed: 0, noProofRecord: true });
   });
 });
+
+// OP-TICK 1225: "2 couldn't be checked" and "2 not proven" tick the same number. What the person was shown first is what they accept, on every real route; a proof that turned the one into the other merges nothing until they look again.
+describe("the same number for another reason (2 couldn't be checked, then 2 not proven) never merges on the old look", () => {
+  const unchecked = (id: string): ProofRequirement => ({ id, text: `Part ${id}`, status: "not_checked", state: "could_not_check", evidence: [], reason: "the check gave no result" });
+  const unproven = (id: string): ProofRequirement => ({ id, text: `Part ${id}`, status: "not_checked", state: "not_proven", evidence: [], reason: "the test does not check it" });
+  const SHOWN = proofOf([PROVEN, unchecked("2"), unchecked("3")], [PASSING]);
+  const NOW_READS = proofOf([PROVEN, unproven("2"), unproven("3")], [PASSING]);
+  const TICK = { accept_unchecked: "2" };
+  const shown = async (): Promise<World> => { const w = await ready("clean"); held.proof = SHOWN; return w; };
+
+  it("web action: the yes to the old confirm shows the new one; the yes to that one merges", async () => {
+    const w = await shown();
+    const { revision } = (await w.world.task()).workflow;
+    const door = (extra: Partial<TaskDoorPress>) => w.routes.taskDoor({ runtime: w.runtime, wiring: w.wiring }, { companyId: ORG, role: "member" }, { principal: person(CREATOR), client: "web", webApp: true },
+      { taskId: TASK_ID, actionId: "task.merge", requestId: randomUUID(), version: revision, ...extra });
+    const first = await door({}) as { kind: string; digest: string };
+    expect(first.kind).toBe("confirm");
+    held.proof = NOW_READS;
+    const second = await door({ confirmed: true, confirmDigest: first.digest, values: TICK }) as { kind: string; digest: string; lines: { lines: string[] } };
+    expect(second.kind).toBe("confirm_changed");
+    expect(second.lines.lines).toContain("2 requirements are not proven.");
+    expect(w.merges).not.toHaveBeenCalled();
+    expect(await door({ confirmed: true, confirmDigest: second.digest, values: TICK })).toMatchObject({ kind: "result", result: { status: "done" } });
+    expect(w.merges).toHaveBeenCalledTimes(1);
+  });
+
+  it("Slack: the press with the old confirm's digest is stale and nothing merges", async () => {
+    const w = await shown();
+    const described = (await w.describe("creator")) as Extract<Awaited<ReturnType<World["describe"]>>, { status: "ok" }>;
+    held.proof = NOW_READS;
+    expect(refused(await w.perform("creator", described.confirmDigest, randomUUID(), undefined, TICK))).toMatchObject({ reason: "stale", writes: "none" });
+    expect(w.merges).not.toHaveBeenCalled();
+  });
+
+  it("direct API: the old basis and a bare number are refused as changed; the basis the readiness answer gives now merges", async () => {
+    const w = await shown();
+    const basis = (await w.mergeRoute("GET", "creator")).body["tickBasis"];
+    held.proof = NOW_READS;
+    const changed = { status: 409, body: { error: { code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed } } };
+    expect(await api(w, { acceptUnchecked: 2, acceptedBasis: basis })).toMatchObject(changed);
+    expect(await api(w, { acceptUnchecked: 2 })).toMatchObject(changed);
+    expect(w.merges).not.toHaveBeenCalled();
+    const now = (await w.mergeRoute("GET", "creator")).body["tickBasis"];
+    expect(await api(w, { acceptUnchecked: 2, acceptedBasis: now })).toMatchObject({ status: 200, body: { status: "MERGED" } });
+    expect(w.merges).toHaveBeenCalledTimes(1);
+  });
+});

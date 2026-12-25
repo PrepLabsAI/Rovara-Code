@@ -72,11 +72,13 @@ async function world(reply: Reply, options: { diff?: boolean } = {}) {
   let clock = Date.parse(now);
   const answer = replyForEach(PASSING);
   const registry = createAdapterRegistry();
+  // The pull request's text as the host keeps it, and every write to it (OP-TICK 1225: the end must leave the text in the words the proof has now).
+  const text = { body: "", writes: [] as string[] };
   registry.register("code-host", "fake", {
     kind: "fake",
-    getChangeRequest: async () => ({ state: "open", headRevision: HEAD, body: "", sourceBranch: "rovara/x", targetBranch: "main", ref: { url: "https://github.com/acme/fx-web/pull/1" } }),
+    getChangeRequest: async () => ({ state: "open", headRevision: HEAD, body: text.body, sourceBranch: "rovara/x", targetBranch: "main", ref: { url: "https://github.com/acme/fx-web/pull/1" } }),
     changedFiles: async () => ({ files: PATCHED }),
-    updateChangeRequest: async () => undefined,
+    updateChangeRequest: async (_ref: unknown, input: { body: string }) => { text.body = input.body; text.writes.push(input.body); },
   } as never);
   const definition = { repositories: [{ name: "fx-web", url: "https://github.com/acme/fx-web", host: { kind: "fake" } }] };
   const deps = {
@@ -113,7 +115,7 @@ async function world(reply: Reply, options: { diff?: boolean } = {}) {
     return due;
   };
   const pass = () => reviewOwedTestsOfTask(deps, task as never, {});
-  return { deps, task, store, workspace, calls, surfaces, mergeJob, pass, advance: (ms: number) => { clock += ms; } };
+  return { deps, task, store, workspace, calls, surfaces, mergeJob, pass, text, advance: (ms: number) => { clock += ms; } };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -244,4 +246,66 @@ describe("Issue 5: a row held on a test review always has its task due, and ever
     expect((await w.store.get(verifiedFilesKey(w.workspace, CODE.digest)))?.["testReviewGaveUp"]).toBe(true);
     expect(await w.mergeJob()).toBe(0);
   });
+
+  // OP-TICK 1225 (the leftover of the failed-read fix): the end of a review the table holds under keys its asker did not write (`endTableHeldTests`) changed what every surface reads but not the pull request's text, which the asker's own
+  // rewrite had already written (while the rows were held) or never wrote (a read failed): the text then said "being reviewed" for good. The end now marks the text for the existing bounded retry, which writes it.
+  it("an end the table makes after the asker's rewrite leaves the pull request's text in the proof's words (not 'being reviewed' for good)", async () => {
+    const w = await world("passes");
+    await seed(w, "unasked");
+    await w.store.put({ item: { pk: w.workspace.pk, sk: "PULL_REQUEST#fx-web#0000000001", entityType: "PULL_REQUEST", body: "", repositoryId: "fx-web", number: 1 } });
+    w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
+    const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
+    const real = store.update.bind(store);
+    let blind = true;
+    store.update = async (input) => {
+      const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
+      if (blind && input.key.sk.startsWith("TEST_REVIEWS#") && answers.length > 0 && answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) {
+        blind = false;
+        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
+      }
+      return real(input);
+    };
+    expect(await w.mergeJob()).toBe(1);
+    expect(await w.pass()).toBe("ended");
+    expect(blind, "the asker's end was the write lost").toBe(false);
+    expect((await w.surfaces()).held).toBe(0);
+    // The text the asker's own rewrite wrote (the rows were still held) is what the host holds now, or the end left the description for the retry: one more minute of the merge job's retry writes it, and it never says a review is owed.
+    const writtenBeforeRetry = w.text.writes.length;
+    for (let tick = 0; tick < 3; tick += 1) { await w.mergeJob(); w.advance(60_000); }
+    expect(w.text.writes.length, "the text was written").toBeGreaterThan(0);
+    void writtenBeforeRetry;
+    expect(w.text.body).not.toMatch(/being reviewed/iu);
+    expect(w.text.body).toContain("could not be reviewed");
+    const row = await w.store.get(verifiedFilesKey(w.workspace, CODE.digest));
+    expect(row?.["descriptionPending"] ?? []).toEqual([]);
+  });
+
+  // OP-TICK 1225: the rewrite an end asks for is the ordinary bounded one: at most one more text for the same end, never again on later passes, and a text a person edited in between is theirs.
+  for (const edited of [false, true]) {
+    it(`the rewrite after an end the table makes: ${edited ? "a text a person edited meanwhile is left alone" : "one more text, and no more on later passes"}`, async () => {
+      const w = await world("passes");
+      await seed(w, "unasked");
+      await w.store.put({ item: { pk: w.workspace.pk, sk: "PULL_REQUEST#fx-web#0000000001", entityType: "PULL_REQUEST", body: "", repositoryId: "fx-web", number: 1 } });
+      w.advance(TEST_REVIEW_GIVE_UP_MS + 60_000);
+      const store = w.store as unknown as { update: (input: { key: { sk: string }; ops: Array<{ path?: unknown; value?: unknown }> }) => Promise<unknown> };
+      const real = store.update.bind(store);
+      let blind = true;
+      store.update = async (input) => {
+        // The asker's own end is the write that is lost, so the table's end is the one that settles the rows.
+        const answers = input.ops.filter((op) => Array.isArray(op.path) && op.path[0] === "reviews");
+        if (!blind || !input.key.sk.startsWith("TEST_REVIEWS#") || answers.length === 0 || !answers.every((op) => (op.value as { failure?: string }).failure === TEST_REVIEW_GAVE_UP)) return real(input);
+        blind = false;
+        return real({ ...input, ops: input.ops.filter((op) => !(Array.isArray(op.path) && ["reviews", "attempts", "askedTexts"].includes(op.path[0] as string))) });
+      };
+      await w.mergeJob();
+      expect(await w.pass()).toBe("ended");
+      expect(w.text.writes.length, "the asker's own rewrite, made while the rows were still held").toBe(1);
+      expect(w.text.body).toMatch(/being reviewed/iu);
+      if (edited) w.text.body = "A person wrote this.";
+      for (let tick = 0; tick < 8; tick += 1) { await w.mergeJob(); w.advance(60_000); await w.pass(); }
+      expect(w.text.writes.length).toBe(edited ? 1 : 2);
+      if (edited) expect(w.text.body).toBe("A person wrote this."); else expect(w.text.body).not.toMatch(/being reviewed/iu);
+      expect(w.calls.review).toBe(0);
+    });
+  }
 });

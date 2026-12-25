@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_PROOF, MERGE_DETAIL_IDS_MAX, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, PROOF_RULES_VERSION, ProofSummarySchema, detailNotDeciding, mergeAskOf, mergeDecidingCounts, mergeProofInputsOf, mergeProofRefusal, mergeProofStandingOf, proofNote, proofSafeSentence, proofShownCounts,
+  EMPTY_PROOF, MERGE_DETAIL_IDS_MAX, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, PROOF_RULES_VERSION, ProofSummarySchema, detailNotDeciding, mergeAskOf, mergeDecidingCounts, mergeProofInputsOf, tickBasisOf, mergeProofRefusal, mergeProofStandingOf, proofNote, proofSafeSentence, proofShownCounts,
   mergedWithDetailsWords, readyWithDetailsHeadline, testReviewKey, testReviewKeyForRequirement, type PlanClaim, type PlanDocument, type ProofRequirement, type ProofSummary,
 } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
@@ -353,7 +353,9 @@ describe("the door agrees with the card", () => {
     const t = await coreWorld(proof);
     expect(await refusal(() => pressAsOwner(t.deps, t.prepared))).toBe("TASK_ACTION_NEEDS_INPUT");
     expect(await refusal(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 1 }))).toBe("MERGE_NOT_READY");
-    expect((await pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2 })).status).toBe("MERGED");
+    // OP-TICK 1225: the count alone is not taken beside a requirement that is not proven (it could have been "2 couldn't be checked" when the person looked); the count with its parts is.
+    expect(await refusal(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2 }))).toBe("MERGE_NOT_READY");
+    expect((await pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2, acceptBasis: tickBasisOf(mergeProofStandingOf(proof)) })).status).toBe("MERGED");
     expect(t.accepted()).toHaveLength(1);
   });
 });

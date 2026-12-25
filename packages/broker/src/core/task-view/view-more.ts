@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type MergeHostHold, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type WorkflowSnapshot, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, withMergeAsk,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, NO_PROOF_RECORD_STANDING, actionableProof, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, tickBasisOf, uncheckedCount, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type MergeHostHold, type ProofSummary, type TaskViewAcceptedFindings, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type WorkflowSnapshot, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep, type TaskRowProof, withMergeAsk,
 } from "@agentx/contracts";
 import { proofIsOfEarlierVersion } from "../proof/proof-section.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
@@ -39,14 +39,14 @@ export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: Proof
   if (proof === undefined) {
     if (options.noRecord !== true) return undefined;
     const fields = mergeProofInputsOf(NO_PROOF_RECORD_STANDING);
-    return { ...NO_PROOF_RECORD_STANDING, ...(options.acceptedFindings === undefined ? {} : { acceptedFindings: options.acceptedFindings }), fields, form: fields.map(approvalFieldAsInputField) };
+    return { ...NO_PROOF_RECORD_STANDING, ...(options.acceptedFindings === undefined ? {} : { acceptedFindings: options.acceptedFindings }), fields, form: fields.map(approvalFieldAsInputField), tickBasis: tickBasisOf(NO_PROOF_RECORD_STANDING) };
   }
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof, { noCi: options.noCi });
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
   const merged = mergeProofInputsOf(standing);
   // "Ask Rovara to fix" is the primary button beside a failed requirement (the merge ask table makes Merge the quiet one there): Code says so, the page does not guess.
-  const inputs = { ...standing, ...(options.acceptedFindings === undefined ? {} : { acceptedFindings: options.acceptedFindings }), fields: merged, ...(merged.length === 0 ? {} : { form: merged.map(approvalFieldAsInputField) }), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true, kind: "primary" as const } }) };
+  const inputs = { ...standing, ...(uncheckedCount(standing) === 0 ? {} : { tickBasis: tickBasisOf(standing) }), ...(options.acceptedFindings === undefined ? {} : { acceptedFindings: options.acceptedFindings }), fields: merged, ...(merged.length === 0 ? {} : { form: merged.map(approvalFieldAsInputField) }), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true, kind: "primary" as const } }) };
   if (options.countHeld === true) return inputs;
   const notProven = mergeUnprovenOf(actionableProof(proof));
   // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.

@@ -6,7 +6,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a JSON answer is read field by field */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, change, createCandidateManifest, type AuditEvent, type CodeHost, type OrgId, type OrgRole } from "@agentx/contracts";
+import { MERGE_NOT_READY_MESSAGES as M, MERGE_PROOF_WORDS, ON_THE_WEBSITE_MESSAGE, change, tickBasisOf, createCandidateManifest, type AuditEvent, type CodeHost, type OrgId, type OrgRole } from "@agentx/contracts";
 import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
 import { HOSTED_MERGE_WORDS, MERGE_LOCK_MS, MERGE_PRESSED_AUDIT, MERGE_RESULT_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { SCOPE_HELD, riskOfTask } from "../../packages/broker/src/core/merge/merge.js";
@@ -482,4 +482,77 @@ it.each([
   const answer = await w.call("GET");
   expect(answer.status).toBe(200);
   expect(answer.body).toMatchObject({ ready: false, message: want });
+});
+
+// OP-TICK 1225: the tick is one number, the sum of what could not be checked, what is not proven and the checks that gave no verdict. A review that lands between the look and the press turns "2 couldn't be checked" into "2 are not proven"; the
+// same number then merged. A tick is now valid for the parts it was shown (`tickBasisOf`); a bare number (an older client) is taken only where it cannot have been another part.
+describe("hosted Merge button: the tick is for what the person was shown (OP-TICK 1225)", () => {
+  type Standing = { couldNotCheck: number; notProvenCount?: number; failed: number };
+  const withStanding = async (proof: Standing) => {
+    const options: Options = { proof };
+    const h = await hosted(options);
+    return { h, move: (next: Standing) => { options.proof = next; } };
+  };
+  const refusal = async (h: Awaited<ReturnType<typeof hosted>>, extra: Body) => ((await h.call("POST", { ...h.press(), ...extra })).body as ErrorBody).error;
+
+  it("the readiness answer names what the tick is for (and only while something is ticked)", async () => {
+    const { h } = await withStanding({ couldNotCheck: 2, failed: 0 });
+    expect((await h.call("GET")).body["tickBasis"]).toBe(tickBasisOf({ couldNotCheck: 2, failed: 0 }));
+    const clean = await hosted({ proof: { couldNotCheck: 0, failed: 0 } });
+    expect((await clean.call("GET")).body).not.toHaveProperty("tickBasis");
+  });
+
+  // Before: the second press merged (2 === 2). Now the parts differ, and nothing is merged.
+  it("2 couldn't be checked when shown, 2 not proven at the press: the old tick merges nothing, with its basis or with the number alone", async () => {
+    const { h, move } = await withStanding({ couldNotCheck: 2, failed: 0 });
+    const shown = (await h.call("GET")).body["tickBasis"] as string;
+    move({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
+    expect(await refusal(h, { acceptUnchecked: 2, acceptedBasis: shown })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect(await refusal(h, { acceptUnchecked: 2 })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect(h.merges).toEqual([]);
+    // Looked at again, the tick for what stands now merges.
+    const now = (await h.call("GET")).body["tickBasis"] as string;
+    expect(now).not.toBe(shown);
+    expect((await h.call("POST", { ...h.press(), acceptUnchecked: 2, acceptedBasis: now })).status).toBe(200);
+    expect(h.merges).toHaveLength(1);
+  });
+
+  it("one moved from couldn't-check to not-proven (the sum is the same): refused, with the basis and with the number alone", async () => {
+    const { h, move } = await withStanding({ couldNotCheck: 2, failed: 0 });
+    const shown = (await h.call("GET")).body["tickBasis"] as string;
+    move({ couldNotCheck: 1, notProvenCount: 1, failed: 0 });
+    expect(await refusal(h, { acceptUnchecked: 2, acceptedBasis: shown })).toMatchObject({ code: "MERGE_NOT_READY" });
+    expect(await refusal(h, { acceptUnchecked: 2 })).toMatchObject({ code: "MERGE_NOT_READY" });
+    expect(h.merges).toEqual([]);
+  });
+
+  // Older Cloud (the number alone): unchanged wherever the number cannot have been another part.
+  it("an older client that sends the number alone still merges where the tick is requirements that couldn't be checked (nothing is not proven)", async () => {
+    const { h } = await withStanding({ couldNotCheck: 2, failed: 0 });
+    expect((await h.call("POST", { ...h.press(), acceptUnchecked: 2 })).status).toBe(200);
+    expect(h.merges).toHaveLength(1);
+  });
+
+  it("a newer client sends the count and its basis: merges when they are what stands, and a wrong or stale basis is refused", async () => {
+    for (const proof of [{ couldNotCheck: 2, failed: 0 }, { couldNotCheck: 0, notProvenCount: 2, failed: 0 }, { couldNotCheck: 1, notProvenCount: 1, failed: 0 }] as Standing[]) {
+      const { h } = await withStanding(proof);
+      const shown = (await h.call("GET")).body["tickBasis"] as string;
+      expect(await refusal(h, { acceptUnchecked: 2, acceptedBasis: "u9.n9.k0.r0.x0.p0" })).toMatchObject({ code: "MERGE_NOT_READY" });
+      expect(h.merges).toEqual([]);
+      expect((await h.call("POST", { ...h.press(), acceptUnchecked: 2, acceptedBasis: shown })).status).toBe(200);
+    }
+  });
+
+  it("an older client with not-proven requirements and nothing moved is told to look again, never merged on the number alone (it was shown a count that could be either part)", async () => {
+    const { h } = await withStanding({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
+    expect(await refusal(h, { acceptUnchecked: 2 })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect(h.merges).toEqual([]);
+  });
+
+  it("the basis is bounded and a clean proof takes none: a basis beside no tick merges as before, an over-long one is a bad body", async () => {
+    const clean = await hosted({ proof: { couldNotCheck: 0, failed: 0 } });
+    expect((await clean.call("POST", { ...clean.press(), acceptedBasis: "u0.n0.k0.r0.x0.p0" })).status).toBe(200);
+    const other = await hosted({ proof: { couldNotCheck: 1, failed: 0 } });
+    expect(((await other.call("POST", { ...other.press(), acceptUnchecked: 1, acceptedBasis: "x".repeat(65) })).body as ErrorBody).error.code).toBe("CONFIG_INVALID");
+  });
 });
