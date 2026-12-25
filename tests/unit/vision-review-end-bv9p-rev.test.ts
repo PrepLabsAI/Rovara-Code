@@ -75,7 +75,7 @@ function world(options: { host?: boolean } = {}) {
   const logs: Array<Record<string, unknown>> = [];
   let clock = Date.parse(now);
   const vision: { pictures: "shown" | "none" | "fault"; calls: number; answer: () => Promise<string> } = { pictures: "shown", calls: 0, answer: async () => VISION_AGREES };
-  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] });
   const registry = createAdapterRegistry();
   registry.register("code-host", "fake", {
     kind: "fake",

@@ -269,7 +269,7 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
   const files = [{ repository: "app", path: "test/slugify.test.js", status: "added", patch: "@@ -0,0 +1 @@\n+test('slugify', () => assert.equal(slugify('A B'), 'a-b'));" }, { repository: "app", path: "src/index.js", status: "modified", patch: "@@ -1 +1 @@\n+export const slugify = (t) => t;" }];
   const REPO: Record<string, string> = { "test/index.test.js": "test('greet says hello', () => { assert.equal(greet('Ann'), 'Hello, Ann'); });", "test/slugify.test.js": "test('slugify', () => assert.equal(slugify('A B'), 'a-b'));" };
 
-  async function runWith(tests: "read" | "not_trusted", over: { plan?: PlanDocument; greetItem?: { verdict: string; reason: string } } = {}) {
+  async function runWith(tests: "read" | "not_trusted", over: { plan?: PlanDocument; greetItem?: { verdict: string; reason: string }; members?: unknown[] } = {}) {
     const store = new MemoryDocumentStore();
     const prompts: string[] = [];
     const deps = {
@@ -278,7 +278,7 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
       tierReviewCall: async ({ prompt }: { prompt: string }) => {
         prompts.push(prompt);
         const seesGreet = prompt.includes("Hello, Ann") && prompt.includes("greet says hello");
-        return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: requirement.keepsBehaviour !== true || seesGreet ? pass : { pass: false, reason: "The test diff only exercises slugify" }, failsForRightReason: pass, real: pass, conditions: [] })) });
+        return JSON.stringify({ answers: promptRequirements(prompt).map((requirement) => ({ id: requirement.id, checks: requirement.keepsBehaviour !== true || seesGreet ? pass : { pass: false, reason: "The test diff only exercises slugify" }, failsForRightReason: pass, real: pass, members: requirement.keepsBehaviour === true ? over.members ?? [] : [], conditions: [] })) });
       },
     } as never;
     const raw = testProofOf(tests);
@@ -304,6 +304,15 @@ describe("C3a + C3b through the run and the table (W1 shape)", () => {
     expect(kept!.reviews[testReviewKeyForRequirement("proposed-2", "2")]).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
     expect(rows.find((row) => row.claimId === "2")).toMatchObject({ result: "proven" });
     expect(rows.find((row) => row.claimId === "1")).toMatchObject({ result: "proven" });
+  });
+
+  // Kills: the run not saying that the kept tests show this requirement (`shownByKeptTests`), so a member it names, shown by an untouched test, fails every time (review 1224, B1).
+  it("a named member quoted from the untouched test file reads Proven through the whole run; one no test holds does not", async () => {
+    const line = "assert.equal(greet('Ann'), 'Hello, Ann');";
+    const shown = await runWith("read", { members: [{ member: "greet", line, masked: false }] });
+    expect(shown.rows.find((row) => row.claimId === "2")).toMatchObject({ result: "proven" });
+    const missing = await runWith("read", { members: [{ member: "greet", line, masked: false }, { member: "wave", line: "assert.equal(wave('Ann'), 'Bye, Ann');", masked: false }] });
+    expect(missing.rows.find((row) => row.claimId === "2")!.result).not.toBe("proven");
   });
 
   // ADVERSARIAL: an untrusted control run (the coding run's sandbox) never brings the row under the keep path; it stays not proven and no keep review is paid for.

@@ -73,7 +73,7 @@ const PROOF: ProofContext = { plan: PLAN, planOnly: true };
 async function world(saved: Array<{ operationId: string; content: unknown; createdAt: string; objectKey?: string }>) {
   const store = new MemoryDocumentStore();
   const objects = new Map<string, Uint8Array>();
-  const reply = JSON.stringify({ checks: { pass: true, reason: "calls /health and checks the body" }, failsForRightReason: { pass: true, reason: "404 on the old app" }, real: { pass: true, reason: "the real app through TestClient" }, conditions: [{ condition: "the database is unreachable", line: UNREACHABLE }, { condition: "the app has started", line: "with TestClient(app) as client:" }] });
+  const reply = JSON.stringify({ checks: { pass: true, reason: "calls /health and checks the body" }, failsForRightReason: { pass: true, reason: "404 on the old app" }, real: { pass: true, reason: "the real app through TestClient" }, members: [], conditions: [{ condition: "the database is unreachable", line: UNREACHABLE }, { condition: "the app has started", line: "with TestClient(app) as client:" }] });
   const prompts: string[] = [];
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,

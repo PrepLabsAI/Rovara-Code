@@ -12,7 +12,7 @@ const RESULTS = { candidate: "passed", original: { verdict: "proves_change", rea
 
 /** The reviewer answers per requirement id (REVIEW PER REQUIREMENT 1214): the one requirement here is "1". */
 const answered = (answer: Record<string, unknown>) => ({ answers: [{ id: "1", ...answer }] });
-function input(over: Partial<TestReviewInput> = {}, reply: unknown = answered({ ...PASS, conditions: [] })): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
+function input(over: Partial<TestReviewInput> = {}, reply: unknown = answered({ ...PASS, members: [], conditions: [] })): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
   const calls: Array<{ prompt: string; purpose: string }> = [];
   const call: TierReviewCall = async ({ prompt, purpose }) => { calls.push({ prompt, purpose }); return typeof reply === "string" ? reply : JSON.stringify(reply); };
   return Object.assign({ call, model: MODEL, meter: async () => true as const, requirements: [{ id: "1", text: 'Admins see an "Export CSV" button' }], testDiff: "diff --git a/OrdersPage.test.tsx b/OrdersPage.test.tsx\n+expect(getByText('Export CSV'))\n", results: RESULTS, ...over }, { calls });
@@ -124,7 +124,7 @@ describe("the reviewer call", () => {
     expect(await reviewOne(input({}, "I think it is fine"))).toEqual({ ran: false, failure: "malformed" });
     expect(await reviewOne(input({}, answered({ checks: PASS.checks })))).toEqual({ ran: false, failure: "malformed" });
     // The old one-verdict reply (no answers by id) does not read either.
-    expect(await reviewOne(input({}, { ...PASS, conditions: [] }))).toEqual({ ran: false, failure: "malformed" });
+    expect(await reviewOne(input({}, { ...PASS, members: [], conditions: [] }))).toEqual({ ran: false, failure: "malformed" });
   });
 
   // Kills (12-11): a call that was sent and timed out (it may be paid for) read as an outage and asked again; an outage before any request went out read as paid.
@@ -138,7 +138,7 @@ describe("the reviewer call", () => {
 
   // Kills: a fenced JSON reply not being read (models fence), and a fenced reply with extra text being refused.
   it("a reply in a json fence reads", async () => {
-    expect(await reviewOne(input({}, `\`\`\`json\n${JSON.stringify(answered({ ...PASS, conditions: [] }))}\n\`\`\``))).toEqual({ ran: true, verdict: PASS });
+    expect(await reviewOne(input({}, `\`\`\`json\n${JSON.stringify(answered({ ...PASS, members: [], conditions: [] }))}\n\`\`\``))).toEqual({ ran: true, verdict: PASS });
   });
 
   // Kills: no model, nothing to read, or too much to read going to the model anyway.

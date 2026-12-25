@@ -153,12 +153,12 @@ describe("the review's reading", () => {
   });
   // Kills: an unclear reading failing the review as a bad test (it is "couldn't check").
   it("an unclear test is kept as a review that could not check, never as a pass or a fail", () => {
-    const reply = { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" }, conditions: db };
+    const reply = { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" }, members: [], conditions: db };
     expect(outcomeOfReply(reply, diff("monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "response = client.get(\"/health\")"), DEPENDENCY, true)).toEqual({ ran: false, failure: "startup_unclear" });
   });
   // Kills: a reviewer that already failed question 1 losing its own reason when Rovara's check also fails.
   it("a reviewer that failed question 1 keeps its own reason, and the gap is added for the page", () => {
-    const reply = { checks: { pass: false, reason: "Nothing makes the database unreachable." }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" }, conditions: db };
+    const reply = { checks: { pass: false, reason: "Nothing makes the database unreachable." }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" }, members: [], conditions: db };
     const outcome = outcomeOfReply(reply, diff("monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "client = TestClient(app)"), DEPENDENCY, true);
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: "Nothing makes the database unreachable.", gap: "startup_not_run" } } });
   });

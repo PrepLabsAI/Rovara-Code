@@ -413,7 +413,7 @@ function world(over: { call?: (prompt: string) => Promise<string>; meter?: () =>
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const metered: string[] = [];
-  const reply = replyForEach({ checks: { pass: true, reason: "asserts the button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" }, conditions: [] });
+  const reply = replyForEach({ checks: { pass: true, reason: "asserts the button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" }, members: [], conditions: [] });
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
@@ -488,7 +488,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     // Per requirement (1214): the keep flag is each requirement's own.
     return JSON.stringify({ answers: data.requirements.map((requirement) => {
       const right = reason === "assertion_failed_on_old" || (asserts && (reason === "new_code_missing_on_old" || (reason === "passed_on_old" && requirement.keepsBehaviour === true)));
-      return { id: requirement.id, checks: { pass: true, reason: "about the requirement" }, failsForRightReason: { pass: right, reason: right ? "right reason" : "would pass with any implementation" }, real: { pass: true, reason: "real" }, conditions: [] };
+      return { id: requirement.id, checks: { pass: true, reason: "about the requirement" }, failsForRightReason: { pass: right, reason: right ? "right reason" : "would pass with any implementation" }, real: { pass: true, reason: "real" }, members: [], conditions: [] };
     }) });
   };
   const withItems = (verdict: string, reason: string) => ({ ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict, reason })) }) as never;
@@ -608,7 +608,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     let up = false;
     return { setUp: () => { up = true; }, call: async (prompt: string): Promise<string> => { if (!up) throw new Error("outage"); return RECOVERED_REPLY(prompt); } };
   };
-  const RECOVERED_REPLY = replyForEach({ checks: { pass: true, reason: "a" }, failsForRightReason: { pass: true, reason: "b" }, real: { pass: true, reason: "c" }, conditions: [] });
+  const RECOVERED_REPLY = replyForEach({ checks: { pass: true, reason: "a" }, failsForRightReason: { pass: true, reason: "b" }, real: { pass: true, reason: "c" }, members: [], conditions: [] });
   const keptOf = async (deps: never) => readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
 
   // Kills: an outage kept for good ("could not check" until the code changes); the next verification not asking again.

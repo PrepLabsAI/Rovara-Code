@@ -68,7 +68,7 @@ function world(options: { host?: boolean; tasks?: number; testPatch?: string } =
   const reads: string[] = [];
   const logs: Array<Record<string, unknown>> = [];
   let clock = Date.parse(now);
-  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] });
   const registry = createAdapterRegistry();
   let hostFails: Error | undefined;
   registry.register("code-host", "fake", {
@@ -454,7 +454,7 @@ describe("Lane R review (L4): a review call the pass's time cannot hold is cance
     await slowPass(w);
     expect(calls).toHaveLength(1);
     // A minute later: a reviewer that answers.
-    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] });
     (w.deps as unknown as { tierReviewCall: unknown }).tierReviewCall = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); return reply(prompt); };
     w.advance(60_000);
     expect(await runTestReviewPass(w.ports())).toMatchObject({ looked: 1, reviewed: 1 });
@@ -555,7 +555,7 @@ describe("Batch TR: a review is started only when its call can finish", () => {
     await w.verified({ byPass: true, diff: true });
     await markTestReviewDue(w.store, ORG, w.ids[0]!, w.clock());
     const timeouts: number[] = [];
-    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, conditions: [] });
+    const reply = replyForEach({ checks: { pass: true, reason: "asserts the status" }, failsForRightReason: { pass: true, reason: "the route was missing" }, real: { pass: true, reason: "calls the app" }, members: [], conditions: [] });
     // Records the delay of every timer the code asks for. Not a vi.spyOn: a spy made on the fake clock's setTimeout and restored by the suite's own restoreAllMocks puts the fake clock's function back as the global, and every later file in the worker then waits on a timer that never fires.
     const realSetTimeout = globalThis.setTimeout;
     const requested: number[] = [];

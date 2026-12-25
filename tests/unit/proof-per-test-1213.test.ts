@@ -229,7 +229,7 @@ describe("runTestReviews asks one review per linked requirement, with its own te
   it("two linked requirements: two reviews, each told only its own test, kept under its own key, and both rows Proven", async () => {
     const store = new MemoryDocumentStore();
     const prompts: string[] = [];
-    const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the rejection" }, failsForRightReason: { pass: true, reason: "failed on the assertion" }, real: { pass: true, reason: "calls the real login" }, conditions: [] });
+    const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the rejection" }, failsForRightReason: { pass: true, reason: "failed on the assertion" }, real: { pass: true, reason: "calls the real login" }, members: [], conditions: [] });
     const deps = {
       store, companyId: ORG, now: () => new Date(now), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined },
       tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return replyForEach(JSON.parse(reply) as Record<string, unknown>)(prompt); }, tierReviewMeter: async () => true,

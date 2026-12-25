@@ -425,7 +425,7 @@ function addOwedFor(owed: Map<string, OwedReview>, at: { proof: ProofContext; wo
   const { proof, workflow, checkId, requirement } = at;
   // C3a: a requirement to keep that a control run shows on this check is reviewed on the tests that run measured (the rule reads that check from it, never from the change's new tests), not on the change's added lines alone.
   const keptTests = at.keeps ? keptTestsOf(proof, workflow, requirement.id, checkId) : undefined;
-  if (keptTests !== undefined) { addOwed(owed, checkId, requirement, undefined, { keptTests, own: (proof.plan?.provesTests?.[requirement.id] ?? []).length > 0 }); return; }
+  if (keptTests !== undefined) { addOwed(owed, checkId, { ...requirement, shownByKeptTests: true }, undefined, { keptTests, own: (proof.plan?.provesTests?.[requirement.id] ?? []).length > 0 }); return; }
   addOwed(owed, checkId, requirement, linkedTestsOf(proof, workflow, requirement.id, checkId));
 }
 /** P3: the requirement with the scoped plan-check doubt about this check for it (`doubtTextFor`), when there is one: the reviewer must answer it. */

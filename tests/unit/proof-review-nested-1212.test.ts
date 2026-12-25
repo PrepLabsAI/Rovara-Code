@@ -128,7 +128,7 @@ function world(over: { meter?: false; reviewer?: false } = {}) {
   const metered: Array<{ taskId: string; purpose: string }> = [];
   let context: ProofContext | undefined = proof;
   let clock = Date.parse(now);
-  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status and body" }, failsForRightReason: { pass: true, reason: "the route was missing on the old code" }, real: { pass: true, reason: "calls the real app" }, conditions: [] });
+  const reply = replyForEach({ checks: { pass: true, reason: "asserts the status and body" }, failsForRightReason: { pass: true, reason: "the route was missing on the old code" }, real: { pass: true, reason: "calls the real app" }, members: [], conditions: [] });
   const deps: Record<string, unknown> = {
     store, companyId: ORG, now: () => new Date(clock), log: () => undefined,
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
@@ -282,7 +282,7 @@ describe("one asker per test review: a claim written before the call", () => {
     const w = world();
     let open: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { open = resolve; });
-    const reply = replyForEach({ checks: answer(true), failsForRightReason: answer(true), real: answer(true), conditions: [] });
+    const reply = replyForEach({ checks: answer(true), failsForRightReason: answer(true), real: answer(true), members: [], conditions: [] });
     (w.deps as unknown as Record<string, unknown>)["tierReviewCall"] = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); await gate; return reply(prompt); };
     const first = runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
     await new Promise((resolve) => setTimeout(resolve, 20));
