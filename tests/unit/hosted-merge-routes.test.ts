@@ -508,7 +508,8 @@ describe("hosted Merge button: the tick is for what the person was shown (OP-TIC
     const shown = (await h.call("GET")).body["tickBasis"] as string;
     move({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
     expect(await refusal(h, { acceptUnchecked: 2, acceptedBasis: shown })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
-    expect(await refusal(h, { acceptUnchecked: 2 })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    // OP-REPOS 1225: the number alone is refused with the words that name what to send.
+    expect(await refusal(h, { acceptUnchecked: 2 })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.needsBasis });
     expect(h.merges).toEqual([]);
     // Looked at again, the tick for what stands now merges.
     const now = (await h.call("GET")).body["tickBasis"] as string;
@@ -545,7 +546,7 @@ describe("hosted Merge button: the tick is for what the person was shown (OP-TIC
 
   it("an older client with not-proven requirements and nothing moved is told to look again, never merged on the number alone (it was shown a count that could be either part)", async () => {
     const { h } = await withStanding({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
-    expect(await refusal(h, { acceptUnchecked: 2 })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect(await refusal(h, { acceptUnchecked: 2 })).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.needsBasis });
     expect(h.merges).toEqual([]);
   });
 

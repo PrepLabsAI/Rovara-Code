@@ -385,14 +385,15 @@ export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: bool
   // Anything else is read exactly as before, every row counted: a detail beside a couldn't-check behaviour, a check with no result or a failure asks what it always asked, details included in the count.
   const deciding = mergeDecidingCounts(proof);
   if (deciding.detailsNotProven > 0 && deciding.total > 0) {
-    const ready = standingOfCounts(proof, deciding, options);
+    const ready = standingOfCounts(proof, deciding, options, true);
     if (uncheckedCount(ready) === 0 && ready.failed === 0 && (ready.reviewPending ?? 0) === 0) return { ...ready, detailsNotProven: deciding.detailsNotProven, detailIds: deciding.detailIds.slice(0, MERGE_DETAIL_IDS_MAX) };
   }
   return standingOfCounts(proof, proofMergeCounts(proof), options);
 }
 
 /** The standing for these requirement counts (`mergeProofStandingOf`): the checks, the no-CI lines, the pending reviews and the gaps are read from the record. */
-function standingOfCounts(proof: ProofSummary, counts: ProofShownCounts, options: { noCi?: boolean | undefined }): MergeProofStanding {
+function standingOfCounts(proof: ProofSummary, counts: ProofShownCounts, options: { noCi?: boolean | undefined }, detailsLeftOut = false): MergeProofStanding {
+  const ids = uncheckedIdsOf(proof, detailsLeftOut);
   const checks = checkCounts(proof).fail;
   const unchecked = options.noCi === true ? proof.checks.filter((check) => check.coversNoRequirement === true && (check.result === "could_not_run" || check.result === "failing_before")).map(noVerdictCheckWords) : [];
   // The merge gate (owner 2026-12-13): the merge ask table says "Review needed" in three more cases, and each asks the same tick: the plan names no requirement; every requirement is proven but a check gave no result (the no-CI ones already ride as
@@ -406,7 +407,21 @@ function standingOfCounts(proof: ProofSummary, counts: ProofShownCounts, options
   return {
     couldNotCheck: counts.couldNotCheck, ...(counts.notProven > 0 ? { notProvenCount: counts.notProven } : {}), failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}),
     ...(pending > 0 ? { reviewPending: pending } : {}), ...(pictures > 0 ? { picturePending: pictures } : {}), ...(measures > 0 ? { measurePending: measures } : {}), ...(counts.total === 0 && counts.failed + checks === 0 ? { noRequirements: true as const } : {}), ...(noResult > 0 ? { noResultChecks: noResult } : {}),
+    ...(ids.length > 0 ? { uncheckedIds: ids } : {}),
   };
+}
+
+/**
+ * OP-REPOS 1225: the ids of the requirements the tick accepts, sorted: those that read "Couldn't check" (a requirement still being checked counts as one, as `proofMergeCounts` counts it) and those that read "Not proven" (a requirement that
+ * is not proven but is shown Proven reads Not proven). `detailsLeftOut`: the implementation details that do not decide the merge are not among them (`detailNotDeciding`), as they are not among the counts.
+ */
+function uncheckedIdsOf(proof: ProofSummary, detailsLeftOut: boolean): string[] {
+  const rows = consistentProof(proof).requirements.filter((requirement) => {
+    if (detailsLeftOut && detailNotDeciding(requirement)) return false;
+    const shown = requirement.status !== "proven" && requirementShownState(requirement) === "proven" ? "not_proven" : requirementShownState(requirement);
+    return shown === "could_not_check" || shown === "not_proven" || shown === "checking";
+  });
+  return [...new Set(rows.map((requirement) => requirement.id))].sort();
 }
 
 /** How many checks gave no result (could not run, or were already failing before the change): the checks the merge ask table counts as "gave no result". */

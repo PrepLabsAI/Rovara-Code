@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  EMPTY_PROOF, MERGE_GAP_WORDS, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_STATES, MERGE_PROOF_WORDS, NO_PROOF_RECORD_STANDING, TaskViewSchema, change, mergeAskOf, mergeProofInputsOf, mergeProofRefusal, mergeProofStandingOf, mergeProofStateOf, withMergeAsk,
+  EMPTY_PROOF, MERGE_GAP_WORDS, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_STATES, MERGE_PROOF_WORDS, NO_PROOF_RECORD_STANDING, TaskViewSchema, change, mergeAskOf, mergeProofInputsOf, mergeProofRefusal, mergeProofStandingOf, mergeProofStateOf, tickBasisOf, withMergeAsk,
   type ActionResult, type ProofRequirement, type ProofSummary, type TaskView, type TaskViewCore,
 } from "@agentx/contracts";
 import type * as RequirementProof from "../../packages/broker/src/core/build-step/requirement-proof.js";
@@ -80,7 +80,7 @@ describe("the words and the standing: three more cases ask the one tick, a pendi
 
   it("a requirement not proven, or one that failed, already asks its own input: the gap is not added on top", () => {
     const unproven = proofOf([PROVEN, { ...PENDING, reason: "Not proven: the test does not name what the requirement names" }], [NO_RESULT]);
-    expect(mergeProofStandingOf(unproven)).toEqual({ couldNotCheck: 1, failed: 0 });
+    expect(mergeProofStandingOf(unproven)).toEqual({ couldNotCheck: 1, failed: 0, uncheckedIds: ["2"] });
     expect(mergeProofStandingOf(proofOf([], [{ name: "Tests", result: "fail", link: "" }]))).toEqual({ couldNotCheck: 0, failed: 1, failedChecks: 1 });
   });
 
@@ -467,10 +467,83 @@ describe("the same number for another reason (2 couldn't be checked, then 2 not 
     held.proof = NOW_READS;
     const changed = { status: 409, body: { error: { code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed } } };
     expect(await api(w, { acceptUnchecked: 2, acceptedBasis: basis })).toMatchObject(changed);
-    expect(await api(w, { acceptUnchecked: 2 })).toMatchObject(changed);
+    // OP-REPOS 1225: the number alone is refused with the words that name what to send.
+    expect(await api(w, { acceptUnchecked: 2 })).toMatchObject({ status: 409, body: { error: { code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.needsBasis } } });
     expect(w.merges).not.toHaveBeenCalled();
     const now = (await w.mergeRoute("GET", "creator")).body["tickBasis"];
     expect(await api(w, { acceptUnchecked: 2, acceptedBasis: now })).toMatchObject({ status: 200, body: { status: "MERGED" } });
     expect(w.merges).toHaveBeenCalledTimes(1);
+  });
+});
+
+// OP-REPOS 1225: the same counts for ANOTHER requirement. "1 not proven" is requirement 2 when the person looks and requirement 3 at the press (a late review moved the gap): the counts and the parts by kind are the same, so the ids of the
+// requirements the tick accepts ride in the confirm's digest (the standing it binds) and a short hash of them in the basis.
+describe("a swap of WHICH requirement is unproven, at the same counts, never merges on the old look", () => {
+  const as = (state: "could_not_check" | "not_proven", id: string): ProofRequirement => ({ id, text: `Part ${id}`, status: "not_checked", state, evidence: [], reason: "the test does not check it" });
+  const proven = (id: string): ProofRequirement => ({ ...PROVEN, id });
+  const KINDS = [["not_proven", "1 requirement is not proven."], ["could_not_check", "1 requirement couldn't be checked."]] as const;
+  for (const [state, words] of KINDS) {
+    const SHOWN = proofOf([proven("1"), as(state, "2"), proven("3")], [PASSING]);
+    const SWAPPED = proofOf([proven("1"), proven("2"), as(state, "3")], [PASSING]);
+    const TICK = { accept_unchecked: "1" };
+    const shown = async (): Promise<World> => { const w = await ready("clean"); held.proof = SHOWN; return w; };
+
+    it(`${state}: the standing and the basis name which one`, () => {
+      expect(mergeProofStandingOf(SHOWN).uncheckedIds).toEqual(["2"]);
+      expect(mergeProofStandingOf(SWAPPED).uncheckedIds).toEqual(["3"]);
+      expect(tickBasisOf(mergeProofStandingOf(SHOWN))).not.toBe(tickBasisOf(mergeProofStandingOf(SWAPPED)));
+      expect(tickBasisOf(mergeProofStandingOf(SHOWN))).toBe(tickBasisOf(mergeProofStandingOf(SHOWN)));
+      // The counts alone are the same: that is the swap this closes.
+      expect({ ...mergeProofStandingOf(SHOWN), uncheckedIds: undefined }).toEqual({ ...mergeProofStandingOf(SWAPPED), uncheckedIds: undefined });
+    });
+
+    it(`${state}: web action: the yes to the old confirm shows the new one; the yes to that one merges`, async () => {
+      const w = await shown();
+      const { revision } = (await w.world.task()).workflow;
+      const door = (extra: Partial<TaskDoorPress>) => w.routes.taskDoor({ runtime: w.runtime, wiring: w.wiring }, { companyId: ORG, role: "member" }, { principal: person(CREATOR), client: "web", webApp: true },
+        { taskId: TASK_ID, actionId: "task.merge", requestId: randomUUID(), version: revision, ...extra });
+      const first = await door({}) as { kind: string; digest: string };
+      expect(first.kind).toBe("confirm");
+      held.proof = SWAPPED;
+      const second = await door({ confirmed: true, confirmDigest: first.digest, values: TICK }) as { kind: string; digest: string; lines: { lines: string[] } };
+      expect(second.kind).toBe("confirm_changed");
+      expect(second.lines.lines).toContain(words);
+      expect(second.digest).not.toBe(first.digest);
+      expect(w.merges).not.toHaveBeenCalled();
+      expect(await door({ confirmed: true, confirmDigest: second.digest, values: TICK })).toMatchObject({ kind: "result", result: { status: "done" } });
+      expect(w.merges).toHaveBeenCalledTimes(1);
+    });
+
+    it(`${state}: Slack: the press with the old confirm's digest is stale and nothing merges`, async () => {
+      const w = await shown();
+      const described = (await w.describe("creator")) as Extract<Awaited<ReturnType<World["describe"]>>, { status: "ok" }>;
+      held.proof = SWAPPED;
+      expect(refused(await w.perform("creator", described.confirmDigest, randomUUID(), undefined, TICK))).toMatchObject({ reason: "stale", writes: "none" });
+      expect(w.merges).not.toHaveBeenCalled();
+    });
+
+    it(`${state}: direct API: the old basis is refused as changed, the basis the readiness answer gives now merges`, async () => {
+      const w = await shown();
+      const basis = (await w.mergeRoute("GET", "creator")).body["tickBasis"];
+      held.proof = SWAPPED;
+      expect(await api(w, { acceptUnchecked: 1, acceptedBasis: basis })).toMatchObject({ status: 409, body: { error: { code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed } } });
+      expect(w.merges).not.toHaveBeenCalled();
+      const now = (await w.mergeRoute("GET", "creator")).body["tickBasis"];
+      expect(now).not.toBe(basis);
+      expect(await api(w, { acceptUnchecked: 1, acceptedBasis: now })).toMatchObject({ status: 200, body: { status: "MERGED" } });
+      expect(w.merges).toHaveBeenCalledTimes(1);
+    });
+  }
+});
+
+// OP-REPOS 1225: a bare number the API does not take names what to send.
+describe("the refusal of a bare number names what to send", () => {
+  it("acceptedBasis and tickBasis are in the words, and the kind is still 'changed'", () => {
+    expect(MERGE_PROOF_WORDS.needsBasis).toContain("acceptedBasis");
+    expect(MERGE_PROOF_WORDS.needsBasis).toContain("tickBasis");
+    expect(mergeProofRefusal({ couldNotCheck: 0, notProvenCount: 1, failed: 0 }, { acceptUnchecked: 1 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.needsBasis });
+    // A count that is not the count now is still "it changed", and a bare number that is taken (nothing not proven) is still taken.
+    expect(mergeProofRefusal({ couldNotCheck: 0, notProvenCount: 1, failed: 0 }, { acceptUnchecked: 2 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
+    expect(mergeProofRefusal({ couldNotCheck: 2, failed: 0 }, { acceptUnchecked: 2 })).toBeUndefined();
   });
 });
