@@ -21,7 +21,7 @@ describe("a slip in an entry must not hide the entries after it", () => {
   it("the same text with no slip: 2 is stopped, 1 and 3 are asked again", async () => {
     expect(await cutAsk(`{"answers":[${ONE},${NO_2}`)).toEqual({ "1": "ask_again", "2": "stopped", "3": "ask_again" });
   });
-  it.fails.each([
+  it.each([
     ["the closing brace of 1 is missing", `{"answers":[${ONE.slice(0, -1)},${NO_2}`],
     ["the closing brace of a question of 1 is missing", `{"answers":[{"id":"1","checks":{"pass":true,"reason":"a","real":{"pass":true,"reason":"c"}},${NO_2}`],
     ["one quote not escaped in a reason of 1", `{"answers":[{"id":"1","checks":{"pass":true,"reason":"the 5" gap is kept"}},${NO_2}`],

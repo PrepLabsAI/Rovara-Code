@@ -19,7 +19,7 @@ function entriesStart(text: string, list: string): number | "partial" | undefine
   return at;
 }
 
-interface Entry { value: Record<string, unknown> | undefined; id: unknown }
+interface Entry { value: Record<string, unknown> | undefined; id: unknown; /** The raw text of an entry that is cut (it never closed). */ raw?: string }
 /** The string that starts at `at`, and where it ends; undefined when the text ends inside it. */
 function stringAt(text: string, at: number): { value: string; end: number } | undefined {
   let stop = at + 1;
@@ -57,7 +57,7 @@ function scanEntry(text: string, at: number): { end: number; id: string | undefi
 /** The entry at `at` as far as it is visible, and where the scan goes on (the end of the text when it is cut). */
 function entryAt(text: string, at: number): { entry: Entry; next: number } {
   const { end, id } = scanEntry(text, at);
-  if (end >= text.length) return { entry: { value: undefined, id }, next: text.length };
+  if (end >= text.length) return { entry: { value: undefined, id, raw: text.slice(at) }, next: text.length };
   const value = JSON.parse(text.slice(at, end + 1)) as Record<string, unknown>;
   return { entry: { value, id: value["id"] }, next: end + 1 };
 }
@@ -85,6 +85,15 @@ function entriesOf(text: string, from: number): Entry[] | undefined {
   return entries;
 }
 
+/** An entry that never closes swallows the ones after it: its raw text holds more than one `"id":`, or names another asked id as a key or as an id value. What it hides cannot be told from what is not begun. */
+function swallows(raw: string, own: unknown, askedIds: readonly string[]): boolean {
+  if ((raw.match(/"id"\s*:/gu) ?? []).length > 1) return true;
+  return askedIds.some((id) => {
+    const quoted = JSON.stringify(id).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    return id !== own && new RegExp(`${quoted}\\s*:|"id"\\s*:\\s*${quoted}`, "u").test(raw);
+  });
+}
+
 /** Per asked id, whether the cut answer may be asked again for it (`readEntry`: the normal reader's whole reading of one complete entry says it would count). `list`: the key of the list of entries (`answers`; the picture check's is `pictures`). */
 export function cutAskOf(text: string, askedIds: readonly string[], readEntry: (id: string, entry: Record<string, unknown>) => boolean, list = "answers"): Record<string, CutAsk> {
   const all = (ask: CutAsk): Record<string, CutAsk> => Object.fromEntries(askedIds.map((id) => [id, ask]));
@@ -94,7 +103,8 @@ export function cutAskOf(text: string, askedIds: readonly string[], readEntry: (
   if (scanned === undefined) return all("stopped");
   const asked = new Set(askedIds), seen = new Set<string>(), out = all("ask_again");
   let anonymous = false;
-  for (const { value, id } of scanned) {
+  for (const { value, id, raw } of scanned) {
+    if (raw !== undefined && swallows(raw, id, askedIds)) return all("stopped");
     if (id === undefined) { anonymous = true; continue; }
     if (typeof id !== "string" || !asked.has(id) || seen.has(id)) return all("stopped");
     seen.add(id);

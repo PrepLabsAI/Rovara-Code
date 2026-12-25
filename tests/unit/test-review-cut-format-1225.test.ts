@@ -27,6 +27,11 @@ const ROWS: Array<[string, string, Record<string, string>]> = [
   ["prose first", `Here is my answer: ${OPEN}${E("1")},`, STOP],
   ["an array as the answer", `[${E("1")},`, STOP],
   ["a good entry whole, then a cut in the middle of a second, whose id is not visible yet", `${OPEN}${E("1")},{"checks":{"pass":tru`, { "1": "ask_again", "2": "stopped", "3": "stopped" }],
+  // An entry that never closes swallows the next ones: what it hides cannot be told from what is not begun, so nothing is asked again (not even the complete good entry before it).
+  ["a cut entry that holds a second `\"id\":` (the entry before it never closed)", `${OPEN}${E("1")},{"id":"2","checks":{"pass":false},"failsForRightReason":{"pass":true},"id":"3"`, STOP],
+  ["a cut entry that names another asked id as a key", `${OPEN}${E("1")},{"id":"2","checks":{"pass":false},"3":{"pass":true`, STOP],
+  ["a cut entry with no id visible that names another asked id as an id value", `${OPEN}${E("1")},{"checks":{"pass":false},"note":{"x":"id"},"detail":"id":"3"`, STOP],
+  ["a cut entry whose reason only says another id in words is not that", `${OPEN}${E("1")},{"id":"2","checks":{"pass":false,"reason":"requirement 3 is the same"`, { "1": "ask_again", "2": "stopped", "3": "ask_again" }],
   ["leading white space and newlines, then the opening fence", `\n  \`\`\`json\n${OPEN}${E("1")},`, ASK],
   ["a fence with no language", `\`\`\`\n${OPEN}${E("1")},`, ASK],
   ["a fence and then pretty-printed opening", `\`\`\`json\n{\n  "answers": [\n    ${E("1")},`, ASK],
